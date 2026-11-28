@@ -740,6 +740,10 @@ set(pcsx2GSHeaders
 	GS/Renderers/Common/GSStreamRingGrowth.h
 	GS/Renderers/Common/GSStreamRingMemoryPolicy.h
 	GS/Renderers/Common/GSTexture.h
+	GS/Renderers/Common/GSPackedStereo.h
+	GS/Renderers/Common/GSStereoPresentation.h
+	GS/Renderers/Common/GSStereoProjection.h
+	GS/Renderers/Common/GSStereoShadow.h
 	GS/Renderers/Common/GSVertex.h
 	GS/Renderers/Common/GSVertexTrace.h
 	GS/Renderers/Null/GSDeviceNone.h
@@ -1203,6 +1207,7 @@ set(pcsx2ImGuiSources
 	ImGui/ImGuiManager.cpp
 	ImGui/ImGuiOverlays.cpp
 	ImGui/OnScreenKeyboardModel.cpp
+	ImGui/StereoscopyOverlay.cpp
 )
 
 set(pcsx2ImGuiHeaders
@@ -1216,6 +1221,7 @@ set(pcsx2ImGuiHeaders
 	ImGui/ImGuiManager.h
 	ImGui/ImGuiOverlays.h
 	ImGui/OnScreenKeyboardModel.h
+	ImGui/StereoscopyOverlay.h
 )
 
 set(pcsx2InputSources
