@@ -1644,6 +1644,7 @@ void GSDevice::Interlace(const GSVector2i& ds, int field, int mode, float yoffse
 	offset = GSConfig.DisableInterlaceOffset ? 0.0f : offset;
 
 	auto do_interlace = [this, top_pad, line_rows, line_origin](GSTexture* sTex, GSTexture* dTex, ShaderInterlace shader, Filter filter, float yoffset, int bufIdx) {
+		dTex->SetPackedStereoAxis(sTex->GetPackedStereoAxis());
 		const GSVector2i ds_i = dTex->GetSize();
 		const GSVector2 ds = GSVector2(static_cast<float>(ds_i.x), static_cast<float>(ds_i.y));
 
@@ -1720,6 +1721,7 @@ void GSDevice::FXAA()
 	if (ResizeRenderTarget(&dTex, m_current->GetWidth(), m_current->GetHeight(), false, false))
 	{
 		DoFXAA(m_current, dTex);
+		dTex->SetPackedStereoAxis(m_current->GetPackedStereoAxis());
 		m_current = dTex;
 	}
 }
@@ -1781,6 +1783,7 @@ bool GSDevice::ApplyShaderChain(const GSVector2i& output_size)
 		StretchRect(chain_out, dTex, ShaderConvert::COPY, Biln);
 
 	m_shader_chain_loaded = true;
+	dTex->SetPackedStereoAxis(m_current->GetPackedStereoAxis());
 	m_current = dTex;
 	return true;
 }
@@ -1798,6 +1801,7 @@ void GSDevice::ShadeBoost()
 			static_cast<float>(GSConfig.ShadeBoost_Gamma) * (1.0f / 50.0f));
 
 		DoShadeBoost(m_current, m_target_tmp, params.v);
+		m_target_tmp->SetPackedStereoAxis(m_current->GetPackedStereoAxis());
 
 		m_current = m_target_tmp;
 	}
@@ -1822,6 +1826,10 @@ void GSDevice::Resize(int width, int height)
 
 	if (ResizeRenderTarget(&dTex, s.x, s.y, false, false))
 	{
+		// StretchRectAuto selects a canonical eye when its destination is mono.
+		// This is a resize of the entire atlas, so retain the layout BEFORE the
+		// copy or Bilinear Sharp turns two eyes into one expanded eye.
+		dTex->SetPackedStereoAxis(m_current->GetPackedStereoAxis());
 		const GSVector4 sRect(0, 0, 1, 1);
 		const GSVector4 dRect(0, 0, s.x, s.y);
 		StretchRectAuto(m_current, sRect, dTex, dRect, Nearest);
