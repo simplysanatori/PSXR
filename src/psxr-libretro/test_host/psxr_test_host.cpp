@@ -1926,6 +1926,95 @@ int BestShift(const Picture& a, const Picture& b, unsigned y0, unsigned y1, int 
   return best;
 }
 
+// Vertical shift of b against a (b(y) ~ a(y - dy)) over the middle half of the columns.
+int BestShiftV(const Picture& a, const Picture& b, int max_shift, double* err)
+{
+  int best = 0;
+  double best_err = 1e30;
+  for (int dy = -max_shift; dy <= max_shift; dy++)
+  {
+    const int y0 = std::max(0, dy), y1 = std::min(static_cast<int>(a.h), static_cast<int>(a.h) + dy);
+    if (y1 - y0 < static_cast<int>(a.h) / 4)
+      continue;
+    double sum = 0.0;
+    size_t n = 0;
+    for (int y = y0; y < y1; y += 2)
+    {
+      for (unsigned x = a.w / 4; x < a.w * 3 / 4; x += 2)
+      {
+        const uint8_t* pa = &a.rgba[((y - dy) * a.w + x) * 4];
+        const uint8_t* pb = &b.rgba[(y * b.w + x) * 4];
+        sum += std::abs(int(pa[0]) - int(pb[0])) + std::abs(int(pa[1]) - int(pb[1])) + std::abs(int(pa[2]) - int(pb[2]));
+        n++;
+      }
+    }
+    const double e = n ? sum / (3.0 * n) : 1e30;
+    if (e < best_err)
+    {
+      best_err = e;
+      best = dy;
+    }
+  }
+  *err = best_err;
+  return best;
+}
+
+// Shift of the scene between a and b along x (vertical=false) or y: normalized cross-correlation of edge profiles
+// (per column or per row: summed luma gradient), so flat areas (sky, sea, clear colour) don't count. *corr: the best
+// correlation (1 = same profile).
+int ProfileShift(const Picture& a, const Picture& b, bool vertical, int max_shift, double* corr)
+{
+  auto profile = [&](const Picture& p) {
+    const unsigned n = vertical ? p.h : p.w;
+    std::vector<double> out(n, 0.0);
+    auto luma = [&](unsigned x, unsigned y) {
+      const uint8_t* c = &p.rgba[(y * p.w + x) * 4];
+      return 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+    };
+    for (unsigned y = 0; y + 1 < p.h; y++)
+      for (unsigned x = 0; x + 1 < p.w; x++)
+      {
+        const double g = std::abs(luma(x + 1, y) - luma(x, y)) + std::abs(luma(x, y + 1) - luma(x, y));
+        out[vertical ? y : x] += g;
+      }
+    return out;
+  };
+  const std::vector<double> pa = profile(a), pb = profile(b);
+  const int n = static_cast<int>(pa.size());
+  int best = 0;
+  double best_corr = -2.0;
+  for (int d = -max_shift; d <= max_shift; d++)
+  {
+    const int i0 = std::max(0, d), i1 = std::min(n, n + d);
+    if (i1 - i0 < n / 4)
+      continue;
+    double ma = 0, mb = 0;
+    for (int i = i0; i < i1; i++)
+    {
+      ma += pa[i - d];
+      mb += pb[i];
+    }
+    ma /= (i1 - i0);
+    mb /= (i1 - i0);
+    double sab = 0, saa = 0, sbb = 0;
+    for (int i = i0; i < i1; i++)
+    {
+      const double da = pa[i - d] - ma, db = pb[i] - mb;
+      sab += da * db;
+      saa += da * da;
+      sbb += db * db;
+    }
+    const double c = (saa > 0 && sbb > 0) ? sab / std::sqrt(saa * sbb) : -1.0;
+    if (c > best_corr)
+    {
+      best_corr = c;
+      best = d;
+    }
+  }
+  *corr = best_corr;
+  return best;
+}
+
 bool ImmersiveTest(const std::string& prefix)
 {
   Session& s = *s_session;
@@ -1951,6 +2040,8 @@ bool ImmersiveTest(const std::string& prefix)
   yaw20.yaw_deg = 20.0f;
   Pose yaw5;
   yaw5.yaw_deg = 5.0f;
+  Pose pitch5;
+  pitch5.pitch_deg = 5.0f;
   Pose step10;
   step10.x_m = 0.10f;
   Pose both = yaw20;
@@ -1960,6 +2051,7 @@ bool ImmersiveTest(const std::string& prefix)
     {"off", "disabled", "game", {}},
     {"pose0", "enabled", "game", {}},
     {"yaw5", "enabled", "game", yaw5},
+    {"pitch5", "enabled", "game", pitch5},
     {"yaw20", "enabled", "game", yaw20},
     {"step10", "enabled", "game", step10},
     {"yaw20-step10", "enabled", "game", both},
@@ -2003,9 +2095,15 @@ bool ImmersiveTest(const std::string& prefix)
     double e_top, e_bottom;
     const int sh_top = BestShift(off, p, H / 8, H * 3 / 8, static_cast<int>(W * 3 / 4), &e_top);
     const int sh_bottom = BestShift(off, p, H * 5 / 8, H * 7 / 8, static_cast<int>(W * 3 / 4), &e_bottom);
+    double e_v, c_x, c_y;
+    const int sh_v = BestShiftV(off, p, static_cast<int>(H * 3 / 4), &e_v);
+    const int pr_x = ProfileShift(off, p, false, static_cast<int>(W * 3 / 4), &c_x);
+    const int pr_y = ProfileShift(off, p, true, static_cast<int>(H * 3 / 4), &c_y);
     Log("immtest off vs %s: %zu pixels differ exactly (%.2f%%), mean abs diff %.2f, %.1f%% off by >8; best "
-        "horizontal shift top band %+d px (err %.1f), bottom band %+d px (err %.1f)",
-        name, exact, 100.0 * exact / (double(W) * H), d.mad, d.changed_percent, sh_top, e_top, sh_bottom, e_bottom);
+        "horizontal shift top band %+d px (err %.1f), bottom band %+d px (err %.1f); vertical %+d px (err %.1f); "
+        "edge profile shift x %+d px (corr %.2f) y %+d px (corr %.2f)",
+        name, exact, 100.0 * exact / (double(W) * H), d.mad, d.changed_percent, sh_top, e_top, sh_bottom, e_bottom,
+        sh_v, e_v, pr_x, c_x, pr_y, c_y);
     if (s.spec->hud[2] && s.spec->hud[3])
     {
       const size_t hud = ExactDiffPixels(off, p, s.spec->hud[0], s.spec->hud[1], s.spec->hud[2], s.spec->hud[3]);
@@ -2013,8 +2111,19 @@ bool ImmersiveTest(const std::string& prefix)
           s.spec->hud[2], s.spec->hud[3], hud);
     }
   };
-  for (const char* name : {"pose0", "yaw5", "yaw20", "step10", "yaw20-step10", "headset-fov", "headset-fov-yaw20", "off-again"})
+  for (const char* name : {"pose0", "yaw5", "pitch5", "yaw20", "step10", "yaw20-step10", "headset-fov", "headset-fov-yaw20", "off-again"})
     all(name);
+
+  {
+    // The default field of view (headset): yaw 20 against pose 0, both drawn with the headset's FOV.
+    const Picture& a = pics["headset-fov"];
+    const Picture& b = pics["headset-fov-yaw20"];
+    double c_x, c_y;
+    const int pr_x = ProfileShift(a, b, false, static_cast<int>(W * 3 / 4), &c_x);
+    const int pr_y = ProfileShift(a, b, true, static_cast<int>(H * 3 / 4), &c_y);
+    Log("immtest headset-fov vs headset-fov-yaw20: edge profile shift x %+d px (corr %.2f) y %+d px (corr %.2f)",
+        pr_x, c_x, pr_y, c_y);
+  }
 
   if (ExactDiffPixels(off, pics["pose0"], 0, 0, W, H) != 0)
   {
