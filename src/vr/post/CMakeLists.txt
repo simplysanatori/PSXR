@@ -9,7 +9,8 @@
 #   ships and DuckStation's libshaderc_shared already loads).
 # - slang/: the shader files that ship next to psxr-vrhost (Custom Shader's starter set).
 
-add_library(psxr_vr_post_cpu STATIC post_shaders.cpp post_shaders.h shader_files.cpp shader_files.h)
+add_library(psxr_vr_post_cpu STATIC post_shaders.cpp post_shaders.h shader_files.cpp shader_files.h
+	super_res.cpp super_res.h) # PSXR super resolution: super_res.*
 target_include_directories(psxr_vr_post_cpu PUBLIC "${PSXR_ROOT}/src")
 target_compile_features(psxr_vr_post_cpu PUBLIC cxx_std_20)
 if(NOT MSVC)
@@ -40,3 +41,8 @@ target_include_directories(post_shaders_test PRIVATE "${PSXR_GLSLANG_INCLUDE}")
 target_compile_definitions(post_shaders_test PRIVATE
 	PSXR_SLANG_DIR="${CMAKE_CURRENT_SOURCE_DIR}/slang")
 add_test(NAME post_shaders COMMAND post_shaders_test)
+
+# PSXR super resolution: Azahar's Super Resolution tests.
+add_executable(super_res_test tests/super_res_test.cpp)
+target_link_libraries(super_res_test PRIVATE psxr_vr)
+add_test(NAME super_res COMMAND super_res_test)

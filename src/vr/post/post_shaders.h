@@ -96,6 +96,9 @@ uint32_t NativeScale(std::string_view console, uint32_t width, uint32_t height);
 
 /// The vertex shader of the curated passes (one triangle over the target).
 std::string_view BuiltinVertSource();
+/// PSXR super resolution: the curated shaders' fragment header (sampler, push block, SampleColor),
+/// which CAS and SGSR 1 use too (super_res.h).
+std::string_view BuiltinFragHeader();
 /// The GLSL fragment source of a curated shader (Off: a plain copy).
 std::string BuiltinFragSource(PostShaderId shader);
 /// The curated shaders sample bilinear (the CRTs) or nearest (the LCDs).

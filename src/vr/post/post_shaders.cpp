@@ -659,6 +659,10 @@ std::string_view BuiltinVertSource() {
     return kBuiltinVert;
 }
 
+std::string_view BuiltinFragHeader() { // PSXR super resolution
+    return kBuiltinFragHeader;
+}
+
 std::string BuiltinFragSource(PostShaderId shader) {
     std::string s{kBuiltinFragHeader};
     switch (shader) {
