@@ -1723,8 +1723,10 @@ void PresentToHeadset(unsigned width, unsigned height)
   const retro_video_view* eyes[2] = {};
   for (const retro_video_view& v : s.views)
   {
-    if (v.screen == 0 && v.eye < 2 && !eyes[v.eye])
-      eyes[v.eye] = &v;
+    // RETRO_VIDEO_VIEW_EYE_LEFT 1, _RIGHT 2 (0: no eye, a flat view).
+    const unsigned e = v.eye - RETRO_VIDEO_VIEW_EYE_LEFT;
+    if (v.screen == 0 && (v.eye == RETRO_VIDEO_VIEW_EYE_LEFT || v.eye == RETRO_VIDEO_VIEW_EYE_RIGHT) && !eyes[e])
+      eyes[e] = &v;
   }
   if (eyes[0] && eyes[1])
   {
@@ -1733,6 +1735,9 @@ void PresentToHeadset(unsigned width, unsigned height)
                        eyes[e]->height};
     f.stereo = true;
     f.tracked = (s.views_flags & RETRO_VIDEO_VIEWS_FLAG_TRACKED) != 0;
+    // The core's aspect is the whole frame's (PPSSPP's two halves side by side: 32:9); the screen shows one eye.
+    if (width && height && eyes[0]->width && eyes[0]->height)
+      f.aspect = s.aspect * (static_cast<float>(eyes[0]->width) / width) * (static_cast<float>(height) / eyes[0]->height);
     // The image holds both eyes: its extent covers both rectangles.
     for (int e = 0; e < 2; e++)
     {
