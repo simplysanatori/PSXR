@@ -50,8 +50,11 @@ add_library(psxr_vr STATIC
 	diorama/diorama_renderer.cpp
 	diorama/diorama_settings.cpp
 	diorama/diorama_vk.cpp
-	diorama/layer_intake.cpp)
+	diorama/layer_intake.cpp
+	# PSXR foveation: the eye gaze action and each frame's answer for the cores
+	foveation/foveation_xr.cpp)
 target_link_libraries(psxr_vr PUBLIC psxr_vr_headers psxr_vr_settings psxr_vr_log Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(psxr_vr PUBLIC psxr_vr_foveation) # PSXR foveation
 # Azahar's own include paths for the ported files ("common/diorama_layers.h").
 target_include_directories(psxr_vr PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/diorama")
 if(NOT MSVC)
@@ -64,6 +67,9 @@ enable_testing()
 add_executable(pose_lead_test tests/pose_lead_test.cpp)
 target_link_libraries(pose_lead_test PRIVATE psxr_vr_headers)
 add_test(NAME pose_lead COMMAND pose_lead_test)
+
+# PSXR foveation: the rings, the gaze in each eye's picture, the cores' answer (no XR or Vulkan).
+add_subdirectory(foveation)
 
 # PSXR shaders: the post-process pass (in psxr_vr) and its CPU half (the menu's Shader rows).
 add_subdirectory(post)

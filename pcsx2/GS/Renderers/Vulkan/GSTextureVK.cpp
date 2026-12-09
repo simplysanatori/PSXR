@@ -4,6 +4,7 @@
 #include "GS/GSGL.h"
 #include "GS/GSPerfMon.h"
 #include "GS/Renderers/Vulkan/GSDeviceVK.h"
+#include "GS/Renderers/Vulkan/GSFoveationVK.h" // PSXR foveation
 #include "GS/Renderers/Vulkan/GSTextureVK.h"
 #include "GS/Renderers/Vulkan/VKBuilders.h"
 
@@ -322,13 +323,14 @@ std::unique_ptr<GSTextureVK> GSTextureVK::Adopt(
 
 void GSTextureVK::DestroyFramebuffers(bool defer)
 {
-	for (const auto& [other_tex, fb, feedback_color, feedback_depth] : m_framebuffers)
+	for (const auto& [other_tex, fb, feedback_color, feedback_depth, fsr] : m_framebuffers)
 	{
 		if (other_tex)
 		{
 			for (auto other_it = other_tex->m_framebuffers.begin(); other_it != other_tex->m_framebuffers.end(); ++other_it)
 			{
-				if (std::get<0>(*other_it) == this)
+				// PSXR foveation: this framebuffer's entry, not the first with this texture (a pair has several).
+				if (std::get<0>(*other_it) == this && std::get<1>(*other_it) == fb)
 				{
 					other_tex->m_framebuffers.erase(other_it);
 					break;
@@ -974,21 +976,25 @@ VkFramebuffer GSTextureVK::GetFramebuffer(bool feedback_loop)
 	return GetLinkedFramebuffer(nullptr, feedback_loop, false);
 }
 
-VkFramebuffer GSTextureVK::GetLinkedFramebuffer(GSTextureVK* depth_texture, bool feedback_loop_color, bool feedback_loop_depth)
+VkFramebuffer GSTextureVK::GetLinkedFramebuffer(GSTextureVK* depth_texture, bool feedback_loop_color, bool feedback_loop_depth,
+	bool fsr)
 {
 	pxAssertRel(!IsTexture(), "Texture is a render target");
 
-	for (const auto& [other_tex, fb, other_feedback_loop_color, other_feedback_loop_depth] : m_framebuffers)
+	for (const auto& [other_tex, fb, other_feedback_loop_color, other_feedback_loop_depth, other_fsr] : m_framebuffers)
 	{
-		if (other_tex == depth_texture && other_feedback_loop_color == feedback_loop_color && other_feedback_loop_depth == feedback_loop_depth)
+		if (other_tex == depth_texture && other_feedback_loop_color == feedback_loop_color && other_feedback_loop_depth == feedback_loop_depth &&
+			other_fsr == fsr)
 			return fb;
 	}
 
-	const VkRenderPass rp = GSDeviceVK::GetInstance()->GetRenderPass(
+	VkRenderPass rp = GSDeviceVK::GetInstance()->GetRenderPass(
 		!IsDepthStencil() ? m_vk_format : VK_FORMAT_UNDEFINED,
 		!IsDepthStencil() ? (depth_texture ? depth_texture->m_vk_format : VK_FORMAT_UNDEFINED) : m_vk_format,
 		VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_LOAD_OP_LOAD,
 		VK_ATTACHMENT_STORE_OP_STORE, VK_ATTACHMENT_LOAD_OP_DONT_CARE, VK_ATTACHMENT_STORE_OP_DONT_CARE, feedback_loop_color, feedback_loop_depth);
+	if (fsr && rp) // PSXR foveation
+		rp = GSDeviceVK::GetInstance()->GetFsrVariant(rp, true);
 	if (!rp)
 		return VK_NULL_HANDLE;
 
@@ -1017,6 +1023,13 @@ VkFramebuffer GSTextureVK::GetLinkedFramebuffer(GSTextureVK* depth_texture, bool
 	fbb.AddAttachment(m_view);
 	if (depth_texture)
 		fbb.AddAttachment(depth_texture->m_view);
+	if (fsr) // PSXR foveation: the rate image for this target's size (the colour's, else the depth's)
+	{
+		const VkImageView rate = GSFoveationVK::RateView(static_cast<u32>(m_size.x), static_cast<u32>(m_size.y));
+		if (!rate)
+			return VK_NULL_HANDLE;
+		fbb.AddAttachment(rate);
+	}
 	fbb.SetSize(fb_width, fb_height, 1);
 	fbb.SetRenderPass(rp);
 
@@ -1024,9 +1037,9 @@ VkFramebuffer GSTextureVK::GetLinkedFramebuffer(GSTextureVK* depth_texture, bool
 	if (!fb)
 		return VK_NULL_HANDLE;
 
-	m_framebuffers.emplace_back(depth_texture, fb, feedback_loop_color, feedback_loop_depth);
+	m_framebuffers.emplace_back(depth_texture, fb, feedback_loop_color, feedback_loop_depth, fsr);
 	if (depth_texture)
-		depth_texture->m_framebuffers.emplace_back(this, fb, feedback_loop_color, feedback_loop_depth);
+		depth_texture->m_framebuffers.emplace_back(this, fb, feedback_loop_color, feedback_loop_depth, fsr);
 	return fb;
 }
 

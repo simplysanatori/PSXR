@@ -9,6 +9,7 @@
 #include "GS/GSPerfMon.h"
 #include "GS/GSUtil.h"
 #include "GS/Renderers/Vulkan/GSDeviceVK.h"
+#include "GS/Renderers/Vulkan/GSFoveationVK.h" // PSXR foveation
 #include "GS/Renderers/HW/GSDrawRow.h"
 #include "GS/Renderers/Vulkan/GSLsfg.h"
 #include "GS/DisplayXR.h"
@@ -626,6 +627,11 @@ bool GSDeviceVK::SelectDeviceExtensions(ExtensionList* extension_list)
 	// VK_EXT_descriptor_indexing: the run program's per-row textures (GSRunEmitterVK.h). Its features are probed in
 	// CreateDevice; without them the run program stays off and the extension is enabled but unused.
 	m_optional_extensions.vk_ext_descriptor_indexing = SupportsExtension(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME, false);
+	// PSXR foveation: only for a libretro frontend that can foveate (its device has them); the
+	// attachment's render passes are made with vkCreateRenderPass2.
+	m_optional_extensions.vk_khr_fragment_shading_rate = GSFoveationVK::WantExtension() &&
+		SupportsExtension(VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME, false) &&
+		SupportsExtension(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME, false);
 
 	if (m_optional_extensions.vk_swapchain_maintenance1)
 	{
@@ -1111,6 +1117,9 @@ bool GSDeviceVK::CreateDevice(VkSurfaceKHR surface, bool enable_validation_layer
 		descriptor_indexing_feature.descriptorBindingPartiallyBound = VK_TRUE;
 		Vulkan::AddPointerToChain(&device_info, &descriptor_indexing_feature);
 	}
+
+	if (m_optional_extensions.vk_khr_fragment_shading_rate) // PSXR foveation
+		Vulkan::AddPointerToChain(&device_info, GSFoveationVK::DeviceFeatures());
 
 	VkResult res = vkCreateDevice(m_physical_device, &device_info, nullptr, &m_device);
 	if (res != VK_SUCCESS)
@@ -1687,6 +1696,34 @@ VkRenderPass GSDeviceVK::GetRenderPassForRestarting(VkRenderPass pass)
 	}
 
 	return pass;
+}
+
+VkRenderPass GSDeviceVK::GetFsrVariant(VkRenderPass pass, bool fsr)
+{
+	// PSXR foveation: a pass begun on a framebuffer with (or without) the shading rate attachment must have it too.
+	if (pass == VK_NULL_HANDLE || !GSFoveationVK::Enabled())
+		return pass;
+	auto& memo = m_fsr_variants[fsr ? 1 : 0];
+	if (const auto m = memo.find(pass); m != memo.end())
+		return m->second;
+	for (const auto& it : m_render_pass_cache)
+	{
+		if (it.second != pass)
+			continue;
+		RenderPassCacheKey key;
+		key.key = it.first;
+		if (key.fsr == fsr)
+		{
+			memo.emplace(pass, pass);
+			return pass;
+		}
+		key.fsr = fsr;
+		const auto fit = m_render_pass_cache.find(key.key);
+		const VkRenderPass variant = (fit != m_render_pass_cache.end()) ? fit->second : CreateCachedRenderPass(key);
+		memo.emplace(pass, variant);
+		return variant;
+	}
+	return pass; // not one of the cache's (none begun on a GS target)
 }
 
 VkCommandBuffer GSDeviceVK::GetCurrentInitCommandBuffer()
@@ -2815,7 +2852,9 @@ VkRenderPass GSDeviceVK::CreateCachedRenderPass(RenderPassCacheKey requested)
 		attachments.data(), 1u, &subpass, num_subpass_dependencies, num_subpass_dependencies ? subpass_dependency.data() : nullptr};
 
 	VkRenderPass pass;
-	const VkResult res = vkCreateRenderPass(m_device, &pass_info, nullptr, &pass);
+	// PSXR foveation: the same pass with a shading rate attachment after the others.
+	const VkResult res = key.fsr ? GSFoveationVK::CreateRenderPass(m_device, pass_info, &pass) :
+	                               vkCreateRenderPass(m_device, &pass_info, nullptr, &pass);
 	if (res != VK_SUCCESS)
 	{
 		LOG_VULKAN_ERROR(res, "vkCreateRenderPass failed: ");
@@ -4304,6 +4343,9 @@ bool GSDeviceVK::CreateDeviceAndSwapChain()
 	// And critical resources.
 	if (!CreateAllocator() || !CreateGlobalDescriptorPool() || !CreateCommandBuffers())
 		return false;
+	if (m_optional_extensions.vk_khr_fragment_shading_rate) // PSXR foveation
+		m_optional_extensions.vk_khr_fragment_shading_rate =
+			GSFoveationVK::Init(m_instance, m_physical_device, m_device, m_allocator);
 
 	VKShaderCache::Create();
 
@@ -6279,25 +6321,36 @@ void GSDeviceVK::OMSetRenderTargets(
 	GSTextureVK* vkRt = static_cast<GSTextureVK*>(rt);
 	GSTextureVK* vkDs = static_cast<GSTextureVK*>(ds);
 
+	// PSXR foveation: only DoRenderHW's draws to the picture's targets want the shading rate attachment.
+	const bool fsr = m_fsr_want && (vkRt || vkDs);
 	if (m_current_render_target != vkRt || m_current_depth_target != vkDs ||
 		m_current_framebuffer_feedback_loop != feedback_loop ||
-		m_current_framebuffer == VK_NULL_HANDLE)
+		m_current_framebuffer == VK_NULL_HANDLE || m_current_framebuffer_fsr != fsr)
 	{
 		// framebuffer change or feedback loop enabled/disabled
 		EndRenderPass();
+
+		if (fsr) // PSXR foveation: this frame's rates, outside the pass
+		{
+			const GSVector2i fsr_size = vkRt ? vkRt->GetSize() : vkDs->GetSize();
+			GSFoveationVK::RateView(fsr_size.x, fsr_size.y);
+			GSFoveationVK::Refresh(GetCurrentCommandBuffer(), fsr_size.x, fsr_size.y);
+		}
+		m_current_framebuffer_fsr = fsr;
 
 		if (vkRt)
 		{
 			m_current_framebuffer =
 				vkRt->GetLinkedFramebuffer(vkDs,
 					(feedback_loop & FeedbackLoopFlag_ReadAndWriteRT) != 0,
-					(feedback_loop & (FeedbackLoopFlag_ReadAndWriteDepth | FeedbackLoopFlag_ReadDepth)) != 0);
+					(feedback_loop & (FeedbackLoopFlag_ReadAndWriteDepth | FeedbackLoopFlag_ReadDepth)) != 0, fsr);
 		}
 		else if (vkDs)
 		{
 			pxAssert(!(feedback_loop & FeedbackLoopFlag_ReadAndWriteRT));
 			m_current_framebuffer = vkDs->GetLinkedFramebuffer(
-				nullptr, false, (feedback_loop & (FeedbackLoopFlag_ReadAndWriteDepth | FeedbackLoopFlag_ReadDepth)) != 0);
+				nullptr, false, (feedback_loop & (FeedbackLoopFlag_ReadAndWriteDepth | FeedbackLoopFlag_ReadDepth)) != 0,
+				fsr);
 		}
 		else
 		{
@@ -8210,6 +8263,9 @@ void GSDeviceVK::DestroyResources()
 		vkDestroyRenderPass(m_device, it.second, nullptr);
 	m_render_pass_cache.clear();
 	m_late_depth_stencil_clears.clear();
+	m_fsr_variants[0].clear(); // PSXR foveation
+	m_fsr_variants[1].clear();
+	GSFoveationVK::Shutdown();
 
 	if (m_allocator != VK_NULL_HANDLE)
 		vmaDestroyAllocator(m_allocator);
@@ -8389,13 +8445,20 @@ VkPipeline GSDeviceVK::CreateTFXPipeline(const PipelineSelector& p)
 	}
 	else
 	{
-		gpb.SetRenderPass(
-			GetTFXRenderPass(p.rt, DepthSlot(p), p.ps.colclip_hw, p.dss.date,
-				p.IsRTFeedbackLoop(), p.IsTestingAndSamplingDepth(),
-				p.rt ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-				p.ds ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE),
-			0);
+		const VkRenderPass rp = GetTFXRenderPass(p.rt, DepthSlot(p), p.ps.colclip_hw, p.dss.date,
+			p.IsRTFeedbackLoop(), p.IsTestingAndSamplingDepth(),
+			p.rt ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+			p.ds ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+		// PSXR foveation: the pass with the rate attachment. Only on the GS thread: a key with TFX_KEY_FSR is never
+		// precompiled (IsLoadableTFXKey refuses it), so the compile workers never reach GetFsrVariant's maps.
+		gpb.SetRenderPass((p.key & TFX_KEY_FSR) ? GetFsrVariant(rp, true) : rp, 0);
 	}
+	// PSXR foveation: the attachment's rate, except where a fragment reads its own pixel of the target or the
+	// device can't shade coarsely with what the shader does (no state: 1x1).
+	if ((p.key & TFX_KEY_FSR) &&
+		GSFoveationVK::PipelineMayCoarsen(p.feedback_loop_flags != 0 || p.ps.tex_is_fb || p.raster_order,
+			p.ps.zclamp || p.ps.zfloor, p.ps.HasColorROV() || p.ps.HasDepthROV()))
+		gpb.AddPipelineNext(GSFoveationVK::PipelineState());
 
 	// Declare the feedback loops on the PIPELINE, not just on the image layout and render pass.
 	//
@@ -8838,7 +8901,13 @@ void GSDeviceVK::RecordTFXPipelineKey(const PipelineSelector& p)
 	// RAM only; the pack leaves an entry that already holds this session alone. The key is stored
 	// byte for byte, padding included: the maps compare selectors with memcmp, and a key read back
 	// with other padding would never match a draw.
-	if (m_tfx_key_pack)
+	if (m_tfx_key_pack && (p.key & TFX_KEY_FSR)) // PSXR foveation: the list keeps the key without the attachment
+	{
+		PipelineSelector plain = p;
+		plain.key &= ~TFX_KEY_FSR;
+		m_tfx_key_pack->Put(KEY_TYPE_PIPELINE, &plain, sizeof(plain), &m_tfx_key_session, sizeof(m_tfx_key_session));
+	}
+	else if (m_tfx_key_pack)
 		m_tfx_key_pack->Put(KEY_TYPE_PIPELINE, &p, sizeof(p), &m_tfx_key_session, sizeof(m_tfx_key_session));
 }
 
@@ -9163,6 +9232,7 @@ void GSDeviceVK::ExecuteCommandBufferAndRestartRenderPass(bool wait_for_completi
 	GSTexture* const current_rt = m_current_render_target;
 	GSTexture* const current_ds = m_current_depth_target;
 	const FeedbackLoopFlag current_feedback_loop = m_current_framebuffer_feedback_loop;
+	const bool current_fsr = m_current_framebuffer_fsr; // PSXR foveation
 	// Callers restart in the middle of a draw whose textures are already bound, then re-apply its
 	// state. Moving to the next command buffer resets every texture slot to the null texture, which
 	// would draw the rest of that draw untextured, so carry the bindings across. They stay valid:
@@ -9178,8 +9248,10 @@ void GSDeviceVK::ExecuteCommandBufferAndRestartRenderPass(bool wait_for_completi
 
 	if (render_pass != VK_NULL_HANDLE)
 	{
-		// rebind framebuffer
+		// rebind framebuffer (PSXR foveation: the same kind, with or without the rate attachment)
+		const bool fsr_want = std::exchange(m_fsr_want, current_fsr);
 		OMSetRenderTargets(current_rt, current_ds, scissor, current_feedback_loop);
+		m_fsr_want = fsr_want;
 
 		// restart render pass
 		BeginRenderPass(GetRenderPassForRestarting(render_pass), render_pass_area);
@@ -9550,6 +9622,9 @@ void GSDeviceVK::BeginRenderPass(VkRenderPass rp, const GSVector4i& rect)
 {
 	if (m_current_render_pass != VK_NULL_HANDLE)
 		EndRenderPass();
+	rp = GetFsrVariant(rp, m_current_framebuffer_fsr); // PSXR foveation: as the framebuffer
+	if (m_current_framebuffer_fsr)
+		GSFoveationVK::NotePass();
 
 	m_current_render_pass = rp;
 	m_loop_declared_in_pass = false;
@@ -9578,6 +9653,9 @@ void GSDeviceVK::BeginClearRenderPass(VkRenderPass rp, const GSVector4i& rect, c
 {
 	if (m_current_render_pass != VK_NULL_HANDLE)
 		EndRenderPass();
+	rp = GetFsrVariant(rp, m_current_framebuffer_fsr); // PSXR foveation: as the framebuffer
+	if (m_current_framebuffer_fsr)
+		GSFoveationVK::NotePass();
 
 	m_current_render_pass = rp;
 	m_loop_declared_in_pass = false;
@@ -10374,6 +10452,12 @@ bool GSDeviceVK::DateCopyLive(const GSHWDrawConfig& config)
 
 void GSDeviceVK::DoRenderHW(GSHWDrawConfig& config)
 {
+	// PSXR foveation: only this draw's own pass may have the rate attachment; whatever runs after it starts without.
+	struct FsrWantReset
+	{
+		bool& want;
+		~FsrWantReset() { want = false; }
+	} fsr_want_reset{m_fsr_want};
 	// What the draw writes makes those bits of the kept target copy stale (GSRunSnapshot.h). The draw's own decision
 	// reads the set as it stood before.
 	const u8 snapshot_stale = m_run_snapshot.stale;
@@ -10905,6 +10989,15 @@ void GSDeviceVK::DoRenderHW(GSHWDrawConfig& config)
 	
 	PSSetROVs(draw_rt_rov, draw_ds_rov, config.ps.HasColorOutput(), config.ps.HasDepthROVWrite());
 
+	// PSXR foveation: a plain draw (no colour clip, destination alpha, ROV or scaled-down copy, whose passes bind
+	// pipelines of their own) to a target of the displayed picture's size takes the rate attachment.
+	{
+		const GSVector2i fsr_size = draw_rt ? draw_rt->GetSize() : (draw_ds ? draw_ds->GetSize() : GSVector2i(0, 0));
+		m_fsr_want = !colclip_rt && !pipe.ps.colclip_hw && !native && !draw_rt_rov && !draw_ds_rov &&
+		             config.destination_alpha == GSHWDrawConfig::DestinationAlphaMode::Off && (draw_rt || draw_ds) &&
+		             GSFoveationVK::WantTarget(fsr_size.x, fsr_size.y, GSConfig.UpscaleMultiplier);
+		pipe.key = m_fsr_want ? (pipe.key | TFX_KEY_FSR) : (pipe.key & ~TFX_KEY_FSR);
+	}
 	OMSetRenderTargets(draw_rt, draw_ds, to_draw_size(config.scissor), static_cast<FeedbackLoopFlag>(pipe.feedback_loop_flags), draw_size);
 
 	// A pass opened over its draws cannot hold one that reaches outside it, and an open pass cannot be widened, so such a
@@ -11289,6 +11382,10 @@ bool GSDeviceVK::RowKickDue()
 bool GSDeviceVK::RowIsPlainOnce(const GSHWDrawConfig& config, GSTextureVK*& draw_rt, GSTextureVK*& draw_ds, bool& keep_rt,
 	bool& keep_ds)
 {
+	// PSXR foveation: a pass with the rate attachment takes no rows: their pipelines (the run program's, the held
+	// draws') are made for the pass without it. DoRenderHW draws them.
+	if (m_current_framebuffer_fsr)
+		return false;
 	// One row asks up to three times (may it go ahead, may it join, draw it now). Nothing between the questions changes
 	// the answer unless the pass ends or the command buffer is submitted.
 	PlainMemo& m = m_plain_memo;
@@ -11804,6 +11901,7 @@ void GSDeviceVK::DirtyAfterRawDraws()
 
 void GSDeviceVK::UpdateHWPipelineSelector(GSHWDrawConfig& config, PipelineSelector& pipe)
 {
+	pipe.key &= ~TFX_KEY_FSR; // PSXR foveation: DoRenderHW sets it for the draw that may take it
 	pipe.vs.key = config.vs.key;
 	pipe.ps.key_hi = config.ps.key_hi;
 	pipe.ps.key_lo = config.ps.key_lo;
