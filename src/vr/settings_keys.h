@@ -208,4 +208,41 @@ inline constexpr int kFlat3DDefault = kFlat3DOff;
 inline constexpr const char* kFlatSwapEyes = "VR/flat_swap_eyes";
 inline constexpr bool kFlatSwapEyesDefault = false;
 
+// PSXR display: Azahar VR's display, stats and controller settings (common/settings.h vr_*; the
+// rows are the menu lane's, the values these). Stored as Azahar stores them.
+/// Refresh Rate in Hz (Azahar's vr_refresh_rate, 72 / 90 / 120): the highest rate the headset
+/// offers up to it (vr/refresh_rate.h). Per game. Shown only where the runtime offers two rates
+/// or more; SteamVR on the Frame offers its per-app one only (the launcher sets it). Azahar's
+/// default is 90 for standalone headsets; PSXR's is 120 (owner, Frame test 1).
+inline constexpr const char* kRefreshRate = "VR/refresh_rate";
+inline constexpr int kRefreshRateDefault = 120;
+/// Dynamic Resolution (Azahar's vr_dynamic_resolution): the internal resolution goes down a step
+/// while the GPU misses frames and back up when it holds them, never under the Internal
+/// Resolution setting (vr/dynamic_resolution.h). Per game.
+inline constexpr const char* kDynamicResolution = "VR/dynamic_resolution";
+inline constexpr bool kDynamicResolutionDefault = false;
+/// Show Stats (Azahar's vr_show_stats): the stats panel while a game runs. Global.
+inline constexpr const char* kShowStats = "VR/show_stats";
+inline constexpr bool kShowStatsDefault = false;
+/// Stats Position (Azahar's vr_stats_position): 0 In Front, 1 On Wrist (the left controller).
+inline constexpr const char* kStatsPosition = "VR/stats_position";
+inline constexpr int kStatsInFront = 0;
+inline constexpr int kStatsOnWrist = 1;
+inline constexpr int kStatsPositionDefault = kStatsInFront;
+/// Wrist Side (Azahar's vr_wrist_side), for every wrist display: 0 Back (like a watch), 1 Inside
+/// (the palm side). Global.
+inline constexpr const char* kWristSide = "VR/wrist_side";
+inline constexpr int kWristSideDefault = 0;
+/// Show Controllers (Azahar's vr_show_controllers). Per game.
+inline constexpr const char* kShowControllers = "VR/show_controllers";
+inline constexpr bool kShowControllersDefault = true;
+/// Controllers in Front of Screen (Azahar's vr_controllers_in_front: 0 Off, 1 Primary, 2 Secondary,
+/// 3 Both). PSXR has one screen: anything but 0 is on. Per game.
+inline constexpr const char* kControllersInFront = "VR/controllers_in_front";
+inline constexpr int kControllersInFrontDefault = 3;
+/// Window Scale in percent, 100..200 (Azahar's vr_window_scale): PSXR's Qt window as shown in
+/// the headset. Global.
+inline constexpr const char* kWindowScale = "VR/window_scale";
+inline constexpr int kWindowScaleDefault = 150;
+
 } // namespace PSXR::VR::Keys
