@@ -627,6 +627,10 @@ bool GSopen(const Pcsx2Config::GSOptions& config, GSRendererType renderer, u8* b
 		GSConfig.LsfgEnabled = false;
 		GSConfig.Rotation = DisplayRotation::Rot0;
 	}
+	// PSXR frame gen: PSXR's own Frame Generation (src/vr/framegen, the same for PS1, PS2 and PSP)
+	// is the one offered; ARMSX2's LSFG (GSLsfg.cpp, FrameGen/) stays in the tree but never runs,
+	// whatever an INI says.
+	GSConfig.LsfgEnabled = false;
 	s_requested_vsync_mode = vsync_mode;
 	s_requested_present_throttle = allow_present_throttle;
 
@@ -1252,6 +1256,7 @@ void GSUpdateConfig(const Pcsx2Config::GSOptions& requested_config)
 		new_config.LsfgEnabled = false;
 		new_config.Rotation = DisplayRotation::Rot0;
 	}
+	new_config.LsfgEnabled = false; // PSXR frame gen: ARMSX2's LSFG never runs (GSopen says why)
 	// Everything below mutates state the back thread may be reading mid-draw: GSConfig (read on
 	// every draw; its strings are moved out just below), settings, ImGui font textures, texture
 	// cache purges. The front only parses on this (MTGS) thread, so one drain up front quiesces
