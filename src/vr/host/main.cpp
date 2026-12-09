@@ -29,15 +29,31 @@
 // vr-menu: with --xr the controllers drive the game's pad and the VR menu (vr/shell/vr_shell.h). Test:
 // PSXR_TEST_MENU_SWEEP=N opens the menu at XR frame N and writes each page as menu-<page>.png to
 // PSXR_TEST_MENU_SWEEP_DIR, else MOCK_XR_DUMP_DIR, else the save dir.
+// shell: with --xr every --run plays in turn in one XR session, and Play on the Games tab starts a game after the
+// one running (or after the runs):
+//   --games DIR (repeatable): a folder the Games tab lists, with all below it (GameList/RecursivePaths)
+//   --core ps1|ps2|psp=PATH: the core a console's games start with
+//   --play-frames N: frames= of a game the menu starts (default: until it is closed)
+//   --play-png PREFIX: its last picture as PREFIX-<n>.png
+//   --idle S: after the last game, wait S seconds for the menu to start another (default 0)
+// Screenshots go to <save dir>/screenshots.
 
 #include "host_run.h"
 
 #include "vr/session.h"
 #include "vr/settings_store.h"
+#include "vr/settings_keys.h"
+#include "vr/shell/game_scan.h"
 #include "vr/shell/vr_shell.h"
 
+#include <cctype>
+#include <chrono>
 #include <climits>
+#include <condition_variable>
 #include <cstdio>
+#include <deque>
+#include <mutex>
+#include <optional>
 #include <cstdlib>
 #include <map>
 #include <memory>
@@ -56,6 +72,22 @@ bool s_xr_wanted = false; // --xr: the OpenXR runtime makes the instance and dev
 std::unique_ptr<PSXR::VR::Runtime> s_xr;
 PSXR::VR::MemorySettingsStore s_vr_settings;
 std::unique_ptr<PSXR::VR::VrShell> s_shell;
+
+// Games the menu started (Play), for the main thread.
+std::map<std::string, std::string> s_cores; // "PS1" -> core path
+unsigned s_play_frames = UINT_MAX;
+std::string s_play_png;
+double s_idle_seconds = 0.0;
+std::mutex s_play_mutex;
+std::condition_variable s_play_cv;
+std::deque<std::pair<std::string, std::string>> s_play; // path, console
+
+std::string Upper(std::string s)
+{
+  for (char& c : s)
+    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  return s;
+}
 
 //////////////////////////////////////////////////////////////////////////
 // Command line
@@ -237,6 +269,29 @@ int main(int argc, char* argv[])
         s_opt.restore_signals = false;
       else if (a == "--xr")
         s_xr_wanted = true;
+      else if (a == "--games" && i + 1 < argc)
+      {
+        std::string folders = s_vr_settings.GetString(PSXR::VR::Keys::kGameFoldersRecursive, "");
+        folders += (folders.empty() ? "" : "\n") + std::string(argv[++i]);
+        s_vr_settings.Set(PSXR::VR::Keys::kGameFoldersRecursive, folders);
+      }
+      else if (a == "--core" && i + 1 < argc)
+      {
+        const std::string v = argv[++i];
+        const size_t eq = v.find('=');
+        if (eq == std::string::npos)
+        {
+          std::fprintf(stderr, "bad --core: %s (ps1|ps2|psp=PATH)\n", v.c_str());
+          return 2;
+        }
+        s_cores[Upper(v.substr(0, eq))] = v.substr(eq + 1);
+      }
+      else if (a == "--play-frames" && i + 1 < argc)
+        s_play_frames = static_cast<unsigned>(std::strtoul(argv[++i], nullptr, 10));
+      else if (a == "--play-png" && i + 1 < argc)
+        s_play_png = argv[++i];
+      else if (a == "--idle" && i + 1 < argc)
+        s_idle_seconds = std::strtod(argv[++i], nullptr);
       else if (a == "--vr-set" && i + 1 < argc)
       {
         if (!s_vr_settings.SetFromText(argv[++i]))
@@ -256,21 +311,22 @@ int main(int argc, char* argv[])
       }
     }
   }
-  if (runs.empty() || s_opt.system_dir.empty() || s_opt.save_dir.empty())
+  if ((runs.empty() && !(s_xr_wanted && s_idle_seconds > 0.0)) || s_opt.system_dir.empty() || s_opt.save_dir.empty())
   {
     std::fprintf(stderr, "usage: %s [--sys DIR --save DIR --validate --probe --keep-loaded --no-restore-signals] "
                          "--run core=... game=... frames=N png=... [opt=k=v] [press=F:L:btns] [mash=A:B:P:btns] "
                          "[vr=off|stereo|hmd] [vrtest=PREFIX] [ctl=F:pause|resume|reset|save:P|load:P|unload|sleep:MS] ...\n"
-                         "       --xr [--vr-set KEY=VALUE]: one --run, shown in the headset (OpenXR)\n",
+                         "       --xr [--vr-set KEY=VALUE] [--games DIR] [--core ps1|ps2|psp=PATH] [--play-frames N]\n"
+                         "            [--play-png PREFIX] [--idle S]: the runs in turn in the headset (OpenXR)\n",
                  argv[0]);
     return 2;
   }
 
   if (s_xr_wanted)
   {
-    if (runs.size() != 1 || s_opt.probe)
+    if (s_opt.probe)
     {
-      std::fprintf(stderr, "--xr takes one --run and no --probe\n");
+      std::fprintf(stderr, "--xr takes no --probe\n");
       return 2;
     }
     PSXR::VR::RuntimeOptions xo;
@@ -286,6 +342,12 @@ int main(int argc, char* argv[])
         dir = std::getenv("MOCK_XR_DUMP_DIR");
       so.sweep_dir = dir && *dir ? dir : s_opt.save_dir;
     }
+    so.screenshots_dir = s_opt.save_dir + "/screenshots";
+    so.play = [](const std::string& path, const std::string& console) {
+      std::scoped_lock lock{s_play_mutex};
+      s_play.emplace_back(path, console);
+      s_play_cv.notify_all();
+    };
     s_shell = std::make_unique<PSXR::VR::VrShell>(so);
     xo.hooks = s_shell.get();
     s_xr = std::make_unique<PSXR::VR::Runtime>(xo);
@@ -295,14 +357,65 @@ int main(int argc, char* argv[])
   if (!PSXR::Libretro::StartVulkan(s_opt, s_xr.get()))
     return 1;
 
+  // The Games tab's list, scanned off this thread (and again when the folders change).
+  std::unique_ptr<PSXR::VR::Games::GameLibrary> library;
+  if (s_shell)
+  {
+    library = std::make_unique<PSXR::VR::Games::GameLibrary>(
+      s_vr_settings, [](FrameXr::Menu::GamesList list) { s_shell->SetGames(std::move(list)); });
+    library->Start();
+  }
+
+  // The runs in order; a game the menu started goes next. After the last, --idle waits for one.
   unsigned passed = 0;
   std::vector<std::string> results;
-  for (const RunSpec& spec : runs)
+  std::deque<RunSpec> queue(runs.begin(), runs.end());
+  unsigned played = 0;
+  for (;;)
   {
-    const bool ok = PSXR::Host::RunCore(spec, s_xr.get(), s_shell.get(), s_opt.save_dir + "/states");
+    std::optional<RunSpec> next;
+    {
+      std::unique_lock lock{s_play_mutex};
+      const auto ready = [&] { return !s_play.empty() || (s_xr && s_xr->Ended()); };
+      if (queue.empty() && !ready() && s_xr && s_idle_seconds > 0.0)
+      {
+        Log("waiting up to %.0f s for a game from the menu", s_idle_seconds);
+        s_play_cv.wait_for(lock, std::chrono::duration<double>(s_idle_seconds), ready);
+      }
+      if (!s_play.empty())
+      {
+        const auto [path, console] = s_play.front();
+        s_play.pop_front();
+        const auto core = s_cores.find(console);
+        if (core == s_cores.end())
+        {
+          Log("play %s: no --core for %s", path.c_str(), console.c_str());
+          continue;
+        }
+        RunSpec spec;
+        spec.run.core = core->second;
+        spec.run.game = path;
+        spec.run.frames = s_play_frames;
+        spec.run.pace = true;
+        if (!s_play_png.empty())
+          spec.png = s_play_png + "-" + std::to_string(++played) + ".png";
+        Log("the menu starts %s (%s) with %s", path.c_str(), console.c_str(), spec.run.core.c_str());
+        next = spec;
+      }
+    }
+    if (!next && !queue.empty())
+    {
+      next = queue.front();
+      queue.pop_front();
+    }
+    if (!next || (s_xr && s_xr->Ended()))
+      break;
+    const bool ok = PSXR::Host::RunCore(*next, s_xr.get(), s_shell.get(), s_opt.save_dir + "/states");
     passed += ok ? 1 : 0;
-    results.push_back(std::string(ok ? "PASS " : "FAIL ") + spec.run.core);
+    results.push_back(std::string(ok ? "PASS " : "FAIL ") + next->run.core + " " + next->run.game);
   }
+  library.reset();
+  PSXR::Host::EndSession(s_xr.get());
 
   // The session, then the device and the instance, then the XR instance (libretro_frontend.h).
   PSXR::Libretro::StopVulkan(s_xr);
@@ -314,6 +427,6 @@ int main(int argc, char* argv[])
     Log("validation errors from %s: %u", tag.c_str(), n);
   for (auto& [tag, n] : PSXR::Libretro::ValidationWarnings())
     Log("validation warnings from %s: %u", tag.c_str(), n);
-  Log("%u/%zu runs passed", passed, runs.size());
-  return passed == runs.size() ? 0 : 1;
+  Log("%u/%zu runs passed", passed, results.size());
+  return passed == results.size() && !results.empty() ? 0 : 1;
 }

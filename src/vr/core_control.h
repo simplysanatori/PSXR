@@ -22,6 +22,8 @@ enum class CoreCommand : uint8_t {
     SaveState, ///< to `path`
     LoadState, ///< from `path`
     Unload,    ///< the game stops; the core's thread ends
+    Screenshot, ///< the last picture as PNG to `path`
+    Analog,    ///< the DualShock's Analog button, pressed for a few of the core's frames
 };
 
 struct CoreCommandResult {
@@ -44,6 +46,11 @@ public:
     virtual const char* Console() const = 0;
     /// Frames the core ran (retro_run calls, or PCSX2's vsyncs).
     virtual uint64_t Frames() const = 0;
+
+    /// Fast Forward: the core runs as fast as it can instead of at its own speed. Any thread;
+    /// takes effect at its next frame.
+    virtual void SetFastForward(bool on) = 0;
+    virtual bool FastForward() const = 0;
 };
 
 } // namespace PSXR::VR

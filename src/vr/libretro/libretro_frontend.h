@@ -39,6 +39,7 @@
 #include "vr/session.h"
 
 #include <atomic>
+#include <chrono>
 #include <climits>
 #include <condition_variable>
 #include <cstdint>
@@ -80,7 +81,7 @@ const std::map<std::string, unsigned>& ValidationWarnings();
 /// input_state.
 struct PadState
 {
-  uint16_t buttons = 0;     ///< 1 << RETRO_DEVICE_ID_JOYPAD_*
+  uint32_t buttons = 0;     ///< 1 << RETRO_DEVICE_ID_JOYPAD_* (and PSXR_DEVICE_ID_JOYPAD_ANALOG)
   int16_t analog[2][2] = {}; ///< [RETRO_DEVICE_INDEX_ANALOG_LEFT/RIGHT][RETRO_DEVICE_ID_ANALOG_X/Y]
 };
 inline constexpr unsigned kMaxPorts = 4;
@@ -159,6 +160,12 @@ public:
   bool Paused() const override;
   const char* Console() const override;
   uint64_t Frames() const override;
+  /// Unpaced while on (no sleep between retro_runs); GET_FASTFORWARDING and GET_THROTTLE_STATE
+  /// tell the core.
+  void SetFastForward(bool on) override;
+  bool FastForward() const override;
+  /// Frames left of the Analog press (CoreCommand::Analog), for input_state.
+  unsigned AnalogFrames() const { return analog_frames; }
 
   // Input, from any thread.
   void SetPad(unsigned port, const PadState& state);
@@ -214,6 +221,11 @@ private:
   std::atomic<bool> ended{false};
   std::atomic<bool> paused{false};
   std::atomic<bool> resumed{false}; ///< the pacing starts again from now
+  std::atomic<bool> fast_forward{false};
+  std::chrono::steady_clock::time_point ff_since; ///< SetFastForward's caller
+  uint64_t ff_frames = 0;
+  uint64_t ff_pictures = 0; ///< pictures made for the headset when Fast Forward went on
+  std::atomic<unsigned> analog_frames{0};
   std::atomic<uint64_t> frames{0};
   std::atomic<const char*> console{""};
 

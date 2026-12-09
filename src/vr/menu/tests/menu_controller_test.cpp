@@ -208,6 +208,24 @@ void BackgroundShowsKeyColor() {
     CHECK(bg && bg->options.size() == 2);
 }
 
+void ImmersiveLocked() {
+    MemorySettingsStore store;
+    SetDefaults(store);
+    MenuController m(store);
+    m.Open(Context());
+    m.GoTo(MenuTab::Settings);
+    m.MutableState().section = MenuSection::Display;
+    const MenuWidget* display = Find(VrMenu::Layout(m.State()), MenuItem::Setting,
+                                     static_cast<int>(SettingId::Display));
+    CHECK(display != nullptr);
+    if (display) {
+        // Its second segment: Immersive, which no core has.
+        const float x = display->control.x0 + display->control.W() * 0.75f;
+        CHECK(Click(m, MenuItem::Setting, static_cast<int>(SettingId::Display), x).empty());
+    }
+    CHECK(store.GetInt(Keys::kDisplay, -1) == Keys::kDisplayStereoScreen);
+}
+
 void RowsFollowConsoleAndControllers() {
     SettingState s;
     s.console = Console::PS2;
@@ -246,6 +264,16 @@ void GamesPlay() {
         play |= e.action == MenuAction::PlayGame && e.path == "/b.cue";
     }
     CHECK(play);
+    // No game runs (Close Game): a tile starts its game without the question.
+    c.running.clear();
+    m.Open(c);
+    m.GoTo(MenuTab::Games);
+    bool direct = false;
+    for (const MenuEvent& e : Click(m, MenuItem::GameTile, 0)) {
+        direct |= e.action == MenuAction::PlayGame && e.path == "/a.chd";
+    }
+    CHECK(direct);
+    CHECK(m.State().games.popup == MenuGames::Popup::None);
 }
 
 } // namespace
@@ -308,6 +336,7 @@ int main() {
     SettingsGoToTheStore();
     GlobalOnlyRowsLockInPerGame();
     BackgroundShowsKeyColor();
+    ImmersiveLocked();
     RowsFollowConsoleAndControllers();
     GamesPlay();
     ShareButtonsAndListening();

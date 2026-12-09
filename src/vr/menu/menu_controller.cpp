@@ -4,6 +4,8 @@
 
 #include "vr/menu/menu_controller.h"
 
+#include "vr/settings_keys.h"
+
 #include <algorithm>
 #include <array>
 #include <utility>
@@ -133,7 +135,13 @@ void MenuController::ChangeSetting(const MenuWidget& w, float x, std::vector<Men
         const std::vector<SettingOption> options = GetOptions(row, m_state.settings);
         const int option = VrMenu::OptionAt(w, x);
         if (option >= 0 && option < static_cast<int>(options.size())) {
-            Write(id, options[static_cast<size_t>(option)].value, events);
+            const double value = options[static_cast<size_t>(option)].value;
+            // Locked: no core has Immersive yet (its tooltip says so).
+            if (id == SettingId::Display && value == Keys::kDisplayImmersive &&
+                !m_state.settings.immersive_ok) {
+                break;
+            }
+            Write(id, value, events);
         }
         break;
     }
@@ -175,6 +183,9 @@ void MenuController::ChoosePopup(int index, std::vector<MenuEvent>* events) {
         } else if (popup == MenuGames::Popup::Options && index == MenuGames::Play) {
             if (games.game == games.running) {
                 events->push_back({MenuAction::Close, 0, {}});
+            } else if (games.running.empty()) {
+                // Nothing runs that would close: no question.
+                events->push_back({MenuAction::PlayGame, 0, games.game});
             } else {
                 games.popup = MenuGames::Popup::Question;
             }
@@ -325,6 +336,8 @@ std::vector<MenuEvent> MenuController::Activate(const MenuWidget& w, float x) {
                 m_state.games.popup = MenuGames::Popup::Options;
             } else if (game->path == m_state.games.running) {
                 events.push_back({MenuAction::Close});
+            } else if (m_state.games.running.empty()) {
+                events.push_back({MenuAction::PlayGame, 0, game->path});
             } else {
                 m_state.games.popup = MenuGames::Popup::Question;
             }

@@ -391,6 +391,15 @@ void DriveControl(LibretroCore& core, const RunSpec& spec, CtlCheck& check)
 
 } // namespace
 
+void EndSession(VR::Runtime* xr)
+{
+  if (!xr)
+    return;
+  // The session ends cleanly (xrEndSession), so the runtime (and the mock's dumps) have the last picture.
+  xr->RequestExit();
+  Log("XR session %s", xr->WaitEnded(5000) ? "ended" : "did not end within 5 s");
+}
+
 bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std::string& states_dir)
 {
   CtlCheck check;
@@ -424,14 +433,7 @@ bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std
     }
     check.Grabbed(core);
   };
-  hooks.stopped = [&](LibretroCore&) {
-    if (xr)
-    {
-      // The session ends cleanly (xrEndSession), so the runtime (and the mock's dumps) have the last picture.
-      xr->RequestExit();
-      Log("XR session %s", xr->WaitEnded(5000) ? "ended" : "did not end within 5 s");
-    }
-  };
+  // The XR session stays between games: main ends it after the last one (EndSession).
   hooks.finished = [&](LibretroCore& core) {
     bool image_ok = false;
     Picture pic;
@@ -442,19 +444,15 @@ bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std
     return image_ok;
   };
 
-  // The game's name for per-game settings and its states: the file's stem.
-  std::string key = spec.run.game;
-  if (const size_t slash = key.find_last_of("/\\"); slash != std::string::npos)
-    key = key.substr(slash + 1);
-  if (const size_t dot = key.find_last_of('.'); dot != std::string::npos && dot > 0)
-    key = key.substr(0, dot);
+  // The game's key for per-game settings, states and screenshots: its serial, else its file's name.
+  const VR::ShellGame game = VR::GameFor(spec.run.game, states_dir);
   // PSXR vr-stereo: Geometry 3D from the settings into the core's start options, its later changes and the shell's
   // stereo event to the core.
   Libretro::RunOptions run = spec.run;
   std::unique_ptr<VR::StereoScreen> stereo;
   if (xr && xr->Settings())
   {
-    stereo = std::make_unique<VR::StereoScreen>(*xr->Settings(), key);
+    stereo = std::make_unique<VR::StereoScreen>(*xr->Settings(), game.key);
     stereo->AddStartOptions(&run.options);
   }
   LibretroCore core(run, hooks);
@@ -465,9 +463,9 @@ bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std
       shell->SetStereoToggle([s = stereo.get()] { Log("stereo event: %s", VR::ToString(s->Toggle())); });
   }
   if (xr)
-    xr->SetGame(key);
+    xr->SetGame(game.key);
   if (shell)
-    shell->SetCore(&core, {key, key, states_dir});
+    shell->SetCore(&core, game);
   core.Start();
   DriveControl(core, spec, check);
   const bool ok = core.Join();

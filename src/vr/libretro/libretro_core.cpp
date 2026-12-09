@@ -10,6 +10,7 @@
 #include "adapter_internal.h"
 
 #include "vr/core_frame.h"
+#include "vr/ui/png_write.h"
 
 #include <algorithm>
 #include <chrono>
@@ -99,6 +100,7 @@ struct Session
   bool have_image = false;
   std::vector<VkSemaphore> image_semaphores; // set_image's, waited once by the screen pass (--xr)
   float aspect = 4.0f / 3.0f;                // the game's shape (av info, SET_GEOMETRY)
+  float fps = 0.0f;                          // the core's rate (av info)
   unsigned semaphores_dropped = 0;
   unsigned frame_width = 0, frame_height = 0;
   unsigned frames_presented = 0, frames_duped = 0;
@@ -122,6 +124,10 @@ struct Session
 };
 Session* s_session = nullptr;
 LibretroCore* s_core = nullptr; // the one running
+// The headset's picture numbers go on from one core to the next, so the pacing never takes a new
+// game's first picture for the one before again.
+std::atomic<uint64_t> s_pictures{0};
+constexpr unsigned kAnalogPressFrames = 6; // the Analog button's press: 100 ms at 60 fps
 
 VkDevice DeviceForCore(VkPhysicalDevice gpu, const VkDeviceCreateInfo* ci)
 {
@@ -540,6 +546,20 @@ bool Environment(unsigned cmd, void* data)
     case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
       return true;
 
+    case RETRO_ENVIRONMENT_GET_FASTFORWARDING:
+      *static_cast<bool*>(data) = s_core && s_core->FastForward();
+      return true;
+
+    case RETRO_ENVIRONMENT_GET_THROTTLE_STATE:
+    {
+      auto* t = static_cast<retro_throttle_state*>(data);
+      const bool ff = s_core && s_core->FastForward();
+      t->mode = ff ? RETRO_THROTTLE_FAST_FORWARD : RETRO_THROTTLE_NONE;
+      // Normal running: the core's own rate. Fast Forward: 0, as fast as it goes.
+      t->rate = ff || !s_session ? 0.0f : s_session->fps;
+      return true;
+    }
+
     case RETRO_ENVIRONMENT_GET_CAN_DUPE:
       *static_cast<bool*>(data) = true;
       return true;
@@ -685,7 +705,7 @@ void PresentToHeadset(unsigned width, unsigned height)
   f.color.width = width; // libretro's frame is the top-left width x height of the image
   f.color.height = height;
   f.aspect = s.aspect;
-  f.picture = s.frames_presented;
+  f.picture = ++s_pictures;
   f.eye_rect[0] = {0, 0, width, height};
   const retro_video_view* eyes[2] = {};
   for (const retro_video_view& v : s.views)
@@ -712,6 +732,10 @@ void PresentToHeadset(unsigned width, unsigned height)
       f.color.height = std::max<uint32_t>(f.color.height, f.eye_rect[e].y + f.eye_rect[e].height);
     }
   }
+  // Fast Forward: the core runs on while the headset shows what it can; a frame the headset isn't
+  // ready for is skipped, not waited for.
+  if (s_core && s_core->FastForward() && s_xr->FrameInFlight())
+    return;
   f.wait_semaphores = s.image_semaphores.empty() ? nullptr : s.image_semaphores.data();
   f.wait_semaphore_count = static_cast<uint32_t>(s.image_semaphores.size());
   if (!s_xr->WantsFrames())
@@ -766,10 +790,12 @@ int16_t InputState(unsigned port, unsigned device, unsigned index, unsigned id)
   {
     case RETRO_DEVICE_JOYPAD:
     {
-      const unsigned mask = pad.buttons;
+      unsigned mask = pad.buttons;
+      if (port == 0 && s_core->AnalogFrames() > 0)
+        mask |= 1u << PSXR_DEVICE_ID_JOYPAD_ANALOG;
       if (id == RETRO_DEVICE_ID_JOYPAD_MASK)
-        return static_cast<int16_t>(mask);
-      return (id < 16 && (mask & (1u << id))) ? 1 : 0;
+        return static_cast<int16_t>(mask & 0xffffu);
+      return (id < 32 && (mask & (1u << id))) ? 1 : 0;
     }
     case RETRO_DEVICE_ANALOG:
       return (index < 2 && id < 2) ? pad.analog[index][id] : 0;
@@ -929,12 +955,13 @@ bool SaveState(const std::string& path, size_t* out_size)
   return f.good();
 }
 
-bool LoadState(const std::string& path)
+bool LoadState(const std::string& path, bool log = true)
 {
   std::ifstream f(path, std::ios::binary);
   std::vector<uint8_t> state((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
   const bool ok = !state.empty() && s_session->core.retro_unserialize(state.data(), state.size());
-  Log("load state %s: %s", path.c_str(), ok ? "ok" : "FAILED");
+  if (log)
+    Log("load state %s: %s", path.c_str(), ok ? "ok" : "FAILED");
   return ok;
 }
 
@@ -954,6 +981,10 @@ const char* CommandName(VR::CoreCommand command)
       return "load state";
     case VR::CoreCommand::Unload:
       return "unload";
+    case VR::CoreCommand::Screenshot:
+      return "screenshot";
+    case VR::CoreCommand::Analog:
+      return "analog";
   }
   return "?";
 }
@@ -1097,6 +1128,21 @@ bool LibretroCore::RunCommands()
         r.ok = !c.path.empty() && LoadState(c.path);
         r.detail = c.path;
         break;
+      case VR::CoreCommand::Screenshot:
+      {
+        std::vector<uint8_t> rgba;
+        unsigned w = 0, h = 0;
+        r.ok = !c.path.empty() && ReadLastImage(&rgba, &w, &h) && VR::Png::Write(c.path, rgba, w, h);
+        r.detail = r.ok ? c.path + ", " + std::to_string(w) + "x" + std::to_string(h) : c.path;
+        break;
+      }
+      case VR::CoreCommand::Analog:
+        // Held for a few frames, as a press: a game reads its pad once a frame at most.
+        analog_frames = kAnalogPressFrames;
+        r.ok = true;
+        r.detail = "held " + std::to_string(kAnalogPressFrames) + " frames as input id " +
+                   std::to_string(PSXR_DEVICE_ID_JOYPAD_ANALOG);
+        break;
       case VR::CoreCommand::Unload:
       {
         // Done comes after the teardown (ThreadMain).
@@ -1131,6 +1177,32 @@ const char* LibretroCore::Console() const
 uint64_t LibretroCore::Frames() const
 {
   return frames;
+}
+
+void LibretroCore::SetFastForward(bool on)
+{
+  if (fast_forward.exchange(on) == on)
+    return;
+  const auto now = std::chrono::steady_clock::now();
+  if (on)
+  {
+    ff_since = now;
+    ff_frames = frames;
+    ff_pictures = s_pictures;
+    Log("control: fast forward on at frame %llu", static_cast<unsigned long long>(frames.load()));
+    return;
+  }
+  const double s = std::chrono::duration<double>(now - ff_since).count();
+  const uint64_t n = frames - ff_frames;
+  const uint64_t p = s_pictures - ff_pictures;
+  Log("control: fast forward off: %llu frames, %llu pictures in %.2f s (%.1f pictures a second)",
+      static_cast<unsigned long long>(n), static_cast<unsigned long long>(p), s, s > 0.0 ? p / s : 0.0);
+  resumed = true; // the pacing starts again from now, no catching up
+}
+
+bool LibretroCore::FastForward() const
+{
+  return fast_forward;
 }
 
 void LibretroCore::SetPad(unsigned port, const PadState& state)
@@ -1176,6 +1248,8 @@ void LibretroCore::RunFrames(unsigned n)
     s.core.retro_run();
     s.frame++;
     frames = s.frame;
+    if (analog_frames > 0)
+      analog_frames--;
   }
 }
 
@@ -1268,6 +1342,10 @@ bool LibretroCore::Run()
   const bool was_mapped = Mapped(spec.core);
   Log("before load: %zu threads, core %s mapped", threads_before, was_mapped ? "already" : "not");
 
+  // Frames are wanted again (a core before this one stopped), from this core's first picture.
+  if (s_xr)
+    s_xr->CoreStarting();
+
   Core& c = session.core;
   if (!LoadCore(c, spec.core))
     return false;
@@ -1307,22 +1385,28 @@ bool LibretroCore::Run()
     session.aspect = av.geometry.aspect_ratio > 0.0f ? av.geometry.aspect_ratio :
                      av.geometry.base_height        ? static_cast<float>(av.geometry.base_width) / av.geometry.base_height :
                                                       4.0f / 3.0f;
+    session.fps = static_cast<float>(av.timing.fps);
     if (s_xr)
       s_xr->SetCoreFps(av.timing.fps);
 
+    bool state_ok = true;
     if (!spec.load_state.empty())
     {
-      // Let the core settle before unserialize. ARMSX2 boots its VM on its own thread and can't take a state
-      // until retro_serialize_size() says one fits (S5): frames at the core's rate, up to 10 s, for that.
+      // Let the core settle before unserialize: ARMSX2 boots its VM on its own thread and refuses a state
+      // until the VM is up, so a slow disc start fails a load after a fixed 2 frames. A retry each frame
+      // (paced, its dupes come back at once) for up to 10 s.
       RunFrames(2);
-      unsigned waited = 0;
-      for (; waited < 600 && c.retro_serialize_size() == 0; waited++)
+      int tries = 1;
+      state_ok = Libretro::LoadState(spec.load_state, false);
+      const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      for (; !state_ok && std::chrono::steady_clock::now() < give_up; tries++)
       {
         std::this_thread::sleep_for(std::chrono::milliseconds(16));
         RunFrames(1);
+        state_ok = Libretro::LoadState(spec.load_state, false);
       }
-      Log("state size %zu after %u more frames", c.retro_serialize_size(), waited);
-      Libretro::LoadState(spec.load_state);
+      Log("load state %s: %s (frame %u, %d tries)", spec.load_state.c_str(), state_ok ? "ok" : "FAILED", session.frame,
+          tries);
     }
 
     const auto frame_time = std::chrono::duration<double>(1.0 / (av.timing.fps > 1.0 ? av.timing.fps : 60.0));
@@ -1332,6 +1416,7 @@ bool LibretroCore::Run()
     auto window_start = run_start;
     unsigned window_presented = presented_start;
     const auto elapsed = [&]() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - run_start).count(); };
+    bool last_dupe = false;
     for (unsigned i = 0; i < spec.frames && (spec.seconds <= 0.0 || elapsed() < spec.seconds);)
     {
       // CoreControl's requests, between two retro_runs.
@@ -1351,13 +1436,18 @@ bool LibretroCore::Run()
       }
       if (resumed.exchange(false))
         next = std::chrono::steady_clock::now(); // no catching up on the paused time
-      if (spec.pace)
+      // Fast Forward drops the pacing while the core makes pictures. A core that paces itself (ARMSX2)
+      // answers an early retro_run with a dupe: that one is paced, so its frame count doesn't run away.
+      if (spec.pace && (!fast_forward || last_dupe))
       {
+        if (fast_forward)
+          next = std::max(next, std::chrono::steady_clock::now()); // no catching up on the unpaced frames
         next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(frame_time);
         std::this_thread::sleep_until(next);
       }
       const unsigned presented_before = session.frames_presented;
       RunFrames(1);
+      last_dupe = session.frames_presented == presented_before;
       if (spec.idle_us && session.frames_presented == presented_before)
         std::this_thread::sleep_for(std::chrono::microseconds(spec.idle_us));
       if (spec.seconds > 0.0)
@@ -1407,7 +1497,7 @@ bool LibretroCore::Run()
     }
     Log("threads now %zu (was %zu)", ThreadNames().size(), threads_before);
 
-    image_ok = hooks.finished ? hooks.finished(*this) : true;
+    image_ok = (hooks.finished ? hooks.finished(*this) : true) && state_ok;
     running = false;
   }
 

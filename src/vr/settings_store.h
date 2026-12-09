@@ -82,4 +82,9 @@ private:
 /// The value as text (logs, the INI backend later).
 std::string ToText(const SettingValue& value);
 
+/// The key of a game's own value: "Game/<game>/<key>" ("Game/SLUS-20946/VR/aspect_ratio").
+/// `game` is the disc's serial, or the file's name where the disc has none (vr/shell/disc_id.h).
+/// The one place this format is made: the menu's settings table and the session read it.
+std::string PerGameKey(const std::string& key, const std::string& game);
+
 } // namespace PSXR::VR

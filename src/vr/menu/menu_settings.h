@@ -184,9 +184,8 @@ std::string DescribeOwnValues(int count);
 
 // ---- The store ----
 
-/// The key of a game's own value ("Game/SLUS-20946/VR/aspect_ratio"); `game` is its serial or
-/// path, as the host names it.
-std::string PerGameKey(const std::string& key, const std::string& game);
+/// The key of a game's own value: vr/settings_store.h's PerGameKey, the one helper.
+using VR::PerGameKey;
 /// Gives the store every row's default.
 void SetDefaults(SettingsStore& store);
 /// The values of every row, the game's own ones too (`game` empty: none).

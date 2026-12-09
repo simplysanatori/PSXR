@@ -78,4 +78,10 @@ inline constexpr int kKeyColorGreen = 0;
 inline constexpr int kKeyColorBlue = 1;
 inline constexpr int kKeyColorMagenta = 2;
 
+// PSXR shell: the game folders the Games tab lists (PCSX2's own GameList keys, so its INI
+// backend keeps them). One folder a line. Paths: the folder's own files; RecursivePaths: all
+// below it too.
+inline constexpr const char* kGameFolders = "GameList/Paths";
+inline constexpr const char* kGameFoldersRecursive = "GameList/RecursivePaths";
+
 } // namespace PSXR::VR::Keys
