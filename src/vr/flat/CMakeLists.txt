@@ -4,7 +4,7 @@
 # Flat: a core's frame in a desktop window, through the headset's passes (flat_presenter.h).
 # pcsx2-qt's PS1/PSP slot uses it; the native PS2 can.
 add_library(psxr_vr_flat STATIC flat_presenter.cpp flat_presenter.h)
-target_link_libraries(psxr_vr_flat PUBLIC psxr_vr)
+target_link_libraries(psxr_vr_flat PUBLIC psxr_vr PRIVATE psxr_vr_png)
 if(NOT MSVC)
 	target_compile_options(psxr_vr_flat PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 endif()

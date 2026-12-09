@@ -12,9 +12,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <utility>
 
 #include "vr/frame_passes.h"
 #include "vr/log.h"
+#include "vr/ui/png_write.h"
 #include "vr/screen_present.h"
 #include "vr/settings_keys.h"
 
@@ -26,7 +29,9 @@ namespace PSXR::VR::Flat {
     X(vkAllocateCommandBuffers) X(vkResetCommandBuffer) X(vkBeginCommandBuffer)                    \
     X(vkEndCommandBuffer) X(vkCmdPipelineBarrier) X(vkQueueSubmit) X(vkCreateFence)                \
     X(vkDestroyFence) X(vkWaitForFences) X(vkResetFences) X(vkDeviceWaitIdle) X(vkCreateSemaphore)              \
-    X(vkDestroySemaphore)
+    X(vkDestroySemaphore) X(vkCreateBuffer) X(vkDestroyBuffer) X(vkGetBufferMemoryRequirements)            \
+    X(vkAllocateMemory) X(vkFreeMemory) X(vkBindBufferMemory) X(vkMapMemory) X(vkUnmapMemory)          \
+    X(vkCmdCopyImageToBuffer)
 
 namespace {
 
@@ -88,6 +93,7 @@ struct FlatPresenter::Impl {
     PFN_vkGetPhysicalDeviceSurfaceFormatsKHR vkGetPhysicalDeviceSurfaceFormatsKHR = nullptr;
     PFN_vkGetPhysicalDeviceSurfacePresentModesKHR vkGetPhysicalDeviceSurfacePresentModesKHR = nullptr;
     PFN_vkGetPhysicalDeviceSurfaceSupportKHR vkGetPhysicalDeviceSurfaceSupportKHR = nullptr;
+    PFN_vkGetPhysicalDeviceMemoryProperties vkGetPhysicalDeviceMemoryProperties = nullptr;
 #if defined(__linux__)
     PFN_vkCreateXlibSurfaceKHR vkCreateXlibSurfaceKHR = nullptr;
     PFN_vkCreateWaylandSurfaceKHR vkCreateWaylandSurfaceKHR = nullptr;
@@ -151,6 +157,100 @@ struct FlatPresenter::Impl {
             done_pending = false;
         }
     }
+    // ---- Screenshots of the window: the swapchain image as drawn, copied to the CPU ----
+    bool can_capture = false;
+    std::mutex shot_mutex;
+    std::string shot_path;                   ///< shot_mutex: the next Present writes it
+    std::function<void(bool)> shot_done;     ///< shot_mutex
+    VkCommandBuffer shot_cmd = VK_NULL_HANDLE;
+
+    uint32_t HostMemoryType(uint32_t bits) {
+        VkPhysicalDeviceMemoryProperties mp{};
+        vkGetPhysicalDeviceMemoryProperties(gpu, &mp);
+        for (uint32_t t = 0; t < mp.memoryTypeCount; t++) {
+            const auto want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            if ((bits & (1u << t)) && (mp.memoryTypes[t].propertyFlags & want) == want) {
+                return t;
+            }
+        }
+        return UINT32_MAX;
+    }
+
+    // The drawn image (COLOR_ATTACHMENT_OPTIMAL, left so) to `path` as PNG; waits for the GPU.
+    bool Capture(VkImage image, const std::string& path) {
+        if (!can_capture || !vkGetPhysicalDeviceMemoryProperties) {
+            return false;
+        }
+        const VkDeviceSize size = VkDeviceSize(width) * height * 4;
+        VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bci.size = size;
+        bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        if (vkCreateBuffer(device, &bci, nullptr, &buffer) != VK_SUCCESS) {
+            return false;
+        }
+        VkMemoryRequirements req{};
+        vkGetBufferMemoryRequirements(device, buffer, &req);
+        VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        mai.allocationSize = req.size;
+        mai.memoryTypeIndex = HostMemoryType(req.memoryTypeBits);
+        bool ok = mai.memoryTypeIndex != UINT32_MAX &&
+                  vkAllocateMemory(device, &mai, nullptr, &memory) == VK_SUCCESS &&
+                  vkBindBufferMemory(device, buffer, memory, 0) == VK_SUCCESS;
+        if (ok) {
+            vkResetCommandBuffer(shot_cmd, 0);
+            VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            vkBeginCommandBuffer(shot_cmd, &bi);
+            VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            b.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            b.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.image = image;
+            b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdPipelineBarrier(shot_cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+            VkBufferImageCopy region{};
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageExtent = {width, height, 1};
+            vkCmdCopyImageToBuffer(shot_cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &region);
+            b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            b.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            b.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            vkCmdPipelineBarrier(shot_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+            vkEndCommandBuffer(shot_cmd);
+            ok = Submit(shot_cmd, acquire_fence) &&
+                 vkWaitForFences(device, 1, &acquire_fence, VK_TRUE, kWait) == VK_SUCCESS;
+            vkResetFences(device, 1, &acquire_fence);
+        }
+        void* data = nullptr;
+        if (ok && vkMapMemory(device, memory, 0, size, 0, &data) == VK_SUCCESS) {
+            std::vector<uint8_t> rgba(static_cast<size_t>(size));
+            const auto* px = static_cast<const uint8_t*>(data);
+            const bool bgr = format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_B8G8R8A8_UNORM;
+            for (size_t i = 0; i < rgba.size(); i += 4) {
+                rgba[i] = px[i + (bgr ? 2 : 0)];
+                rgba[i + 1] = px[i + 1];
+                rgba[i + 2] = px[i + (bgr ? 0 : 2)];
+                rgba[i + 3] = 255;
+            }
+            vkUnmapMemory(device, memory);
+            ok = Png::Write(path, rgba, width, height);
+        } else {
+            ok = false;
+        }
+        vkDestroyBuffer(device, buffer, nullptr);
+        if (memory) {
+            vkFreeMemory(device, memory, nullptr);
+        }
+        return ok;
+    }
+
     void DestroySurface() {
         DestroySwapchain();
         if (surface) {
@@ -241,6 +341,11 @@ struct FlatPresenter::Impl {
         ci.imageExtent = extent;
         ci.imageArrayLayers = 1;
         ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        // Screenshots of the window (RequestScreenshot) copy from it.
+        can_capture = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
+        if (can_capture) {
+            ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        }
         ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
         ci.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
                               ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
@@ -355,6 +460,7 @@ bool FlatPresenter::Init(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, Vk
     PSXR_FLAT_INSTANCE(vkGetPhysicalDeviceSurfaceFormatsKHR)
     PSXR_FLAT_INSTANCE(vkGetPhysicalDeviceSurfacePresentModesKHR)
     PSXR_FLAT_INSTANCE(vkGetPhysicalDeviceSurfaceSupportKHR)
+    PSXR_FLAT_INSTANCE(vkGetPhysicalDeviceMemoryProperties)
 #if defined(__linux__)
     PSXR_FLAT_INSTANCE(vkCreateXlibSurfaceKHR)
     PSXR_FLAT_INSTANCE(vkCreateWaylandSurfaceKHR)
@@ -374,11 +480,12 @@ bool FlatPresenter::Init(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, Vk
     VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     ai.commandPool = s.pool;
     ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    ai.commandBufferCount = 2;
-    VkCommandBuffer cmds[2] = {};
+    ai.commandBufferCount = 3;
+    VkCommandBuffer cmds[3] = {};
     ok = ok && s.vkAllocateCommandBuffers(device, &ai, cmds) == VK_SUCCESS;
     s.before = cmds[0];
     s.after = cmds[1];
+    s.shot_cmd = cmds[2];
     VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     ok &= s.vkCreateFence(device, &fci, nullptr, &s.acquire_fence) == VK_SUCCESS;
     ok &= s.vkCreateFence(device, &fci, nullptr, &s.done_fence) == VK_SUCCESS;
@@ -450,6 +557,15 @@ void FlatPresenter::ClearWindow() {
 
 void FlatPresenter::SetZBuffer(const ZBufferSettings& settings) {
     d->passes.SetZBuffer(settings);
+}
+
+void FlatPresenter::RequestScreenshot(const std::string& path, std::function<void(bool)> done) {
+    std::scoped_lock lock{d->shot_mutex};
+    if (d->shot_done) {
+        d->shot_done(false); // replaced by this one
+    }
+    d->shot_path = path;
+    d->shot_done = std::move(done);
 }
 
 void FlatPresenter::SetGame(const std::string& key) {
@@ -548,6 +664,22 @@ bool FlatPresenter::PresentLocked(const CoreFrame& frame, bool* waited) {
                            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_NULL_HANDLE);
     ok = ok && s.screen.Draw(shown, target, regions, n == 2);
     *waited = *waited || ok;
+    {
+        std::string path;
+        std::function<void(bool)> done;
+        {
+            std::scoped_lock shot_lock{s.shot_mutex};
+            path = std::exchange(s.shot_path, {});
+            done = std::exchange(s.shot_done, {});
+        }
+        if (!path.empty()) {
+            const bool shot = ok && s.Capture(target, path);
+            VR_LOG_INFO("flat: screenshot %s %ux%u: %s", path.c_str(), s.width, s.height, shot ? "written" : "FAILED");
+            if (done) {
+                done(shot);
+            }
+        }
+    }
     ok = ok && s.Transition(s.after, target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                             VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, s.done_fence, s.rendered[index]);
     if (!ok) {

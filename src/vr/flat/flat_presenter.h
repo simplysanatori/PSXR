@@ -14,6 +14,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -82,6 +83,9 @@ public:
     /// frame comes after it in the queue. False: nothing shown (no window, or the swapchain could
     /// not be made).
     bool Present(const CoreFrame& frame);
+    /// The window as the next Present draws it (Flat 3D's layout, letterboxed) to a PNG at `path`;
+    /// `done` with the result, on the presenting thread. Any thread.
+    void RequestScreenshot(const std::string& path, std::function<void(bool)> done = {});
     /// A core stopped (the presenting thread): the passes let go of its images.
     void CoreStopped();
 
