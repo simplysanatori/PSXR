@@ -59,6 +59,15 @@ inline constexpr bool kShareButtonsDefault = false;
 inline constexpr const char* kMenuPausesGame = "VR/menu_pauses_game";
 inline constexpr bool kMenuPausesGameDefault = true;
 
+/// PSXR audio (vr/audio): Volume 0..100, Mute, Fast Forward Audio (sped_up, normal_pitch, muted;
+/// Azahar VR's choices and default). No menu rows yet: --vr-set or the INI.
+inline constexpr const char* kAudioVolume = "VR/audio_volume";
+inline constexpr int kAudioVolumeDefault = 100;
+inline constexpr const char* kAudioMute = "VR/audio_mute";
+inline constexpr bool kAudioMuteDefault = false;
+inline constexpr const char* kFastForwardAudio = "VR/fast_forward_audio";
+inline constexpr const char* kFastForwardAudioDefault = "normal_pitch";
+
 /// Display: Stereo Screen or Immersive, before Immersive Mode (owner 2026-12-09): read once and
 /// moved to kImmersiveMode (vr/stereo/stereo_screen.h); no row writes it any more.
 inline constexpr const char* kDisplay = "VR/display";
