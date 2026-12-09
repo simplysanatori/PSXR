@@ -3,7 +3,7 @@
 //
 // padart_dump OUT_DIR: writes the Controls tab's controller pictures at the menu's size, the same
 // size as assets/pads/pads.py's menu-*.png: 1.5 px per dp, a 672 x 360 dp area with 16 dp around it, on
-// kSurface. menu-dualshock-ps1, -ps2, -ps3 and menu-psp, each with and without -quest. The placeholder drawing for now.
+// kSurface. menu-dualshock-ps1, -ps2, -ps3 and menu-psp, each with and without -quest.
 #include <zlib.h>
 
 #include <cstdint>
