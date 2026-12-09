@@ -835,6 +835,20 @@ void PresentToHeadset(unsigned width, unsigned height)
       f.color.height = std::max<uint32_t>(f.color.height, f.eye_rect[e].y + f.eye_rect[e].height);
     }
   }
+  // host3d test fixture: PSXR_TEST_TRACKED=1 takes every frame as drawn for the eyes the XR thread located last
+  // (a fake tracked core frame: the projection layer path without an Immersive core).
+  static const bool test_tracked = std::getenv("PSXR_TEST_TRACKED") != nullptr;
+  if (test_tracked)
+  {
+    PSXR::VR::CoreFrame::EyeView eyes[2];
+    if (s_xr->LatestViews(eyes, nullptr))
+    {
+      f.tracked = true;
+      s.posed[0] = eyes[0];
+      s.posed[1] = eyes[1];
+      s.posed_valid = true;
+    }
+  }
   // host3d: a tracked frame (drawn for the eyes handed out) of one view is shown to both eyes.
   if (!f.stereo && (s.views_flags & RETRO_VIDEO_VIEWS_FLAG_TRACKED) && !s.views.empty())
   {

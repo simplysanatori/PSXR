@@ -296,6 +296,11 @@ ThreeDCaps StereoScreen::Caps() const {
     if (!core.set || !core.values) {
         return c;
     }
+    // Known once the core listed its options (SET_VARIABLES, at its start).
+    if (!CoreHas(kDepthOption, {}) && !CoreHas(kPs1Option, {}) && !CoreHas(kPs2Option, {}) &&
+        !CoreHas(kPspOption, {})) {
+        return c;
+    }
     c.known = true;
     if (console == "PS1") {
         c.geometry = CoreHas(kPs1Option, "geometry");
@@ -305,6 +310,9 @@ ThreeDCaps StereoScreen::Caps() const {
         c.geometry = CoreHas(kPs2Option, kOn);
     }
     c.zbuffer = CoreHas(kDepthOption, kOn);
+    c.immersive = console == "PS1"   ? CoreHas(kPs1Immersive, kOn)
+                  : console == "PSP" ? CoreHas(kPspOption, "immersive")
+                                     : false;
     if (core.read_back) {
         c.has_3d = core.read_back(prefix + "_has_3d") != "false";
         c.immersive_ok = core.read_back(prefix + "_immersive_ok") == "true";

@@ -320,8 +320,14 @@ struct VrShell::State {
     /// No core has Immersive yet: a Display of Immersive (global or this game's) goes back to
     /// Stereo Screen, and the menu shows it so (the option's tooltip says why).
     void RefuseImmersive() {
-        // PSXR host3d: a core that says it has Immersive for this game keeps it.
-        if (owner->three_d_caps && owner->three_d_caps().immersive_ok) {
+        // PSXR host3d: a core with an Immersive mode keeps the choice; it starts once the core
+        // says the game has it (vr/stereo/stereo_screen.h). Refused only for a core without one.
+        // No core yet: kept until one says.
+        if (!owner->three_d_caps) {
+            return;
+        }
+        const ThreeDCaps caps = owner->three_d_caps();
+        if (!caps.known || caps.immersive || caps.immersive_ok) {
             return;
         }
         SettingsStore& store = *opt.settings;

@@ -16,6 +16,8 @@ struct ThreeDCaps {
     /// The core's <prefix>_has_3d read-back (true until it says otherwise). False: only Off is
     /// offered. Diorama for 2D games (psxr/diorama) is offered here when that lane lands.
     bool has_3d = true;
+    /// The core has an Immersive mode at all (psxr_ps1_immersive, psxr_psp_vr immersive).
+    bool immersive = false;
     /// The core's <prefix>_immersive_ok read-back: Display's Immersive unlocks.
     bool immersive_ok = false;
     /// In Geometry 3D the core draws the 3D, so a row works only where the core has its option:
