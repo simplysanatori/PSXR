@@ -10,12 +10,16 @@
 # vsync: the transposed head rotation, identity when Immersive is off) turns them:
 #   new row j = M[j].x * row0 + M[j].y * row1 + M[j].z * row2
 # The game then builds its view matrix from these rows and the eye, so the world turns about the eye and the 2D
-# HUD, drawn without the camera, stays put. Only caller-saved FPU registers ($f4-$f17) and $8 are used.
+# HUD, drawn without the camera, stays put. Only caller-saved registers are used ($8, $9, $f4-$f17).
 # Assemble: llvm-mc -triple=mips64el -mcpu=mips3 -filetype=obj (see vr_cave.py).
   .set noreorder
   .set noat
   lui   $8, 0x000F
   ori   $8, $8, 0x2200
+  # run counter at 0x000F2240: the driver calls a frame tracked only while this keeps moving
+  lw    $9, 0x40($8)
+  addiu $9, $9, 1
+  sw    $9, 0x40($8)
   lwc1  $f4, 0x10($19)
   lwc1  $f5, 0x14($19)
   lwc1  $f6, 0x18($19)
