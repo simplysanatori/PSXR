@@ -621,6 +621,16 @@ void Runtime::SubmitFrame(const CoreFrame& core_frame) {
         zbuffer_ease = depth_pass.CanReuseMap(core_frame) ? std::max(0.0f, zbuffer_ease - kStep)
                                                           : 0.0f;
     }
+    if ((zbuffer_ease > 0.0f) != zbuffer_was_on) {
+        zbuffer_was_on = zbuffer_ease > 0.0f;
+        VR_LOG_INFO("Z-Buffer 3D: %s", zbuffer_was_on ? "depth again, easing in" : "flat (eased out)");
+    } else if (zbuffer_was_on && !has_depth && can_shift && !zbuffer_ease_out_logged) {
+        zbuffer_ease_out_logged = true;
+        VR_LOG_INFO("Z-Buffer 3D: no depth from the core, easing out");
+    }
+    if (has_depth) {
+        zbuffer_ease_out_logged = false;
+    }
     // Smoothstep: no sudden start or stop of the move.
     zb.strength = zbuffer_ease * zbuffer_ease * (3.0f - 2.0f * zbuffer_ease);
     CoreFrame shifted;
@@ -1116,6 +1126,7 @@ void Runtime::CoreStopped() {
     presenter.Idle();    // lets go of the views of the core's images
     depth_pass.Forget(); // the next game's first depth frame eases in from flat
     zbuffer_ease = 0.0f;
+    zbuffer_was_on = false;
     post.Idle();         // PSXR shaders: the same
     if (diorama) {
         diorama->CoreStopped(); // PSXR diorama

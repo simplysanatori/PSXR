@@ -188,6 +188,7 @@ private:
     /// Z-Buffer 3D eased in and out over this many core frames (the core's thread).
     static constexpr int kZBufferEaseFrames = 10;
     float zbuffer_ease = 0.0f; ///< 0..1, the core's thread
+    bool zbuffer_was_on = false, zbuffer_ease_out_logged = false; ///< the log lines, the core's thread
     ViewMailbox views;         ///< host3d: XR thread -> GET_VR_FRAME_STATE
     std::atomic<uint32_t> recentres{0};
     uint32_t recentres_told = 0; ///< the core's thread (LatestViews)
