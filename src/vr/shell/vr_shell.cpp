@@ -28,6 +28,7 @@
 #include "vr/pointer/beam.h"
 #include "vr/pointer/geometry.h"
 #include "vr/pointer/panel_grab.h"
+#include "vr/qt_mirror/window_panel.h" // PSXR display
 #include "vr/settings_keys.h"
 #include "vr/shell/disc_id.h"
 #include "vr/shell/game_scan.h"
@@ -771,21 +772,36 @@ struct VrShell::State {
         }
         on_panel = on;
         // The beams: the pointing hand's at full strength, the other one's faint.
+        if (open) {
+            std::array<std::optional<Fx::Vec3f>, 2> ends;
+            for (int h = 0; h < 2; h++) {
+                if (hits[static_cast<size_t>(h)].in_bounds) {
+                    ends[static_cast<size_t>(h)] = hits[static_cast<size_t>(h)].point_world;
+                }
+            }
+            Beams(in, ends, pointer_hand, out);
+        }
+    }
+
+    /// The beams (PSXR display: for the menu and PSXR's window): each active hand's, ending
+    /// where it meets a panel (`ends`) or kBeamLength out; `strong`'s at full strength.
+    void Beams(const Fx::InputFrame& in, const std::array<std::optional<Fx::Vec3f>, 2>& ends,
+               int strong, FrameOverlay* out) {
         const Fx::Posef head = in.head_active ? in.head : Fx::Posef{{0, 0, 0, 1}, {0, 0, 0}};
-        for (int h = 0; h < 2 && open; h++) {
+        for (int h = 0; h < 2; h++) {
             const Fx::HandInput& hh = in.hand[static_cast<size_t>(h)];
             if (!hh.active) {
                 continue;
             }
             const Fx::Ray ray = Fx::RayFromPose(hh.aim);
-            const Fx::QuadHit& hhit = hits[static_cast<size_t>(h)];
-            const Fx::Vec3f end =
-                hhit.in_bounds ? hhit.point_world : ray.origin + ray.direction * kBeamLength;
+            const Fx::Vec3f end = ends[static_cast<size_t>(h)]
+                                      ? *ends[static_cast<size_t>(h)]
+                                      : ray.origin + ray.direction * kBeamLength;
             const auto beam = FrameXr::Vis::PlaceBeam(ray.origin, end, head, kBeamWidth);
             // An idle controller's beam fades out (HandActivity), and back when it is used.
             const auto level =
                 FrameXr::Vis::BeamLevel(activity[static_cast<size_t>(h)].Beam() *
-                                        (h == pointer_hand ? 1.0f : 0.35f));
+                                        (h == strong ? 1.0f : 0.35f));
             if (!beam || !level) {
                 continue;
             }
@@ -798,6 +814,42 @@ struct VrShell::State {
             q.rect = {{*level * FrameXr::Vis::kBeamTexWidth, 0},
                       {FrameXr::Vis::kBeamTexWidth, FrameXr::Vis::kBeamTexHeight}};
         }
+    }
+
+    /// PSXR display: PSXR's Qt window (vr/qt_mirror/window_panel.h), with the beams on it and
+    /// its dots. True when it shows.
+    bool Window(const FrameInput& fin, const Fx::InputFrame& in, FrameOverlay* out) {
+        const WindowPanel::Shown shown =
+            WindowPanel::Frame(fin, in, fin.have_input, out, 0.02f);
+        if (!shown.visible || !fin.have_input) {
+            return shown.visible;
+        }
+        std::array<std::optional<Fx::Vec3f>, 2> ends;
+        int strong = -1;
+        for (int h = 0; h < 2; h++) {
+            const Fx::HandInput& hand = in.hand[static_cast<size_t>(h)];
+            if (!hand.active) {
+                continue;
+            }
+            const Fx::Ray ray = Fx::RayFromPose(hand.aim);
+            float best = 1e9f;
+            const auto hit = [&](const XrPosef& pose, float w, float hgt) {
+                const Fx::QuadHit q = Fx::IntersectQuad(ray, {FromXr(pose), w, hgt, true, 0.0f});
+                if (q.in_bounds && q.t < best) {
+                    best = q.t;
+                    ends[static_cast<size_t>(h)] = q.point_world;
+                }
+            };
+            hit(shown.pose, shown.width_m, shown.height_m);
+            if (shown.keyboard_visible) {
+                hit(shown.keyboard_pose, shown.keyboard_width_m, shown.keyboard_height_m);
+            }
+            if (ends[static_cast<size_t>(h)] && (strong < 0 || h == pointer_hand)) {
+                strong = h;
+            }
+        }
+        Beams(in, ends, strong < 0 ? pointer_hand : strong, out);
+        return true;
     }
 
     /// The pad in the menu: B and the bumpers always; the D-Pad, the stick and A only while the

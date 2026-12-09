@@ -22,6 +22,9 @@ enum class OverlayImage : int {
     Stats, ///< PSXR display: the stats panel, In Front or On Wrist (vr/shell/stats_overlay.h)
     Window, ///< PSXR display: PSXR's Qt window in the headset (vr/shell/window_panel.h)
     Dot,    ///< PSXR display: the pointer dot where a beam meets a screen or panel
+    KbKeys, ///< PSXR display: the headset keyboard's keys (vr/keyboard), under the window
+    KbRing, ///< ... the ring on the key under the beam
+    KbPill, ///< ... its move bar
     Count,
 };
 constexpr int kOverlayImages = static_cast<int>(OverlayImage::Count);
@@ -47,15 +50,19 @@ struct OverlayQuad {
     XrRect2Di rect{}; ///< pixels of the image shown; zero size: all of it
 };
 
-/// The panel, two beams and a toast (vr-menu); PSXR display: the stats, the Qt window and two dots.
-/// Their slots, in drawing order (the later over the earlier):
+/// The panel, two beams and a toast (vr-menu); PSXR display: the stats, the Qt window, the headset
+/// keyboard (keys, bar, ring) and two dots. Their slots, in drawing order (the later over the
+/// earlier):
 constexpr int kQuadStats = 0;
 constexpr int kQuadWindow = 1;
-constexpr int kQuadPanel = 2;
-constexpr int kQuadBeam = 3; ///< + hand (0 left, 1 right)
-constexpr int kQuadDot = 5;  ///< + hand
-constexpr int kQuadToast = 7;
-constexpr int kOverlayQuads = 8;
+constexpr int kQuadKbKeys = 2;
+constexpr int kQuadKbBar = 3;
+constexpr int kQuadKbRing = 4;
+constexpr int kQuadPanel = 5;
+constexpr int kQuadBeam = 6; ///< + hand (0 left, 1 right)
+constexpr int kQuadDot = 8;  ///< + hand
+constexpr int kQuadToast = 10;
+constexpr int kOverlayQuads = 11;
 
 /// PSXR display: a grip moved or sized the game's screen (Azahar VR's screen grab, vr/shell/
 /// screen_grab.h). LOCAL space.
