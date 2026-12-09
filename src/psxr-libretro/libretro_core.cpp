@@ -786,6 +786,7 @@ RETRO_EXPORT void retro_reset(void)
   if (System::IsValid())
     System::ResetSystem();
   PSXRImmersive::Reset(s_core.environment); // PSXR Immersive: the BIOS logo again
+  PSXRStereo::GetStatus().boot_grace = PSXRStereo::kHas3DBootGrace; // has_3d: nor does the logo count
 }
 
 RETRO_EXPORT void retro_run(void)
@@ -843,6 +844,7 @@ RETRO_EXPORT bool retro_unserialize(const void* data, size_t size)
     return false;
   }
   PSXRImmersive::OnStateLoaded(); // PSXR Immersive
+  PSXRStereo::GetStatus().boot_grace = 0;
 
   return true;
 }
@@ -868,6 +870,7 @@ RETRO_EXPORT bool retro_load_game(const retro_game_info* game)
   if (ApplyCoreOptions())
     System::ApplySettings(false);
   PSXRImmersive::Reset(s_core.environment);                            // PSXR Immersive
+  PSXRStereo::GetStatus().boot_grace = PSXRStereo::kHas3DBootGrace;    // has_3d: not during the BIOS logo
   PSXRImmersive::ApplyOptions(s_core.environment);
 
   // Vulkan only, and only through negotiation v2 (the frontend makes the device for both).

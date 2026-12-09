@@ -59,7 +59,7 @@ void GPU_HW_ShaderGen::WriteBatchUniformBuffer(std::stringstream& ss)
                         "float u_dst_alpha_factor", "uint u_interlaced_displayed_field",
                         "bool u_set_mask_while_drawing", "float u_eye_shift", "float u_eye_conv",
                         "float u_hud_shift", "float u_camera_zoom", "float4 u_eye_view_rect",
-                        "float2 u_eye_view_center", "float u_eye_parallax", "float u_eye_pad"},
+                        "float2 u_eye_view_center", "float u_eye_parallax", "float u_psxr_hud_z"},
                        false);
 }
 
@@ -157,6 +157,11 @@ std::string GPU_HW_ShaderGen::GenerateBatchVertexShader(bool textured, bool pale
     if (u_eye_parallax != 0.0 && pos_w > 1e-5)
       pos_x += u_eye_parallax / pos_w;
   }
+
+  // PSXR depth: a HUD draw (2D over this frame's 3D) is written at the near plane, so the depth image tells it
+  // from 2D backdrops (which keep the far clear value). Its depth test passes everywhere (0 <= anything).
+  if (u_psxr_hud_z != 0.0)
+    pos_z = 0.0;
 
   // NDC space Y flip in Vulkan.
 #if API_OPENGL || API_OPENGL_ES || API_VULKAN

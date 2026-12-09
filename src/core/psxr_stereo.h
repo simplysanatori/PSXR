@@ -86,10 +86,15 @@ inline constexpr float kMaxHudDepthNdc = 0.03f;
 inline constexpr s32 kMaxConvergence = 100;
 inline constexpr float kMaxConvergencePerEye = 0.015f;
 
-/// has_3d: a frame with at least this many PGXP-depth polygons is 3D (PPSSPP's 15-draw threshold); this many
-/// frames in a row below it (30 fps games have empty frames) make the game 2D again.
+/// has_3d: a frame with at least this many PGXP-depth polygons is a 3D frame (PPSSPP's 15-draw threshold).
+/// The game turns 3D after kHas3DGainFrames 3D frames with no 2-second gap between them (sustained 3D, not a logo
+/// or one effect), and stays 3D until kHas3DOffFrames frames in a row (5 minutes at 60) have none: menus, FMVs and
+/// loading screens of a 3D game don't take the 3D modes away. Nothing counts during the boot grace (BIOS logo).
 inline constexpr u32 kHas3DDraws = 15;
-inline constexpr u32 kHas3DOffFrames = 120;
+inline constexpr u32 kHas3DGainFrames = 30;
+inline constexpr u32 kHas3DGapFrames = 120;
+inline constexpr u32 kHas3DOffFrames = 5 * 60 * 60;
+inline constexpr u32 kHas3DBootGrace = 900;
 
 /// The shift per eye as a share of the picture's width.
 constexpr float ShiftPerEye(u32 separation_pct)
@@ -162,6 +167,7 @@ struct DrawTag
 struct Status
 {
   bool has_3d = false;
+  u32 boot_grace = 0;          // frames left in which nothing counts for has_3d (set at boot, 0 after a state load)
   bool stereo_drawn = false;   // the right eye was drawn this frame
   bool right_shown = false;    // the last PSXRRenderEyes showed a right eye of its own (else the left in both)
   u32 draws_3d = 0;            // last frame's PGXP polygons

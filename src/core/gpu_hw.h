@@ -120,6 +120,7 @@ private:
     bool use_depth_buffer = false;
     bool sprite_mode = false;
     bool psxr_flat_near = false; // PSXR Geometry 3D: a flat PGXP piece past the near limit, kept as HUD
+    bool psxr_hud = false;       // PSXR depth: a 2D draw over this frame's 3D, written at depth 0 (near)
 
     // Returns the render mode for this batch.
     BatchRenderMode GetRenderMode() const;
@@ -141,7 +142,7 @@ private:
     float u_eye_view_rect[4];  // the picture in VRAM NDC, pre-flip (left, bottom, right, top), inset a pixel
     float u_eye_view_center[2];
     float u_eye_parallax;      // Immersive: 3D vertices move by this / w, NDC of VRAM, signed by eye
-    float u_eye_pad;
+    float u_psxr_hud_z;        // PSXR depth: 1 = write depth 0 (a HUD draw), 0 = as the batch says
   };
 
   struct RendererStats
@@ -261,6 +262,7 @@ private:
   void PSXRProbeConvergence(const BatchVertex* vertices, u32 num_vertices);
   void PSXRSetEyeUniforms(int eye);
   void SetBatchPSXRFlatNear(bool enabled);
+  void SetBatchPSXR2D(); // a 2D draw: HUD (depth 0) when it is over this frame's 3D and the host wants depth
   template<typename F>
   void ForEachEye(const F& f);
 
@@ -387,6 +389,14 @@ private:
   u32 m_frame_draws_3d = 0;
   u32 m_frame_flushes = 0;           // batches drawn this frame (each a target change in stereo)
   u32 m_frames_without_3d = 0;
+  u32 m_has3d_frames = 0;            // frames with 3D since the game last looked 2D (has_3d gain)
+  bool m_psxr_mark_hud = false;      // this frame: 2D over 3D is written at depth 0
+  bool m_psxr_hud_off = false;       // the game drew 3D after a HUD draw in one frame: marking off this session
+  bool m_frame_hud_drawn = false;
+  u32 m_frame_3d_after_hud = 0;
+  u32 m_frame_last_3d_draw = 0;      // draw number after this frame's last depth-tested draw (0: none yet)
+  u32 m_hud_from_draw = 0;           // 2D draws from this number on are HUD (the last 3D frame's last 3D + 1)
+  u32 m_hud_bad_frames = 0;          // frames where 3D came after a HUD draw
   PSXRStereo::DrawTag m_last_draw_tag = {};
 
   // The right eye's display (UpdateDisplay), shown in the right half.

@@ -1894,7 +1894,8 @@ ALWAYS_INLINE_RELEASE void GPU_HW::DrawBatchVertices(BatchRenderMode render_mode
                           ((m_batch.texture_mode != BatchTextureMode::Disabled && m_batch.sprite_mode) ?
                              static_cast<u8>(BatchTextureMode::SpriteStart) :
                              0);
-  const u8 depth_test = BoolToUInt8(m_batch.use_depth_buffer);
+  // PSXR HUD draws use the depth-tested pipeline (LessEqual, writes when opaque) at depth 0.
+  const u8 depth_test = BoolToUInt8(m_batch.use_depth_buffer || m_batch.psxr_hud);
   const u8 check_mask = BoolToUInt8(m_batch.check_mask_before_draw);
   g_gpu_device->SetPipeline(m_batch_pipelines[depth_test][static_cast<u8>(m_batch.transparency_mode)][static_cast<u8>(
     render_mode)][texture_mode][BoolToUInt8(m_batch.dithering)][BoolToUInt8(m_batch.interlacing)][check_mask]
@@ -2301,6 +2302,26 @@ void GPU_HW::SetBatchPSXRFlatNear(bool enabled)
   m_batch.psxr_flat_near = enabled;
 }
 
+void GPU_HW::SetBatchPSXR2D()
+{
+  SetBatchDepthBuffer(false);
+  // A 2D draw after the frame's last 3D one is over the 3D: HUD (text, gauges, sprites on the scene); one
+  // before or between 3D draws is a backdrop (sky, a stage's 2D parts). The last 3D draw is only known at the
+  // frame's end, so the last 3D frame's is used (games draw in the same order every frame). Only while the host
+  // takes depth (Z-Buffer 3D, depth layer).
+  const bool hud = m_psxr_mark_hud && m_hud_from_draw > 0 && m_frame_draws >= m_hud_from_draw;
+  if (m_batch.psxr_hud != hud)
+  {
+    if (m_batch_index_count > 0)
+    {
+      FlushRender();
+      EnsureVertexBufferSpaceForCurrentCommand();
+    }
+    m_batch.psxr_hud = hud;
+  }
+  m_frame_hud_drawn |= hud;
+}
+
 void GPU_HW::SetBatchSpriteMode(bool enabled)
 {
   if (m_batch.sprite_mode == enabled)
@@ -2463,7 +2484,7 @@ void GPU_HW::LoadVertices()
       {
         if (!valid_w)
         {
-          SetBatchDepthBuffer(false);
+          SetBatchPSXR2D();
           if (g_settings.gpu_pgxp_disable_2d)
           {
             // NOTE: This reads uninitialized data, but it's okay, it doesn't get used.
@@ -2484,6 +2505,14 @@ void GPU_HW::LoadVertices()
         else if (m_pgxp_depth_buffer)
         {
           SetBatchDepthBuffer(true);
+          if (m_batch.psxr_hud)
+          {
+            FlushRender();
+            EnsureVertexBufferSpaceForCurrentCommand();
+            m_batch.psxr_hud = false;
+          }
+          m_frame_3d_after_hud += BoolToUInt32(m_frame_hud_drawn);
+          m_frame_last_3d_draw = m_frame_draws + 1;
           CheckForDepthClear(vertices.data(), num_vertices);
         }
       }
@@ -2679,7 +2708,7 @@ void GPU_HW::LoadVertices()
       }
 
       // we can split the rectangle up into potentially 8 quads
-      SetBatchDepthBuffer(false);
+      SetBatchPSXR2D();
       PSXRTagDraw(3, rc.texture_enable, rc.transparency_enable, false);
       SetBatchSpriteMode(m_allow_sprite_mode);
       DebugAssert(m_batch_vertex_space >= MAX_VERTICES_FOR_RECTANGLE &&
@@ -2762,7 +2791,7 @@ void GPU_HW::LoadVertices()
 
     case GPUPrimitive::Line:
     {
-      SetBatchDepthBuffer(false);
+      SetBatchPSXR2D();
       PSXRTagDraw(2, rc.texture_enable, rc.transparency_enable, false);
 
       if (!rc.polyline)
@@ -4371,7 +4400,7 @@ void GPU_HW::PSXRSetEyeUniforms(int eye)
 
   BatchUBOData& u = m_batch_ubo_data;
   if (u.u_eye_shift != shift || u.u_eye_conv != conv || u.u_hud_shift != hud || u.u_camera_zoom != zoom ||
-      u.u_eye_parallax != parallax ||
+      u.u_eye_parallax != parallax || u.u_psxr_hud_z != (m_batch.psxr_hud ? 1.0f : 0.0f) ||
       std::memcmp(u.u_eye_view_rect, rect, sizeof(rect)) != 0 ||
       std::memcmp(u.u_eye_view_center, center, sizeof(center)) != 0)
   {
@@ -4380,6 +4409,7 @@ void GPU_HW::PSXRSetEyeUniforms(int eye)
     u.u_hud_shift = hud;
     u.u_camera_zoom = zoom;
     u.u_eye_parallax = parallax;
+    u.u_psxr_hud_z = m_batch.psxr_hud ? 1.0f : 0.0f;
     std::memcpy(u.u_eye_view_rect, rect, sizeof(rect));
     std::memcpy(u.u_eye_view_center, center, sizeof(center));
     m_batch_ubo_dirty = true;
@@ -4394,18 +4424,47 @@ void GPU_HW::PSXRBeginFrame()
 
   status.draws = m_frame_draws;
   status.draws_3d = m_frame_draws_3d;
-  if (m_frame_draws_3d >= PSXRStereo::kHas3DDraws)
+  if (status.boot_grace > 0)
+  {
+    status.boot_grace--;
+    m_has3d_frames = 0;
+    m_frames_without_3d = 0;
+  }
+  else if (m_frame_draws_3d >= PSXRStereo::kHas3DDraws)
   {
     m_frames_without_3d = 0;
-    status.has_3d = true;
+    if (!status.has_3d && ++m_has3d_frames >= PSXRStereo::kHas3DGainFrames)
+      status.has_3d = true;
   }
-  else if (status.has_3d && ++m_frames_without_3d >= PSXRStereo::kHas3DOffFrames)
+  else
   {
-    status.has_3d = false;
+    ++m_frames_without_3d;
+    if (!status.has_3d && m_frames_without_3d >= PSXRStereo::kHas3DGapFrames)
+      m_has3d_frames = 0;
+    else if (status.has_3d && m_frames_without_3d >= PSXRStereo::kHas3DOffFrames)
+    {
+      status.has_3d = false;
+      m_has3d_frames = 0;
+    }
   }
+
+  // HUD depth: on while the host takes depth. 3D drawn after a HUD draw in one frame (the order isn't the last
+  // frame's) can be hidden by the HUD's depth 0 in that frame, so the first time it happens it is off for the
+  // session: the picture comes first.
+  if (m_frame_3d_after_hud > 0 && !m_psxr_hud_off && ++m_hud_bad_frames >= 1)
+  {
+    WARNING_LOG("PSXR: 3D drawn after HUD draws in {} frames: HUD depth off for this game", m_hud_bad_frames);
+    m_psxr_hud_off = true;
+  }
+  if (m_frame_last_3d_draw > 0)
+    m_hud_from_draw = m_frame_last_3d_draw;
+  m_frame_last_3d_draw = 0;
+  m_frame_3d_after_hud = 0;
+  m_frame_hud_drawn = false;
   status.stereo_drawn = m_stereo_active;
 
   m_psxr_want_depth = cfg.depth || cfg.mode == PSXRStereo::Mode::ZBuffer;
+  m_psxr_mark_hud = m_psxr_want_depth && m_pgxp_depth_buffer && !m_use_rov_for_shader_blend && !m_psxr_hud_off;
   const bool wanted = (cfg.mode == PSXRStereo::Mode::Geometry);
   if (wanted && !m_pgxp_depth_buffer && !m_stereo_wanted)
     WARNING_LOG("PSXR: Geometry 3D needs the PGXP depth buffer, which this GPU/renderer lacks: staying mono");
