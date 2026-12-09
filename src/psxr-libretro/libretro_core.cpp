@@ -584,8 +584,8 @@ static void PresentFrame()
     s_core.video_refresh(nullptr, 0, 0, 0);
     return;
   }
-  if (!want_depth)
-    s_core.depth_texture.reset();
+  // When the depth stops, the last image is kept (not released): the frontend may still hold it, and the contract
+  // says it stays valid until the next call. It goes with the device (or a size change while sending).
 
   // Aspect ratio is reported through av_info/SET_GEOMETRY; the frame itself is the internal-resolution image.
   if (sbs || want_depth)
