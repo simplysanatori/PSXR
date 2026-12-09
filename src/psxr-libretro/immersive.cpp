@@ -71,7 +71,9 @@ struct State
   u32 serial = 0;        // last view handed to the GTE
   // The poses and field of view each recent view was drawn for, by serial (the shown picture is a few views
   // behind at most: the GTE takes a new one at the game's buffer swap).
-  static constexpr u32 kDrawn = 8;
+  // A game that doesn't swap takes a new view every 4 VBlanks (FrameLatch) while one is made every frame, so
+  // the shown one can be 8 behind: 32 leaves room.
+  static constexpr u32 kDrawn = 32;
   struct Drawn
   {
     u32 serial = 0;
@@ -406,7 +408,12 @@ bool ShownPoses(retro_vr_frame_state* out, bool stereo)
     return false;
   const State::Drawn& d = s.drawn[serial % State::kDrawn];
   if (d.serial != serial)
-    return false; // too old to know: shouldn't happen (the GTE is at most a swap behind)
+  {
+    static u32 s_missed = 0;
+    if ((s_missed++ % 300) == 0)
+      WARNING_LOG("Shown view {} is older than the last {} poses: frame not reported as tracked", serial, State::kDrawn);
+    return false;
+  }
   *out = d.fs;
   if (!stereo)
   {
