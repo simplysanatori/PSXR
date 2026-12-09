@@ -17,6 +17,7 @@
 #include "psxr-libretro/layer_buckets.h" // PSXR layers
 
 #include "util/imgui_manager.h"
+#include "util/psxr_foveation.h"
 #include "util/postprocessing.h"
 #include "util/state_wrapper.h"
 
@@ -959,11 +960,52 @@ void GPU_HW::SetVRAMRenderTarget()
   }
   else
   {
-    g_gpu_device->SetRenderTarget(m_vram_texture.get(), m_vram_depth_texture.get(),
-                                  ((m_allow_shader_blend && !m_use_rov_for_shader_blend) ?
-                                     GPUPipeline::ColorFeedbackLoop :
-                                     GPUPipeline::NoRenderPassFlags));
+    g_gpu_device->SetRenderTarget(
+      m_vram_texture.get(), m_vram_depth_texture.get(),
+      static_cast<GPUPipeline::RenderPassFlag>(((m_allow_shader_blend && !m_use_rov_for_shader_blend) ?
+                                                  GPUPipeline::ColorFeedbackLoop :
+                                                  GPUPipeline::NoRenderPassFlags) |
+                                               PSXRFovFlags()));
   }
+}
+
+GPUPipeline::RenderPassFlag GPU_HW::PSXRFovFlags() const
+{
+  // PSXR foveation: the VRAM pass may have the shading rate attachment, the eye's own (Geometry 3D's right VRAM is
+  // bound while m_eye_swapped).
+  if (!m_psxr_fov)
+    return GPUPipeline::NoRenderPassFlags;
+  return static_cast<GPUPipeline::RenderPassFlag>(GPUPipeline::PSXRFoveated |
+                                                  (m_eye_swapped ? GPUPipeline::PSXRFoveatedRightEye : 0));
+}
+
+void GPU_HW::PSXRFovNotePicture()
+{
+  // PSXR foveation: the shown picture's place in the VRAM target. The host's u,v are in the eye's picture as
+  // RenderDisplayToTexture/PSXRRenderEyes draw it (CalculateDrawRect: the VRAM's active area at draw_rect in a
+  // picture of the view's size), so the whole picture in VRAM is that mapping run backwards.
+  if (!m_psxr_fov || g_settings.debugging.show_vram || IsDisplayDisabled() || m_GPUSTAT.display_area_color_depth_24 ||
+      !m_display_texture || m_display_texture_view_width <= 0 || m_display_texture_view_height <= 0)
+  {
+    return;
+  }
+  const s32 view_w = m_display_texture_view_width;
+  const s32 view_h = m_display_texture_view_height;
+  GSVector4i display_rect, draw_rect;
+  CalculateDrawRect(view_w, view_h, true, false, &display_rect, &draw_rect);
+  if (draw_rect.width() <= 0 || draw_rect.height() <= 0)
+    return;
+  const float scale = static_cast<float>(m_resolution_scale);
+  const float kx = static_cast<float>(m_crtc_state.display_vram_width) * scale / static_cast<float>(draw_rect.width());
+  const float ky =
+    static_cast<float>(m_crtc_state.display_vram_height) * scale / static_cast<float>(draw_rect.height());
+  PSXRFoveation::Rect r;
+  r.x = static_cast<float>(m_crtc_state.display_vram_left) * scale - static_cast<float>(draw_rect.left) * kx;
+  r.y = static_cast<float>(m_crtc_state.display_vram_top) * scale - static_cast<float>(draw_rect.top) * ky;
+  r.w = static_cast<float>(view_w) * kx;
+  r.h = static_cast<float>(view_h) * ky;
+  m_psxr_fov_kx = kx;
+  PSXRFoveation::NotePicture(m_vram_texture->GetWidth(), m_vram_texture->GetHeight(), r);
 }
 
 void GPU_HW::DeactivateROV()
@@ -1024,6 +1066,18 @@ bool GPU_HW::CompilePipelines(Error* error)
 
   // ROV doesn't support MSAA in DirectX.
   Assert(!m_use_rov_for_shader_blend || !IsUsingMultisampling());
+
+  // PSXR foveation: only where the host said yes and the device has the attachment, upscaled (2x and up, as Azahar's
+  // and the PS2 core's), without MSAA, with PGXP (its w per vertex tells the 3D polygons), and not where shader
+  // blending uses ROV (its VRAM pass binds the target as an image; with PGXP's depth buffer every batch blends there).
+  m_psxr_fov = PSXRFoveation::DeviceReady() && g_gpu_device->GetRenderAPI() == RenderAPI::Vulkan &&
+               m_resolution_scale >= 2 && !IsUsingMultisampling() && g_settings.gpu_pgxp_enable &&
+               !m_use_rov_for_shader_blend;
+  m_batch.psxr_fov_3d = false;
+  const GPUPipeline::RenderPassFlag psxr_fov_flag =
+    m_psxr_fov ? GPUPipeline::PSXRFoveated : GPUPipeline::NoRenderPassFlags;
+  if (PSXRFoveation::DeviceReady())
+    INFO_LOG("PSXR foveation: {}", m_psxr_fov ? "the 3D batches can foveate" : "off at these settings");
 
   const bool needs_depth_buffer = (m_pgxp_depth_buffer || m_write_mask_as_depth);
   const bool needs_rov_depth = (m_pgxp_depth_buffer && m_use_rov_for_shader_blend);
@@ -1276,9 +1330,10 @@ bool GPU_HW::CompilePipelines(Error* error)
                 plconfig.SetTargetFormats(use_rov ? GPUTexture::Format::Unknown : VRAM_RT_FORMAT,
                                           needs_rov_depth ? GPUTexture::Format::Unknown : depth_buffer_format);
                 plconfig.color_formats[1] = needs_rov_depth ? VRAM_DS_COLOR_FORMAT : GPUTexture::Format::Unknown;
-                plconfig.render_pass_flags =
-                  use_rov ? GPUPipeline::BindRenderTargetsAsImages :
-                            (needs_feedback_loop ? GPUPipeline::ColorFeedbackLoop : GPUPipeline::NoRenderPassFlags);
+                plconfig.render_pass_flags = static_cast<GPUPipeline::RenderPassFlag>(
+                  (use_rov ? GPUPipeline::BindRenderTargetsAsImages :
+                             (needs_feedback_loop ? GPUPipeline::ColorFeedbackLoop : GPUPipeline::NoRenderPassFlags)) |
+                  psxr_fov_flag);
 
                 plconfig.blend = GPUPipeline::BlendState::GetNoBlendingState();
 
@@ -1340,6 +1395,24 @@ bool GPU_HW::CompilePipelines(Error* error)
                   return false;
                 }
 
+                // PSXR foveation: the 3D batch's twin that takes the attachment's rate. Not shader blending (it reads
+                // the target), not interlaced (it drops rows by parity), and writing depth from the shader only where
+                // the device allows coarse shading with it.
+                if (m_psxr_fov && !interlacing && render_mode != static_cast<u8>(BatchRenderMode::ShaderBlend) &&
+                    !use_rov && PSXRFoveation::PipelineMayCoarsen(false, m_write_mask_as_depth, false))
+                {
+                  const GPUPipeline::RenderPassFlag full_rate = plconfig.render_pass_flags;
+                  plconfig.render_pass_flags =
+                    static_cast<GPUPipeline::RenderPassFlag>(full_rate | GPUPipeline::PSXRCoarse);
+                  if (!(m_psxr_fov_pipelines[depth_test][transparency_mode][render_mode][texture_mode][dithering]
+                                            [check_mask] =
+                          g_gpu_device->CreatePipeline(plconfig, error)))
+                  {
+                    return false;
+                  }
+                  plconfig.render_pass_flags = full_rate;
+                }
+
                 progress.Increment();
               }
             }
@@ -1350,7 +1423,8 @@ bool GPU_HW::CompilePipelines(Error* error)
   }
 
   plconfig.SetTargetFormats(VRAM_RT_FORMAT, needs_rov_depth ? GPUTexture::Format::Unknown : depth_buffer_format);
-  plconfig.render_pass_flags = needs_feedback_loop ? GPUPipeline::ColorFeedbackLoop : GPUPipeline::NoRenderPassFlags;
+  plconfig.render_pass_flags = static_cast<GPUPipeline::RenderPassFlag>(
+    (needs_feedback_loop ? GPUPipeline::ColorFeedbackLoop : GPUPipeline::NoRenderPassFlags) | psxr_fov_flag);
 
   if (m_wireframe_mode != GPUWireframeMode::Disabled)
   {
@@ -1515,6 +1589,9 @@ bool GPU_HW::CompilePipelines(Error* error)
     plconfig.SetTargetFormats(GPUTexture::Format::Unknown, depth_buffer_format);
     plconfig.depth = GPUPipeline::DepthState::GetAlwaysWriteState();
     plconfig.blend.write_mask = 0;
+    // PSXR foveation: drawn in a depth-only pass, never with the attachment.
+    plconfig.render_pass_flags =
+      static_cast<GPUPipeline::RenderPassFlag>(plconfig.render_pass_flags & ~GPUPipeline::PSXRFoveated);
 
     if (!(m_vram_update_depth_pipeline = g_gpu_device->CreatePipeline(plconfig, error)))
       return false;
@@ -1693,6 +1770,7 @@ void GPU_HW::DestroyPipelines()
   m_wireframe_pipeline.reset();
 
   m_batch_pipelines.enumerate(destroy);
+  m_psxr_fov_pipelines.enumerate(destroy);
 
   m_vram_fill_pipelines.enumerate(destroy);
 
@@ -1919,9 +1997,24 @@ ALWAYS_INLINE_RELEASE void GPU_HW::DrawBatchVertices(BatchRenderMode render_mode
   // PSXR HUD draws use the depth-tested pipeline (LessEqual, writes when opaque) at depth 0.
   const u8 depth_test = BoolToUInt8(m_batch.use_depth_buffer || m_batch.psxr_hud);
   const u8 check_mask = BoolToUInt8(m_batch.check_mask_before_draw);
-  g_gpu_device->SetPipeline(m_batch_pipelines[depth_test][static_cast<u8>(m_batch.transparency_mode)][static_cast<u8>(
-    render_mode)][texture_mode][BoolToUInt8(m_batch.dithering)][BoolToUInt8(m_batch.interlacing)][check_mask]
-                              .get());
+  GPUPipeline* pipeline =
+    m_batch_pipelines[depth_test][static_cast<u8>(m_batch.transparency_mode)][static_cast<u8>(render_mode)]
+                     [texture_mode][BoolToUInt8(m_batch.dithering)][BoolToUInt8(m_batch.interlacing)][check_mask]
+                       .get();
+  // PSXR foveation: a 3D batch (PGXP polygons; not HUD, not a flat piece kept as HUD) takes the rate image's rate.
+  if (m_batch.psxr_fov_3d && !m_batch.psxr_hud && !m_batch.psxr_flat_near && !m_batch.interlacing &&
+      render_mode != BatchRenderMode::ShaderBlend && PSXRFoveation::Active())
+  {
+    if (GPUPipeline* coarse = m_psxr_fov_pipelines[depth_test][static_cast<u8>(m_batch.transparency_mode)]
+                                                  [static_cast<u8>(render_mode)][texture_mode]
+                                                  [BoolToUInt8(m_batch.dithering)][check_mask]
+                                                    .get())
+    {
+      pipeline = coarse;
+      m_psxr_fov_draws++;
+    }
+  }
+  g_gpu_device->SetPipeline(pipeline);
 
   GL_INS_FMT("Texture mode: {}", s_batch_texture_modes[texture_mode]);
   GL_INS_FMT("Transparency mode: {}", s_transparency_modes[static_cast<u8>(m_batch.transparency_mode)]);
@@ -2324,9 +2417,26 @@ void GPU_HW::SetBatchPSXRFlatNear(bool enabled)
   m_batch.psxr_flat_near = enabled;
 }
 
+void GPU_HW::SetBatchPSXRFov3D(bool enabled)
+{
+  // PSXR foveation: a batch is all 3D or all not. Without the foveation pipelines nothing changes (no extra flushes).
+  enabled = enabled && m_psxr_fov;
+  if (m_batch.psxr_fov_3d == enabled)
+    return;
+
+  if (m_batch_index_count > 0)
+  {
+    FlushRender();
+    EnsureVertexBufferSpaceForCurrentCommand();
+  }
+
+  m_batch.psxr_fov_3d = enabled;
+}
+
 void GPU_HW::SetBatchPSXR2D()
 {
   SetBatchDepthBuffer(false);
+  SetBatchPSXRFov3D(false);
   // A 2D draw after the frame's last 3D one is over the 3D: HUD (text, gauges, sprites on the scene); one
   // before or between 3D draws is a backdrop (sky, a stage's 2D parts). The last 3D draw is only known at the
   // frame's end, so the last 3D frame's is used (games draw in the same order every frame). Only while the host
@@ -2544,6 +2654,7 @@ void GPU_HW::LoadVertices()
       // PSXR: one draw for has_3d and the layer split; 3D ones probe the convergence depth.
       // Flat pieces (one w at every vertex: sprites and text a 2D game sends through the GTE) don't make a game 3D.
       PSXRTagDraw(1, textured, rc.transparency_enable, pgxp && valid_w && is_3d);
+      SetBatchPSXRFov3D(pgxp && valid_w && is_3d); // PSXR foveation: the same 3D as has_3d's
       // PSXR layers: the draw's group goes in its vertices' colour alpha (set below, after the SW renderer's copy).
       u32 psxr_alpha = 0;
       if (m_psxr_layers_on)
@@ -3829,6 +3940,7 @@ void GPU_HW::UpdateDisplay()
   // VRAM and kept for PSXRRenderEyes(). Interlaced, 24-bit and downsampled output show the left eye in both.
   SetEyeLeft();
   UpdateDisplayForCurrentEye();
+  PSXRFovNotePicture(); // PSXR foveation: the left eye's (the right VRAM has its picture in the same place)
   m_left_display_depth = m_display_depth_buffer;
   m_right_display_valid = false;
   if (m_stereo_active && m_display_texture && !g_settings.debugging.show_vram && !IsInterlacedDisplayEnabled() &&
@@ -4495,6 +4607,14 @@ void GPU_HW::PSXRBeginFrame()
 
   status.draws = m_frame_draws;
   status.draws_3d = m_frame_draws_3d;
+
+  // PSXR foveation: a line every 600 frames while the level is above Off.
+  if (m_psxr_fov && PSXRFoveation::Active() && (++m_psxr_fov_frames % 600) == 1)
+  {
+    INFO_LOG("PSXR foveation: {} coarse batch draws last frame ({} draws, {} 3D)", m_psxr_fov_draws, m_frame_draws,
+             m_frame_draws_3d);
+  }
+  m_psxr_fov_draws = 0;
   if (status.boot_grace > 0)
   {
     status.boot_grace--;
@@ -4627,6 +4747,10 @@ bool GPU_HW::PSXRRenderEyes(GPUTexture* color, GPUTexture* depth, bool sbs)
     (sbs && right_valid && !GTE::GetImmersiveView().camera) ? static_cast<s32>(std::lround(PSXRStereo::ConvergenceShare(PSXRStereo::GetConfig().convergence) *
                                        static_cast<float>(draw_rect.width()))) :
           0;
+
+  // PSXR foveation: the convergence shift moves each eye's picture, so its rings move the other way in VRAM.
+  if (m_psxr_fov)
+    PSXRFoveation::SetEyeShift(static_cast<float>(conv_px) * m_psxr_fov_kx, -static_cast<float>(conv_px) * m_psxr_fov_kx);
 
   g_gpu_device->ClearRenderTarget(color, GPUDevice::DEFAULT_CLEAR_COLOR);
   if (depth)
