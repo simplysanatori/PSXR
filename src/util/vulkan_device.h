@@ -251,6 +251,8 @@ public:
   /// For hosts that hand a finished texture to someone else on the same queue (libretro set_image): ends the
   /// render pass, moves the texture to shader-read layout and submits.
   void SubmitTextureForExternalUse(VulkanTexture* texture, bool wait_for_completion);
+  /// PSXR: several textures in one submit (a colour frame and its depth for the libretro frontend).
+  void SubmitTexturesForExternalUse(VulkanTexture* const* textures, u32 count, bool wait_for_completion);
   void SubmitCommandBuffer(bool wait_for_completion, const std::string_view reason);
   void SubmitCommandBufferAndRestartRenderPass(const std::string_view reason);
 

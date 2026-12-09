@@ -211,6 +211,11 @@ public:
   // Ensures all buffered vertices are drawn.
   virtual void FlushRender() = 0;
 
+  /// PSXR Geometry 3D (core/psxr_stereo.h): draws the shown frame into `color` (side by side if `sbs`: the left
+  /// eye in the left half, the right eye in the right half; a game without 3D shows the same picture in both) and
+  /// its PGXP depth (linear w, 1 = far) into `depth` (R32F, same size; may be null). False if the renderer can't.
+  virtual bool PSXRRenderEyes(GPUTexture* color, GPUTexture* depth, bool sbs) { return false; }
+
   /// Helper function for computing the draw rectangle in a larger window.
   void CalculateDrawRect(s32 window_width, s32 window_height, bool apply_rotation, bool apply_aspect_ratio,
                          GSVector4i* display_rect, GSVector4i* draw_rect) const;
@@ -637,7 +642,9 @@ protected:
   void SetDisplayTexture(GPUTexture* texture, GPUTexture* depth_texture, s32 view_x, s32 view_y, s32 view_width,
                          s32 view_height);
 
-  bool RenderDisplay(GPUTexture* target, const GSVector4i display_rect, const GSVector4i draw_rect, bool postfx);
+  /// PSXR: `clip`, if given, limits drawing to that part of the target (one eye's half).
+  bool RenderDisplay(GPUTexture* target, const GSVector4i display_rect, const GSVector4i draw_rect, bool postfx,
+                     const GSVector4i* clip = nullptr);
 
   bool Deinterlace(u32 field, u32 line_skip);
   bool DeinterlaceExtractField(u32 dst_bufidx, GPUTexture* src, u32 x, u32 y, u32 width, u32 height, u32 line_skip);

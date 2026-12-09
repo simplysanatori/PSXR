@@ -1,5 +1,9 @@
 // SPDX-FileCopyrightText: 2019-2024 Connor McLaughlin <stenzek@gmail.com>
+// SPDX-FileCopyrightText: 2023-2026 Citra Emulator Project / Azahar Emulator Project (EyeShift, glsl_shader_gen.cpp)
+// SPDX-FileCopyrightText: 2026 PSXR contributors
 // SPDX-License-Identifier: (GPL-3.0 OR CC-BY-NC-ND-4.0)
+// The PSXR Geometry 3D eye shift in the batch vertex shader is GPL-3.0 only: Azahar VR's code is GPLv3 or any
+// later version.
 
 #include "gpu_hw_shadergen.h"
 
@@ -53,7 +57,9 @@ void GPU_HW_ShaderGen::WriteBatchUniformBuffer(std::stringstream& ss)
   DeclareUniformBuffer(ss,
                        {"uint2 u_texture_window_and", "uint2 u_texture_window_or", "float u_src_alpha_factor",
                         "float u_dst_alpha_factor", "uint u_interlaced_displayed_field",
-                        "bool u_set_mask_while_drawing"},
+                        "bool u_set_mask_while_drawing", "float u_eye_shift", "float u_eye_conv",
+                        "float u_hud_shift", "float u_camera_zoom", "float4 u_eye_view_rect",
+                        "float2 u_eye_view_center", "float2 u_eye_pad"},
                        false);
 }
 
@@ -118,6 +124,35 @@ std::string GPU_HW_ShaderGen::GenerateBatchVertexShader(bool textured, bool pale
   // 0..1 to -1..1 depth range.
   pos_z = (pos_z * 2.0) - 1.0;
 #endif
+
+  // PSXR Geometry 3D, ported from Azahar VR's EyeShift (glsl_shader_gen.cpp, GPLv3+; core/psxr_stereo.h).
+  // In NDC before the multiply by w below, so the move is linear in clip space and a triangle stays exact
+  // (but where the near limit holds it). A 3D batch moves each vertex across by its depth (PGXP w, linear:
+  // the far plane by the whole shift, the convergence depth not at all, nearer the other way). A 2D batch
+  // (u_eye_shift 0) stays, or with HUD Depth moves as a whole piece, but not a vertex on or past the edge of
+  // the picture (a full-screen pass stays whole). Zero uniforms: nothing moves.
+  if (u_hud_shift != 0.0)
+  {
+    if (pos_x > u_eye_view_rect.x && pos_x < u_eye_view_rect.z && pos_y > u_eye_view_rect.y &&
+        pos_y < u_eye_view_rect.w)
+    {
+      pos_x += u_hud_shift;
+    }
+  }
+  else
+  {
+    // 3D Field of View: the 3D drawn smaller around the middle of the picture.
+    if (u_camera_zoom > 1.0001)
+    {
+      pos_x = u_eye_view_center.x + (pos_x - u_eye_view_center.x) / u_camera_zoom;
+      pos_y = u_eye_view_center.y + (pos_y - u_eye_view_center.y) / u_camera_zoom;
+    }
+    if (u_eye_shift != 0.0 && pos_w > 0.0)
+    {
+      float eye_f = (pos_w <= 1e-5) ? 0.0 : ((u_eye_conv > 0.0) ? clamp(1.0 - u_eye_conv / pos_w, -1.5, 1.0) : 1.0);
+      pos_x += u_eye_shift * eye_f;
+    }
+  }
 
   // NDC space Y flip in Vulkan.
 #if API_OPENGL || API_OPENGL_ES || API_VULKAN

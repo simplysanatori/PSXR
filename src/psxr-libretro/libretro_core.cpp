@@ -15,6 +15,7 @@
 #include "core/game_list.h"
 #include "core/gpu.h"
 #include "core/host.h"
+#include "core/psxr_stereo.h"
 #include "core/settings.h"
 #include "core/spu.h"
 #include "core/system.h"
@@ -39,6 +40,8 @@
 
 #include "libretro.h"
 #include "libretro_vulkan.h"
+#include "psxr_libretro_depth.h"
+#include "test_host/psxr_libretro_vr.h"
 
 #include <array>
 #include <cstdarg>
@@ -70,6 +73,15 @@ struct CoreState
   bool booted = false;
 
   std::unique_ptr<GPUTexture> output_texture;
+  std::unique_ptr<GPUTexture> depth_texture; // PSXR: the shown frame's depth (R32F), same size as output_texture
+
+  // PSXR Geometry 3D / depth: what the frontend was last told.
+  bool views_sbs = false;
+  unsigned views_eye_width = 0, views_height = 0;
+  unsigned geometry_width = 0, geometry_height = 0;
+  float geometry_aspect = 0.0f;
+  bool depth_refused = false;  // the frontend said no to PSXR_SET_DEPTH_IMAGE: not again this session
+  int has_3d_sent = -1;        // psxr_ps1_has_3d last sent with SET_VARIABLE
   std::vector<AudioStream::SampleType> audio_buffer;
 };
 } // namespace
@@ -116,7 +128,18 @@ static void LibretroLogCallback(void* user, const char* channel, const char* fun
 static const retro_variable s_core_variables[] = {
   {"psxr_ps1_renderer", "Renderer; vulkan|software"},
   {"psxr_ps1_resolution_scale", "Internal Resolution; 1|2|3|4|5|6|8"},
-  {"psxr_ps1_pgxp", "PGXP Geometry Correction; disabled|enabled"},
+  {"psxr_ps1_pgxp", "PGXP Geometry Correction; enabled|disabled"},
+  // PSXR Geometry 3D (core/psxr_stereo.h). geometry and zbuffer turn PGXP and its depth buffer on.
+  {"psxr_ps1_stereo", "Stereoscopic 3D; disabled|geometry|zbuffer"},
+  {"psxr_ps1_stereo_separation",
+   "3D Depth (percent of default); 100|0|10|20|30|40|50|60|70|80|90|110|120|130|140|150|160|170|180|190|200"},
+  {"psxr_ps1_stereo_convergence", "3D Convergence; 0|-100|-90|-80|-70|-60|-50|-40|-30|-20|-10|10|20|30|40|50|60|70|80|"
+                                  "90|100"},
+  {"psxr_ps1_hud_depth", "HUD Depth; 0|-50|-40|-30|-20|-10|10|20|30|40|50"},
+  {"psxr_ps1_3d_fov", "3D Field of View; 100|110|120|130|140|150|160"},
+  {"psxr_depth", "Depth Layer; disabled|enabled"},
+  // Read back: the core sets it (SET_VARIABLE) once the game draws 3D, so the frontend can offer 2D modes instead.
+  {"psxr_ps1_has_3d", "Game Has 3D (set by the core); false|true"},
   {nullptr, nullptr},
 };
 
@@ -152,12 +175,41 @@ static bool ApplyCoreOptions()
     changed = true;
   }
 
+  // PGXP is on by default: has_3d (psxr_ps1_has_3d) counts PGXP polygons, so it reads false while PGXP is off.
+  // PSXR Geometry 3D and depth: live, read by the GPU each frame. They need PGXP with its depth buffer (and the
+  // texture correction that gives the per-vertex w), and progressive output.
+  PSXRStereo::Config& cfg = PSXRStereo::GetConfig();
+  const auto int_option = [](const char* key, s32 def, s32 lo, s32 hi) {
+    const char* v = GetCoreVariable(key);
+    return std::clamp(v ? StringUtil::FromChars<s32>(v).value_or(def) : def, lo, hi);
+  };
+  const char* stereo_value = GetCoreVariable("psxr_ps1_stereo");
+  cfg.mode = (stereo_value && std::strcmp(stereo_value, "geometry") == 0) ? PSXRStereo::Mode::Geometry :
+             (stereo_value && std::strcmp(stereo_value, "zbuffer") == 0)  ? PSXRStereo::Mode::ZBuffer :
+                                                                             PSXRStereo::Mode::Disabled;
+  cfg.separation_pct = static_cast<u32>(int_option("psxr_ps1_stereo_separation", 100, 0, 200));
+  cfg.convergence = int_option("psxr_ps1_stereo_convergence", 0, -100, 100);
+  cfg.hud_depth = int_option("psxr_ps1_hud_depth", 0, -50, 50);
+  cfg.fov_pct = static_cast<u32>(int_option("psxr_ps1_3d_fov", 100, 100, 160));
+  const char* depth_value = GetCoreVariable("psxr_depth");
+  cfg.depth = (depth_value && std::strcmp(depth_value, "enabled") == 0);
+  const bool needs_depth_buffer = (cfg.mode != PSXRStereo::Mode::Disabled || cfg.depth);
+
   const char* pgxp_value = GetCoreVariable("psxr_ps1_pgxp");
-  const bool pgxp = (pgxp_value && std::strcmp(pgxp_value, "enabled") == 0);
-  if (si.GetBoolValue("GPU", "PGXPEnable", false) != pgxp)
+  const bool pgxp = needs_depth_buffer || (!pgxp_value || std::strcmp(pgxp_value, "enabled") == 0);
+  const auto set_bool = [&si, &changed](const char* section, const char* key, bool value, bool def) {
+    if (si.GetBoolValue(section, key, def) != value)
+    {
+      si.SetBoolValue(section, key, value);
+      changed = true;
+    }
+  };
+  set_bool("GPU", "PGXPEnable", pgxp, false);
+  set_bool("GPU", "PGXPDepthBuffer", needs_depth_buffer, false);
+  if (needs_depth_buffer)
   {
-    si.SetBoolValue("GPU", "PGXPEnable", pgxp);
-    changed = true;
+    set_bool("GPU", "PGXPTextureCorrection", true, true);
+    set_bool("GPU", "DisableInterlacing", true, true);
   }
 
   return changed;
@@ -297,6 +349,7 @@ static void DestroyVulkanDevice()
   if (System::IsValid())
     System::ShutdownSystem(false);
   s_core.output_texture.reset();
+  s_core.depth_texture.reset();
   Host::ReleaseGPUDevice();
   VulkanDevice::SetExternalContext(nullptr);
   s_core.booted = false;
@@ -410,40 +463,9 @@ static void UpdateInput()
            AnalogController::HalfAxis::RDown);
 }
 
-static void PresentFrame()
+// The libretro view of a Vulkan texture, as the frontend samples it.
+static retro_vulkan_image MakeRetroImage(VulkanTexture* vtex)
 {
-  const s32 width = g_gpu ? g_gpu->GetDisplayTextureViewWidth() : 0;
-  const s32 height = g_gpu ? g_gpu->GetDisplayTextureViewHeight() : 0;
-  if (width <= 0 || height <= 0 || !s_core.vulkan)
-  {
-    s_core.video_refresh(nullptr, 0, 0, 0);
-    return;
-  }
-
-  if (!s_core.output_texture || s_core.output_texture->GetWidth() != static_cast<u32>(width) ||
-      s_core.output_texture->GetHeight() != static_cast<u32>(height))
-  {
-    s_core.output_texture.reset();
-    s_core.output_texture = g_gpu_device->FetchTexture(width, height, 1, 1, 1, GPUTexture::Type::RenderTarget,
-                                                       GPUTexture::Format::RGBA8);
-    if (!s_core.output_texture)
-    {
-      ERROR_LOG("Failed to create {}x{} output texture", width, height);
-      s_core.video_refresh(nullptr, 0, 0, 0);
-      return;
-    }
-  }
-
-  // Aspect ratio is reported through av_info; the frame itself is the internal-resolution image.
-  if (!g_gpu->RenderDisplayToTexture(s_core.output_texture.get(), false))
-  {
-    s_core.video_refresh(nullptr, 0, 0, 0);
-    return;
-  }
-
-  VulkanTexture* vtex = static_cast<VulkanTexture*>(s_core.output_texture.get());
-  VulkanDevice::GetInstance().SubmitTextureForExternalUse(vtex, false);
-
   retro_vulkan_image image = {};
   image.image_view = vtex->GetView();
   image.image_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -454,8 +476,147 @@ static void PresentFrame()
   image.create_info.components = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
                                   VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
   image.create_info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  return image;
+}
+
+static bool EnsureTexture(std::unique_ptr<GPUTexture>& tex, u32 width, u32 height, GPUTexture::Format format)
+{
+  if (tex && tex->GetWidth() == width && tex->GetHeight() == height && tex->GetFormat() == format)
+    return true;
+  tex.reset();
+  tex = g_gpu_device->FetchTexture(width, height, 1, 1, 1, GPUTexture::Type::RenderTarget, format);
+  if (!tex)
+    ERROR_LOG("Failed to create {}x{} output texture", width, height);
+  return static_cast<bool>(tex);
+}
+
+// PSXR: each eye's half of a side-by-side frame (SET_VIDEO_VIEWS), sent when it changes; none for a flat frame.
+static void SendViews(bool sbs, unsigned eye_width, unsigned height)
+{
+  if (sbs == s_core.views_sbs && (!sbs || (eye_width == s_core.views_eye_width && height == s_core.views_height)))
+    return;
+  s_core.views_sbs = sbs;
+  s_core.views_eye_width = eye_width;
+  s_core.views_height = height;
+
+  static retro_video_view views[2];
+  const float aspect = height ? static_cast<float>(eye_width) / static_cast<float>(height) : 0.0f;
+  views[0] = {0, 0, eye_width, height, 0, RETRO_VIDEO_VIEW_EYE_LEFT, aspect};
+  views[1] = {eye_width, 0, eye_width, height, 0, RETRO_VIDEO_VIEW_EYE_RIGHT, aspect};
+  retro_video_views info = {};
+  info.views = sbs ? views : nullptr;
+  info.num_views = sbs ? 2 : 0;
+  info.reference_space = RETRO_VR_REFERENCE_SPACE_LOCAL;
+  s_core.environment(RETRO_ENVIRONMENT_SET_VIDEO_VIEWS, &info);
+}
+
+// The frame's size and aspect: a side-by-side frame is twice as wide, so its aspect is twice the game's (the
+// frontend takes one eye's share of it).
+static void SendGeometry(unsigned width, unsigned height, bool sbs)
+{
+  const float aspect = g_gpu->ComputeDisplayAspectRatio() * (sbs ? 2.0f : 1.0f);
+  if (width == s_core.geometry_width && height == s_core.geometry_height && aspect == s_core.geometry_aspect)
+    return;
+  s_core.geometry_width = width;
+  s_core.geometry_height = height;
+  s_core.geometry_aspect = aspect;
+  const u32 scale = std::max<u32>(g_settings.gpu_resolution_scale, 1u);
+  retro_game_geometry geometry = {};
+  geometry.base_width = width;
+  geometry.base_height = height;
+  geometry.max_width = 2048 * scale;
+  geometry.max_height = 512 * scale;
+  geometry.aspect_ratio = aspect;
+  s_core.environment(RETRO_ENVIRONMENT_SET_GEOMETRY, &geometry);
+}
+
+// psxr_ps1_has_3d is read back by the frontend: the core sets it whenever it changes.
+static void SendHas3D()
+{
+  const bool has_3d = PSXRStereo::GetStatus().has_3d;
+  if (s_core.has_3d_sent == static_cast<int>(has_3d))
+    return;
+  s_core.has_3d_sent = static_cast<int>(has_3d);
+  retro_variable var = {"psxr_ps1_has_3d", has_3d ? "true" : "false"};
+  s_core.environment(RETRO_ENVIRONMENT_SET_VARIABLE, &var);
+  INFO_LOG("psxr_ps1_has_3d = {} ({} 3D draws of {} last frame)", var.value, PSXRStereo::GetStatus().draws_3d,
+           PSXRStereo::GetStatus().draws);
+}
+
+static void PresentFrame()
+{
+  SendHas3D();
+
+  const s32 width = g_gpu ? g_gpu->GetDisplayTextureViewWidth() : 0;
+  const s32 height = g_gpu ? g_gpu->GetDisplayTextureViewHeight() : 0;
+  if (width <= 0 || height <= 0 || !s_core.vulkan)
+  {
+    s_core.video_refresh(nullptr, 0, 0, 0);
+    return;
+  }
+
+  // Geometry 3D: both eyes side by side (each the game's picture size). Depth: same size and halves as the colour.
+  const PSXRStereo::Config& cfg = PSXRStereo::GetConfig();
+  bool sbs = (cfg.mode == PSXRStereo::Mode::Geometry && g_gpu->IsHardwareRenderer());
+  bool want_depth = (cfg.depth || cfg.mode == PSXRStereo::Mode::ZBuffer) && !s_core.depth_refused &&
+                    g_gpu->IsHardwareRenderer();
+  const u32 out_width = static_cast<u32>(width) * (sbs ? 2u : 1u);
+  if (!EnsureTexture(s_core.output_texture, out_width, static_cast<u32>(height), GPUTexture::Format::RGBA8) ||
+      (want_depth &&
+       !EnsureTexture(s_core.depth_texture, out_width, static_cast<u32>(height), GPUTexture::Format::R32F)))
+  {
+    s_core.video_refresh(nullptr, 0, 0, 0);
+    return;
+  }
+  if (!want_depth)
+    s_core.depth_texture.reset();
+
+  // Aspect ratio is reported through av_info/SET_GEOMETRY; the frame itself is the internal-resolution image.
+  if (sbs || want_depth)
+  {
+    if (!g_gpu->PSXRRenderEyes(s_core.output_texture.get(), want_depth ? s_core.depth_texture.get() : nullptr, sbs))
+    {
+      s_core.video_refresh(nullptr, 0, 0, 0);
+      return;
+    }
+  }
+  else if (!g_gpu->RenderDisplayToTexture(s_core.output_texture.get(), false))
+  {
+    s_core.video_refresh(nullptr, 0, 0, 0);
+    return;
+  }
+
+  SendViews(sbs, static_cast<unsigned>(width), static_cast<unsigned>(height));
+  SendGeometry(out_width, static_cast<unsigned>(height), sbs);
+
+  VulkanTexture* vtex = static_cast<VulkanTexture*>(s_core.output_texture.get());
+  VulkanTexture* dtex = want_depth ? static_cast<VulkanTexture*>(s_core.depth_texture.get()) : nullptr;
+  VulkanTexture* const submit[2] = {vtex, dtex};
+  VulkanDevice::GetInstance().SubmitTexturesForExternalUse(submit, dtex ? 2u : 1u, false);
+
+  const retro_vulkan_image image = MakeRetroImage(vtex);
   s_core.vulkan->set_image(s_core.vulkan->handle, &image, 0, nullptr, VK_QUEUE_FAMILY_IGNORED);
-  s_core.video_refresh(RETRO_HW_FRAME_BUFFER_VALID, static_cast<unsigned>(width), static_cast<unsigned>(height), 0);
+
+  // PSXR depth: PGXP's w (GTE SZ / 32768, linear in eye distance; 1 where nothing 3D was drawn), after set_image
+  // and before the frame is handed over.
+  if (dtex)
+  {
+    static retro_vulkan_image depth_image;
+    depth_image = MakeRetroImage(dtex);
+    retro_psxr_depth_image depth = {};
+    depth.version = 1;
+    depth.image = &depth_image;
+    depth.near_z = 0.0f;
+    depth.far_z = 0.0f;
+    depth.flags = RETRO_PSXR_DEPTH_LINEAR;
+    if (!s_core.environment(RETRO_ENVIRONMENT_PSXR_SET_DEPTH_IMAGE, &depth))
+    {
+      INFO_LOG("The frontend takes no depth image: not sending it again this session");
+      s_core.depth_refused = true;
+    }
+  }
+
+  s_core.video_refresh(RETRO_HW_FRAME_BUFFER_VALID, out_width, static_cast<unsigned>(height), 0);
 }
 
 static void OutputAudio()
@@ -700,6 +861,12 @@ RETRO_EXPORT void retro_unload_game(void)
     System::ShutdownSystem(false);
   s_core.booted = false;
   s_core.game_path.clear();
+  s_core.views_sbs = false;
+  s_core.geometry_width = s_core.geometry_height = 0;
+  s_core.geometry_aspect = 0.0f;
+  s_core.depth_refused = false;
+  s_core.has_3d_sent = -1;
+  PSXRStereo::GetStatus() = {};
 }
 
 RETRO_EXPORT unsigned retro_get_region(void)

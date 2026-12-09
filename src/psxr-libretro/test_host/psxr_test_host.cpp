@@ -32,6 +32,7 @@
 
 #include "libretro_vulkan.h"
 #include "psxr_libretro_vr.h"
+#include "../psxr_libretro_depth.h"
 
 #include <zlib.h>
 
@@ -804,6 +805,7 @@ struct RunSpec
   unsigned frames = 300;
   unsigned state_at = 0;
   std::map<std::string, std::string> options;
+  std::multimap<unsigned, std::pair<std::string, std::string>> options_at; // opt_at=FRAME:key=value (live change)
   std::vector<Press> presses;
   unsigned vr_status = 0;
   unsigned shots = 0; // PNG every N frames: <png without .png>-<frame>.png
@@ -849,6 +851,13 @@ struct Session
   unsigned vr_status_calls = 0, vr_frame_state_calls = 0, vr_head_pose_calls = 0, views_calls = 0;
   std::vector<retro_video_view> views;
   unsigned views_flags = 0;
+
+  // PSXR private calls
+  std::map<std::string, std::string> core_set; // SET_VARIABLE (read-back options)
+  retro_vulkan_image depth_image = {};
+  bool have_depth = false;
+  unsigned depth_calls = 0;
+  unsigned depth_flags = 0;
 };
 Session* s_session = nullptr;
 
@@ -1112,22 +1121,38 @@ void DestroyHWContext()
 // Readback + PNG
 //////////////////////////////////////////////////////////////////////////
 
+bool ReadbackImage(const retro_vulkan_image& img, unsigned w, unsigned h, std::vector<uint8_t>* rgba);
+
 bool ReadbackLastImage(std::vector<uint8_t>* rgba, unsigned* out_w, unsigned* out_h)
 {
   Session& s = *s_session;
-  Vk& vk = s_vk;
   if (!s.have_image || s.frame_width == 0)
     return false;
-
-  const unsigned w = s.frame_width;
-  const unsigned h = s.frame_height;
-  const VkImage image = s.last_image.create_info.image;
   const VkFormat format = s.last_image.create_info.format;
   if (format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_B8G8R8A8_UNORM)
   {
     Log("unexpected image format %d", static_cast<int>(format));
     return false;
   }
+  if (!ReadbackImage(s.last_image, s.frame_width, s.frame_height, rgba))
+    return false;
+  if (format == VK_FORMAT_B8G8R8A8_UNORM)
+  {
+    for (size_t i = 0; i < rgba->size(); i += 4)
+      std::swap((*rgba)[i], (*rgba)[i + 2]);
+  }
+  *out_w = s.frame_width;
+  *out_h = s.frame_height;
+  return true;
+}
+
+// Raw texels (4 bytes each: RGBA8 or R32F) of the top-left w x h of an image the core handed over.
+bool ReadbackImage(const retro_vulkan_image& img, unsigned w, unsigned h, std::vector<uint8_t>* rgba)
+{
+  Session& s = *s_session;
+  Vk& vk = s_vk;
+  (void)s;
+  const VkImage image = img.create_info.image;
 
   const VkDeviceSize size = static_cast<VkDeviceSize>(w) * h * 4;
   VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -1175,7 +1200,7 @@ bool ReadbackLastImage(std::vector<uint8_t>* rgba, unsigned* out_w, unsigned* ou
   VkImageMemoryBarrier barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
   barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
   barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-  barrier.oldLayout = s.last_image.image_layout;
+  barrier.oldLayout = img.image_layout;
   barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
   barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -1192,7 +1217,7 @@ bool ReadbackLastImage(std::vector<uint8_t>* rgba, unsigned* out_w, unsigned* ou
   barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
   barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
   barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-  barrier.newLayout = s.last_image.image_layout;
+  barrier.newLayout = img.image_layout;
   vk.CmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
                         nullptr, 1, &barrier);
   vk.EndCommandBuffer(cmd);
@@ -1211,17 +1236,10 @@ bool ReadbackLastImage(std::vector<uint8_t>* rgba, unsigned* out_w, unsigned* ou
   rgba->resize(size);
   std::memcpy(rgba->data(), map, size);
   vk.UnmapMemory(vk.device, memory);
-  if (format == VK_FORMAT_B8G8R8A8_UNORM)
-  {
-    for (size_t i = 0; i < rgba->size(); i += 4)
-      std::swap((*rgba)[i], (*rgba)[i + 2]);
-  }
 
   vk.DestroyCommandPool(vk.device, pool, nullptr);
   vk.DestroyBuffer(vk.device, buffer, nullptr);
   vk.FreeMemory(vk.device, memory, nullptr);
-  *out_w = w;
-  *out_h = h;
   return true;
 }
 
@@ -1287,6 +1305,50 @@ struct Picture
   double mean = 0.0;
 };
 
+// PSXR_SET_DEPTH_IMAGE: the last depth image (R32F) as numbers and a grey picture (<png>-depth.png, near light).
+void GrabDepth(const std::string& png, unsigned w, unsigned h)
+{
+  Session& s = *s_session;
+  if (!s.have_depth)
+    return;
+  if (s.depth_image.create_info.format != VK_FORMAT_R32_SFLOAT)
+  {
+    Log("depth image format %d (only R32F is dumped)", static_cast<int>(s.depth_image.create_info.format));
+    return;
+  }
+  std::vector<uint8_t> raw;
+  if (!ReadbackImage(s.depth_image, w, h, &raw))
+    return;
+  const float* d = reinterpret_cast<const float*>(raw.data());
+  const size_t n = static_cast<size_t>(w) * h;
+  float lo = 1e30f, hi = -1e30f;
+  size_t drawn = 0;
+  double sum = 0.0;
+  for (size_t i = 0; i < n; i++)
+  {
+    if (d[i] >= 1.0f)
+      continue;
+    drawn++;
+    lo = std::min(lo, d[i]);
+    hi = std::max(hi, d[i]);
+    sum += d[i];
+  }
+  Log("depth %ux%u (flags %u, %u calls): %.1f%% drawn, min %.5f max %.5f mean %.5f", w, h, s.depth_flags,
+      s.depth_calls, 100.0 * drawn / n, drawn ? lo : 0.0f, drawn ? hi : 0.0f, drawn ? sum / drawn : 0.0);
+  if (png.empty() || !drawn)
+    return;
+  std::vector<uint8_t> grey(n * 4);
+  const float range = hi > lo ? hi - lo : 1.0f;
+  for (size_t i = 0; i < n; i++)
+  {
+    const uint8_t v = d[i] >= 1.0f ? 0 : static_cast<uint8_t>(255.0f - 215.0f * (d[i] - lo) / range);
+    grey[i * 4] = grey[i * 4 + 1] = grey[i * 4 + 2] = v;
+    grey[i * 4 + 3] = 255;
+  }
+  const std::string out = png.substr(0, png.size() - 4) + "-depth.png";
+  Log(WritePNG(out, grey, w, h) ? "wrote %s" : "failed to write %s", out.c_str());
+}
+
 bool Grab(Picture* pic, const std::string& png)
 {
   if (!ReadbackLastImage(&pic->rgba, &pic->w, &pic->h))
@@ -1308,6 +1370,7 @@ bool Grab(Picture* pic, const std::string& png)
   Log("frame %ux%u: %.1f%% non-black, mean %.1f", pic->w, pic->h, pic->lit_percent, pic->mean);
   if (!png.empty())
     Log(WritePNG(png, pic->rgba, pic->w, pic->h) ? "wrote %s" : "failed to write %s", png.c_str());
+  GrabDepth(png, pic->w, pic->h);
   return true;
 }
 
@@ -1526,6 +1589,30 @@ bool Environment(unsigned cmd, void* data)
         return false;
       FillFrameState(static_cast<retro_vr_frame_state*>(data));
       return true;
+
+    case RETRO_ENVIRONMENT_SET_VARIABLE:
+    {
+      const auto* var = static_cast<const retro_variable*>(data);
+      if (!var || !var->key)
+        return true; // the "is this supported" probe
+      Log("frame %u: core set %s = %s", s.frame, var->key, var->value ? var->value : "(null)");
+      s.core_set[var->key] = var->value ? var->value : "";
+      return true;
+    }
+
+    case RETRO_ENVIRONMENT_PSXR_SET_DEPTH_IMAGE:
+    {
+      const auto* d = static_cast<const retro_psxr_depth_image*>(data);
+      if (!d || d->version != 1 || !d->image)
+        return false;
+      if (s.depth_calls++ == 0)
+        Log("frame %u: first PSXR_SET_DEPTH_IMAGE (format %d, flags %u, near %g far %g)", s.frame,
+            static_cast<int>(d->image->create_info.format), d->flags, d->near_z, d->far_z);
+      s.depth_image = *d->image;
+      s.depth_flags = d->flags;
+      s.have_depth = true;
+      return true;
+    }
 
     case RETRO_ENVIRONMENT_GET_VR_HEAD_POSE:
       // libretro.h defines no payload type for 98; log that a core asked and answer nothing.
@@ -1938,6 +2025,12 @@ bool RunCore(const RunSpec& spec)
         next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(frame_time);
         std::this_thread::sleep_until(next);
       }
+      for (auto [it, end] = spec.options_at.equal_range(session.frame); it != end; ++it)
+      {
+        Log("frame %u: option %s = %s (live)", session.frame, it->second.first.c_str(), it->second.second.c_str());
+        session.options[it->second.first] = it->second.second;
+        session.options_changed = true;
+      }
       const unsigned presented_before = session.frames_presented;
       c.retro_run();
       session.frame++;
@@ -2150,6 +2243,15 @@ bool ParseRunArg(RunSpec& spec, const std::string& arg)
     if (eq2 == std::string::npos)
       return false;
     spec.options[value.substr(0, eq2)] = value.substr(eq2 + 1);
+  }
+  else if (key == "opt_at") // FRAME:key=value, a live option change before that frame's retro_run
+  {
+    const size_t colon = value.find(':');
+    const size_t eq2 = value.find('=');
+    if (colon == std::string::npos || eq2 == std::string::npos || eq2 < colon)
+      return false;
+    spec.options_at.emplace(static_cast<unsigned>(std::strtoul(value.c_str(), nullptr, 10)),
+                            std::make_pair(value.substr(colon + 1, eq2 - colon - 1), value.substr(eq2 + 1)));
   }
   else if (key == "press") // FRAME:LEN:buttons
   {

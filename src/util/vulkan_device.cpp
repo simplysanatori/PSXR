@@ -1653,6 +1653,16 @@ void VulkanDevice::SubmitTextureForExternalUse(VulkanTexture* texture, bool wait
   SubmitCommandBuffer(wait_for_completion);
 }
 
+void VulkanDevice::SubmitTexturesForExternalUse(VulkanTexture* const* textures, u32 count, bool wait_for_completion)
+{
+  if (InRenderPass())
+    EndRenderPass();
+
+  for (u32 i = 0; i < count; i++)
+    textures[i]->TransitionToLayout(VulkanTexture::Layout::ShaderReadOnly);
+  SubmitCommandBuffer(wait_for_completion);
+}
+
 void VulkanDevice::SubmitCommandBuffer(bool wait_for_completion)
 {
   DebugAssert(!InRenderPass());
