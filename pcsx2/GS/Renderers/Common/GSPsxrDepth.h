@@ -161,3 +161,13 @@ namespace GSPsxrDepth
 		return out;
 	}
 } // namespace GSPsxrDepth
+
+// PSXR has_3d: whether the game draws 3D at all (armsx2_has_3d, pcsx2/VR/PsxrFrameCalls). Counted for
+// every draw whether or not psxr_depth is on: a triangle or line draw with a depth test that keeps
+// the nearer (ZTST GEQUAL/GREATER) and a Z that varies across it. Sprites, Z-less 2D and constant-Z
+// draws (2D screens, video) never count. The GS thread adds, the frame's present takes them.
+namespace GSPsxr3D
+{
+	inline std::atomic<u32> s_draws{0};
+}
+

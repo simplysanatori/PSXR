@@ -296,6 +296,9 @@ void VSync()
 	PSXRImmersive::BeforeFrame(NativeEnvironment);
 	if (GSFoveation::FrontendCan())
 		PsxrFrameCalls::AskFoveation(NativeEnvironment);
+	// Flat has no frame sink: whether the game is 3D is noted each vsync instead (Flat 3D needs it).
+	if (!s_vr)
+		PsxrFrameCalls::NoteHas3d(NativeEnvironment);
 	if (s_analog_frames > 0 && --s_analog_frames == 0)
 		Pad::SetControllerState(0, PadDualshock2::PAD_ANALOG, 0.0f);
 	if (!s_shell || !s_vr)

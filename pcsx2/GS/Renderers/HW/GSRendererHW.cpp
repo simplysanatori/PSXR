@@ -7103,6 +7103,10 @@ void GSRendererHW::Draw()
 	else if (!skip_draw && !is_possible_mem_clear && !m_texture_shuffle && !m_channel_shuffle && !m_using_temp_z && !m_in_target_draw)
 		OpenRowRun(rt, ds, no_rt, no_ds);
 
+	// PSXR has_3d: a perspective 3D draw (GSPsxrDepth.h GSPsxr3D).
+	if (!skip_draw && ds && m_cached_ctx.TEST.ZTE && m_vt.m_primclass != GS_SPRITE_CLASS && m_vt.m_primclass != GS_POINT_CLASS &&
+		(m_cached_ctx.TEST.ZTST == ZTST_GEQUAL || m_cached_ctx.TEST.ZTST == ZTST_GREATER) && !m_vt.m_eq.z)
+		GSPsxr3D::s_draws.fetch_add(1, std::memory_order_relaxed);
 	// PSXR depth: the shown frame's depth and HUD are kept from here (GSPsxrDepth.h).
 	if (GSPsxrDepth::Enabled())
 		PsxrDepthNoteDraw(rt, ds, src);

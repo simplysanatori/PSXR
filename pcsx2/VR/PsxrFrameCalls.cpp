@@ -10,6 +10,7 @@
 #include "GS/Renderers/Vulkan/GSFoveationVK.h"
 #include "GS/Renderers/Vulkan/VKLibretro.h"
 
+#include <chrono>
 #include <cstring>
 #include <mutex>
 
@@ -22,11 +23,66 @@ namespace PsxrFrameCalls
 		bool s_views_tracked = false; // PSXR Immersive: the last views carried RETRO_VIDEO_VIEWS_FLAG_TRACKED
 		u32 s_views_eye[2][4] = {};
 		bool s_depth_refused = false;
+
+		// PSXR has_3d (armsx2_has_3d, read back by the host: SET_VARIABLE), with PS1's hysteresis
+		// (DuckStation psxr-wave2): a frame is 3D with kFrameDraws perspective draws or more
+		// (GSPsxr3D); "true" after kOnFrames such frames, "false" once the boot grace is over with
+		// none yet, and again only after kOffAfter without one (a long menu or video stays 3D).
+		using Clock = std::chrono::steady_clock;
+		constexpr u32 kFrameDraws = 8;
+		constexpr u32 kOnFrames = 30;
+		constexpr auto kGrace = std::chrono::seconds(15);
+		constexpr auto kOffAfter = std::chrono::minutes(5);
+		Clock::time_point s_start{};
+		Clock::time_point s_last_3d{};
+		u32 s_3d_frames = 0;
+		int s_has_3d_sent = -1; // -1 none yet, 0 false, 1 true
+
+		void NoteHas3dLocked(retro_environment_t env);
+	} // namespace
+
+	void NoteHas3d(retro_environment_t env)
+	{
+		std::lock_guard lock(s_mutex);
+		NoteHas3dLocked(env);
+	}
+
+	namespace
+	{
+		void NoteHas3dLocked(retro_environment_t env)
+		{
+			const Clock::time_point now = Clock::now();
+			if (s_start == Clock::time_point{})
+				s_start = now;
+			const u32 draws = GSPsxr3D::s_draws.exchange(0, std::memory_order_relaxed);
+			if (draws >= kFrameDraws)
+			{
+				s_last_3d = now;
+				if (s_3d_frames < kOnFrames)
+					s_3d_frames++;
+			}
+			int want = s_has_3d_sent;
+			if (s_3d_frames >= kOnFrames && s_has_3d_sent != 1 && s_last_3d == now)
+				want = 1;
+			else if (s_has_3d_sent == -1 && s_3d_frames < kOnFrames && now - s_start >= kGrace)
+				want = 0; // the boot is over and nothing 3D was drawn
+			else if (s_has_3d_sent == 1 && now - s_last_3d >= kOffAfter)
+			{
+				want = 0;
+				s_3d_frames = 0;
+			}
+			if (want == s_has_3d_sent)
+				return;
+			s_has_3d_sent = want;
+			retro_variable var = {"armsx2_has_3d", want ? "true" : "false"};
+			env(RETRO_ENVIRONMENT_SET_VARIABLE, &var);
+		}
 	} // namespace
 
 	void Present(retro_environment_t env, const VKLibretro::Frame& frame)
 	{
 		std::lock_guard lock(s_mutex);
+		NoteHas3dLocked(env);
 		// PSXR: each eye's part of the frame, sent when it changes (none: a flat frame again).
 		// PSXR Immersive: a frame the head's pose went into is TRACKED; without stereo both eyes get the
 		// whole (mono) frame, so a tracked frame always has its two views.
@@ -122,5 +178,8 @@ namespace PsxrFrameCalls
 		s_views_stereo = false;
 		s_views_tracked = false;
 		std::memset(s_views_eye, 0, sizeof(s_views_eye));
+		s_start = s_last_3d = Clock::time_point{};
+		s_3d_frames = 0;
+		s_has_3d_sent = -1;
 	}
 } // namespace PsxrFrameCalls
