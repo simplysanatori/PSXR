@@ -11,6 +11,8 @@
 #include <utility>
 
 #include "vr/menu/menu_settings_3d.h"
+#include "vr/post/post_shaders.h"
+#include "vr/post/shader_files.h"
 #include "vr/settings_keys.h"
 
 namespace PSXR::VR::UI {
@@ -18,6 +20,11 @@ namespace {
 
 std::size_t Index(SettingId id) {
     return static_cast<std::size_t>(id);
+}
+
+// PSXR shaders: whether the game is shown Immersive (no screen, so no shader).
+bool ImmersiveOn(const SettingState& state) {
+    return state.Get(SettingId::ImmersiveMode) != 0.0; // host3d's Immersive Mode
 }
 
 SettingRow Row(SettingId id, const char* key, MenuSection section, RowKind kind, const char* label,
@@ -203,6 +210,46 @@ std::vector<SettingRow> MakeRows() {
              {"Crop", Keys::kEdgeFillCrop, "Trims both sides."},
              {"Black", Keys::kEdgeFillBlack, "Leaves it black."}})));
     }
+    // ---- Settings, Graphics: PSXR shaders, the Picture block (Azahar VR's rows, names, choices,
+    // tooltips and order: Shader, then Custom Shader or Shader Strength and CRT Curvature). It goes
+    // right below the 3D block. ----
+    {
+        std::vector<SettingOption> choices;
+        for (const Post::PostShaderId id : Post::ShadersFor("")) {
+            choices.push_back({Post::ShaderLabel(id), static_cast<double>(id), {}});
+        }
+        rows.push_back(Choice(Shader, Keys::kShader, MenuSection::Display, RowKind::Dropdown,
+                              "Shader", "A filter over the screen, like an LCD grid or a CRT.",
+                              Keys::kShaderDefault, Scope::PerGame, std::move(choices)));
+        // Options are the shader folders' files (GetOptions); the store keeps the file's name.
+        SettingRow custom = Choice(CustomShader, Keys::kCustomShader, MenuSection::Display,
+                                   RowKind::Dropdown, "Custom Shader",
+                                   "Picks a RetroArch .slang or .slangp shader file.", 0,
+                                   Scope::PerGame, {});
+        custom.shown_with = Shader;
+        custom.shown_value = static_cast<double>(Post::PostShaderId::Custom);
+        rows.push_back(std::move(custom));
+        SettingRow strength = Slider(ShaderStrength, Keys::kShaderStrength, MenuSection::Display,
+                                     "Shader Strength",
+                                     "How strongly the shader shows over the picture.",
+                                     Keys::kShaderStrengthDefault, Scope::PerGame, 0, 100, 5, "%",
+                                     0);
+        strength.shown_if = [](const SettingState& state) {
+            const auto id = static_cast<Post::PostShaderId>(std::lround(state.Get(Shader)));
+            return id != Post::PostShaderId::Off && id != Post::PostShaderId::Custom;
+        };
+        rows.push_back(std::move(strength));
+        SettingRow curvature = Slider(CrtCurvature, Keys::kCrtCurvature, MenuSection::Display,
+                                      "CRT Curvature", "How curved the CRT screen looks.",
+                                      Keys::kCrtCurvatureDefault, Scope::PerGame, 0, 100, 5, "%",
+                                      0);
+        curvature.shown_if = [](const SettingState& state) {
+            return Post::UsesCurvature(
+                static_cast<Post::PostShaderId>(std::lround(state.Get(Shader))));
+        };
+        rows.push_back(std::move(curvature));
+    }
+
     rows.push_back(Choice(Background, Keys::kBackground, MenuSection::Display,
                           RowKind::Segmented, "Background", "What shows behind the screen.",
                           Keys::kBackgroundBlack, Scope::Global,
@@ -453,6 +500,9 @@ bool IsShown(const SettingRow& row, const SettingState& state) {
         state.Get(row.also_shown_with) != row.also_shown_value) {
         return false; // PSXR diorama
     }
+    if (row.shown_if && !row.shown_if(state)) { // PSXR shaders
+        return false;
+    }
     return ThreeDShown(row, state) && DioramaShown(row, state);
 }
 
@@ -482,6 +532,13 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
     if (const Lock lock = DioramaLock(row, state); lock != Lock::None) {
         return lock;
     }
+    // PSXR shaders: Immersive has no screen; the shader runs on the screen modes only (3D Depth
+    // Off, plain 2D, included). ImmersiveOn is the one place that knows how Immersive is chosen.
+    if ((row.id == SettingId::Shader || row.id == SettingId::CustomShader ||
+         row.id == SettingId::ShaderStrength || row.id == SettingId::CrtCurvature) &&
+        ImmersiveOn(state)) {
+        return Lock::NoScreen;
+    }
     return ThreeDLock(row, state);
 }
 
@@ -502,6 +559,8 @@ std::string ExplainLock(Lock lock) {
         return "This game's core doesn't hand over its layers yet.";
     case Lock::Game3D: // PSXR diorama, draft
         return "The Diorama is for 2D games; this one is 3D.";
+    case Lock::NoScreen: // PSXR shaders, draft
+        return "Immersive has no screen to put a shader on.";
     case Lock::None:
         break;
     }
@@ -510,6 +569,24 @@ std::string ExplainLock(Lock lock) {
 
 std::vector<SettingOption> GetOptions(const SettingRow& row, const SettingState& state) {
     std::vector<SettingOption> options = row.options;
+    // PSXR shaders: the console's choices (Azahar's ShadersFor), and the shader folders' files.
+    if (row.id == SettingId::Shader) {
+        const char* name = state.console == Console::PS1   ? "PS1"
+                           : state.console == Console::PS2 ? "PS2"
+                           : state.console == Console::PSP ? "PSP"
+                                                           : "";
+        options.clear();
+        for (const Post::PostShaderId id : Post::ShadersFor(name)) {
+            options.push_back({Post::ShaderLabel(id), static_cast<double>(id), {}});
+        }
+    }
+    if (row.id == SettingId::CustomShader) {
+        options.push_back({"None", 0.0, {}}); // draft
+        const std::vector<std::string> files = Post::CustomShaderFiles();
+        for (std::size_t i = 0; i < files.size(); i++) {
+            options.push_back({files[i], static_cast<double>(i + 1), {}});
+        }
+    }
     if (row.id == SettingId::Background && !state.passthrough_ok) {
         std::erase_if(options, [](const SettingOption& o) {
             return o.value == Keys::kBackgroundPassthrough;
@@ -563,6 +640,10 @@ double SliderValue(const SettingRow& row, float t) {
 }
 
 std::string FormatValue(const SettingRow& row, double value) {
+    if (row.id == SettingId::CustomShader) { // PSXR shaders
+        const std::string name = Post::CustomShaderName(static_cast<int>(std::lround(value)));
+        return name.empty() ? "None" : name;
+    }
     if (!row.zero_label.empty() && value <= row.minimum) {
         return row.zero_label;
     }
@@ -595,6 +676,10 @@ std::string DescribeOwnValues(int count) {
 
 void SetDefaults(SettingsStore& store) {
     for (const SettingRow& row : Rows()) {
+        if (row.id == SettingId::CustomShader) { // PSXR shaders: a file name
+            store.SetDefault(row.key, std::string{});
+            continue;
+        }
         if (row.key.empty()) {
             continue; // a header
         }
@@ -606,6 +691,16 @@ SettingValues ReadSettings(const SettingsStore& store, const std::string& game) 
     SettingValues out;
     for (const SettingRow& row : Rows()) {
         const std::size_t i = Index(row.id);
+        if (row.id == SettingId::CustomShader) { // PSXR shaders: the file's name, as its number
+            out.global[i] = out.game[i] = Post::CustomShaderNumber(store.GetString(row.key, ""));
+            SettingValue v;
+            if (!game.empty() && store.Get(PerGameKey(row.key, game), &v) &&
+                std::holds_alternative<std::string>(v)) {
+                out.game[i] = Post::CustomShaderNumber(std::get<std::string>(v));
+                out.own.set(i);
+            }
+            continue;
+        }
         double global = row.default_value;
         ReadNumber(store, row.key, &global);
         out.global[i] = global;
@@ -626,10 +721,15 @@ void WriteSetting(SettingsStore& store, SettingId id, double value, Scope scope,
     if (row.id == SettingId::None) {
         return;
     }
+    // PSXR shaders: Custom Shader keeps the file's name.
+    const SettingValue stored =
+        row.id == SettingId::CustomShader
+            ? SettingValue{Post::CustomShaderName(static_cast<int>(std::lround(value)))}
+            : ToStored(row, value);
     if (scope == Scope::PerGame && row.scope == Scope::PerGame && !game.empty()) {
-        store.Set(PerGameKey(row.key, game), ToStored(row, value));
+        store.Set(PerGameKey(row.key, game), stored);
     } else if (scope == Scope::Global) {
-        store.Set(row.key, ToStored(row, value));
+        store.Set(row.key, stored);
     }
 }
 

@@ -155,4 +155,17 @@ inline constexpr int kEdgeFillCrop = 1;
 inline constexpr int kEdgeFillBlack = 3;
 inline constexpr int kEdgeFillDefault = kEdgeFillBlack;
 
+// PSXR shaders: Azahar VR's Shader rows (vr/post), per game, every console. The stored Shader
+// values are Azahar's ids (vr/post/post_shaders.h PostShaderId).
+inline constexpr const char* kShader = "VR/shader";
+inline constexpr int kShaderDefault = 0; ///< Off
+/// Shader Strength, percent.
+inline constexpr const char* kShaderStrength = "VR/shader_strength";
+inline constexpr double kShaderStrengthDefault = 100.0;
+/// CRT Curvature, percent (the CRTs only).
+inline constexpr const char* kCrtCurvature = "VR/crt_curvature";
+inline constexpr double kCrtCurvatureDefault = 50.0;
+/// Custom Shader: the file's name in the shader folders (vr/post/shader_files.h); a string.
+inline constexpr const char* kCustomShader = "VR/custom_shader";
+
 } // namespace PSXR::VR::Keys

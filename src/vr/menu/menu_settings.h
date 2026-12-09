@@ -63,6 +63,11 @@ enum class SettingId : int {
     AutoDepth,
     InvertDepth,
     EdgeFill,
+    // PSXR shaders: Settings, Graphics, the Picture block (Azahar VR's rows, vr/post)
+    Shader,
+    CustomShader, ///< a file name in the store, a number on the row (vr/post/shader_files.h)
+    ShaderStrength,
+    CrtCurvature,
     Count,
 };
 
@@ -114,6 +119,8 @@ struct SettingOption {
     std::string tooltip; ///< Azahar's ExplainOption; empty: the row's
 };
 
+struct SettingState;
+
 struct SettingRow {
     SettingId id = SettingId::None;
     std::string key; ///< in the settings store ("VR/screen_distance")
@@ -145,6 +152,8 @@ struct SettingRow {
     /// PSXR diorama: and while this one has this value (Layer Thickness under 3D Style: Diorama).
     SettingId also_shown_with = SettingId::None;
     double also_shown_value = 0.0;
+    /// PSXR shaders: shown only while this says so (Shader Strength while a curated shader is on).
+    bool (*shown_if)(const SettingState& state) = nullptr;
 };
 
 /// Every row, in menu order.
@@ -190,7 +199,7 @@ struct SettingState {
 
 /// Why a row can't be changed.
 enum class Lock { None, GlobalOnly, NoGame, CannotCurve, NoImmersive, No3D, Not3DMode, NoLayers,
-                  Game3D };
+                  Game3D, NoScreen };
 
 /// Whether the row is on the menu at all (console, controllers, shown_with).
 bool IsShown(const SettingRow& row, const SettingState& state);

@@ -26,6 +26,7 @@
 
 #include "vr/core_frame.h"
 #include "vr/pacing.h"
+#include "vr/post/post_process.h"
 #include "vr/queue_lock.h"
 #include "vr/screen_present.h"
 #include "vr/screen_geometry.h"
@@ -167,6 +168,8 @@ private:
     void DestroyChain(Chain& chain);                       ///< under screens_mutex
     void WaitReleased();                                   ///< the core's thread
     void LogSummary(double seconds);
+    /// PSXR shaders: runs the Shader rows' pass over `in` (the core's thread); true: show `out`.
+    bool ShadeFrame(const CoreFrame& in, CoreFrame* out);
     void Recentre(XrTime time); ///< the XR thread
     /// host3d, the XR thread: Window Parallax's move and MaxShift from the eyes against the
     /// screen's placement.
@@ -193,6 +196,8 @@ private:
         {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}, {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
     std::unique_ptr<Diorama::DioramaHost> diorama; ///< PSXR diorama: 2D games' layers
     bool projection_clash_logged = false; ///< the XR thread: tracked frame and Diorama at once
+    Post::PostProcess post; ///< PSXR shaders: the core's thread, like the presenter
+    std::chrono::steady_clock::time_point post_log_at{}; ///< PSXR shaders
     XrActions actions;    ///< the XR thread, after CreateInstance
     bool actions_ok = false;
     std::string profile;  ///< the XR thread

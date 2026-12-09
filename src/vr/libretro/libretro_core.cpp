@@ -10,6 +10,7 @@
 #include "adapter_internal.h"
 
 #include "vr/core_frame.h"
+#include "vr/post/post_shaders.h"
 #include "vr/ui/png_write.h"
 
 #include <algorithm>
@@ -918,6 +919,10 @@ void PresentToHeadset(unsigned width, unsigned height)
     f.depth_linear = (s.depth.flags & RETRO_PSXR_DEPTH_LINEAR) != 0;
     s.have_depth = false;
   }
+  // PSXR shaders: console pixels per picture pixel (the Shader pass's grid; libretro's base size
+  // carries the upscale).
+  if (s_core)
+    f.color.scale = f.right.scale = PSXR::VR::Post::NativeScale(s_core->Console(), f.eye_rect[0].width, f.eye_rect[0].height);
   // Fast Forward: the core runs on while the headset shows what it can; a frame the headset isn't
   // ready for is skipped, not waited for.
   if (s_core && s_core->FastForward() && s_xr->FrameInFlight())

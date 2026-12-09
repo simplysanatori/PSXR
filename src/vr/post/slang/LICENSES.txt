@@ -1,0 +1,17 @@
+PSXR shaders: where they come from
+
+The curated shaders (built into psxr-vrhost) and these .slang files are Azahar VR's ports of
+libretro/slang-shaders (github.com/libretro/slang-shaders). Upstream licences:
+
+- Dot Matrix (handheld/shaders/dot.slang): Themaister. Public domain.
+- LCD (lcd3x) (handheld/shaders/lcd3x.slang): Gigaherz. Public domain.
+- LCD Grid (zfast) (handheld/shaders/zfast_lcd.slang): Copyright (C) 2017 Greg Hogan
+  (SoltanGris42). GNU GPL version 2 or (at your option) any later version.
+- Fast CRT (zfast) (crt/shaders/zfast_crt/zfast_crt_impl.inc): Copyright (C) 2017 Greg Hogan
+  (SoltanGris42). GNU GPL version 2 or (at your option) any later version.
+- CRT (crt-pi) (crt/shaders/crt-pi.slang): Copyright (C) 2015-2016 davej. GNU GPL version 2 or
+  (at your option) any later version.
+- CRT Geom (crt/shaders/crt-geom.slang): Copyright (C) 2010-2012 cgwg, Themaister and DOLLS.
+  GNU GPL version 2 or (at your option) any later version.
+
+The GPL ones are used here under version 3 (COPYING.GPLv3).
