@@ -6,7 +6,9 @@
 
 #include "QtHost.h"
 
+#include "pcsx2/Config.h"
 #include "pcsx2/GameList.h"
+#include "pcsx2/Input/InputManager.h"
 #include "pcsx2/Host.h"
 #include "pcsx2/INISettingsInterface.h"
 #include "pcsx2/VMManager.h"
@@ -16,6 +18,7 @@
 
 #include "vr/menu/menu_settings.h"
 #include "vr/pcsx2/ini_settings_store.h"
+#include "vr/qt/pad_nav.h"
 #include "vr/qt/pad_sweep.h"
 #include "vr/qt/store_bridge.h"
 #include "vr/qt/vr_page.h"
@@ -36,6 +39,7 @@
 #include <QtWidgets/QMenu>
 
 #include <atomic>
+#include <optional>
 #include <cstdlib>
 #include <map>
 #include <memory>
@@ -241,6 +245,73 @@ void RunScript(const QString& path)
 
 #endif
 
+// ---- Any gamepad works the Qt windows (PLAN.md "Menus: VR and Qt"; Azahar's FramePadNav) ----
+//
+// PCSX2's InputManager hands over every button ImGui did not take (InputManager::
+// SetGenericPadCallback, the pad thread); the steps go to PadNav on the Qt thread. A game being
+// played keeps the pad: the steps count only while a Qt window other than the game's is in front,
+// or no game runs. A binding being recorded has the pad first (InputManager's hook).
+PSXR::VR::QtUi::PadNav* s_pad_nav = nullptr;
+
+bool QtWindowHasPad()
+{
+	QWidget* active = QApplication::activeWindow();
+	if (!active && !QApplication::activeModalWidget() && !QApplication::activePopupWidget())
+		return false;
+	if (!VMManager::HasValidVM() || VMManager::GetState() == VMState::Paused)
+		return true;
+	// A game runs: only a window without the game's picture in it (settings, a dialog).
+	for (QWindow* w : QGuiApplication::allWindows())
+	{
+		if (w->surfaceType() == QSurface::VulkanSurface && w->isExposed() && active &&
+			active->windowHandle() && (w == active->windowHandle() || w->parent() == active->windowHandle()))
+			return false;
+	}
+	return true;
+}
+
+void OnPad(GenericInputBinding binding, float value)
+{
+	using PSXR::VR::QtUi::NavAction;
+	static std::atomic<uint32_t> s_down{0}; // pressed bindings (bit per GenericInputBinding)
+	const uint32_t bit = 1u << static_cast<uint32_t>(binding);
+	const bool pressed = value >= 0.5f;
+	const bool was = (s_down.load() & bit) != 0;
+	if (pressed == was)
+		return;
+	if (pressed)
+		s_down |= bit;
+	else
+		s_down &= ~bit;
+	std::optional<NavAction> action;
+	switch (binding)
+	{
+		case GenericInputBinding::DPadUp:
+		case GenericInputBinding::LeftStickUp: if (pressed) action = NavAction::Up; break;
+		case GenericInputBinding::DPadDown:
+		case GenericInputBinding::LeftStickDown: if (pressed) action = NavAction::Down; break;
+		case GenericInputBinding::DPadLeft:
+		case GenericInputBinding::LeftStickLeft: if (pressed) action = NavAction::Left; break;
+		case GenericInputBinding::DPadRight:
+		case GenericInputBinding::LeftStickRight: if (pressed) action = NavAction::Right; break;
+		case GenericInputBinding::Cross: if (!pressed) action = NavAction::Accept; break; // A acts on release
+		case GenericInputBinding::Circle: if (pressed) action = NavAction::Back; break;
+		case GenericInputBinding::Square: if (pressed) action = NavAction::Options; break;
+		case GenericInputBinding::L1: if (pressed) action = NavAction::PrevTab; break;
+		case GenericInputBinding::R1: if (pressed) action = NavAction::NextTab; break;
+		case GenericInputBinding::L2: if (pressed) action = NavAction::PageUp; break;
+		case GenericInputBinding::R2: if (pressed) action = NavAction::PageDown; break;
+		case GenericInputBinding::Select: if (pressed) action = NavAction::MenuBar; break;
+		default: break;
+	}
+	if (!action)
+		return;
+	QMetaObject::invokeMethod(qApp, [a = *action]() {
+		if (s_pad_nav && QtWindowHasPad())
+			s_pad_nav->Apply(a);
+	}, Qt::QueuedConnection);
+}
+
 std::unique_ptr<QtIniBackend> s_backend;
 // Flat as the store has it, for readers that may hold PCSX2's settings lock (VMManager's settings
 // load: the store takes that lock when it first reads PCSX2.ini, so they never wait on the store).
@@ -285,6 +356,9 @@ namespace PsxrDesktop
 
 	void Shutdown()
 	{
+		InputManager::SetGenericPadCallback({});
+		delete s_pad_nav;
+		s_pad_nav = nullptr;
 		PsxrVrHost::Shutdown();
 		if (s_store)
 			s_store->Unsubscribe(s_flat_subscription);
@@ -328,6 +402,12 @@ namespace PsxrDesktop
 	{
 		if (!s_bridge)
 			return;
+		// The pad navigator for every Qt window, the main one being the menu bar's.
+		if (!s_pad_nav)
+		{
+			s_pad_nav = new PSXR::VR::QtUi::PadNav(view_menu->parentWidget() ? view_menu->parentWidget()->window() : nullptr, qApp);
+			InputManager::SetGenericPadCallback(OnPad);
+		}
 		view_menu->addSeparator();
 		QAction* flat = view_menu->addAction(QCoreApplication::translate("PsxrDesktop", "Flat"));
 		flat->setObjectName(QStringLiteral("actionPsxrFlat"));

@@ -134,7 +134,9 @@ bool PadStop(const QWidget* w) {
     // PSXR: a segmented row's choices are each a stop (Qt takes Tab off the unchecked buttons of
     // an exclusive group; the pad goes to each one).
     const auto* button = qobject_cast<const QAbstractButton*>(w);
-    const bool choice = button && button->group() && (w->focusPolicy() & Qt::ClickFocus);
+    // (the game list's system chips are auto-exclusive the same way, with no group)
+    const bool choice = button && ((button->group() && (w->focusPolicy() & Qt::ClickFocus)) ||
+                                   (button->autoExclusive() && button->isCheckable()));
     return w->isVisible() && w->isEnabled() && ((w->focusPolicy() & Qt::TabFocus) || choice) &&
            !w->focusProxy() && !qobject_cast<const QScrollArea*>(w) &&
            !qobject_cast<const QScrollBar*>(w) &&
