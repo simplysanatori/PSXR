@@ -91,6 +91,20 @@ bool Vulkan::LoadVulkanLibrary(Error* error)
   return true;
 }
 
+bool Vulkan::LoadVulkanLibraryFromProcAddr(PFN_vkGetInstanceProcAddr get_instance_proc_addr, VkInstance instance)
+{
+  // Global commands come from a null instance; vkDestroyInstance etc. need the instance.
+#define VULKAN_MODULE_ENTRY_POINT(name, required)                                                                      \
+  name = reinterpret_cast<PFN_##name>(get_instance_proc_addr(instance, #name));                                        \
+  if (!name)                                                                                                           \
+    name = reinterpret_cast<PFN_##name>(get_instance_proc_addr(VK_NULL_HANDLE, #name));
+#include "vulkan_entry_points.inl"
+#undef VULKAN_MODULE_ENTRY_POINT
+
+  vkGetInstanceProcAddr = get_instance_proc_addr;
+  return true;
+}
+
 void Vulkan::UnloadVulkanLibrary()
 {
   ResetVulkanLibraryFunctionPointers();

@@ -97,6 +97,8 @@ class Error;
 namespace Vulkan {
 bool IsVulkanLibraryLoaded();
 bool LoadVulkanLibrary(Error* error);
+/// Takes the module entry points from someone else's loader (a libretro frontend) instead of opening libvulkan.
+bool LoadVulkanLibraryFromProcAddr(PFN_vkGetInstanceProcAddr get_instance_proc_addr, VkInstance instance);
 bool LoadVulkanInstanceFunctions(VkInstance instance);
 bool LoadVulkanDeviceFunctions(VkDevice device);
 void UnloadVulkanLibrary();

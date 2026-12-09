@@ -108,6 +108,38 @@ static u32 s_debug_scope_depth = 0;
 // We need to synchronize instance creation because of adapter enumeration from the UI thread.
 static std::mutex s_instance_mutex;
 
+static VulkanDevice::ExternalContext s_external_context = {};
+static bool s_has_external_context = false;
+
+namespace {
+struct ExternalQueueLock
+{
+  ExternalQueueLock()
+  {
+    if (s_has_external_context && s_external_context.lock_queue)
+      s_external_context.lock_queue(s_external_context.queue_opaque);
+  }
+  ~ExternalQueueLock()
+  {
+    if (s_has_external_context && s_external_context.unlock_queue)
+      s_external_context.unlock_queue(s_external_context.queue_opaque);
+  }
+};
+} // namespace
+
+void VulkanDevice::SetExternalContext(const ExternalContext* ctx)
+{
+  s_has_external_context = (ctx != nullptr);
+  s_external_context = ctx ? *ctx : ExternalContext{};
+}
+
+void VulkanDevice::SetExternalQueueLock(void (*lock_queue)(void*), void (*unlock_queue)(void*), void* opaque)
+{
+  s_external_context.lock_queue = lock_queue;
+  s_external_context.unlock_queue = unlock_queue;
+  s_external_context.queue_opaque = opaque;
+}
+
 VulkanDevice::VulkanDevice()
 {
 #ifdef _DEBUG
@@ -670,7 +702,17 @@ bool VulkanDevice::CreateDevice(VkSurfaceKHR surface, bool enable_validation_lay
       Vulkan::AddPointerToChain(&device_info, &fragment_shader_interlock_feature);
   }
 
-  VkResult res = vkCreateDevice(m_physical_device, &device_info, nullptr, &m_device);
+  VkResult res;
+  if (s_has_external_context && s_external_context.create_device)
+  {
+    m_device = s_external_context.create_device(m_physical_device, &device_info,
+                                                s_external_context.create_device_opaque);
+    res = (m_device != VK_NULL_HANDLE) ? VK_SUCCESS : VK_ERROR_INITIALIZATION_FAILED;
+  }
+  else
+  {
+    res = vkCreateDevice(m_physical_device, &device_info, nullptr, &m_device);
+  }
   if (res != VK_SUCCESS)
   {
     LOG_VULKAN_ERROR(res, "vkCreateDevice failed: ");
@@ -1269,6 +1311,7 @@ void VulkanDevice::WaitForFenceCounter(u64 fence_counter)
 void VulkanDevice::WaitForGPUIdle()
 {
   WaitForPresentComplete();
+  ExternalQueueLock queue_lock;
   vkDeviceWaitIdle(m_device);
 }
 
@@ -1442,7 +1485,11 @@ void VulkanDevice::DoSubmitCommandBuffer(u32 index, VulkanSwapChain* present_swa
     submit_info.signalSemaphoreCount = 1;
   }
 
-  const VkResult res = vkQueueSubmit(m_graphics_queue, 1, &submit_info, resources.fence);
+  VkResult res;
+  {
+    ExternalQueueLock queue_lock;
+    res = vkQueueSubmit(m_graphics_queue, 1, &submit_info, resources.fence);
+  }
   if (res != VK_SUCCESS)
   {
     LOG_VULKAN_ERROR(res, "vkQueueSubmit failed: ");
@@ -1595,6 +1642,15 @@ void VulkanDevice::BeginCommandBuffer(u32 index)
 
   // using the lower 32 bits of the fence index should be sufficient here, I hope...
   vmaSetCurrentFrameIndex(m_allocator, static_cast<u32>(m_next_fence_counter));
+}
+
+void VulkanDevice::SubmitTextureForExternalUse(VulkanTexture* texture, bool wait_for_completion)
+{
+  if (InRenderPass())
+    EndRenderPass();
+
+  texture->TransitionToLayout(VulkanTexture::Layout::ShaderReadOnly);
+  SubmitCommandBuffer(wait_for_completion);
 }
 
 void VulkanDevice::SubmitCommandBuffer(bool wait_for_completion)
@@ -1995,14 +2051,27 @@ bool VulkanDevice::CreateDevice(std::string_view adapter, bool threaded_presenta
   bool enable_debug_utils = m_debug_device;
   bool enable_validation_layer = m_debug_device;
 
-  if (!Vulkan::LoadVulkanLibrary(error))
+  if (s_has_external_context)
+  {
+    // The owner's instance: no layers or debug utils of our own, and it must be Vulkan 1.1+.
+    enable_debug_utils = false;
+    enable_validation_layer = false;
+    Vulkan::LoadVulkanLibraryFromProcAddr(s_external_context.get_instance_proc_addr, s_external_context.instance);
+    m_instance = s_external_context.instance;
+    m_optional_extensions.vk_khr_get_physical_device_properties2 = true;
+  }
+  else if (!Vulkan::LoadVulkanLibrary(error))
   {
     Error::AddPrefix(error,
                      "Failed to load Vulkan library. Does your GPU and/or driver support Vulkan?\nThe error was:");
     return false;
   }
+  else
+  {
+    m_instance =
+      CreateVulkanInstance(m_window_info, &m_optional_extensions, enable_debug_utils, enable_validation_layer);
+  }
 
-  m_instance = CreateVulkanInstance(m_window_info, &m_optional_extensions, enable_debug_utils, enable_validation_layer);
   if (m_instance == VK_NULL_HANDLE)
   {
     if (enable_debug_utils || enable_validation_layer)
@@ -2036,7 +2105,11 @@ bool VulkanDevice::CreateDevice(std::string_view adapter, bool threaded_presenta
     return false;
   }
 
-  if (!adapter.empty())
+  if (s_has_external_context && s_external_context.physical_device != VK_NULL_HANDLE)
+  {
+    m_physical_device = s_external_context.physical_device;
+  }
+  else if (!adapter.empty())
   {
     u32 gpu_index = 0;
     for (; gpu_index < static_cast<u32>(gpus.size()); gpu_index++)
@@ -2176,6 +2249,15 @@ void VulkanDevice::DestroyDevice()
   {
     vkDestroyPipelineCache(m_device, m_pipeline_cache, nullptr);
     m_pipeline_cache = VK_NULL_HANDLE;
+  }
+
+  if (s_has_external_context)
+  {
+    // The owner destroys its device and instance.
+    m_device = VK_NULL_HANDLE;
+    m_instance = VK_NULL_HANDLE;
+    Vulkan::ResetVulkanLibraryFunctionPointers();
+    return;
   }
 
   if (m_device != VK_NULL_HANDLE)

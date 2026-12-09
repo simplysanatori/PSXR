@@ -67,6 +67,27 @@ public:
 
   static const std::array<VkFormat, static_cast<u32>(GPUTexture::Format::MaxCount)> TEXTURE_FORMAT_MAPPING;
 
+  /// A Vulkan instance and device owned by someone else (a libretro frontend). While set, CreateDevice() uses this
+  /// instance and makes the device through create_device (the owner can add its own extensions and features),
+  /// DestroyDevice() leaves the device and instance alone, and queue access goes through lock_queue/unlock_queue.
+  struct ExternalContext
+  {
+    PFN_vkGetInstanceProcAddr get_instance_proc_addr;
+    VkInstance instance;
+    VkPhysicalDevice physical_device; // VK_NULL_HANDLE: the first GPU.
+    VkDevice (*create_device)(VkPhysicalDevice gpu, const VkDeviceCreateInfo* create_info, void* opaque);
+    void* create_device_opaque;
+    void (*lock_queue)(void* opaque);
+    void (*unlock_queue)(void* opaque);
+    void* queue_opaque;
+  };
+
+  /// nullptr clears it. The struct is copied.
+  static void SetExternalContext(const ExternalContext* ctx);
+
+  /// The queue lock can arrive after the device exists (libretro hands it over in context_reset).
+  static void SetExternalQueueLock(void (*lock_queue)(void*), void (*unlock_queue)(void*), void* opaque);
+
 public:
   VulkanDevice();
   ~VulkanDevice() override;
@@ -155,6 +176,7 @@ public:
   ALWAYS_INLINE VmaAllocator GetAllocator() const { return m_allocator; }
   ALWAYS_INLINE VkPhysicalDevice GetVulkanPhysicalDevice() const { return m_physical_device; }
   ALWAYS_INLINE u32 GetGraphicsQueueFamilyIndex() const { return m_graphics_queue_family_index; }
+  ALWAYS_INLINE VkQueue GetGraphicsQueue() const { return m_graphics_queue; }
   ALWAYS_INLINE u32 GetPresentQueueFamilyIndex() const { return m_present_queue_family_index; }
   ALWAYS_INLINE const OptionalExtensions& GetOptionalExtensions() const { return m_optional_extensions; }
 
@@ -225,6 +247,10 @@ public:
 
   /// Ends any render pass, executes the command buffer, and invalidates cached state.
   void SubmitCommandBuffer(bool wait_for_completion);
+
+  /// For hosts that hand a finished texture to someone else on the same queue (libretro set_image): ends the
+  /// render pass, moves the texture to shader-read layout and submits.
+  void SubmitTextureForExternalUse(VulkanTexture* texture, bool wait_for_completion);
   void SubmitCommandBuffer(bool wait_for_completion, const std::string_view reason);
   void SubmitCommandBufferAndRestartRenderPass(const std::string_view reason);
 
