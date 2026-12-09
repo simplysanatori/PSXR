@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "vr/framegen/dll_files.h"
+#include "vr/framegen/frame_gen_place.h"
 #include "vr/framegen/lsfg/lsfg.h"
 #include "vr/log.h"
 #include "vr/post/glsl_compile.h"
@@ -164,6 +165,17 @@ struct FrameGen::Impl {
     lsfg_modules mods{};
     std::array<EyeChain, 2> eyes{};
     FrameGenPacer pacer{}; ///< PSXR: one for both eyes (the same slot in each)
+    // PSXR (extends Azahar): frames placed at the refreshes when the cadence is uneven
+    // (frame_gen_place.h). The even cases keep Azahar's pacer and PickSlot.
+    FrameGenPlacer placer{};
+    bool placed = false;      ///< the last game frame's frames were placed
+    int placed_ngen = 0;
+    float placed_alpha[LSFG_MAX_GENERATIONS] = {};
+    uint64_t arrivals = 0;
+    uint64_t refreshes = 0;
+    int show_k = 1;           ///< placed: a new frame every show_k refreshes (60 at 120 Hz: 2)
+    int cadence_score = 0;    ///< -30..30: game frames the cadence looked uneven, less even
+    int last_pick = 0;        ///< placed: what a refresh between two show refreshes keeps
     FrameGenRateCounter rate_counter{};
     uint32_t chain_builds = 0;
     uint32_t stats_windows = 0;
@@ -424,6 +436,9 @@ struct FrameGen::Impl {
             DestroyEye(e);
         }
         pacer.Reset();
+        placer.Reset();
+        placed = false;
+        placed_ngen = 0;
     }
 
     bool EnsureEye(EyeChain& e, uint32_t width, uint32_t height, uint32_t flow_pct) {
@@ -1094,9 +1109,13 @@ bool FrameGen::Refresh(int64_t now_ns, uint32_t mode, uint32_t flow_pct, float d
     }
     m.ReadTimes();
     bool new_frame = false;
+    // PSXR (extends Azahar): placed frames show on every show_k-th refresh; a new game frame is
+    // taken only on one (its frames replace the ones a refresh between would keep).
+    const bool show_refresh = !m.placed || m.show_k <= 1 || m.refreshes % m.show_k == 0;
+    m.refreshes++;
     {
         std::scoped_lock lock{m.ring_mutex};
-        if (m.latest >= 0) {
+        if (m.latest >= 0 && show_refresh) {
             m.in_use = std::exchange(m.latest, -1); // the one before is free (its reads are done)
             new_frame = true;
         }
@@ -1141,8 +1160,66 @@ bool FrameGen::Refresh(int64_t now_ns, uint32_t mode, uint32_t flow_pct, float d
     }
     if (new_frame) {
         // One decision for both eyes (Azahar's per-eye pacers get the same input anyway).
-        const int ngen = std::clamp(m.pacer.OnGameFrame(now_ns, mode, display_hz), 0,
-                                    static_cast<int>(LSFG_MAX_GENERATIONS));
+        int ngen = std::clamp(m.pacer.OnGameFrame(now_ns, mode, display_hz), 0,
+                              static_cast<int>(kFrameGenMaxGenerations));
+        // ---- PSXR (extends Azahar): an uneven cadence places the frames at the refreshes ----
+        m.arrivals++;
+        {
+            const double interval = static_cast<double>(m.pacer.interval_ns);
+            const double fps = 1e9 / interval;
+            const double out_hz = OutputHz(mode, fps, display_hz);
+            // Hysteresis: a score over the last game frames (the arrival times are seen at
+            // refreshes, so the measured rate wobbles), switching only when most of about a
+            // second's worth agree: a hitch never takes an even game off Azahar's placement, and
+            // a little tolerance keeps a game near 30 or 60 even.
+            const bool uneven = !EvenCadence(fps, out_hz, display_hz, 0.12);
+            m.cadence_score = std::clamp(m.cadence_score + (uneven ? 1 : -1), -30, 30);
+            if (m.trace) {
+                VR_LOG_INFO("lsfg trace: arrival %.2f fps, %.1f out at %.1f Hz: %s, score %d",
+                            fps, out_hz, static_cast<double>(display_hz),
+                            uneven ? "uneven" : "even", m.cadence_score);
+            }
+            if ((!m.placed && m.cadence_score >= 20) || (m.placed && m.cadence_score <= -20)) {
+                m.placed = !m.placed;
+                VR_LOG_INFO("lsfg: %.1f fps to %.0f a second at %.0f Hz: %s", fps, out_hz,
+                            static_cast<double>(display_hz),
+                            m.placed ? "frames placed at the refreshes"
+                                     : "Azahar's placement");
+            }
+            if (m.placed && display_hz > 1.0f) {
+                const double refresh_ns = 1e9 / display_hz;
+                // Every k-th refresh shows a new frame (60 at 120 Hz: every other). A rate that is
+                // no whole number of refreshes (90 at 120 Hz, the runtime keeping 120) gets one a
+                // refresh: up to the target is up to the headset's rate there.
+                const double per = display_hz / out_hz;
+                m.show_k = std::max(1, static_cast<int>(std::lround(per)));
+                if (std::fabs(per - m.show_k) >= 0.05) {
+                    m.show_k = 1;
+                }
+                const double show_ns = m.show_k * refresh_ns;
+                m.placed_ngen = m.placer.OnArrival(now_ns, m.arrivals, interval, show_ns,
+                                                   0.5 * refresh_ns, m.placed_alpha,
+                                                   LSFG_MAX_GENERATIONS);
+                ngen = m.placed_ngen;
+                for (int e = 0; e < n_eyes; e++) { // the last submit is done: the blocks are free
+                    for (int g = 0; g < ngen; g++) {
+                        lsfg_chain_set_timestamp(m.eyes[e].chain, static_cast<size_t>(ngen),
+                                                 static_cast<size_t>(g), m.placed_alpha[g]);
+                    }
+                }
+            } else {
+                m.placer.Reset();
+                // Azahar's times again (a placed run may have moved this slot's).
+                for (int e = 0; e < n_eyes; e++) {
+                    for (int g = 0; g < ngen; g++) {
+                        lsfg_chain_set_timestamp(m.eyes[e].chain, static_cast<size_t>(ngen),
+                                                 static_cast<size_t>(g),
+                                                 static_cast<float>(g + 1) /
+                                                     static_cast<float>(ngen + 1));
+                    }
+                }
+            }
+        }
         VkCommandBuffer cb = m.xr_cmd;
         m.vk.vkResetCommandBuffer(cb, 0);
         VkCommandBufferBeginInfo cbbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -1194,31 +1271,60 @@ bool FrameGen::Refresh(int64_t now_ns, uint32_t mode, uint32_t flow_pct, float d
     // refreshes a slot (60 -> 120) Azahar's floor lands on the boundary and timing noise picks the
     // slot before about half the time (a frame shown twice, the next one skipped).
     const int64_t half_refresh = display_hz > 1.0f ? static_cast<int64_t>(0.5e9 / display_hz) : 0;
-    const int pick = m.pacer.PickSlot(now_ns + half_refresh, ready);
-    const bool is_gen = ready && pick < cur_ngen && e0.out[static_cast<std::size_t>(pick)].initialized &&
+    int pick = m.pacer.PickSlot(now_ns + half_refresh, ready);
+    int slots = cur_ngen;
+    if (m.placed) {
+        // PSXR (extends Azahar): the frame made for this refresh's content time (the latest one
+        // at or before it: a refresh between two show refreshes keeps the last one).
+        slots = m.placed_ngen;
+        const double a = m.placer.AlphaNow(now_ns, m.arrivals, static_cast<double>(half_refresh));
+        const double margin = static_cast<double>(half_refresh) / m.placer.interval_ns;
+        pick = slots; // the real frame
+        if (a < 0.999 && slots > 0 && e0.count >= 2) {
+            pick = 0;
+            for (int g = 0; g < slots; g++) {
+                if (m.placed_alpha[g] <= a + margin) {
+                    pick = g;
+                }
+            }
+        }
+        if (!show_refresh) {
+            pick = std::min(m.last_pick, slots); // between two show refreshes: the same frame
+        }
+        m.last_pick = pick;
+    }
+    const bool is_gen = (m.placed ? e0.count >= 2 : ready) && pick < slots &&
+                        e0.out[static_cast<std::size_t>(pick)].initialized &&
                         e1.out[static_cast<std::size_t>(pick)].initialized;
     if (is_gen || e0.real_cur.initialized) {
-        if (m.rate_counter.NotePresented(now_ns, e0.count, is_gen ? pick : cur_ngen, is_gen)) {
+        if (m.rate_counter.NotePresented(now_ns, e0.count, is_gen ? pick : slots, is_gen)) {
             SetFrameGenLiveStats(m.rate_counter.published.generated_fps,
                                  m.rate_counter.published.total_fps);
             if (++m.stats_windows % 5 == 1) {
                 VR_LOG_INFO("lsfg: %u frames/s shown, %u generated, %d per game frame, %u chain "
                             "builds; GPU %.2f ms a game frame for the flow, %.2f ms a generated "
-                            "frame (%s)",
+                            "frame (%s)%s",
                             m.rate_counter.published.total_fps,
-                            m.rate_counter.published.generated_fps, cur_ngen, m.chain_builds,
+                            m.rate_counter.published.generated_fps, slots, m.chain_builds,
                             m.timed_frames ? m.ms_shared / m.timed_frames : -1.0,
                             m.timed_gen_frames ? m.ms_gen / m.timed_gen_frames : -1.0,
-                            n_eyes == 2 ? "both eyes" : "one picture");
+                            n_eyes == 2 ? "both eyes" : "one picture",
+                            m.placed ? "; placed at the refreshes" : "");
                 m.ms_shared = m.ms_gen = 0.0;
                 m.timed_frames = m.timed_gen_frames = 0;
             }
         }
     }
     if (m.trace) { // PSXR_LSFG_TRACE=1: a line a refresh (testing: spacing, slots)
-        VR_LOG_INFO("lsfg trace: t=%.3f ms frame %llu slot %d of %d %s",
+        // The content time shown (game frames since the start; placed frames: their own time).
+        // (count frames are in: the newest is count - 1, a generated one is after count - 2)
+        const double at = is_gen ? static_cast<double>(e0.count) - 2.0 +
+                                       (m.placed ? m.placed_alpha[pick]
+                                                 : static_cast<double>(pick + 1) / (slots + 1))
+                                 : static_cast<double>(e0.count) - 1.0;
+        VR_LOG_INFO("lsfg trace: t=%.3f ms frame %llu slot %d of %d %s at %.4f",
                     static_cast<double>(now_ns) * 1e-6, static_cast<unsigned long long>(e0.count),
-                    is_gen ? pick : cur_ngen, cur_ngen + 1, is_gen ? "generated" : "real");
+                    is_gen ? pick : slots, slots + 1, is_gen ? "generated" : "real", at);
     }
     if (!is_gen && !e0.real_cur.initialized) {
         return show_staged();
