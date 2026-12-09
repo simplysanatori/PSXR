@@ -55,9 +55,9 @@ pick_serial() {
 # gate SERIAL MODE: MODE "idle" (install, run: not worn and not running) or "off" (stop: not worn).
 gate() {
     local serial="$1" mode="$2" out pid state
-    out="$(adb -s "$serial" shell "echo PID=\$(pidof $PKG); dumpsys vrpowermanager 2>/dev/null | grep -i 'state'" | tr -d '\r')"
-    pid="$(sed -n 's/^PID=//p' <<< "$out")"
-    state="$(grep -iv '^PID=' <<< "$out" | head -5)"
+    out="$(adb -s "$serial" shell "echo PID=\$(pidof $PKG); dumpsys vrpowermanager 2>/dev/null | grep -i 'state'" | tr -d '\r' || true)"
+    pid="$(sed -n 's/^PID=//p' <<< "$out" || true)"
+    state="$(grep -iv '^PID=' <<< "$out" | head -5 || true)"
     if ! grep -qi 'unmounted' <<< "$state"; then
         echo "gate: STOP. The headset may be worn (vrpowermanager: ${state:-no State line})." >&2
         return 1
