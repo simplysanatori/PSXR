@@ -542,6 +542,18 @@ bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std
   const bool ok = core.Join();
   if (shell)
     shell->SetCore(nullptr, {});
+  // A game that couldn't start (a missing disc) or whose core asked to stop: back to the Games tab
+  // with the core's reason, not a black screen.
+  if (core.LoadFailed() || core.ShutdownAsked())
+  {
+    std::string reason = core.EndMessage();
+    if (reason.empty() && core.LoadFailed())
+      reason = "The game could not start."; // draft
+    Log("%s%s%s", core.LoadFailed() ? "the game could not start" : "the core stopped the game",
+        reason.empty() ? "" : ": ", reason.c_str());
+    if (shell)
+      shell->GameEnded(reason);
+  }
   if (shell)
   {
     shell->SetStereoToggle({});

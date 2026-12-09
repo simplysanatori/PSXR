@@ -1167,6 +1167,18 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     st.Toast(in, input, out);
 }
 
+void VrShell::GameEnded(const std::string& reason) {
+    {
+        std::scoped_lock lock{core_mutex};
+        VR_LOG_INFO("shell: the game ended on its own%s%s: the Games tab", reason.empty() ? "" : ": ",
+                    reason.c_str());
+        s->open_games = true;
+    }
+    if (!reason.empty()) {
+        ShowToast(reason);
+    }
+}
+
 void VrShell::CloseMenu() {
     s->close_menu = true;
 }
