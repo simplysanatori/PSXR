@@ -4,6 +4,8 @@
 
 #include "vr/menu/menu_controller.h"
 
+#include "vr/diorama/core_layers_state.h"
+
 #include <algorithm>
 #include <array>
 #include <utility>
@@ -92,6 +94,10 @@ void MenuController::Open(const MenuContext& context) {
     state.settings.profile = context.profile;
     state.settings.passthrough_ok = context.passthrough_ok;
     state.settings.can_curve = context.can_curve;
+    // PSXR diorama: what the running core says of its layers.
+    state.settings.layers_ok =
+        Diorama::CurrentCoreState() == Diorama::CoreLayersState::Is2D;
+    state.settings.game_3d = Diorama::CurrentCoreState() == Diorama::CoreLayersState::Has3D;
     state.settings.scope = Scope::Global;
     m_state = std::move(state);
     Refresh();
