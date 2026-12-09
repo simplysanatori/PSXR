@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 
 #include "vr/layer_plan.h"
@@ -152,6 +153,10 @@ bool Runtime::CreateInstance() {
             enabled_extensions.emplace_back(name);
         }
     }
+    // The Frame's own controller profile, for the menu and the pad (xr_actions.h).
+    if (options.hooks && offers(XrActions::kFrameControllerExtension)) {
+        enabled_extensions.emplace_back(XrActions::kFrameControllerExtension);
+    }
     std::vector<const char*> names;
     std::string list;
     for (const auto& n : enabled_extensions) {
@@ -176,6 +181,13 @@ bool Runtime::CreateInstance() {
     if (!LoadInstanceFunctions(instance)) {
         Shutdown();
         return false;
+    }
+    // Before the session: the bindings are suggested once, then attached to it.
+    if (options.hooks) {
+        actions_ok = actions.Create(instance, HasExtension(XrActions::kFrameControllerExtension));
+        if (!actions_ok) {
+            VR_LOG_ERROR("xr: no controller actions: the menu and the pad get no input");
+        }
     }
     XrInstanceProperties props{XR_TYPE_INSTANCE_PROPERTIES};
     xr.xrGetInstanceProperties(instance, &props);
@@ -220,6 +232,11 @@ bool Runtime::Start(VkQueue queue_) {
                         vulkan->PhysicalDevice(), vulkan->Device(), vulkan->QueueFamily(), queue,
                         &queue_lock)) {
         return false;
+    }
+    if (options.hooks &&
+        !overlays.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
+                       vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock)) {
+        VR_LOG_ERROR("xr: no overlays: the menu is not shown");
     }
     if (!CreateSession()) {
         return false;
@@ -273,6 +290,9 @@ bool Runtime::CreateSession() {
         VR_LOG_ERROR("xr: xrCreateReferenceSpace: %s", ResultName(r));
         DestroySession();
         return false;
+    }
+    if (actions_ok && !actions.Attach(session)) {
+        actions_ok = false;
     }
     uint32_t format_count = 0;
     xr.xrEnumerateSwapchainFormats(session, 0, &format_count, nullptr);
@@ -405,6 +425,10 @@ bool Runtime::PollEvents() {
         }
         case XR_TYPE_EVENT_DATA_EVENTS_LOST:
             VR_LOG_WARNING("xr: events lost");
+            break;
+        case XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED:
+            profile = actions.CurrentProfile();
+            VR_LOG_INFO("xr: controllers: %s", profile.empty() ? "none" : profile.c_str());
             break;
         case XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING:
             // SteamVR's recenter moves LOCAL, and the screen (placed in LOCAL) with it.
@@ -636,6 +660,8 @@ void Runtime::FrameLoop() {
     std::vector<ScreenLayer> screen_layers;
     std::vector<const XrCompositionLayerBaseHeader*> layers;
     SettingsStore* settings = options.settings;
+    FrameXr::Input::InputFrame input_frame;
+    std::string game;
     while (!quit.load()) {
         if (!lost.load() && !PollEvents()) {
             break;
@@ -669,20 +695,55 @@ void Runtime::FrameLoop() {
             continue;
         }
         s_frames++;
+        xr_frame++;
 
-        // The screen's place and shape (the menu lane moves it; LOCAL keeps it where it was put).
-        const float distance = static_cast<float>(
-            settings ? settings->GetDouble(Keys::kScreenDistance, Keys::kScreenDistanceDefault)
-                     : Keys::kScreenDistanceDefault);
-        const float height = static_cast<float>(
-            settings ? settings->GetDouble(Keys::kScreenHeight, Keys::kScreenHeightDefault)
-                     : Keys::kScreenHeightDefault);
-        const float offset_y = static_cast<float>(
-            settings ? settings->GetDouble(Keys::kScreenOffsetY, Keys::kScreenOffsetYDefault)
-                     : Keys::kScreenOffsetYDefault);
-        const uint32_t curve_deg = static_cast<uint32_t>(std::max<int64_t>(
-            0, settings ? settings->GetInt(Keys::kScreenCurve, Keys::kScreenCurveDefault)
-                        : Keys::kScreenCurveDefault));
+        // The controllers, then the shell (menu, pointer, pad). Before the screen's layers: an
+        // overlay's new picture is copied and released outside screens_mutex.
+        FrameOverlay overlay;
+        if (options.hooks) {
+            FrameInput in;
+            in.input = &input_frame;
+            in.have_input = actions_ok && state.load() == XR_SESSION_STATE_FOCUSED &&
+                            actions.Sync(local_space, view_space, fs.predictedDisplayTime,
+                                         input_frame);
+            if (in.have_input && profile.empty()) {
+                profile = actions.CurrentProfile();
+            }
+            in.profile = profile;
+            in.now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            Clock::now().time_since_epoch())
+                            .count();
+            in.frame = xr_frame;
+            options.hooks->OnFrame(in, &overlay);
+            for (int i = 0; i < kOverlayImages; i++) {
+                if (overlay.upload[i].pixels) {
+                    overlays.Upload(session, swapchain_format, static_cast<OverlayImage>(i),
+                                    overlay.upload[i]);
+                }
+            }
+        }
+
+        // The screen's place and shape: the game's own values (Per-Game), else the global ones.
+        {
+            std::scoped_lock lock{game_mutex};
+            game = game_key;
+        }
+        const auto number = [&](const char* key, double fallback) {
+            if (!settings) {
+                return fallback;
+            }
+            const double global = settings->GetDouble(key, fallback);
+            // menu_settings.h PerGameKey
+            return game.empty() ? global : settings->GetDouble("Game/" + game + "/" + key, global);
+        };
+        const float distance =
+            static_cast<float>(number(Keys::kScreenDistance, Keys::kScreenDistanceDefault));
+        const float height =
+            static_cast<float>(number(Keys::kScreenHeight, Keys::kScreenHeightDefault));
+        const float offset_y =
+            static_cast<float>(number(Keys::kScreenOffsetY, Keys::kScreenOffsetYDefault));
+        const uint32_t curve_deg = static_cast<uint32_t>(
+            std::max(0.0, std::round(number(Keys::kScreenCurve, Keys::kScreenCurveDefault))));
         const bool cylinder_ok = HasExtension(XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
 
         uint64_t shown_serial = 0;
@@ -717,6 +778,26 @@ void Runtime::FrameLoop() {
                 }
                 shown_serial = c->serial;
                 shown = true;
+            }
+            // The menu and the beams, over the screen.
+            for (const OverlayQuad& o : overlay.quads) {
+                const XrSwapchain sc =
+                    o.visible && fs.shouldRender ? overlays.Swapchain(o.image) : XR_NULL_HANDLE;
+                if (!sc) {
+                    continue;
+                }
+                uint32_t w = 0, h = 0;
+                overlays.Size(o.image, &w, &h);
+                Quad q;
+                q.swapchain = sc;
+                q.image_rect = o.rect.extent.width > 0
+                                   ? o.rect
+                                   : XrRect2Di{{0, 0},
+                                               {static_cast<int32_t>(w), static_cast<int32_t>(h)}};
+                q.pose = o.pose;
+                q.size = {o.width_m, o.height_m};
+                q.flags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT; // premultiplied
+                screen_layers.emplace_back(MakeQuad(local_space, q));
             }
             // layer_plan.h: no passthrough and no models' layer yet; one projection layer at most.
             Vis::AssembleLayers<const XrCompositionLayerBaseHeader*>(
@@ -769,6 +850,11 @@ void Runtime::LogSummary(double seconds) {
     pacing.Second(seconds);
 }
 
+void Runtime::SetGame(const std::string& key) {
+    std::scoped_lock lock{game_mutex};
+    game_key = key;
+}
+
 void Runtime::CoreStopped() {
     core_stopped = true;
     WaitReleased();
@@ -806,6 +892,8 @@ void Runtime::DestroySession() {
         DestroyChain(old_chain);
         DestroyChain(chain);
     }
+    overlays.DestroySwapchains();
+    actions.DetachSession();
     if (view_space) {
         xr.xrDestroySpace(view_space);
         view_space = XR_NULL_HANDLE;
@@ -836,10 +924,13 @@ void Runtime::Shutdown() {
         DestroySession();
     }
     presenter.Shutdown();
+    overlays.Shutdown();
     if (vulkan) {
         vulkan->Destroy(); // after the session, before the XR instance
         vulkan.reset();
     }
+    actions.Destroy();
+    actions_ok = false;
     if (instance) {
         Xr().xrDestroyInstance(instance);
         instance = XR_NULL_HANDLE;

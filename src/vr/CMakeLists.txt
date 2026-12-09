@@ -33,10 +33,12 @@ target_compile_features(psxr_vr_settings PUBLIC cxx_std_20)
 # platform.h (Linux x86_64 and aarch64; Windows meant to compile).
 add_library(psxr_vr STATIC
 	log.cpp
+	overlay_images.cpp
 	pacing.cpp
 	screen_present.cpp
 	session.cpp
 	vulkan_bridge.cpp
+	xr_actions.cpp
 	xr_loader.cpp)
 target_link_libraries(psxr_vr PUBLIC psxr_vr_headers psxr_vr_settings Threads::Threads ${CMAKE_DL_LIBS})
 if(NOT MSVC)
@@ -49,7 +51,7 @@ add_subdirectory(menu)
 enable_testing()
 
 # The controller drawings (PadArt) and the input layer between OpenXR actions and the cores.
-foreach(dir padart input pointer libretro)
+foreach(dir padart input pointer shell libretro)
 	if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${dir}/CMakeLists.txt")
 		add_subdirectory(${dir})
 	endif()

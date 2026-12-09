@@ -9,7 +9,9 @@
 // (layer_plan.h; none yet), swapchains only replaced while FOCUSED and the old one shown until the
 // new one has a picture (retired_swapchains.h), the shared queue lock around every runtime call
 // that may use the queue, the per-second summary line, the 120 Hz request on the Steam Frame, the
-// pacing gate. Left out for later lanes: menu, input, passthrough, HUD, flat mode.
+// pacing gate. vr-menu: the controllers' actions (xr_actions.h) and the overlays drawn over the
+// screen (frame_hooks.h, overlay_images.h); the menu itself is the hooks' (vr/shell). Left out for
+// later lanes: passthrough, HUD, flat mode.
 
 #pragma once
 
@@ -27,7 +29,10 @@
 #include "vr/queue_lock.h"
 #include "vr/screen_present.h"
 #include "vr/settings_store.h"
+#include "vr/frame_hooks.h"
+#include "vr/overlay_images.h"
 #include "vr/vulkan_bridge.h"
+#include "vr/xr_actions.h"
 #include "vr/xr_includes.h"
 
 namespace PSXR::VR {
@@ -38,6 +43,9 @@ struct RuntimeOptions {
     SettingsStore* settings = nullptr;
     /// Ask for 120 Hz on the Steam Frame (XR_FB_display_refresh_rate). Other headsets keep theirs.
     bool frame_120hz = true;
+    /// The menu, the pointer and the pad (vr/shell): called on the XR thread each frame. Null: no
+    /// input is read and nothing is drawn over the screen.
+    FrameHooks* hooks = nullptr;
 };
 
 /// One XR session showing one core's picture on a floating screen. Start order: CreateInstance,
@@ -75,6 +83,10 @@ public:
         return session_ended.load() || lost.load();
     }
     void Shutdown();
+
+    /// The running game's per-game key (menu_settings.h): the screen reads its own values first.
+    /// Empty: the global ones.
+    void SetGame(const std::string& key);
 
     // CoreFrameSink (the core's thread).
     bool WantsFrames() const override;
@@ -119,6 +131,13 @@ private:
     std::unique_ptr<VulkanBridge> vulkan;
     QueueLock queue_lock;
     ScreenPresenter presenter;
+    XrActions actions;    ///< the XR thread, after CreateInstance
+    bool actions_ok = false;
+    std::string profile;  ///< the XR thread
+    OverlayImages overlays; ///< the XR thread
+    uint64_t xr_frame = 0;
+    std::mutex game_mutex;
+    std::string game_key; ///< game_mutex
     Pacing pacing;
 
     XrInstance instance = XR_NULL_HANDLE;
