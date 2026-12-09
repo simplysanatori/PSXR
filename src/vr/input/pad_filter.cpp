@@ -5,6 +5,8 @@
 
 #include "vr/input/pad_filter.h"
 
+#include "vr/input/bindings.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -29,6 +31,7 @@ int16_t Axis(float value)
 PadFilter::PadFilter()
 {
   m_chord.Disarm();
+  m_bindings = DefaultBindings(m_config.profile, FamilyOf(m_config.console));
 }
 
 void PadFilter::SetConfig(const PadConfig& config)
@@ -36,13 +39,17 @@ void PadFilter::SetConfig(const PadConfig& config)
   if (config.profile != m_config.profile)
     Reset();
   m_config = config;
+  m_bindings = config.bindings ? *config.bindings :
+                                 DefaultBindings(config.profile, FamilyOf(config.console));
 }
 
 void PadFilter::Reset()
 {
   const PadConfig config = m_config;
+  const Bindings bindings = m_bindings;
   *this = PadFilter{};
   m_config = config;
+  m_bindings = bindings;
 }
 
 PadOutput PadFilter::Update(const ControllerState& in, int64_t now_ns, bool blocked)
@@ -89,8 +96,9 @@ PadOutput PadFilter::Update(const ControllerState& in, int64_t now_ns, bool bloc
     m_ignored = {};
     m_claimed = {};
     m_stick_dir = {};
+    m_view_until = 0;
+    m_menu_until = 0;
     m_select_until = 0;
-    m_start_until = 0;
     m_load_done = false;
     m_prev = down;
     m_blocked = true;
@@ -186,9 +194,9 @@ PadOutput PadFilter::Update(const ControllerState& in, int64_t now_ns, bool bloc
   };
   if (frame)
   {
-    step(&m_view, view, STOP_NS, &events.stop, &events.stopping, &m_select_until);
+    step(&m_view, view, STOP_NS, &events.stop, &events.stopping, &m_view_until);
   }
-  step(&m_menu, menu, MENU_HOLD_NS, &events.open_menu, nullptr, &m_start_until);
+  step(&m_menu, menu, MENU_HOLD_NS, &events.open_menu, nullptr, &m_menu_until);
 
   // ---- Frame: a grip moves the screen ----
   if (frame)
@@ -215,7 +223,6 @@ PadOutput PadFilter::Update(const ControllerState& in, int64_t now_ns, bool bloc
     for (int c = 0; c < kNumControls; ++c)
       game[h][c] = down[h][c] && !m_swallowed[h][c];
   }
-  const auto any = [&](Control c) { return game[LEFT][c] || game[RIGHT][c]; };
   uint32_t joypad = 0;
   const auto set = [&](unsigned id, bool on) {
     if (on)
@@ -224,64 +231,36 @@ PadOutput PadFilter::Update(const ControllerState& in, int64_t now_ns, bool bloc
   const bool psp = m_config.console == Console::PSP;
   const bool quest = !frame;
 
-  // Cross is the retropad's B, Circle its A, Square its Y, Triangle its X.
-  const bool a = any(kA);
-  const bool b = any(kB);
-  const bool x = any(kX);
-  const bool y = any(kY);
+  // Face Buttons and Shoulders are the mapper's (Quest and XR Elite): the table stays the same.
+  // Alternate: B and Y change places. L2 and R2: each hand's trigger and grip do (not the PSP's,
+  // which has no L2 and R2).
   const bool alternate = quest && m_config.face_buttons == FaceButtons::Alternate;
-  set(RETRO_DEVICE_ID_JOYPAD_B, a);
-  set(RETRO_DEVICE_ID_JOYPAD_A, alternate ? y : b);
-  set(RETRO_DEVICE_ID_JOYPAD_Y, x);
-  set(RETRO_DEVICE_ID_JOYPAD_X, alternate ? b : y);
-
-  // Shoulders. The PSP has L and R only: the Frame's bumpers, Quest's triggers.
-  const bool l_bumper = game[LEFT][kBumper];
-  const bool r_bumper = game[RIGHT][kBumper];
-  const bool l_trigger = game[LEFT][kTrigger];
-  const bool r_trigger = game[RIGHT][kTrigger];
-  const bool l_grip = game[LEFT][kGrip];
-  const bool r_grip = game[RIGHT][kGrip];
-  if (psp)
+  const bool swapped = quest && !psp && m_config.shoulders == Shoulders::TriggersAsL2R2;
+  const auto pressed = [&](Source source) {
+    if (alternate && (source.control == kB || source.control == kY))
+      source.control = source.control == kB ? kY : kB;
+    if (swapped && (source.control == kTrigger || source.control == kGrip))
+      source.control = source.control == kTrigger ? kGrip : kTrigger;
+    // View and Menu are taps: when let go with nothing else pressed.
+    if (source.control == kView)
+      return now_ns < m_view_until;
+    if (source.control == kMenu)
+      return now_ns < m_menu_until;
+    // A button there is one of is that button on either hand.
+    if (IsOneOf(source.control))
+      return game[LEFT][source.control] || game[RIGHT][source.control];
+    return source.hand >= 0 && source.hand < 2 && game[source.hand][source.control];
+  };
+  for (const PadTarget target : GetTargets(FamilyOf(m_config.console)))
   {
-    set(RETRO_DEVICE_ID_JOYPAD_L, frame ? l_bumper : l_trigger);
-    set(RETRO_DEVICE_ID_JOYPAD_R, frame ? r_bumper : r_trigger);
+    bool on = false;
+    for (const Source& source : m_bindings[target])
+      on = on || pressed(source);
+    // Quest: Menu then A.
+    if (target == PadTarget::Select)
+      on = on || now_ns < m_select_until;
+    set(GetJoypadId(target), on);
   }
-  else if (frame)
-  {
-    set(RETRO_DEVICE_ID_JOYPAD_L, l_bumper);
-    set(RETRO_DEVICE_ID_JOYPAD_R, r_bumper);
-    set(RETRO_DEVICE_ID_JOYPAD_L2, l_trigger);
-    set(RETRO_DEVICE_ID_JOYPAD_R2, r_trigger);
-  }
-  else
-  {
-    const bool swapped = m_config.shoulders == Shoulders::TriggersAsL2R2;
-    set(RETRO_DEVICE_ID_JOYPAD_L, swapped ? l_grip : l_trigger);
-    set(RETRO_DEVICE_ID_JOYPAD_R, swapped ? r_grip : r_trigger);
-    set(RETRO_DEVICE_ID_JOYPAD_L2, swapped ? l_trigger : l_grip);
-    set(RETRO_DEVICE_ID_JOYPAD_R2, swapped ? r_trigger : r_grip);
-  }
-
-  // L3 and R3 are the game's on PS1 and PS2. The PSP has none; on Quest its R3 is Select.
-  if (!psp)
-  {
-    set(RETRO_DEVICE_ID_JOYPAD_L3, game[LEFT][kStick]);
-    set(RETRO_DEVICE_ID_JOYPAD_R3, game[RIGHT][kStick]);
-  }
-  else if (quest)
-  {
-    set(RETRO_DEVICE_ID_JOYPAD_SELECT, game[RIGHT][kStick]);
-  }
-
-  set(RETRO_DEVICE_ID_JOYPAD_UP, any(kDpadUp));
-  set(RETRO_DEVICE_ID_JOYPAD_DOWN, any(kDpadDown));
-  set(RETRO_DEVICE_ID_JOYPAD_LEFT, any(kDpadLeft));
-  set(RETRO_DEVICE_ID_JOYPAD_RIGHT, any(kDpadRight));
-
-  // The tap of View, Menu (and Menu then A).
-  set(RETRO_DEVICE_ID_JOYPAD_SELECT, now_ns < m_select_until);
-  set(RETRO_DEVICE_ID_JOYPAD_START, now_ns < m_start_until);
 
   // The left stick: the stick, or the D-Pad.
   const HandState& left = in.left;
