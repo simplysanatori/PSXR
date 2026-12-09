@@ -1,0 +1,48 @@
+// SPDX-FileCopyrightText: 2026 PSXR contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// PSXR VR: what the VR menu (and the Qt window) may ask of the running core, whatever it is (a
+// libretro core in its own thread, PCSX2 in pcsx2-qt). Every call only asks: the core does it on
+// its own thread at its next frame and reports back through the callback (on that thread; post
+// it on to your own). Nothing here blocks the caller, so the XR thread may call it.
+
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <string>
+
+namespace PSXR::VR {
+
+enum class CoreCommand : uint8_t {
+    Pause,
+    Resume,
+    Reset,
+    SaveState, ///< to `path`
+    LoadState, ///< from `path`
+    Unload,    ///< the game stops; the core's thread ends
+};
+
+struct CoreCommandResult {
+    CoreCommand command;
+    bool ok = false;
+    std::string detail; ///< a path, a size, why it failed: for the log and a toast
+};
+
+class CoreControl {
+public:
+    using Done = std::function<void(const CoreCommandResult&)>;
+    virtual ~CoreControl() = default;
+
+    /// Queues a command. `path` for SaveState / LoadState only. `done` may be empty.
+    virtual void Request(CoreCommand command, const std::string& path = {}, Done done = {}) = 0;
+
+    virtual bool Running() const = 0; ///< a game is loaded and its thread runs
+    virtual bool Paused() const = 0;
+    /// The console the core runs, for per-console rows ("PS1", "PS2", "PSP").
+    virtual const char* Console() const = 0;
+    /// Frames the core ran (retro_run calls, or PCSX2's vsyncs).
+    virtual uint64_t Frames() const = 0;
+};
+
+} // namespace PSXR::VR

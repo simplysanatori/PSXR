@@ -1,0 +1,81 @@
+// SPDX-FileCopyrightText: 2026 PSXR contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// PSXR VR: the one settings store the VR menu and the Qt pages share (PLAN.md, "Menus: VR and
+// Qt"). Values by key, with change callbacks: a change from either side reaches the other at once
+// (the callback posts a job to its own thread; nobody polls). The next lane puts one settings
+// table on top (Boto VR's MenuSettings idea: key, label, choices, tooltip, default) that makes
+// both the VR rows and the Qt pages; this store holds the values and knows nothing of rows.
+//
+// Keys are "<Section>/<name>", the sections PLAN.md names ("VR", "PS1", "PSP"; PS2 keeps PCSX2's
+// own sections). The VR module's own keys are in vr/settings_keys.h. Persisting (PCSX2's
+// LayeredSettingsInterface, per-game INI) is a backend behind this interface, not part of it.
+
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace PSXR::VR {
+
+using SettingValue = std::variant<bool, int64_t, double, std::string>;
+
+class SettingsStore {
+public:
+    using ChangeCallback = std::function<void(const std::string& key, const SettingValue& value)>;
+
+    virtual ~SettingsStore() = default;
+
+    /// The value, or nothing if the key was never set and has no default.
+    virtual bool Get(const std::string& key, SettingValue* out) const = 0;
+    /// Sets a value; callbacks for the key run on the caller's thread after the store changed,
+    /// outside its lock, only when the value differs.
+    virtual void Set(const std::string& key, const SettingValue& value) = 0;
+    /// The value used while a key has none of its own (the settings table's defaults).
+    virtual void SetDefault(const std::string& key, const SettingValue& value) = 0;
+
+    /// `key` empty: every key. Returns an id for Unsubscribe.
+    virtual int Subscribe(const std::string& key, ChangeCallback callback) = 0;
+    virtual void Unsubscribe(int id) = 0;
+
+    // Typed reads: the default when missing or of another type (an int read as a double works).
+    bool GetBool(const std::string& key, bool fallback) const;
+    int64_t GetInt(const std::string& key, int64_t fallback) const;
+    double GetDouble(const std::string& key, double fallback) const;
+    std::string GetString(const std::string& key, const std::string& fallback) const;
+};
+
+/// The store in memory (the host's, and the tests'). Thread-safe.
+class MemorySettingsStore final : public SettingsStore {
+public:
+    bool Get(const std::string& key, SettingValue* out) const override;
+    void Set(const std::string& key, const SettingValue& value) override;
+    void SetDefault(const std::string& key, const SettingValue& value) override;
+    int Subscribe(const std::string& key, ChangeCallback callback) override;
+    void Unsubscribe(int id) override;
+
+    /// "key=value" from the command line: true/false, an integer, a number, else a string.
+    bool SetFromText(const std::string& assignment);
+
+private:
+    struct Subscriber {
+        int id;
+        std::string key;
+        ChangeCallback callback;
+    };
+    mutable std::mutex mutex;
+    std::map<std::string, SettingValue> values;
+    std::map<std::string, SettingValue> defaults;
+    std::vector<Subscriber> subscribers;
+    int next_id = 1;
+};
+
+/// The value as text (logs, the INI backend later).
+std::string ToText(const SettingValue& value);
+
+} // namespace PSXR::VR
