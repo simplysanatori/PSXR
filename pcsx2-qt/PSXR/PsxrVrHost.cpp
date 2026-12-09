@@ -1040,6 +1040,10 @@ namespace PsxrVrHost
 
 	void SetCoreMode(bool vr)
 	{
+		// A PS1 or PSP game has its own 3D (its CoreGame's StereoScreen): the PS2's lets go, so a
+		// row changed in the menu no longer sets armsx2_* options or the headset's Z-Buffer 3D
+		// from the PS2's values as well (Frame test 1, items 3 and 12). CoreEnded attaches it again.
+		SetStereo(nullptr);
 		s_vr = vr;
 		if (!vr && s_shell)
 			s_shell->CloseMenu();
