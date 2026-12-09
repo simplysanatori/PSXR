@@ -453,7 +453,8 @@ void AttachGame()
 {
 	// The running game's 3D and the menu's game (Qt thread).
 	SetStereo(nullptr);
-	if (!s_game.empty() && s_store)
+	// With no game (the BIOS, between games) the global values: the BIOS's towers are 3D too.
+	if (s_store)
 	{
 		auto stereo = std::make_shared<VR::StereoScreen>(*s_store, s_game, "PS2");
 		if (s_xr)
