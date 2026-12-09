@@ -116,6 +116,10 @@ if [ -z "$SKIP_STEAM" ]; then
 fi
 
 echo
+# An older Dev build's data (psxr-vrhost's system/ and saves/ at the top): left where it is, said once.
+for old in system saves; do
+  [ -d "$DATA/$old" ] && echo "Older Dev data in $DATA/$old: pcsx2-qt reads $DATA/ARMSX2/$old now (PS2 BIOS: $DATA/ARMSX2/bios). Move what you want to keep."
+done
 [ -n "$(ls -A "$DATA/ARMSX2/bios" 2> /dev/null)" ] || echo "Next: put the PS2 BIOS in $DATA/ARMSX2/bios and the PS1 BIOS in $DATA/ARMSX2/system."
 [ -z "$SKIP_STEAM" ] && echo "Steam library entry \"$NAME\" (appid $APPID) runs $DEST/psxr.sh."
 echo "PSXR $VERSION (Dev) is installed."

@@ -2,11 +2,12 @@
 # PSXR (Dev) on the Steam Frame, the Steam entry's program: pcsx2-qt (bin/armsx2-qt) full screen, in VR. With no
 # OpenXR runtime or headset it says so and stays Flat for that run (its window on the headset's screen).
 #   psxr.sh [GAME [ARMSX2 ARGS...]]
-#     GAME         a PS2 disc image to start straight away (PS1 and PSP games start from the game list)
+#     GAME         a PS2 disc image to start straight away (PS1 and PSP games: from the game list, not from here)
 #     ARMSX2 ARGS  more of pcsx2-qt's own arguments, before the game (-statefile FILE, -bigpicture, ...)
-# Without arguments it reads $PSXR_HOME/launch.conf if there is one (shell lines: GAME=, STATE= a state file to
-# load, BIGPICTURE=1 for pcsx2-qt's controller UI instead of its window, GAMES_DIR= a folder for the game list,
-# read on the first start only); without one it opens on the game list.
+# Without arguments it reads $PSXR_HOME/launch.conf if there is one (shell lines: GAME=, STATE= a PCSX2 state
+# (.p2s) to load, BIGPICTURE=1 for pcsx2-qt's controller UI instead of its window, GAMES_DIR= a folder for the game list,
+# read on the first start only). Without a game it opens pcsx2-qt's window (Flat) or VR with no game running.
+# A launch.conf from the psxr-vrhost wrapper with CONSOLE=ps1 or psp: its GAME is left out (logged).
 # First start (no ARMSX2/inis/PCSX2.ini yet): pcsx2-qt writes its default settings (-testconfig), without its setup
 # wizard, which would wait in the window behind the headset's view. The PS2 BIOS goes in ARMSX2/bios.
 # PSXR_HOME: the data folder (default ~/.local/share/PSXR-Dev). pcsx2-qt keeps everything in ARMSX2/ there
@@ -20,6 +21,7 @@ GAME=
 STATE=
 BIGPICTURE=
 GAMES_DIR=
+CONSOLE=
 EXTRA=()
 if [ $# -ge 1 ]; then
   GAME=$1
@@ -32,6 +34,14 @@ fi
 [ -f "$DATA/logs/launch.log" ] && mv -f "$DATA/logs/launch.log" "$DATA/logs/launch.log.prev"
 exec > "$DATA/logs/launch.log" 2>&1
 echo "== $(date -Is) PSXR (Dev) $(head -n 1 "$APP/VERSION" 2> /dev/null) (SteamAppId=${SteamAppId:-none})"
+if [ -n "$CONSOLE" ] && [ "$CONSOLE" != ps2 ] && [ -n "$GAME" ]; then
+  echo "psxr.sh: launch.conf's CONSOLE=$CONSOLE game left out (only PS2 games start from here): $GAME"
+  GAME=
+fi
+case "$STATE" in
+  "" | *.p2s) ;;
+  *) echo "psxr.sh: STATE is not a PCSX2 state (.p2s), left out: $STATE"; STATE= ;;
+esac
 [ -z "$GAME" ] || [ -f "$GAME" ] || { echo "psxr.sh: no such game: $GAME"; exit 2; }
 
 # Steam's environment for games, not for a native app: its runtime's libraries, Qt paths and Mesa overrides.
@@ -47,7 +57,7 @@ echo "XR_RUNTIME_JSON=${XR_RUNTIME_JSON:-default lookup}"
 INI=$DATA/ARMSX2/inis/PCSX2.ini
 if [ ! -f "$INI" ]; then
   echo "first start: default settings"
-  env LD_LIBRARY_PATH="$APP/lib" QT_QPA_PLATFORM=offscreen "$APP/bin/armsx2-qt" -datapath "$DATA" -testconfig
+  timeout 120 env LD_LIBRARY_PATH="$APP/lib" QT_QPA_PLATFORM=offscreen "$APP/bin/armsx2-qt" -datapath "$DATA" -testconfig
   sed -i 's/^SetupWizardIncomplete = true$/SetupWizardIncomplete = false/' "$INI"
   if [ -n "$GAMES_DIR" ] && [ -d "$GAMES_DIR" ]; then
     printf '\n[GameList]\nRecursivePaths = %s\n' "$GAMES_DIR" >> "$INI"
