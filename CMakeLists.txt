@@ -115,6 +115,14 @@ if(UNIX AND ENABLE_LIBRETRO)
 	add_subdirectory(pcsx2-libretro)
 endif()
 
+# PSXR: the VR module (src/vr, static library psxr_vr) and its test program psxr-vrhost, which
+# loads one libretro core onto the OpenXR runtime's Vulkan device. Opt-in: OFF leaves ARMSX2's own
+# builds as they are.
+option(PSXR_VR "Build PSXR's VR module (src/vr) and the psxr-vrhost test program" OFF)
+if(PSXR_VR)
+	add_subdirectory(src/vr)
+endif()
+
 # Out-of-tree frontend: a frontend kept in its own source tree, built against this core. The core's
 # CMake relies on being the top-level project, so such a frontend can't add the core itself and
 # comes in from here instead. Empty (the default) adds nothing.

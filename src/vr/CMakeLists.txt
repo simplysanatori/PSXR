@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 PSXR contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# PSXR's VR module: psxr_vr (static library, no PCSX2 or libretro headers in its core files) and
+# psxr-vrhost (src/vr/host). Comes in from the top-level CMakeLists.txt with -DPSXR_VR=ON, or
+# builds on its own: cmake -S src/vr -B <build> [-DCMAKE_TOOLCHAIN_FILE=...].
+cmake_minimum_required(VERSION 3.20)
+if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+	project(psxr_vr C CXX)
+	set(CMAKE_CXX_STANDARD 20)
+	set(CMAKE_CXX_STANDARD_REQUIRED ON)
+	set(PSXR_VR_STANDALONE ON)
+endif()
+get_filename_component(PSXR_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+
+find_package(Threads REQUIRED)
+find_package(ZLIB REQUIRED)
+
+# Vulkan, OpenXR and libretro headers from the tree's 3rdparty (no loaders are linked: both are
+# opened at run time).
+add_library(psxr_vr_headers INTERFACE)
+target_include_directories(psxr_vr_headers INTERFACE
+	"${PSXR_ROOT}/3rdparty/vulkan/include"
+	"${PSXR_ROOT}/3rdparty/openxr/include"
+	"${PSXR_ROOT}/src")
+
+add_subdirectory(host)
