@@ -2698,6 +2698,18 @@ RETRO_API bool retro_unserialize(const void* data, size_t size)
 	if (zip_size == 0 || zip_size > size - sizeof(u64))
 		return false;
 
+	// PSXR: not while the fast boot is still in the BIOS. A state loaded then (frames 3-9 after the start) was
+	// followed by the BIOS's own start-up of the game, and Dragon Quest VIII then took TLB misses at pc 0x121a38
+	// (EE timer reads) and went black, about 1 load in 3. The frontend tries again later (psxr-vrhost: each frame).
+	if (VMManager::Internal::IsFastBootInProgress())
+	{
+		static bool s_said = false;
+		if (!s_said)
+			Console.WriteLn("(PSXR) retro_unserialize: the game is still booting; try again once it runs.");
+		s_said = true;
+		return false;
+	}
+
 #ifdef ENABLE_VULKAN
 	VKLibretro::SetPacing(false);
 #endif
