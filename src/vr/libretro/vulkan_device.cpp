@@ -355,6 +355,8 @@ const char* const kUnionExtensions[] = {
   "VK_EXT_calibrated_timestamps", "VK_ARM_rasterization_order_attachment_access",
   // PSP (PPSSPP): it asks for the swapchain set even with no surface; a windowed PSXR needs them anyway
   "VK_KHR_swapchain", "VK_KHR_present_id", "VK_KHR_present_wait", "VK_KHR_present_mode_fifo_latest_ready",
+  // PSP on Turnip: PPSSPP asks for stencil export where the GPU has it (Adreno, AMD; not NVIDIA)
+  "VK_EXT_shader_stencil_export",
 };
 
 bool HaveExtension(const std::vector<std::string>& list, const char* name)
