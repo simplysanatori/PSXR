@@ -43,6 +43,8 @@ enum class SettingId : int {
     Display,
     Background,
     KeyColor,
+    // Edit Controls
+    ShareButtons,
     Count,
 };
 
@@ -51,8 +53,9 @@ constexpr std::size_t NUM_SETTINGS = static_cast<std::size_t>(SettingId::Count);
 /// The menu's tabs, in Azahar VR's order (those PSXR has).
 enum class MenuTab { Main, Games, Position, Controls, Settings };
 
-/// A list of rows: the Position tab's, the Controls tab's Buttons page, a section of Settings.
-enum class MenuSection { Screen, Buttons, General, Display, Count };
+/// A list of rows: the Position tab's, the Controls tab's Buttons page, a section of Settings, or
+/// Edit Controls' own (on its page, not in a list).
+enum class MenuSection { Screen, Buttons, General, Display, EditControls, Count };
 
 constexpr std::size_t NUM_SECTIONS = static_cast<std::size_t>(MenuSection::Count);
 
@@ -114,7 +117,7 @@ struct SettingRow {
     double step = 1.0;
     std::string unit; ///< after the number: " m", "°"
     int decimals = 0;
-    /// Shown only while this setting has this value (Key Color under Chroma Key).
+    /// Shown only while this setting has this value (Key Colour under Chroma Key).
     SettingId shown_with = SettingId::None;
     double shown_value = 0.0;
 };

@@ -178,11 +178,13 @@ struct MenuEditChip
   FrameXr::Menu::Rect rect;
   float x = 0.0f;
   float y = 0.0f;
+  int target = -1;  // the control (vr/input/bindings.h PadTarget)
 
   bool operator==(const MenuEditChip& o) const
   {
     return name == o.name && binding == o.binding && rect.x0 == o.rect.x0 && rect.y0 == o.rect.y0 &&
-           rect.x1 == o.rect.x1 && rect.y1 == o.rect.y1 && x == o.x && y == o.y;
+           rect.x1 == o.rect.x1 && rect.y1 == o.rect.y1 && x == o.x && y == o.y &&
+           target == o.target;
   }
 };
 
@@ -191,7 +193,7 @@ struct MenuEditView
   std::vector<MenuEditChip> chips;
   int listening = -1;    // the chip being changed
   std::string prompt;    // "Press a Button"
-  std::string pad_name;  // "DualShock"
+  std::string pad_name;  // "PS2 controller"
 
   bool operator==(const MenuEditView&) const = default;
 };
@@ -335,6 +337,8 @@ public:
   static constexpr float METRES_PER_DP = 0.00125f;
 
   static std::vector<MenuWidget> Layout(const MenuState& state);
+  // Edit Controls: where the drawing and the chips go (the host lays out MenuEditView::chips).
+  static FrameXr::Menu::Rect GetEditArea();
   // The nearest one from a point in a direction (dx, dy): -1, 0 or 1.
   static const MenuWidget* Next(const std::vector<MenuWidget>& widgets, float x, float y, int dx,
                                 int dy);

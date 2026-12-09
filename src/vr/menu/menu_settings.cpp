@@ -137,7 +137,7 @@ std::vector<SettingRow> MakeRows() {
                            {"Chroma Key", Keys::kBackgroundChromaKey, {}}}));
     {
         SettingRow key = Choice(KeyColor, Keys::kKeyColor, MenuSection::Display,
-                                RowKind::Segmented, "Key Color",
+                                RowKind::Segmented, "Key Colour",
                                 "The colour Virtual Desktop or OBS removes to show your room.",
                                 Keys::kKeyColorGreen, Scope::Global,
                                 {{"Green", Keys::kKeyColorGreen, {}},
@@ -147,6 +147,12 @@ std::vector<SettingRow> MakeRows() {
         key.shown_value = Keys::kBackgroundChromaKey;
         rows.push_back(std::move(key));
     }
+
+    // ---- Edit Controls' own row, at the start of its bar (Boto VR's, f0bafa0d4d) ----
+    rows.push_back(Row(ShareButtons, Keys::kShareButtons, MenuSection::EditControls,
+                       RowKind::Switch, "Share Buttons",
+                       "Lets one button press several controls instead of swapping them.",
+                       Stored::Bool, Keys::kShareButtonsDefault ? 1.0 : 0.0, Scope::Global));
 
     return rows;
 }
@@ -199,6 +205,7 @@ MenuTab TabOf(MenuSection section) {
     case MenuSection::Screen:
         return MenuTab::Position;
     case MenuSection::Buttons:
+    case MenuSection::EditControls:
         return MenuTab::Controls;
     case MenuSection::General:
     case MenuSection::Display:
@@ -228,6 +235,8 @@ const char* SectionName(MenuSection section) {
         return "General";
     case MenuSection::Display:
         return "Display";
+    case MenuSection::EditControls:
+        return "Edit Controls";
     case MenuSection::Count:
         break;
     }

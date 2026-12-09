@@ -6,7 +6,10 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <vector>
 
 #include "libretro.h"
 #include "vr/input/chord_latch.h"
@@ -54,18 +57,6 @@ enum class LeftStickMode
   DPad,
 };
 
-struct PadConfig
-{
-  Profile profile = Profile::Frame;
-  Console console = Console::PS1;
-  FaceButtons face_buttons = FaceButtons::ByPosition;
-  Shoulders shoulders = Shoulders::TriggersAsL1R1;
-  LeftStickMode left_stick = LeftStickMode::Auto;
-  // For Auto: the game's own controller is digital (a PS1 game with Analog off, a PSP game that
-  // never uses the stick).
-  bool game_pad_digital = false;
-};
-
 // One button of a hand. The bits are the order of `Control`.
 enum Control : int
 {
@@ -90,6 +81,74 @@ constexpr uint32_t Bit(Control control)
 {
   return 1u << control;
 }
+
+// A, B, X, Y, View, Menu and the D-Pad: the headset has one of each (the bumpers, triggers, grips
+// and sticks are a pair). Which hand the shell reads it on does not matter.
+constexpr bool IsOneOf(Control control)
+{
+  return control != kBumper && control != kTrigger && control != kGrip && control != kStick;
+}
+
+// The game's controls that can be given something else. The PSP's L and R are L1 and R1 here.
+enum class PadTarget : int
+{
+  None = -1,
+  Cross,
+  Circle,
+  Square,
+  Triangle,
+  L1,
+  R1,
+  L2,
+  R2,
+  L3,
+  R3,
+  Select,
+  Start,
+  Up,
+  Down,
+  Left,
+  Right,
+  Count,
+};
+
+constexpr std::size_t NUM_PAD_TARGETS = static_cast<std::size_t>(PadTarget::Count);
+
+// A button of the headset's controllers.
+struct Source
+{
+  int hand = 0;  // 0 left, 1 right
+  Control control = kA;
+  bool operator==(const Source&) const = default;
+};
+
+// What presses each target: any of its buttons. A button may be on several targets.
+struct Bindings
+{
+  std::array<std::vector<Source>, NUM_PAD_TARGETS> on;
+
+  std::vector<Source>& operator[](PadTarget target) { return on[static_cast<std::size_t>(target)]; }
+  const std::vector<Source>& operator[](PadTarget target) const
+  {
+    return on[static_cast<std::size_t>(target)];
+  }
+  bool operator==(const Bindings&) const = default;
+};
+
+struct PadConfig
+{
+  Profile profile = Profile::Frame;
+  Console console = Console::PS1;
+  FaceButtons face_buttons = FaceButtons::ByPosition;
+  Shoulders shoulders = Shoulders::TriggersAsL1R1;
+  LeftStickMode left_stick = LeftStickMode::Auto;
+  // For Auto: the game's own controller is digital (a PS1 game with Analog off, a PSP game that
+  // never uses the stick).
+  bool game_pad_digital = false;
+  // What presses each of the game's controls (bindings.h); none: DefaultBindings(profile, the
+  // console's pad), docs/CONTROLS.md.
+  std::optional<Bindings> bindings;
+};
 
 struct HandState
 {
@@ -213,8 +272,13 @@ private:
 
   Key m_view;
   Key m_menu;
+  // A tap of View or Menu reaches the game as a press of every control that has it (Select and
+  // Start by default) until then. Quest's Menu then A is Select's.
+  int64_t m_view_until = 0;
+  int64_t m_menu_until = 0;
   int64_t m_select_until = 0;
-  int64_t m_start_until = 0;
+  // The config's bindings, or the defaults.
+  Bindings m_bindings;
 
   bool m_modifier_was_down = false;
   Down m_ignored{};

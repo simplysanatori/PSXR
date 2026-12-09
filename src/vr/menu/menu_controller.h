@@ -101,6 +101,8 @@ public:
 
     /// Goes to a tab (and its first page).
     void GoTo(MenuTab tab);
+    /// The press that is down now was an answer (Edit Controls'): it does nothing when let go.
+    void SwallowPress();
 
 private:
     void ChangeSetting(const MenuWidget& widget, float x, std::vector<MenuEvent>* events);

@@ -1,7 +1,8 @@
 // Copyright 2026 Dolphin Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 // PSXR: copied from Boto VR Source/Core/VideoCommon/VR/FrameUI/PadArt.* (51cf92b46c): its interface;
-// the label sets are assets/pads/pads.py's LABELS, the drawing a placeholder until the redrawn pads.
+// the label sets are assets/pads/pads.py's LABELS.
+// PSXR: pads ported from assets/pads/pads.py.
 
 #pragma once
 
@@ -12,9 +13,8 @@
 
 #include "vr/menu/md3.h"
 
-// The controller diagrams of the VR menu's Controls tab. For now DrawPad draws a placeholder (an
-// outline, the pad's name and the list of "headset control: console button" lines); the real
-// drawings drop into Plan (pad_art.cpp) later. No OpenXR here.
+// The controller diagrams of the VR menu's Controls tab: the DualShock and the PSP-1000 as
+// pads.py draws them, with a "headset control: console button" callout per control. No OpenXR here.
 namespace PSXR::VR::UI
 {
 enum class PadKind
@@ -84,4 +84,26 @@ PadLabels DefaultPadLabels(PadKind kind, PadProfile profile);
 void DrawPad(FrameXr::Menu::Kit* kit, FrameXr::Menu::Canvas* canvas,
              const FrameXr::Menu::Rect& area, PadKind kind, const PadLabels& labels,
              int highlight_control = -1);
+
+// A line from a control to a point (dp).
+struct PadLink
+{
+  PadControl control = PadControl::Count;
+  float x = 0, y = 0;
+  // Of the D-Pad: the dot moves to the arm that way, as it is drawn.
+  float arm_x = 0, arm_y = 0;
+  // In the accent colour, else in the outline colour.
+  bool lit = false;
+};
+
+// The drawing alone fitted in `area`, no labels, then the links (Boto VR's DrawPadArt).
+void DrawPadLinks(FrameXr::Menu::Kit* kit, FrameXr::Menu::Canvas* canvas,
+                  const FrameXr::Menu::Rect& area, PadKind kind, const std::vector<PadLink>& links);
+
+// pads.py --check for DrawPad's layout in `area` on a picture `canvas` (both dp): lines that
+// cross, labels that overlap, leave the picture, touch the body or are shortened, lines that run
+// over a face button they do not point at. Empty when all is fine.
+std::vector<std::string> CheckPadLayout(FrameXr::Menu::Kit* kit, const FrameXr::Menu::Rect& area,
+                                        const FrameXr::Menu::Rect& canvas, PadKind kind,
+                                        const PadLabels& labels);
 }  // namespace PSXR::VR::UI

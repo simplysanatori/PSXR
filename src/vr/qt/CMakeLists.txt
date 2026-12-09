@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 PSXR contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The VR menu's settings as Qt pages (psxr_vr_qt): made from the same settings table, bound to the
+# same settings store, Edit Controls on the same bindings, the Games tab's folders. pcsx2-qt puts
+# them in its settings window; qt_pages_test opens them and round-trips values with the VR side.
+find_package(Qt6 COMPONENTS Widgets QUIET)
+if(NOT Qt6Widgets_FOUND)
+	message(STATUS "PSXR VR: no Qt6 Widgets, no Qt pages")
+	return()
+endif()
+
+add_library(psxr_vr_qt STATIC
+	edit_controls_page.cpp
+	edit_controls_page.h
+	games_folders_page.cpp
+	games_folders_page.h
+	settings_page.cpp
+	settings_page.h
+	store_bridge.cpp
+	store_bridge.h)
+set_target_properties(psxr_vr_qt PROPERTIES AUTOMOC ON)
+# The menu's headers have a member named `slots`: Q_SIGNALS and Q_EMIT here, not the keywords.
+target_compile_definitions(psxr_vr_qt PUBLIC QT_NO_KEYWORDS)
+target_link_libraries(psxr_vr_qt PUBLIC Qt6::Widgets psxr_vr_menu psxr_vr_input psxr_vr_padart)
+if(NOT MSVC)
+	target_compile_options(psxr_vr_qt PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+endif()
+
+add_executable(qt_pages_test tests/qt_pages_test.cpp)
+target_link_libraries(qt_pages_test PRIVATE psxr_vr_qt psxr_vr_controls)
+add_test(NAME qt_pages COMMAND qt_pages_test)
+set_tests_properties(qt_pages PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

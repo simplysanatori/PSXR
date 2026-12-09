@@ -141,7 +141,8 @@ void SettingsGoToTheStore() {
 
     // Per-Game: the game's own value; the global one stays.
     {
-        const MenuWidget* scope = Find(VrMenu::Layout(m.State()), MenuItem::Scope);
+        const std::vector<MenuWidget> widgets = VrMenu::Layout(m.State());
+        const MenuWidget* scope = Find(widgets, MenuItem::Scope);
         CHECK(scope != nullptr);
         if (scope) {
             Click(m, MenuItem::Scope, -1, scope->control.x0 + scope->control.W() * 0.75f);
@@ -202,7 +203,8 @@ void BackgroundShowsKeyColor() {
     m.Open(c);
     m.GoTo(MenuTab::Settings);
     m.MutableState().section = MenuSection::Display;
-    bg = Find(VrMenu::Layout(m.State()), MenuItem::Setting, static_cast<int>(SettingId::Background));
+    const std::vector<MenuWidget> without = VrMenu::Layout(m.State());
+    bg = Find(without, MenuItem::Setting, static_cast<int>(SettingId::Background));
     CHECK(bg && bg->options.size() == 2);
 }
 
@@ -248,6 +250,57 @@ void GamesPlay() {
 
 } // namespace
 
+void ShareButtonsAndListening() {
+    MemorySettingsStore store;
+    SetDefaults(store);
+    MenuController m(store);
+    m.Open(Context());
+    m.GoTo(MenuTab::Controls);
+    CHECK(Has(Click(m, MenuItem::EditControls), MenuAction::EditControls));
+    CHECK(m.State().page == MenuPage::EditControls);
+    // Share Buttons: Off by default, a switch on Edit Controls, remembered for every game even
+    // while the Controls tab shows the game's own table.
+    CHECK(!store.GetBool(Keys::kShareButtons, true));
+    m.MutableState().settings.scope = Scope::PerGame;
+    const int share = static_cast<int>(SettingId::ShareButtons);
+    std::vector<MenuWidget> widgets = VrMenu::Layout(m.State());
+    const MenuWidget* row = Find(widgets, MenuItem::Setting, share);
+    CHECK(row && !row->disabled && row->tooltip == GetSettingRow(SettingId::ShareButtons).tooltip);
+    Click(m, MenuItem::Setting, share);
+    CHECK(store.GetBool(Keys::kShareButtons, false));
+    SettingValue own;
+    CHECK(!store.Get(PerGameKey(Keys::kShareButtons, "SLUS-20946"), &own));
+    CHECK(m.State().settings.IsOn(SettingId::ShareButtons));
+    // A control listens (the chips come from the host): only Cancel is for the menu, the beam
+    // and the pad's presses are the answer.
+    MenuEditChip chip;
+    chip.name = "Cross";
+    chip.binding = "A";
+    chip.rect = {40, 120, 176, 162};
+    m.MutableState().edit.chips = {chip};
+    m.MutableState().edit.listening = 0;
+    widgets = VrMenu::Layout(m.State());
+    row = Find(widgets, MenuItem::Setting, share);
+    CHECK(row && row->disabled);
+    CHECK(Click(m, MenuItem::Setting, share).empty());
+    CHECK(store.GetBool(Keys::kShareButtons, false));
+    MenuPad pad;
+    pad.b = true;
+    CHECK(m.Pad(pad).empty());
+    CHECK(m.State().page == MenuPage::EditControls);
+    CHECK(Has(Click(m, MenuItem::EditCancel), MenuAction::EditCancel));
+    // The press that answered is not a click when it is let go.
+    m.MutableState().edit.listening = -1;
+    widgets = VrMenu::Layout(m.State());
+    const MenuWidget* reset = Find(widgets, MenuItem::EditReset);
+    CHECK(reset != nullptr);
+    if (reset) {
+        m.Pointer(reset->rect.Cx(), reset->rect.Cy(), true);
+        m.SwallowPress();
+        CHECK(m.Pointer(reset->rect.Cx(), reset->rect.Cy(), false).empty());
+    }
+}
+
 int main() {
     Defaults();
     TabsWithBumpers();
@@ -257,6 +310,7 @@ int main() {
     BackgroundShowsKeyColor();
     RowsFollowConsoleAndControllers();
     GamesPlay();
+    ShareButtonsAndListening();
     std::printf("%d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }
