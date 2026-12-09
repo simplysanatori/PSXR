@@ -45,10 +45,15 @@ VKAPI_ATTR VkBool32 VKAPI_CALL DebugMessenger(VkDebugUtilsMessageSeverityFlagBit
 bool LoadVulkan()
 {
   Vk& vk = s_vk;
-  vk.loader = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+#ifdef __ANDROID__
+  constexpr const char* kLoader = "libvulkan.so"; // PSXR android: no versioned name there
+#else
+  constexpr const char* kLoader = "libvulkan.so.1";
+#endif
+  vk.loader = dlopen(kLoader, RTLD_NOW | RTLD_LOCAL);
   if (!vk.loader)
   {
-    Log("dlopen(libvulkan.so.1) failed: %s", dlerror());
+    Log("dlopen(%s) failed: %s", kLoader, dlerror());
     return false;
   }
   vk.GetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(vk.loader, "vkGetInstanceProcAddr"));

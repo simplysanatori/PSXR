@@ -64,6 +64,10 @@
 #include <string>
 #include <vector>
 
+#ifdef __ANDROID__
+void PsxrAndroidContext(void** vm, void** activity); // PSXR android: android_main.cpp
+#endif
+
 namespace {
 
 using PSXR::Host::RunSpec;
@@ -238,7 +242,13 @@ bool ParseRunArg(RunSpec& spec, const std::string& arg)
 
 } // namespace
 
+#ifdef __ANDROID__
+// PSXR android: the APK's JNI entry (src/vr/android/android_main.cpp) calls this with the
+// headset's command line; the program is the same.
+int PsxrVrHostMain(int argc, char* argv[])
+#else
 int main(int argc, char* argv[])
+#endif
 {
   std::vector<RunSpec> runs;
 
@@ -369,6 +379,11 @@ int main(int argc, char* argv[])
       std::vector<std::filesystem::path> folders{std::filesystem::path(s_opt.save_dir) / "shaders"};
       if (!ec)
         folders.push_back(exe.parent_path() / "shaders");
+#ifdef __ANDROID__
+      // PSXR android: the starter set comes out of the APK's assets into the app's own files.
+      if (const char* files = std::getenv("PSXR_ANDROID_FILES"))
+        folders.push_back(std::filesystem::path(files) / "shaders");
+#endif
       PSXR::VR::Post::SetShaderFolders(std::move(folders));
     }
     // PSXR frame gen: Import Lossless.dll copies into <user folder>/lsfg, where it looks first.
@@ -380,6 +395,9 @@ int main(int argc, char* argv[])
     };
     s_shell = std::make_unique<PSXR::VR::VrShell>(so);
     xo.hooks = s_shell.get();
+#ifdef __ANDROID__
+    PsxrAndroidContext(&xo.android_vm, &xo.android_activity); // PSXR android
+#endif
     s_xr = std::make_unique<PSXR::VR::Runtime>(xo);
     if (!s_xr->CreateInstance())
       return 1;
@@ -410,7 +428,11 @@ int main(int argc, char* argv[])
       if (queue.empty() && !ready() && s_xr && s_idle_seconds > 0.0)
       {
         Log("waiting up to %.0f s for a game from the menu", s_idle_seconds);
-        s_play_cv.wait_for(lock, std::chrono::duration<double>(s_idle_seconds), ready);
+        // In one-second steps: the session's end (Ended) wakes nobody. PSXR android: the
+        // headset's run idles until the player quits.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::duration<double>(s_idle_seconds);
+        while (!ready() && std::chrono::steady_clock::now() < deadline)
+          s_play_cv.wait_for(lock, std::chrono::seconds(1), ready);
       }
       if (!s_play.empty())
       {
