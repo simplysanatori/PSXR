@@ -68,6 +68,11 @@ add_executable(pose_lead_test tests/pose_lead_test.cpp)
 target_link_libraries(pose_lead_test PRIVATE psxr_vr_headers)
 add_test(NAME pose_lead COMMAND pose_lead_test)
 
+# PSXR android: the settings kept in an INI file.
+add_executable(settings_ini_test tests/settings_ini_test.cpp)
+target_link_libraries(settings_ini_test PRIVATE psxr_vr_settings)
+add_test(NAME settings_ini COMMAND settings_ini_test)
+
 # PSXR foveation: the rings, the gaze in each eye's picture, the cores' answer (no XR or Vulkan).
 add_subdirectory(foveation)
 

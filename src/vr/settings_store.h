@@ -65,6 +65,8 @@ public:
 
     /// "key=value" from the command line: true/false, an integer, a number, else a string.
     bool SetFromText(const std::string& assignment);
+    /// Every value of its own (not the defaults), for a backend that saves them.
+    std::map<std::string, SettingValue> Values() const;
 
 private:
     struct Subscriber {
@@ -77,6 +79,43 @@ private:
     std::map<std::string, SettingValue> defaults;
     std::vector<Subscriber> subscribers;
     int next_id = 1;
+};
+
+/// PSXR android: the store kept in an INI file between runs ("[VR]" then "audio_volume=80"; a key's
+/// section is its text before the first '/'; strings in quotes, '\\', '\n', '"' and a name's '='
+/// escaped). Read by Open, written whole (to a new file, then renamed) after every change. With
+/// no file it is the memory store. Thread-safe.
+class IniSettingsStore final : public SettingsStore {
+public:
+    IniSettingsStore();
+    ~IniSettingsStore() override;
+    /// Reads `path` (a missing file is an empty store) and saves there from now on. False: the
+    /// file is there and could not be read (the store keeps what it had and still saves there).
+    bool Open(const std::string& path);
+    const std::string& Path() const { return path; }
+
+    bool Get(const std::string& key, SettingValue* out) const override { return memory.Get(key, out); }
+    void Set(const std::string& key, const SettingValue& value) override { memory.Set(key, value); }
+    void SetDefault(const std::string& key, const SettingValue& value) override { memory.SetDefault(key, value); }
+    void Erase(const std::string& key) override { memory.Erase(key); }
+    int Subscribe(const std::string& key, ChangeCallback callback) override {
+        return memory.Subscribe(key, std::move(callback));
+    }
+    void Unsubscribe(int id) override { memory.Unsubscribe(id); }
+    bool SetFromText(const std::string& assignment) { return memory.SetFromText(assignment); }
+    std::map<std::string, SettingValue> Values() const { return memory.Values(); }
+
+    /// The file's text for these values, and back (tests).
+    static std::string Format(const std::map<std::string, SettingValue>& values);
+    static std::map<std::string, SettingValue> Parse(const std::string& text);
+
+private:
+    bool Save() const;
+
+    MemorySettingsStore memory;
+    std::string path;
+    int save_id = 0;
+    mutable std::mutex save_mutex;
 };
 
 /// The value as text (logs, the INI backend later).

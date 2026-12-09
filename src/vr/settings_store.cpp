@@ -6,6 +6,9 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 
 namespace PSXR::VR {
 
@@ -167,6 +170,182 @@ bool MemorySettingsStore::SetFromText(const std::string& assignment) {
     }
     Set(key, text);
     return true;
+}
+
+std::map<std::string, SettingValue> MemorySettingsStore::Values() const {
+    std::scoped_lock lock{mutex};
+    return values;
+}
+
+namespace {
+
+std::string Escape(const std::string& text, bool name) {
+    std::string out;
+    for (const char c : text) {
+        if (c == '\\' || c == '"' || (name && c == '=')) {
+            out += '\\';
+            out += c;
+        } else if (c == '\n') {
+            out += "\\n";
+        } else {
+            out += c;
+        }
+    }
+    return out;
+}
+
+/// Unescapes from `pos` up to an unescaped `stop` (or the end); `pos` ends after it.
+std::string Unescape(const std::string& text, size_t& pos, char stop) {
+    std::string out;
+    while (pos < text.size() && text[pos] != stop) {
+        if (text[pos] == '\\' && pos + 1 < text.size()) {
+            pos++;
+            out += text[pos] == 'n' ? '\n' : text[pos];
+        } else {
+            out += text[pos];
+        }
+        pos++;
+    }
+    if (pos < text.size()) {
+        pos++; // the stop
+    }
+    return out;
+}
+
+} // namespace
+
+std::string IniSettingsStore::Format(const std::map<std::string, SettingValue>& values) {
+    std::map<std::string, std::vector<std::pair<std::string, const SettingValue*>>> sections;
+    for (const auto& [key, value] : values) {
+        const size_t slash = key.find('/');
+        sections[slash == std::string::npos ? "" : key.substr(0, slash)].emplace_back(
+            slash == std::string::npos ? key : key.substr(slash + 1), &value);
+    }
+    std::string out;
+    for (const auto& [section, entries] : sections) {
+        out += "[" + section + "]\n";
+        for (const auto& [name, value] : entries) {
+            out += Escape(name, true) + "=";
+            if (const std::string* str = std::get_if<std::string>(value)) {
+                out += "\"" + Escape(*str, false) + "\"";
+            } else if (const double* d = std::get_if<double>(value)) {
+                char text[64];
+                std::snprintf(text, sizeof(text), "%.17g", *d);
+                std::string t = text;
+                if (t.find_first_of(".eEn") == std::string::npos) {
+                    t += ".0"; // stays a double when read back
+                }
+                out += t;
+            } else {
+                out += ToText(*value);
+            }
+            out += "\n";
+        }
+        out += "\n";
+    }
+    return out;
+}
+
+std::map<std::string, SettingValue> IniSettingsStore::Parse(const std::string& text) {
+    std::map<std::string, SettingValue> values;
+    std::istringstream in{text};
+    std::string line, section;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (line.empty() || line[0] == ';' || line[0] == '#') {
+            continue;
+        }
+        if (line[0] == '[') {
+            const size_t end = line.rfind(']');
+            section = end == std::string::npos ? line.substr(1) : line.substr(1, end - 1);
+            continue;
+        }
+        size_t pos = 0;
+        const std::string name = Unescape(line, pos, '=');
+        if (pos == 0 || pos > line.size() || line[pos - 1] != '=') {
+            continue; // no '='
+        }
+        const std::string key = section.empty() ? name : section + "/" + name;
+        const std::string raw = line.substr(pos);
+        if (!raw.empty() && raw[0] == '"') {
+            size_t p = 1;
+            values[key] = Unescape(raw, p, '"');
+        } else if (raw == "true" || raw == "false") {
+            values[key] = raw == "true";
+        } else {
+            char* end = nullptr;
+            const long long i = std::strtoll(raw.c_str(), &end, 10);
+            if (!raw.empty() && end && *end == '\0') {
+                values[key] = static_cast<int64_t>(i);
+                continue;
+            }
+            const double d = std::strtod(raw.c_str(), &end);
+            if (!raw.empty() && end && *end == '\0') {
+                values[key] = d;
+            } else {
+                values[key] = raw;
+            }
+        }
+    }
+    return values;
+}
+
+IniSettingsStore::IniSettingsStore() {
+    save_id = memory.Subscribe("", [this](const std::string&, const SettingValue&) { Save(); });
+}
+
+IniSettingsStore::~IniSettingsStore() {
+    memory.Unsubscribe(save_id);
+}
+
+bool IniSettingsStore::Open(const std::string& file) {
+    {
+        std::scoped_lock lock{save_mutex};
+        path.clear(); // no saves while the file's own values come in
+    }
+    bool ok = true;
+    std::ifstream in{file, std::ios::binary};
+    if (in) {
+        std::stringstream text;
+        text << in.rdbuf();
+        ok = !in.bad();
+        for (const auto& [key, value] : Parse(text.str())) {
+            memory.Set(key, value);
+        }
+    }
+    {
+        std::scoped_lock lock{save_mutex};
+        path = file;
+    }
+    Save(); // what the command line set before Open goes in too
+    return ok;
+}
+
+bool IniSettingsStore::Save() const {
+    std::scoped_lock lock{save_mutex};
+    if (path.empty()) {
+        return true;
+    }
+    std::error_code ec;
+    const std::filesystem::path target{path};
+    if (target.has_parent_path()) {
+        std::filesystem::create_directories(target.parent_path(), ec);
+    }
+    const std::string temp = path + ".new";
+    {
+        std::ofstream out{temp, std::ios::binary | std::ios::trunc};
+        if (!out) {
+            return false;
+        }
+        out << "; PSXR settings (written by PSXR; edit while it is closed)\n" << Format(memory.Values());
+        if (!out) {
+            return false;
+        }
+    }
+    std::filesystem::rename(temp, target, ec);
+    return !ec;
 }
 
 std::string ToText(const SettingValue& value) {

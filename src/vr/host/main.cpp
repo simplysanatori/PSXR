@@ -31,6 +31,7 @@
 // PSXR_TEST_MENU_SWEEP_DIR, else MOCK_XR_DUMP_DIR, else the save dir.
 // shell: with --xr every --run plays in turn in one XR session, and Play on the Games tab starts a game after the
 // one running (or after the runs):
+//   --config FILE: the VR settings kept in FILE (an INI) between runs; give it before --vr-set and --games
 //   --games DIR (repeatable): a folder the Games tab lists, with all below it (GameList/RecursivePaths)
 //   --core ps1|ps2|psp=PATH: the core a console's games start with
 //   --play-frames N: frames= of a game the menu starts (default: until it is closed)
@@ -82,7 +83,7 @@ std::unique_ptr<PSXR::VR::Audio::Output> s_audio;
 
 // --xr: the VR module's runtime and settings.
 std::unique_ptr<PSXR::VR::Runtime> s_xr;
-PSXR::VR::MemorySettingsStore s_vr_settings;
+PSXR::VR::IniSettingsStore s_vr_settings; // memory only, unless --config names its file
 std::unique_ptr<PSXR::VR::VrShell> s_shell;
 
 // Games the menu started (Play), for the main thread.
@@ -303,11 +304,22 @@ int main(int argc, char* argv[])
         s_xr_wanted = true;
       else if (a == "--no-audio")
         s_audio_wanted = false;
+      else if (a == "--config" && i + 1 < argc)
+      {
+        // PSXR android: the settings kept between runs; later --vr-set and --games go in too.
+        if (!s_vr_settings.Open(argv[++i]))
+          std::fprintf(stderr, "--config %s: could not be read\n", argv[i]);
+      }
       else if (a == "--games" && i + 1 < argc)
       {
+        // Once: a kept config may have it already.
+        const std::string folder = argv[++i];
         std::string folders = s_vr_settings.GetString(PSXR::VR::Keys::kGameFoldersRecursive, "");
-        folders += (folders.empty() ? "" : "\n") + std::string(argv[++i]);
-        s_vr_settings.Set(PSXR::VR::Keys::kGameFoldersRecursive, folders);
+        if (("\n" + folders + "\n").find("\n" + folder + "\n") == std::string::npos)
+        {
+          folders += (folders.empty() ? "" : "\n") + folder;
+          s_vr_settings.Set(PSXR::VR::Keys::kGameFoldersRecursive, folders);
+        }
       }
       else if (a == "--core" && i + 1 < argc)
       {

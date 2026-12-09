@@ -236,7 +236,7 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_simplysanatori_psxr_PsxrActivit
     // /sdcard/PSXR (or the app's own external folder): roms, bios, saves. The cores' packs
     // (PPSSPP's assets, the PS1 and PS2 resources) and the shader set stay in the app's files,
     // out of the APK's assets (shared storage has no symlinks and is slow per file).
-    for (const char* sub : {"", "/roms", "/bios", "/saves"}) {
+    for (const char* sub : {"", "/roms", "/bios", "/saves", "/config"}) {
         MakeDir(data_dir + sub);
     }
     const std::string system_dir = files_dir + "/system";
@@ -246,6 +246,7 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_simplysanatori_psxr_PsxrActivit
     setenv("HOME", files_dir.c_str(), 0);
 
     std::vector<std::string> args = {"psxr-vrhost", "--xr",
+                                     "--config", data_dir + "/config/psxr.ini",
                                      "--sys", system_dir,
                                      "--save", data_dir + "/saves",
                                      "--games", data_dir + "/roms",
