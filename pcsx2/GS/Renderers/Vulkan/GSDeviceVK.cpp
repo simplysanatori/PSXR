@@ -3537,8 +3537,17 @@ void GSDeviceVK::Destroy()
 
 bool GSDeviceVK::UpdateWindow()
 {
-	if (VKLibretro::ForPsxrHost()) // PSXR desktop: the headset shows the game, the window has no surface
+	if (VKLibretro::ForPsxrHost())
+	{
+		// PSXR desktop: the GS has no surface, but the host's window changes all the same (full
+		// screen and back: pcsx2-qt waits for it before a dialog or a shutdown). The Flat presenter
+		// gets the new window; the GS stays swapchain-less (GSRenderer sizes its canvas again).
+		if (!AcquireWindow(false))
+			return false;
+		VKLibretro::NoteHostWindow(m_window_info);
+		m_window_info.type = m_window_info.pending_type = WindowInfo::Type::Surfaceless;
 		return true;
+	}
 	DestroySurface();
 
 	if (!AcquireWindow(false))
