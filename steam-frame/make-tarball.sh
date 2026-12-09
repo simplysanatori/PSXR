@@ -9,7 +9,7 @@
 #                     default desktop-aarch64
 #   PSXR_PS2_BUILD    this tree with ENABLE_LIBRETRO (bin/armsx2_libretro.so, for psxr-vrhost)  default desktop-aarch64-libretro
 #   PSXR_PS1_BUILD    DuckStation psxr-ps1-fov (bin/psxr_ps1_libretro.so, bin/resources)        default ps1-fov-aarch64
-#   PSXR_PSP_BUILD    PPSSPP psxr/psp-fov (lib/ppsspp_libretro.so)                              default rc-aarch64-psp-fov
+#   PSXR_PSP_BUILD    PPSSPP psxr/psp-fov (lib/ppsspp_libretro.so)                              default psp-fov-aarch64
 #   PSXR_PPSSPP_SRC   PPSSPP's tree the PSP build is from, for its assets/ (compatvr.ini)
 #                     default worktrees/ppsspp/.claude/worktrees/psp-fov
 #   PSXR_ART          the library art (portrait, wide, hero, logo, icon)    default assets/art/final
@@ -25,7 +25,7 @@ B=$P/builds
 APPB=${PSXR_APP_BUILD:-$B/desktop-aarch64}
 PS2=${PSXR_PS2_BUILD:-$B/desktop-aarch64-libretro}
 PS1=${PSXR_PS1_BUILD:-$B/ps1-fov-aarch64}
-PSP=${PSXR_PSP_BUILD:-$B/rc-aarch64-psp-fov}
+PSP=${PSXR_PSP_BUILD:-$B/psp-fov-aarch64}
 PPSSPP_SRC=${PSXR_PPSSPP_SRC:-$P/worktrees/ppsspp/.claude/worktrees/psp-fov}
 ART=${PSXR_ART:-$P/assets/art/final}
 SYSROOT=${PSXR_SYSROOT:-$HOME/frame-build/sysroot}
