@@ -24,8 +24,11 @@ constexpr int kOverlayImages = static_cast<int>(OverlayImage::Count);
 
 /// A picture to upload: premultiplied RGBA8, R in the low byte, rows top down (ui::Canvas).
 struct OverlayPixels {
-    const uint32_t* pixels = nullptr; ///< null: unchanged
+    const uint32_t* pixels = nullptr; ///< null: unchanged; else valid until the frame's uploads
     uint32_t width = 0, height = 0;
+    /// The picture shown before is out of date (a menu opened again): nothing shows until this
+    /// one is copied.
+    bool fresh = false;
 };
 
 /// A quad in LOCAL space over the game's screen.

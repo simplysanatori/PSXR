@@ -720,6 +720,7 @@ void Runtime::FrameLoop() {
             in.frame = xr_frame;
             const auto hooks_start = Clock::now();
             options.hooks->OnFrame(in, &overlay);
+            overlays.Poll(); // copies that finished are released, queued ones start
             for (int i = 0; i < kOverlayImages; i++) {
                 if (overlay.upload[i].pixels) {
                     overlays.Upload(session, swapchain_format, static_cast<OverlayImage>(i),

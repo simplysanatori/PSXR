@@ -17,6 +17,7 @@
 #include "vr/log.h"
 #include "vr/menu/md3.h"
 #include "vr/menu/menu_controller.h"
+#include "vr/menu/menu_renderer.h"
 #include "vr/menu/menu_settings.h"
 #include "vr/menu/vr_menu.h"
 #include "vr/pointer/beam.h"
@@ -210,8 +211,6 @@ struct VrShell::State {
     ShellOptions opt;
     In::PadFilter filter;
     UI::MenuController menu;
-    FrameXr::Menu::Kit kit;
-    FrameXr::Menu::Canvas canvas;
     UI::VrMenu::DrawExtras extras;
     std::vector<uint32_t> beam_art;
     bool beam_sent = false;
@@ -225,8 +224,11 @@ struct VrShell::State {
 
     bool open = false;
     bool paused_by_menu = false;
-    bool drawn = false;
-    UI::MenuState drawn_state;
+    bool drawn = false;           ///< drawn_state posted since the menu opened
+    UI::MenuState drawn_state;    ///< the state posted last
+    uint64_t posted_seq = 0;      ///< its number (MenuRenderer::Post)
+    uint64_t open_seq = 0;        ///< the first one posted since the menu opened
+    bool fresh = false;           ///< the next upload is the first since the menu opened
     XrPosef panel{{0, 0, 0, 1}, {0, 0, -kPanelDistance}};
 
     // While open: what was down the frame before, so a press is a press made in the menu.
@@ -239,16 +241,25 @@ struct VrShell::State {
 
     int sweep_step = -1; ///< -1: not begun; past the pages: done
     uint64_t sweep_next = 0;
-    double draw_ms_max = 0.0;
-    unsigned draws = 0;
+    uint64_t draws_logged = 0;
+
+    /// The menu's drawing thread (last: it goes first, before what its drawing reads).
+    std::unique_ptr<UI::MenuRenderer> renderer;
 
     State(VrShell* owner_, ShellOptions o)
-        : owner{owner_}, opt{std::move(o)}, menu{*opt.settings}, kit{opt.px_per_dp} {
-        canvas.Init(static_cast<int>(std::lround(UI::VrMenu::WIDTH * opt.px_per_dp)),
-                    static_cast<int>(std::lround(UI::VrMenu::HEIGHT * opt.px_per_dp)));
+        : owner{owner_}, opt{std::move(o)}, menu{*opt.settings} {
 #ifdef PSXR_HAVE_PADART
         extras.draw_pad = DrawPadArt;
 #endif
+        // On the drawing thread: nothing it reads changes after this.
+        renderer = std::make_unique<UI::MenuRenderer>(
+            opt.px_per_dp, static_cast<int>(std::lround(UI::VrMenu::WIDTH * opt.px_per_dp)),
+            static_cast<int>(std::lround(UI::VrMenu::HEIGHT * opt.px_per_dp)),
+            [this](FrameXr::Menu::Kit* kit, FrameXr::Menu::Canvas* canvas,
+                   const UI::MenuState& state) {
+                UI::VrMenu::Draw(kit, canvas, state,
+                                 [](const std::string&) { return nullptr; }, nullptr, &extras);
+            });
         const std::vector<uint8_t> art = FrameXr::Vis::BeamArt();
         beam_art.resize(art.size() / 4);
         std::memcpy(beam_art.data(), art.data(), beam_art.size() * 4);
@@ -517,7 +528,7 @@ struct VrShell::State {
         const std::vector<UI::MenuWidget> widgets = UI::VrMenu::Layout(menu.State());
         std::string missed;
         const auto [reached, total] = PadReach(widgets, &missed);
-        const bool ok = Png::Write(path, canvas, true);
+        const bool ok = Png::Write(path, renderer->Front(), true);
         VR_LOG_INFO("shell: menu sweep %s (xr frame %llu): %s%s; %zu widgets; pad reaches %d/%d%s%s",
                     page.name, static_cast<unsigned long long>(frame), ok ? "" : "can't write ",
                     path.c_str(), widgets.size(), reached, total, missed.empty() ? "" : " (MISSES ",
@@ -544,7 +555,8 @@ struct VrShell::State {
                 Open(*in.input, in.have_input);
             }
             sweep_step = 0;
-        } else if (in.frame >= sweep_next) {
+        } else if (in.frame >= sweep_next && drawn && renderer->Taken() == posted_seq) {
+            // The picture of the page as it is now has come in (the drawing thread's).
             SweepPicture(in.frame);
             if (++sweep_step >= kPages) {
                 VR_LOG_INFO("shell: menu sweep done, %d pages", kPages);
@@ -651,22 +663,29 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
         out->quads = {}; // a click that closed it: no beams either
         return;
     }
+    // The drawing thread draws a state that changed; the newest finished picture is uploaded.
     const UI::MenuState& state = st.menu.State();
     if (!st.drawn || !(state == st.drawn_state)) {
-        const auto t0 = Clock::now();
-        UI::VrMenu::Draw(&st.kit, &st.canvas, state,
-                         [](const std::string&) { return nullptr; }, nullptr, &st.extras);
-        const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
-        st.draw_ms_max = std::max(st.draw_ms_max, ms);
-        if (st.draws++ % 50 == 0) {
-            VR_LOG_INFO("shell: menu drawn %u times, this one %.1f ms, at most %.1f ms", st.draws,
-                        ms, st.draw_ms_max);
-        }
         st.drawn_state = state;
+        st.posted_seq = st.renderer->Post(state);
+        if (!st.drawn) {
+            st.open_seq = st.posted_seq;
+            st.fresh = true;
+        }
         st.drawn = true;
+    }
+    const FrameXr::Menu::Canvas* c = st.renderer->Take();
+    if (c && st.renderer->Taken() >= st.open_seq) {
         out->upload[static_cast<int>(OverlayImage::Panel)] = {
-            st.canvas.px.data(), static_cast<uint32_t>(st.canvas.w),
-            static_cast<uint32_t>(st.canvas.h)};
+            c->px.data(), static_cast<uint32_t>(c->w), static_cast<uint32_t>(c->h), st.fresh};
+        st.fresh = false;
+        const UI::MenuRenderer::Stats stats = st.renderer->GetStats();
+        if (stats.draws >= st.draws_logged + 50 || st.draws_logged == 0) {
+            st.draws_logged = stats.draws;
+            VR_LOG_INFO("shell: menu drawn %llu times (drawing thread), the last one %.1f ms, at "
+                        "most %.1f ms",
+                        static_cast<unsigned long long>(stats.draws), stats.last_ms, stats.max_ms);
+        }
     }
     if (!st.beam_sent) {
         st.beam_sent = true;
@@ -676,7 +695,7 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
             static_cast<uint32_t>(FrameXr::Vis::kBeamTexHeight)};
     }
     OverlayQuad& q = out->quads[0];
-    q.visible = true;
+    q.visible = st.renderer->Taken() >= st.open_seq; // not the picture of an earlier opening
     q.image = OverlayImage::Panel;
     q.pose = st.panel;
     q.width_m = kPanelWidth;
