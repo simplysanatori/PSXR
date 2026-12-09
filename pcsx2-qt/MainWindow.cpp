@@ -2566,6 +2566,16 @@ void MainWindow::onVMStopped()
 	m_status_speed_widget->setText(empty_string);
 	m_status_verbose_widget->setText(empty_string);
 
+#ifdef PSXR_DESKTOP
+	// PSXR qt-cores: a PS1 or PSP game started while this VM went (startPsxrCoreGame): its actions.
+	if (PsxrCoreHost::Running())
+	{
+		updateGameDependentActions();
+		updateInputRecordingActions(false);
+		onPsxrCoreState(true, s_current_title.toStdString());
+		return;
+	}
+#endif
 	updateEmulationActions(false, false, false);
 	updateGameDependentActions();
 	updateWindowTitle();

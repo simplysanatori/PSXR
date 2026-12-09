@@ -59,6 +59,8 @@ namespace PsxrCoreHost
 	/// VR or Flat as PsxrDesktop::IsFlat says now (PsxrVrHost's Follow while a game of this slot
 	/// runs): the game goes over to the other device.
 	void FollowFlat();
+	/// The test driver: the core's pad from PCSX2's controller 1 now (1 << RETRO_DEVICE_ID_JOYPAD_*).
+	unsigned DesktopPadButtons();
 	/// Before pcsx2-qt goes: the game stops.
 	void Shutdown();
 } // namespace PsxrCoreHost

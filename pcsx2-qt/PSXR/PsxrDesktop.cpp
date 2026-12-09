@@ -380,6 +380,9 @@ void RunScript(const QString& path)
 				if (target && it != keys.end())
 				{
 					QCoreApplication::postEvent(target, new QKeyEvent(QEvent::KeyPress, it->second, Qt::NoModifier));
+					QTimer::singleShot(120, qApp, [] {
+						Console.WriteLn("PSXR script: the core's pad from controller 1: 0x%04x", PsxrCoreHost::DesktopPadButtons());
+					});
 					QTimer::singleShot(200, qApp, [target, k = it->second] {
 						QCoreApplication::postEvent(target, new QKeyEvent(QEvent::KeyRelease, k, Qt::NoModifier));
 					});

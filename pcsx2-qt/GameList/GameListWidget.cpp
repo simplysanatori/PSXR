@@ -916,8 +916,18 @@ void GameListWidget::loadTableHeaderState()
 	if (state_setting.empty())
 		return;
 
+	{
+		QSignalBlocker blocker(header);
+		// PSXR qt-cores: a layout saved before the System column has one column less and does not
+		// restore: PCSX2's default layout then, not every column shown.
+		if (!header->restoreState(QByteArray::fromBase64(QByteArray::fromStdString(state_setting))))
+		{
+			Console.Warning("Game list: the saved column layout does not fit, the default one instead");
+			applyTableHeaderDefaults();
+			return;
+		}
+	}
 	QSignalBlocker blocker(header);
-	header->restoreState(QByteArray::fromBase64(QByteArray::fromStdString(state_setting)));
 
 	header->setSectionHidden(GameListModel::Column_Cover, true);
 

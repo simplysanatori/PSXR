@@ -564,6 +564,11 @@ namespace PsxrCoreHost
 		OnQtThread([] { FollowFlat(); });
 	}
 
+	unsigned DesktopPadButtons()
+	{
+		return DesktopPad(0).buttons;
+	}
+
 	void Shutdown()
 	{
 		Stop();
