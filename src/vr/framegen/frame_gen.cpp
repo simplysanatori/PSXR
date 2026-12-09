@@ -546,6 +546,7 @@ struct FrameGen::Impl {
 
     bool Wait() {
         if (!in_flight) {
+            FreeViews(); // made for a frame that was not submitted
             return true;
         }
         const VkResult r = vk.vkWaitForFences(device, 1, &fence, VK_TRUE, 2'000'000'000ull);
@@ -555,11 +556,15 @@ struct FrameGen::Impl {
             return false;
         }
         in_flight = false;
+        FreeViews();
+        return true;
+    }
+
+    void FreeViews() {
         for (VkImageView v : frame_views) {
             vk.vkDestroyImageView(device, v, nullptr);
         }
         frame_views.clear();
-        return true;
     }
 
     VkImageView SourceView(const ScreenImage& image) {
@@ -871,6 +876,14 @@ int FrameGen::Process(const CoreFrame& in, int64_t now_ns, uint32_t mode, uint32
     }
     m.have_picture = true;
     m.last_picture = in.picture;
+    // A new picture shown as it is (a chain waiting for its rebuild): numbered as the frames
+    // handed out, so the pacing gate never takes it for a repeat.
+    const auto as_is = [&] {
+        out[0].frame = in;
+        out[0].frame.picture = ++m.out_picture;
+        out[0].not_before_ns = 0;
+        return 1;
+    };
 
     const bool stereo = in.stereo && !in.eye_rect[1].Empty();
     const ScreenImage* sources[2] = {&in.ImageOf(Eye::Left), &in.ImageOf(Eye::Right)};
@@ -884,11 +897,11 @@ int FrameGen::Process(const CoreFrame& in, int64_t now_ns, uint32_t mode, uint32
     const uint32_t w = std::max(rects[0].width, n_eyes == 2 ? rects[1].width : 0u);
     const uint32_t h = std::max(rects[0].height, n_eyes == 2 ? rects[1].height : 0u);
     if (w < 32 || h < 32) {
-        return 0;
+        return as_is();
     }
     if (!m.Wait()) {
         SetState(FrameGenState::Error);
-        return 0;
+        return as_is();
     }
     bool ready = true;
     for (int e = 0; e < n_eyes; e++) {
@@ -902,7 +915,7 @@ int FrameGen::Process(const CoreFrame& in, int64_t now_ns, uint32_t mode, uint32
         if (!m.eyes[0].chain) {
             SetState(FrameGenState::Error);
         }
-        return 0;
+        return as_is();
     }
 
     // One decision for both eyes: the same number of frames, the same places in time.
@@ -913,7 +926,7 @@ int FrameGen::Process(const CoreFrame& in, int64_t now_ns, uint32_t mode, uint32
     for (int e = 0; e < n_eyes; e++) {
         if (sources[e]->layout == VK_IMAGE_LAYOUT_UNDEFINED ||
             !(views[e] = m.SourceView(*sources[e]))) {
-            return 0;
+            return as_is();
         }
         read_layout[e] = ReadInPlace(sources[e]->layout) ? sources[e]->layout
                                                          : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -957,7 +970,7 @@ int FrameGen::Process(const CoreFrame& in, int64_t now_ns, uint32_t mode, uint32
         VR_LOG_ERROR("lsfg: vkQueueSubmit failed");
         SetState(FrameGenState::Error);
         m.DestroyAllEyes(); // its history is broken
-        return 0;
+        return as_is();
     }
     m.in_flight = true;
     SetState(FrameGenState::Active);

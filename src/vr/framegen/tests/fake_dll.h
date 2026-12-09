@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // PSXR frame gen, tests only: a stand-in for Lossless.dll. A minimal PE32+ image whose RCDATA
 // resources hold the 25 shader ids lsfg_dll.c looks for (id + 49), each the same no-op SPIR-V
-// compute shader (local size 1, no bindings). It lets the reader, Import Lossless.dll and the
+// compute shader (local size 1, no bindings, LSFG's capabilities declared). It lets the reader, Import Lossless.dll and the
 // Vulkan chain run end to end; the frames it "generates" are never written (undefined pixels).
 // Nothing of Lossless Scaling is in it.
 
@@ -20,6 +20,11 @@ inline std::vector<uint32_t> NoOpComputeSpirv() {
     return {
         0x07230203u, 0x00010000u, 0u, 5u, 0u,     // header: SPIR-V 1.0, bound 5
         0x00020011u, 1u,                          // OpCapability Shader
+        // What LSFG's shaders need the device to have on (lsfg_chain.c, CheckDeviceCaps): the
+        // validation layer checks each against the device's enabled features.
+        0x00020011u, 9u,                          // OpCapability Float16
+        0x00020011u, 49u,                         // OpCapability StorageImageExtendedFormats
+        0x00020011u, 56u,                         // OpCapability StorageImageWriteWithoutFormat
         0x0003000Eu, 0u, 1u,                      // OpMemoryModel Logical GLSL450
         0x0005000Fu, 5u, 3u, 0x6E69616Du, 0u,     // OpEntryPoint GLCompute %3 "main"
         0x00060010u, 3u, 17u, 1u, 1u, 1u,         // OpExecutionMode %3 LocalSize 1 1 1

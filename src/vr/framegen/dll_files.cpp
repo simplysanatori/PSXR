@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <atomic>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <mutex>
@@ -22,6 +23,7 @@ struct State {
     std::string user_folder;
     std::thread probe;
     bool probed = false;  ///< a probe answered (under mutex)
+    uint64_t gen = 0;     ///< a probe's answer counts only if nothing changed since it started
     bool found = false;
     std::thread import;
     std::atomic<bool> import_done{false};
@@ -57,10 +59,14 @@ bool Probe() {
 } // namespace
 
 void SetUserFolder(const std::string& folder) {
-    State& s = S();
-    std::scoped_lock lock{s.mutex};
-    s.user_folder = folder;
-    s.probed = false;
+    {
+        State& s = S();
+        std::scoped_lock lock{s.mutex};
+        s.user_folder = folder;
+        s.probed = false;
+        s.gen++;
+    }
+    LosslessDllFound(); // the probe starts now, so the menu's first look has its answer
 }
 
 std::string UserFolder() {
@@ -83,12 +89,18 @@ bool LosslessDllFound() {
     State& s = S();
     std::scoped_lock lock{s.mutex};
     if (!s.probed && !s.probe.joinable()) {
-        s.probe = std::thread([&s] {
-            const bool found = Probe();
-            std::scoped_lock l{s.mutex};
-            s.found = found;
-            s.probed = true;
-            s.probe.detach();
+        s.probe = std::thread([&s, gen = s.gen]() mutable {
+            while (true) {
+                const bool found = Probe();
+                std::scoped_lock l{s.mutex};
+                if (gen == s.gen) {
+                    s.found = found;
+                    s.probed = true;
+                    s.probe.detach();
+                    return;
+                }
+                gen = s.gen; // the folder changed meanwhile: look again
+            }
         });
     }
     return s.probed && s.found;
@@ -149,9 +161,11 @@ void ImportLosslessDllAsync(const std::string& from) {
     s.import = std::thread([&s, from, user] {
         const LosslessImport r = ImportLosslessDll(from, user);
         s.import_result = static_cast<uint8_t>(r);
-        {
+        if (r == LosslessImport::Imported) { // the copy is checked: found, no new look
             std::scoped_lock l{s.mutex};
-            s.probed = false; // the menu looks again
+            s.found = true;
+            s.probed = true;
+            s.gen++;
         }
         s.import_done = true;
         VR_LOG_INFO("lsfg: import: %s", LosslessImportToast(r));
