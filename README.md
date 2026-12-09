@@ -31,7 +31,7 @@ Not released yet.
 
 ## Controls
 
-One drawing covers the PS1, PS2 and PS3 controllers. The PSP has its own.
+One drawing covers the PS1 and PS2 controllers. The PSP has its own.
 
 <img src="docs/images/controls.png" width="49%" alt="Steam Frame"> <img src="docs/images/controls-quest.png" width="49%" alt="Quest and XR Elite">
 
@@ -57,7 +57,6 @@ These are the defaults. The full list is in [docs/CONTROLS.md](docs/CONTROLS.md)
 - Geometry 3D for all three consoles, and Stereo Screen for PS1
 - A **Mods** tab with the patches, cheats and texture packs from [PlayStation Game Fixes](https://github.com/simplysanatori/ps-game-fixes)
 - PC VR, then Meta Quest and Vive XR Elite
-- PS3, as a separate program
 
 ## More
 
