@@ -15,6 +15,10 @@ add_library(psxr_vr_qt STATIC
 	edit_controls_page.h
 	games_folders_page.cpp
 	games_folders_page.h
+	pad_nav.cpp
+	pad_nav.h
+	pad_sweep.cpp
+	pad_sweep.h
 	settings_page.cpp
 	settings_page.h
 	store_bridge.cpp
@@ -35,3 +39,11 @@ target_link_libraries(qt_pages_test PRIVATE psxr_vr_qt psxr_vr_controls)
 target_compile_definitions(qt_pages_test PRIVATE QT_NO_KEYWORDS)
 add_test(NAME qt_pages COMMAND qt_pages_test)
 set_tests_properties(qt_pages PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# PSXR desktop: the pad on the VR page (Azahar's sweep: every tab opens, fits, the D-pad reaches
+# every control) and its steps (A on release, B back, bumpers for tabs).
+add_executable(pad_sweep_test tests/pad_sweep_test.cpp)
+target_link_libraries(pad_sweep_test PRIVATE psxr_vr_qt psxr_vr_controls)
+target_compile_definitions(pad_sweep_test PRIVATE QT_NO_KEYWORDS)
+add_test(NAME pad_sweep COMMAND pad_sweep_test)
+set_tests_properties(pad_sweep PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
