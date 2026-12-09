@@ -91,7 +91,7 @@ int main(int argc, char** argv)
     {
       for (const SettingRow& row : GetSettingRows())
       {
-        if (row.section == section)
+        if (row.section == section && row.kind != RowKind::Header)
           CHECK(page.FindControl(row.id) != nullptr);
       }
     }
@@ -117,9 +117,13 @@ int main(int argc, char** argv)
   CHECK(menu.State().settings.Get(SettingId::Background) == Keys::kBackgroundChromaKey);
   menu.GoTo(MenuTab::Settings);
   menu.MutableState().section = MenuSection::Display;
+  // PSXR host3d: the Graphics list starts with the 3D rows; scrolled down to Key Colour.
   bool vr_key_row = false;
-  for (const MenuWidget& w : VrMenu::Layout(menu.State()))
-    vr_key_row = vr_key_row || (w.item == MenuItem::Setting && w.index == static_cast<int>(SettingId::KeyColor));
+  float& scroll = menu.MutableState().scroll[static_cast<std::size_t>(MenuSection::Display)];
+  for (scroll = 0.0f; scroll < 4000.0f && !vr_key_row; scroll += 20.0f)
+    for (const MenuWidget& w : VrMenu::Layout(menu.State()))
+      vr_key_row = vr_key_row || (w.item == MenuItem::Setting && w.index == static_cast<int>(SettingId::KeyColor));
+  scroll += 100.0f; // the whole row in view, not clipped at the list's edge
   CHECK(vr_key_row);
   // Passthrough is not offered where the runtime has none: its button is hidden.
   CHECK(!display.FindChoices(SettingId::Background)->button(1)->isVisibleTo(&display));

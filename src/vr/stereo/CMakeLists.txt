@@ -13,3 +13,8 @@ enable_testing()
 add_executable(stereo_screen_test tests/stereo_screen_test.cpp)
 target_link_libraries(stereo_screen_test PRIVATE psxr_vr_stereo)
 add_test(NAME stereo_screen COMMAND stereo_screen_test)
+
+# PSXR host3d: Z-Buffer 3D's maths and the passes' numbers.
+add_executable(depth_shift_test tests/depth_shift_test.cpp)
+target_link_libraries(depth_shift_test PRIVATE psxr_vr)
+add_test(NAME depth_shift COMMAND depth_shift_test)

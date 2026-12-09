@@ -406,6 +406,8 @@ bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std
   if (spec.png.size() > 4)
     check.prefix = spec.png.substr(0, spec.png.size() - 4) + "-ctl";
 
+  // PSXR host3d: the 3D (vr/stereo/stereo_screen.h), polled after each frame for the core's read-backs.
+  VR::StereoScreen* three_d = nullptr;
   Libretro::RunHooks hooks;
   // One writer of the pad: press= and the controllers (through the shell) together.
   hooks.before_frame = [&](LibretroCore& core, unsigned frame) {
@@ -423,6 +425,8 @@ bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std
     core.SetPad(0, pad);
   };
   hooks.after_frame = [&](LibretroCore& core) {
+    if (three_d)
+      three_d->Poll();
     const unsigned frame = static_cast<unsigned>(core.Frames());
     if (!spec.state.empty() && frame == spec.state_at)
       core.SaveState(spec.state);
@@ -452,15 +456,47 @@ bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std
   std::unique_ptr<VR::StereoScreen> stereo;
   if (xr && xr->Settings())
   {
-    stereo = std::make_unique<VR::StereoScreen>(*xr->Settings(), game.key);
+    // The console from the core's file (its name says it only once loaded).
+    const std::string file = spec.run.core.substr(spec.run.core.find_last_of('/') + 1);
+    const char* console = file.find("ppsspp") != std::string::npos ? "PSP" :
+                          file.find("ps1") != std::string::npos || file.find("duckstation") != std::string::npos ?
+                                                                     "PS1" :
+                                                                     "PS2";
+    // A headset shows each eye its own picture: the cores may send two (PPSSPP draws its stereo only then).
+    if (run.vr_status == 0)
+      run.vr_status = RETRO_VIDEO_VIEWS_STATUS_PRESENTS | RETRO_VIDEO_VIEWS_STATUS_STEREO;
+    stereo = std::make_unique<VR::StereoScreen>(*xr->Settings(), game.key, console);
     stereo->AddStartOptions(&run.options);
+    stereo->SetZBufferSink([xr](const VR::ZBufferSettings& z) { xr->SetZBuffer(z); });
+    stereo->SetMaxShift([xr] { return xr->MaxShift(); });
   }
   LibretroCore core(run, hooks);
   if (stereo)
   {
-    stereo->Attach([&core](const std::string& k, const std::string& v) { return core.SetOption(k, v); });
+    VR::StereoScreen::CoreAccess access;
+    access.set = [&core](const std::string& k, const std::string& v) { return core.SetOption(k, v); };
+    access.values = [&core](const std::string& k) {
+      for (const Libretro::CoreOption& o : core.Options())
+        if (o.key == k)
+          return o.values;
+      return std::vector<std::string>{};
+    };
+    access.read_back = [&core](const std::string& k) { return core.ReadBack(k); };
+    const unsigned base_status = run.vr_status;
+    access.set_hmd = [&core, base_status](bool hmd) {
+      const unsigned want = hmd ? (base_status | RETRO_VIDEO_VIEWS_STATUS_PRESENTS | RETRO_VIDEO_VIEWS_STATUS_STEREO |
+                                   RETRO_VIDEO_VIEWS_STATUS_HMD) :
+                                  base_status;
+      if (core.ViewsStatus() != want)
+        core.SetViewsStatus(want);
+    };
+    stereo->Attach(std::move(access));
+    three_d = stereo.get();
     if (shell)
+    {
       shell->SetStereoToggle([s = stereo.get()] { Log("stereo event: %s", VR::ToString(s->Toggle())); });
+      shell->SetThreeDCaps([s = stereo.get()] { return s->Caps(); });
+    }
   }
   if (xr)
     xr->SetGame(game.key);
@@ -472,9 +508,18 @@ bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std
   if (shell)
     shell->SetCore(nullptr, {});
   if (shell)
+  {
     shell->SetStereoToggle({});
+    shell->SetThreeDCaps({});
+  }
+  three_d = nullptr;
   if (stereo)
-    stereo->Attach({});
+  {
+    stereo->Attach(VR::StereoScreen::CoreAccess{});
+    stereo->SetZBufferSink({});
+  }
+  if (xr)
+    xr->SetZBuffer({});
   if (xr)
     xr->SetGame({});
   return ok;

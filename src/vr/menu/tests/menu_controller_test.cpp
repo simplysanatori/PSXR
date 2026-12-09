@@ -73,6 +73,10 @@ void Defaults() {
     CHECK(store.GetInt(Keys::kBackground, -1) == Keys::kBackgroundBlack);
     // Every row has a key, a label and a tooltip; keys are unique.
     for (const SettingRow& a : GetSettingRows()) {
+        if (a.kind == RowKind::Header) {
+            CHECK(!a.label.empty()); // PSXR host3d: Stereoscopic 3D, no value of its own
+            continue;
+        }
         CHECK(!a.key.empty() && !a.label.empty() && !a.tooltip.empty());
         for (const SettingRow& b : GetSettingRows()) {
             CHECK(&a == &b || a.key != b.key);
@@ -178,6 +182,18 @@ void GlobalOnlyRowsLockInPerGame() {
     CHECK(pauses && pauses->disabled && !pauses->tooltip.empty());
 }
 
+/// PSXR host3d: the Graphics list starts with the 3D rows; scrolls down until `id`'s row is in view.
+void ScrollTo(MenuController& m, SettingId id) {
+    float& scroll = m.MutableState().scroll[static_cast<std::size_t>(m.State().section)];
+    for (scroll = 0.0f; scroll < 4000.0f; scroll += 20.0f) {
+        if (Find(VrMenu::Layout(m.State()), MenuItem::Setting, static_cast<int>(id))) {
+            scroll += 120.0f; // the whole row in view, not clipped at the list's edge
+            return;
+        }
+    }
+    scroll = 0.0f;
+}
+
 void BackgroundShowsKeyColor() {
     MemorySettingsStore store;
     SetDefaults(store);
@@ -185,6 +201,7 @@ void BackgroundShowsKeyColor() {
     m.Open(Context());
     m.GoTo(MenuTab::Settings);
     m.MutableState().section = MenuSection::Display;
+    ScrollTo(m, SettingId::Background);
     CHECK(!Find(VrMenu::Layout(m.State()), MenuItem::Setting, static_cast<int>(SettingId::KeyColor)));
     const auto widgets = VrMenu::Layout(m.State());
     const MenuWidget* bg =
@@ -203,6 +220,7 @@ void BackgroundShowsKeyColor() {
     m.Open(c);
     m.GoTo(MenuTab::Settings);
     m.MutableState().section = MenuSection::Display;
+    ScrollTo(m, SettingId::Background);
     const std::vector<MenuWidget> without = VrMenu::Layout(m.State());
     bg = Find(without, MenuItem::Setting, static_cast<int>(SettingId::Background));
     CHECK(bg && bg->options.size() == 2);
@@ -212,18 +230,25 @@ void ImmersiveLocked() {
     MemorySettingsStore store;
     SetDefaults(store);
     MenuController m(store);
-    m.Open(Context());
+    // PSXR host3d: Immersive Mode, locked while the game's core says it has no Immersive.
+    MenuContext ctx = Context();
+    ctx.three_d.known = true;
+    ctx.three_d.immersive = true;
+    ctx.three_d.immersive_ok = false;
+    m.Open(ctx);
     m.GoTo(MenuTab::Settings);
-    m.MutableState().section = MenuSection::Display;
-    const MenuWidget* display = Find(VrMenu::Layout(m.State()), MenuItem::Setting,
-                                     static_cast<int>(SettingId::Display));
-    CHECK(display != nullptr);
-    if (display) {
-        // Its second segment: Immersive, which no core has.
-        const float x = display->control.x0 + display->control.W() * 0.75f;
-        CHECK(Click(m, MenuItem::Setting, static_cast<int>(SettingId::Display), x).empty());
+    m.MutableState().section = MenuSection::Immersive;
+    const std::vector<MenuWidget> widgets = VrMenu::Layout(m.State());
+    const MenuWidget* row =
+        Find(widgets, MenuItem::Setting, static_cast<int>(SettingId::ImmersiveMode));
+    CHECK(row != nullptr);
+    if (row) {
+        CHECK(row->disabled && row->tooltip == "This game has no Immersive yet.");
+        // Its second segment: On.
+        const float x = row->control.x0 + row->control.W() * 0.75f;
+        Click(m, MenuItem::Setting, static_cast<int>(SettingId::ImmersiveMode), x);
     }
-    CHECK(store.GetInt(Keys::kDisplay, -1) == Keys::kDisplayStereoScreen);
+    CHECK(!store.GetBool(Keys::kImmersiveMode, true));
 }
 
 void RowsFollowConsoleAndControllers() {

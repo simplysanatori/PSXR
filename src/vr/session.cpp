@@ -247,6 +247,11 @@ bool Runtime::Start(VkQueue queue_) {
                         &queue_lock)) {
         return false;
     }
+    if (!depth_pass.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(),
+                         vulkan->PhysicalDevice(), vulkan->Device(), vulkan->QueueFamily(), queue,
+                         &queue_lock)) {
+        VR_LOG_ERROR("xr: no Z-Buffer 3D");
+    }
     if (options.hooks &&
         !overlays.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
                        vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock)) {
@@ -542,8 +547,27 @@ void Runtime::WaitReleased() {
     handoff_cv.wait(lock, [&] { return !pending.set || quit.load(); });
 }
 
-void Runtime::SubmitFrame(const CoreFrame& frame) {
-    if (!WantsFrames() || !frame.HasPicture()) {
+void Runtime::SetZBuffer(const ZBufferSettings& settings) {
+    std::scoped_lock lock{zbuffer_mutex};
+    zbuffer = settings;
+}
+
+bool Runtime::LatestViews(CoreFrame::EyeView out[2], bool* recentred) {
+    HeadViews v;
+    if (!views.Read(v)) {
+        return false;
+    }
+    out[0] = v.eye[0];
+    out[1] = v.eye[1];
+    if (recentred) {
+        *recentred = v.recentres != recentres_told;
+    }
+    recentres_told = v.recentres;
+    return true;
+}
+
+void Runtime::SubmitFrame(const CoreFrame& core_frame) {
+    if (!WantsFrames() || !core_frame.HasPicture()) {
         s_dropped++;
         return;
     }
@@ -562,6 +586,17 @@ void Runtime::SubmitFrame(const CoreFrame& frame) {
             old_chain_done = false;
         }
     }
+    // host3d: Z-Buffer 3D makes both eyes of a mono picture from its depth; the frame goes on as
+    // a stereo one of the pass's image.
+    ZBufferSettings zb;
+    {
+        std::scoped_lock lock{zbuffer_mutex};
+        zb = zbuffer;
+    }
+    CoreFrame shifted;
+    const bool made = zb.on && !core_frame.stereo && !core_frame.tracked && core_frame.depth.image &&
+                      depth_pass.Make(core_frame, zb, holo.load(), max_shift.load(), &shifted);
+    const CoreFrame& frame = made ? shifted : core_frame;
     const PixelRect left = frame.RectOf(Eye::Left);
     const PixelRect right = frame.RectOf(Eye::Right);
     const bool stereo = frame.stereo && !right.Empty();
@@ -614,6 +649,11 @@ void Runtime::SubmitFrame(const CoreFrame& frame) {
     std::scoped_lock lock{handoff_mutex};
     pending.set = true;
     pending.stereo = stereo;
+    pending.tracked = frame.tracked && frame.view_valid;
+    pending.one_picture = !stereo || (left.x == right.x && left.y == right.y &&
+                                      left.width == right.width && left.height == right.height);
+    pending.view[0] = frame.view[0];
+    pending.view[1] = frame.view[1];
     pending.aspect = frame.aspect > 0.1f ? frame.aspect : 4.0f / 3.0f;
     pending.picture = frame.picture;
     handoff_cv.notify_all();
@@ -656,6 +696,10 @@ void Runtime::ReleaseLoop() {
                 chain.waited = false;
                 chain.has_image = true;
                 chain.stereo = job.stereo;
+                chain.tracked = job.tracked;
+                chain.one_picture = job.one_picture;
+                chain.view[0] = job.view[0];
+                chain.view[1] = job.view[1];
                 chain.aspect = job.aspect;
                 chain.serial = ++release_serial;
                 s_releases++;
@@ -756,6 +800,42 @@ void Runtime::FrameLoop() {
         if (recentre.exchange(false)) {
             Recentre(fs.predictedDisplayTime);
         }
+        // host3d: the eyes at this frame's display time, for the core (GET_VR_FRAME_STATE) and
+        // Window Parallax; and the screen's limit for the eyes' pictures.
+        XrView located[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+        bool located_ok = false;
+        {
+            XrViewLocateInfo vli{XR_TYPE_VIEW_LOCATE_INFO};
+            vli.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+            vli.displayTime = fs.predictedDisplayTime;
+            vli.space = local_space;
+            XrViewState vs{XR_TYPE_VIEW_STATE};
+            uint32_t n = 0;
+            const XrResult lr = xr.xrLocateViews(session, &vli, &vs, 2, &n, located);
+            constexpr XrViewStateFlags kValid =
+                XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
+            located_ok = XR_SUCCEEDED(lr) && n == 2 && (vs.viewStateFlags & kValid) == kValid;
+            if (located_ok) {
+                HeadViews hv;
+                for (int e = 0; e < 2; e++) {
+                    const XrPosef& p = located[e].pose;
+                    const XrFovf& f = located[e].fov;
+                    hv.eye[e].position[0] = p.position.x;
+                    hv.eye[e].position[1] = p.position.y;
+                    hv.eye[e].position[2] = p.position.z;
+                    hv.eye[e].orientation[0] = p.orientation.x;
+                    hv.eye[e].orientation[1] = p.orientation.y;
+                    hv.eye[e].orientation[2] = p.orientation.z;
+                    hv.eye[e].orientation[3] = p.orientation.w;
+                    hv.eye[e].fov_tan[0] = std::tan(-f.angleLeft);
+                    hv.eye[e].fov_tan[1] = std::tan(f.angleRight);
+                    hv.eye[e].fov_tan[2] = std::tan(f.angleUp);
+                    hv.eye[e].fov_tan[3] = std::tan(-f.angleDown);
+                }
+                hv.recentres = recentres.load();
+                views.Publish(hv);
+            }
+        }
         // The screen's place and shape: the game's own values (Per-Game), else the global ones.
         {
             std::scoped_lock lock{game_mutex};
@@ -791,7 +871,13 @@ void Runtime::FrameLoop() {
                     anchor, Screen::PlaceScreen(distance, offset_y, height, c->aspect));
                 const float radius = cylinder_ok ? Screen::CurveRadius(place.size.width, curve_deg)
                                                  : 0.0f;
-                const int eyes = c->stereo ? 2 : 1;
+                UpdateWindowParallax(place, located, located_ok);
+                const int eyes = c->tracked ? 0 : c->stereo ? 2 : 1;
+                if (c->tracked) {
+                    // host3d: a picture drawn for the head's pose: a projection layer with the
+                    // eyes it was drawn for (each eye's half of the chain), not the screen.
+                    MakeProjection(*c);
+                }
                 for (int e = 0; e < eyes; e++) {
                     Quad q;
                     q.swapchain = c->handle;
@@ -832,8 +918,12 @@ void Runtime::FrameLoop() {
                 screen_layers.emplace_back(MakeQuad(local_space, q));
             }
             // layer_plan.h: no passthrough and no models' layer yet; one projection layer at most.
+            const XrCompositionLayerBaseHeader* projection_layer =
+                shown && c && c->tracked
+                    ? reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection)
+                    : nullptr;
             Vis::AssembleLayers<const XrCompositionLayerBaseHeader*>(
-                layers, nullptr, nullptr, 0, screen_layers.size(),
+                layers, nullptr, projection_layer, 0, screen_layers.size(),
                 [&](std::size_t i) { return screen_layers[i].Header(); });
             if (layers.size() > max_layers) {
                 layers.resize(max_layers);
@@ -903,6 +993,7 @@ void Runtime::CoreStopped() {
     WaitReleased();
     screen_live = false; // the last picture of this game goes with it
     presenter.Idle();    // lets go of the views of the core's images
+    depth_pass.Idle();
 }
 
 void Runtime::CoreStarting() {
@@ -935,9 +1026,62 @@ void Runtime::Recentre(XrTime time) {
     const float yaw = std::hypot(f.x, f.z) > 0.1f ? std::atan2(-f.x, -f.z) : 0.0f;
     anchor.orientation = {0.0f, std::sin(yaw * 0.5f), 0.0f, std::cos(yaw * 0.5f)};
     anchor.position = loc.pose.position;
+    recentres++; // host3d: RETRO_VR_FRAME_RECENTERED for the core
     VR_LOG_INFO("xr: Reset Position: the screen faces yaw %.1f degrees from %.2f, %.2f, %.2f",
                 yaw * 180.0f / 3.14159265f, anchor.position.x, anchor.position.y,
                 anchor.position.z);
+}
+
+void Runtime::UpdateWindowParallax(const Screen::Placement& place, const XrView located[2],
+                                   bool ok) {
+    if (!ok) {
+        holo_follow.Reset();
+        holo = 0.0f;
+        return;
+    }
+    // Azahar's holo (app.cpp): the head's sideways move against the screen, along its right axis.
+    const XrQuaternionf& o = place.pose.orientation;
+    const float rx = 1.0f - 2.0f * (o.y * o.y + o.z * o.z);
+    const float ry = 2.0f * (o.x * o.y + o.w * o.z);
+    const float rz = 2.0f * (o.x * o.z - o.w * o.y);
+    const XrVector3f& a = located[0].pose.position;
+    const XrVector3f& b = located[1].pose.position;
+    const XrVector3f h{(a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f, (a.z + b.z) * 0.5f};
+    const XrVector3f& c = place.pose.position;
+    const float dx = (h.x - c.x) * rx + (h.y - c.y) * ry + (h.z - c.z) * rz;
+    const float ex = b.x - a.x, ey = b.y - a.y, ez = b.z - a.z;
+    const float ipd = DepthShift::UsableIpd(std::sqrt(ex * ex + ey * ey + ez * ez));
+    holo = holo_follow.Step(dx, 0.5f * ipd);
+    max_shift = DepthShift::MaxShift(ipd, place.size.width);
+}
+
+void Runtime::MakeProjection(const Chain& c) {
+    // A picture both eyes share was drawn for their mean field of view (PS1's centre eye).
+    float mean[4];
+    for (int i = 0; i < 4; i++) {
+        mean[i] = 0.5f * (c.view[0].fov_tan[i] + c.view[1].fov_tan[i]);
+    }
+    const int32_t h = static_cast<int32_t>(c.stereo ? c.height / 2 : c.height);
+    for (int e = 0; e < 2; e++) {
+        const CoreFrame::EyeView& v = c.view[e];
+        const float* t = c.one_picture ? mean : v.fov_tan;
+        XrCompositionLayerProjectionView& pv = projection_views[e];
+        pv = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
+        pv.pose.position = {v.position[0], v.position[1], v.position[2]};
+        pv.pose.orientation = {v.orientation[0], v.orientation[1], v.orientation[2],
+                               v.orientation[3]};
+        pv.fov.angleLeft = -std::atan(t[0]);
+        pv.fov.angleRight = std::atan(t[1]);
+        pv.fov.angleUp = std::atan(t[2]);
+        pv.fov.angleDown = -std::atan(t[3]);
+        pv.subImage.swapchain = c.handle;
+        pv.subImage.imageRect = {{0, c.stereo ? e * h : 0}, {static_cast<int32_t>(c.width), h}};
+        pv.subImage.imageArrayIndex = 0;
+    }
+    projection = {XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+    projection.space = local_space;
+    projection.viewCount = 2;
+    projection.views = projection_views;
 }
 
 void Runtime::RequestExit() {
@@ -965,6 +1109,7 @@ void Runtime::DestroySession() {
     running = false;
     if (vulkan && vulkan->Device()) {
         presenter.Idle();
+        depth_pass.Idle();
     }
     {
         std::scoped_lock lock{screens_mutex};
@@ -1002,6 +1147,7 @@ void Runtime::Shutdown() {
     if (session) {
         DestroySession();
     }
+    depth_pass.Shutdown();
     presenter.Shutdown();
     overlays.Shutdown();
     if (vulkan) {

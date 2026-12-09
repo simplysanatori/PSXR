@@ -94,6 +94,8 @@ void MenuController::Open(const MenuContext& context) {
     state.settings.profile = context.profile;
     state.settings.passthrough_ok = context.passthrough_ok;
     state.settings.can_curve = context.can_curve;
+    state.settings.three_d = context.three_d;
+    state.settings.immersive_ok = context.three_d.immersive_ok;
     state.settings.scope = Scope::Global;
     m_state = std::move(state);
     Refresh();
@@ -136,11 +138,6 @@ void MenuController::ChangeSetting(const MenuWidget& w, float x, std::vector<Men
         const int option = VrMenu::OptionAt(w, x);
         if (option >= 0 && option < static_cast<int>(options.size())) {
             const double value = options[static_cast<size_t>(option)].value;
-            // Locked: no core has Immersive yet (its tooltip says so).
-            if (id == SettingId::Display && value == Keys::kDisplayImmersive &&
-                !m_state.settings.immersive_ok) {
-                break;
-            }
             Write(id, value, events);
         }
         break;

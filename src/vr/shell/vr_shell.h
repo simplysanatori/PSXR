@@ -18,6 +18,7 @@
 #include "vr/frame_hooks.h"
 #include "vr/menu/games_snapshot.h"
 #include "vr/settings_store.h"
+#include "vr/stereo/three_d_caps.h"
 
 namespace PSXR::VR {
 
@@ -66,6 +67,9 @@ public:
     /// PSXR vr-stereo: what PadFilter's stereo event does (vr/stereo/stereo_screen.h Toggle), on
     /// the XR thread while the menu is shut. Any thread; empty: nothing.
     void SetStereoToggle(std::function<void()> toggle);
+    /// PSXR host3d: what the running core can do in 3D (vr/stereo/stereo_screen.h Caps), asked
+    /// when the menu opens and when Display is set to Immersive. Any thread; empty: no core.
+    void SetThreeDCaps(std::function<ThreeDCaps()> caps);
     /// The Games tab's list (Games::GameLibrary), any thread.
     void SetGames(FrameXr::Menu::GamesList games);
 
@@ -78,6 +82,7 @@ private:
     ShellPad pad;
     std::mutex core_mutex; ///< held through OnFrame
     std::function<void()> stereo_toggle; ///< core_mutex
+    std::function<ThreeDCaps()> three_d_caps; ///< core_mutex
     // Done callbacks, from the core's thread.
     std::mutex done_mutex;
     std::deque<CoreCommandResult> done;

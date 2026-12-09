@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "vr/settings_store.h"
+#include "vr/stereo/three_d_caps.h"
 
 namespace PSXR::VR::UI {
 
@@ -40,12 +41,19 @@ enum class SettingId : int {
     // Settings: General
     MenuPausesGame,
     // Settings: Graphics
-    Display,
+    ImmersiveMode, ///< PSXR host3d (was Display: Stereo Screen / Immersive): Settings, Immersive
     Background,
     KeyColor,
     // Edit Controls
     ShareButtons,
-    Geometry3D, ///< PSXR vr-stereo: Settings, Graphics (PS2)
+    ThreeDHeader,     ///< PSXR host3d: "Stereoscopic 3D", heading the 3D rows
+    ThreeDDepth,      ///< first, as Azahar's; 0 is Off (plain 2D)
+    ThreeDConversion, ///< was vr-stereo's Geometry 3D switch
+    Convergence,
+    HudDepth,
+    DominantEye,
+    ThreeDFov,
+    WindowParallax,
     Count,
 };
 
@@ -56,7 +64,7 @@ enum class MenuTab { Main, Games, Position, Controls, Settings };
 
 /// A list of rows: the Position tab's, the Controls tab's Buttons page, a section of Settings, or
 /// Edit Controls' own (on its page, not in a list).
-enum class MenuSection { Screen, Buttons, General, Display, EditControls, Count };
+enum class MenuSection { Screen, Buttons, General, Display, Immersive, EditControls, Count };
 
 constexpr std::size_t NUM_SECTIONS = static_cast<std::size_t>(MenuSection::Count);
 
@@ -117,6 +125,7 @@ struct SettingRow {
     double maximum = 1.0;
     double step = 1.0;
     std::string unit; ///< after the number: " m", "°"
+    std::string zero_label; ///< PSXR host3d: shown for the slider's minimum ("Off")
     int decimals = 0;
     /// Shown only while this setting has this value (Key Colour under Chroma Key).
     SettingId shown_with = SettingId::None;
@@ -148,6 +157,7 @@ struct SettingState {
     bool passthrough_ok = false; ///< the runtime offers passthrough
     bool can_curve = true;       ///< the runtime has cylinder layers
     bool immersive_ok = false;   ///< the core has Immersive (none yet)
+    ThreeDCaps three_d;          ///< host3d: what the running core can do in 3D
 
     /// The value shown: the game's in Per-Game, else the global one.
     double Get(SettingId id) const;
@@ -160,7 +170,7 @@ struct SettingState {
 };
 
 /// Why a row can't be changed.
-enum class Lock { None, GlobalOnly, NoGame, CannotCurve, NoImmersive };
+enum class Lock { None, GlobalOnly, NoGame, CannotCurve, NoImmersive, No3D, Not3DMode };
 
 /// Whether the row is on the menu at all (console, controllers, shown_with).
 bool IsShown(const SettingRow& row, const SettingState& state);

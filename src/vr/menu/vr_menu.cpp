@@ -42,7 +42,7 @@ constexpr Rect PANE{RAIL_W, MARGIN, VrMenu::WIDTH - MARGIN, VrMenu::HEIGHT - MAR
 constexpr float LEFT = RAIL_W + 24.0f;
 constexpr float RIGHT = VrMenu::WIDTH - MARGIN - 24.0f;
 constexpr float TOP = PANE.y0 + 16.0f;
-constexpr float SECTIONS_W = 256.0f; // two sections (Boto: three in 384)
+constexpr float SECTIONS_W = 384.0f; // three sections, as Boto (host3d: Immersive)
 constexpr float SCOPE_W = 252.0f;
 constexpr float MORE_W = 32.0f;
 // The dots are over the list's bar.
@@ -593,7 +593,7 @@ void AddShortcuts(Builder* builder, const MenuState& state)
     builder->Text("Quick Save", "View, then Right Bumper");
     builder->Text("Quick Load", "View, then Hold Left Bumper");
     builder->Text("Fast Forward", "View, then Right Trigger");
-    builder->Text("Stereoscopic 3D or Immersive", "View, then L3");
+    builder->Text("Immersive Mode", "View, then L3");
     builder->Text("Reset Position", "View, then R3");
     builder->Text("VR or Flat", "Both Bumpers, then View and Menu");
     builder->Gap(12.0f);
@@ -605,7 +605,7 @@ void AddShortcuts(Builder* builder, const MenuState& state)
   builder->Text("Quick Save", "Menu, then Right Grip");
   builder->Text("Quick Load", "Menu, then Hold Left Grip");
   builder->Text("Fast Forward", "Menu, then Right Trigger");
-  builder->Text("Stereoscopic 3D or Immersive", "Menu, then B");
+  builder->Text("Immersive Mode", "Menu, then B");
   builder->Text("Reset Position", "Menu, then R3");
   builder->Text("Left Stick as Stick or D-Pad", "Menu, then L3");
 }

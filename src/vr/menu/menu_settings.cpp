@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <utility>
 
+#include "vr/menu/menu_settings_3d.h"
 #include "vr/settings_keys.h"
 
 namespace PSXR::VR::UI {
@@ -124,21 +125,7 @@ std::vector<SettingRow> MakeRows() {
                        Keys::kMenuPausesGameDefault ? 1.0 : 0.0, Scope::Global));
 
     // ---- Settings, Graphics ----
-    rows.push_back(Choice(Display, Keys::kDisplay, MenuSection::Display, RowKind::Segmented,
-                          "Display", "How the game is shown.", Keys::kDisplayStereoScreen,
-                          Scope::PerGame,
-                          {{"Stereoscopic 3D", Keys::kDisplayStereoScreen, {}},
-                           {"Immersive", Keys::kDisplayImmersive, {}}}));
-    {
-        // PSXR vr-stereo (draft wording): the PS2 core's packed stereo, shown per eye.
-        SettingRow geometry = Row(Geometry3D, Keys::kGeometry3D, MenuSection::Display,
-                                  RowKind::Switch, "Geometry 3D",
-                                  "Draws the game once for each eye, so the scene has depth.",
-                                  Stored::Bool, Keys::kGeometry3DDefault ? 1.0 : 0.0,
-                                  Scope::PerGame);
-        geometry.consoles = Consoles::PS2;
-        rows.push_back(std::move(geometry));
-    }
+    AddThreeDRows(rows); // PSXR host3d: Stereoscopic 3D first, Immersive Mode (menu_settings_3d.cpp)
     rows.push_back(Choice(Background, Keys::kBackground, MenuSection::Display,
                           RowKind::Segmented, "Background", "What shows behind the screen.",
                           Keys::kBackgroundBlack, Scope::Global,
@@ -219,6 +206,7 @@ MenuTab TabOf(MenuSection section) {
         return MenuTab::Controls;
     case MenuSection::General:
     case MenuSection::Display:
+    case MenuSection::Immersive:
     case MenuSection::Count:
         break;
     }
@@ -245,6 +233,8 @@ const char* SectionName(MenuSection section) {
         return "General";
     case MenuSection::Display:
         return "Graphics";
+    case MenuSection::Immersive:
+        return "Immersive";
     case MenuSection::EditControls:
         return "Edit Controls";
     case MenuSection::Count:
@@ -339,7 +329,7 @@ bool IsShown(const SettingRow& row, const SettingState& state) {
     if (row.shown_with != SettingId::None && state.Get(row.shown_with) != row.shown_value) {
         return false;
     }
-    return true;
+    return ThreeDShown(row, state);
 }
 
 std::vector<const SettingRow*> GetRows(MenuSection section, const SettingState& state) {
@@ -365,7 +355,7 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
     if (row.id == SettingId::ScreenCurve && !state.can_curve) {
         return Lock::CannotCurve;
     }
-    return Lock::None;
+    return ThreeDLock(row, state);
 }
 
 std::string ExplainLock(Lock lock) {
@@ -378,6 +368,9 @@ std::string ExplainLock(Lock lock) {
         return "This headset's runtime can't curve the screen.";
     case Lock::NoImmersive:
         return "This game has no Immersive yet.";
+    case Lock::No3D:
+    case Lock::Not3DMode:
+        return ExplainThreeDLock(lock);
     case Lock::None:
         break;
     }
@@ -391,13 +384,7 @@ std::vector<SettingOption> GetOptions(const SettingRow& row, const SettingState&
             return o.value == Keys::kBackgroundPassthrough;
         });
     }
-    if (row.id == SettingId::Display && !state.immersive_ok) {
-        for (SettingOption& o : options) {
-            if (o.value == Keys::kDisplayImmersive) {
-                o.tooltip = ExplainLock(Lock::NoImmersive);
-            }
-        }
-    }
+    ThreeDOptions(row, state, &options);
     return options;
 }
 
@@ -445,6 +432,9 @@ double SliderValue(const SettingRow& row, float t) {
 }
 
 std::string FormatValue(const SettingRow& row, double value) {
+    if (!row.zero_label.empty() && value <= row.minimum) {
+        return row.zero_label;
+    }
     const int option = FindOption(row.options, value);
     if (option >= 0) {
         return row.options[static_cast<std::size_t>(option)].label;
@@ -474,6 +464,9 @@ std::string DescribeOwnValues(int count) {
 
 void SetDefaults(SettingsStore& store) {
     for (const SettingRow& row : Rows()) {
+        if (row.key.empty()) {
+            continue; // a header
+        }
         store.SetDefault(row.key, ToStored(row, row.default_value));
     }
 }

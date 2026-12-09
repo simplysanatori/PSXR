@@ -28,7 +28,10 @@
 #include "vr/pacing.h"
 #include "vr/queue_lock.h"
 #include "vr/screen_present.h"
+#include "vr/screen_geometry.h"
 #include "vr/settings_store.h"
+#include "vr/stereo/depth_shift_pass.h"
+#include "vr/view_mailbox.h"
 #include "vr/frame_hooks.h"
 #include "vr/overlay_images.h"
 #include "vr/xr_frame_times.h"
@@ -104,6 +107,18 @@ public:
     /// frame instead of waiting for it.
     bool FrameInFlight();
 
+    /// host3d: Z-Buffer 3D's settings (vr/stereo/stereo_screen.h sets them, any thread): while
+    /// on, a mono frame with depth is made into two eyes (vr/stereo/depth_shift_pass.h).
+    void SetZBuffer(const ZBufferSettings& settings);
+    /// host3d: the head's eyes as the XR thread last located them (LOCAL), for GET_VR_FRAME_STATE;
+    /// `recentred` true once after each Reset Position. False: none located yet.
+    bool LatestViews(CoreFrame::EyeView out[2], bool* recentred);
+    /// host3d: the widest the eyes' pictures of the screen may be apart, a share of its width
+    /// (IPD / the screen's width, layer_depth.h MaxShift); 1 until known.
+    float MaxShift() const {
+        return max_shift.load();
+    }
+
     // CoreFrameSink (the core's thread).
     bool WantsFrames() const override;
     void SubmitFrame(const CoreFrame& frame) override;
@@ -120,12 +135,18 @@ private:
         bool has_image = false; ///< an image was released: the layers may show it
         // What the last released image shows.
         bool stereo = false;
+        bool tracked = false;
+        bool one_picture = false;
+        CoreFrame::EyeView view[2];
         float aspect = 4.0f / 3.0f;
         uint64_t serial = 0; ///< the release that put it there
     };
     struct Pending {
         bool set = false;
         bool stereo = false;
+        bool tracked = false; ///< host3d: shown as a projection layer with `view`
+        bool one_picture = false; ///< both eyes see the same picture (drawn for their mean FOV)
+        CoreFrame::EyeView view[2];
         float aspect = 4.0f / 3.0f;
         uint64_t picture = 0;
     };
@@ -142,12 +163,29 @@ private:
     void WaitReleased();                                   ///< the core's thread
     void LogSummary(double seconds);
     void Recentre(XrTime time); ///< the XR thread
+    /// host3d, the XR thread: Window Parallax's move and MaxShift from the eyes against the
+    /// screen's placement.
+    void UpdateWindowParallax(const Screen::Placement& place, const XrView located[2], bool ok);
+    /// host3d, the XR thread: `projection` showing a tracked chain.
+    void MakeProjection(const Chain& c);
     bool HasExtension(const char* name) const;
 
     RuntimeOptions options;
     std::unique_ptr<VulkanBridge> vulkan;
     QueueLock queue_lock;
     ScreenPresenter presenter;
+    DepthShiftPass depth_pass; ///< host3d: Z-Buffer 3D, the core's thread
+    std::mutex zbuffer_mutex;
+    ZBufferSettings zbuffer;   ///< zbuffer_mutex
+    ViewMailbox views;         ///< host3d: XR thread -> GET_VR_FRAME_STATE
+    std::atomic<uint32_t> recentres{0};
+    uint32_t recentres_told = 0; ///< the core's thread (LatestViews)
+    std::atomic<float> holo{0.0f};      ///< Window Parallax's move, the XR thread's
+    std::atomic<float> max_shift{1.0f}; ///< MaxShift(), the XR thread's
+    DepthShift::HoloFollow holo_follow; ///< the XR thread
+    XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+    XrCompositionLayerProjectionView projection_views[2] = {
+        {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}, {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
     XrActions actions;    ///< the XR thread, after CreateInstance
     bool actions_ok = false;
     std::string profile;  ///< the XR thread

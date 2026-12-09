@@ -25,6 +25,7 @@ add_library(psxr_vr_menu STATIC
 	menu_renderer.cpp
 	menu_renderer.h
 	menu_settings.cpp
+	menu_settings_3d.cpp
 	menu_settings.h
 	name_chip.h
 	swkbd_model.cpp

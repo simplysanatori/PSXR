@@ -1099,6 +1099,16 @@ static struct retro_core_option_v2_definition kOptionDefinitions[] = {
 		"Draws the game once for each eye, side by side in one frame.",
 		nullptr, "video",
 		{{"disabled", nullptr}, {"enabled", nullptr}, {nullptr, nullptr}}, "disabled"},
+	// PSXR Wave 2: the VR menu's 3D Depth, Convergence and Dominant Eye for Stereo 3D.
+	{"armsx2_stereo_separation", "Stereo 3D Separation", "Stereo 3D Separation",
+		"Eye separation, percent of the default.", nullptr, "video",
+		{{"0", nullptr}, {"10", nullptr}, {"20", nullptr}, {"30", nullptr}, {"40", nullptr}, {"50", nullptr}, {"60", nullptr}, {"70", nullptr}, {"80", nullptr}, {"90", nullptr}, {"100", nullptr}, {"110", nullptr}, {"120", nullptr}, {"130", nullptr}, {"140", nullptr}, {"150", nullptr}, {"160", nullptr}, {"170", nullptr}, {"180", nullptr}, {"190", nullptr}, {"200", nullptr}, {nullptr, nullptr}}, "100"},
+	{"armsx2_stereo_convergence", "Stereo 3D Convergence", "Stereo 3D Convergence",
+		"Positive puts the picture farther.", nullptr, "video",
+		{{"-100", nullptr}, {"-90", nullptr}, {"-80", nullptr}, {"-70", nullptr}, {"-60", nullptr}, {"-50", nullptr}, {"-40", nullptr}, {"-30", nullptr}, {"-20", nullptr}, {"-10", nullptr}, {"0", nullptr}, {"10", nullptr}, {"20", nullptr}, {"30", nullptr}, {"40", nullptr}, {"50", nullptr}, {"60", nullptr}, {"70", nullptr}, {"80", nullptr}, {"90", nullptr}, {"100", nullptr}, {nullptr, nullptr}}, "0"},
+	{"armsx2_dominant_eye", "Stereo 3D Dominant Eye", "Stereo 3D Dominant Eye",
+		"The eye that sees the picture unshifted.", nullptr, "video",
+		{{"both", nullptr}, {"left", nullptr}, {"right", nullptr}, {nullptr, nullptr}}, "both"},
 	{"armsx2_texture_filtering", "Texture Filtering", "Texture Filtering",
 		"Bilinear (PS2) filters as the game requests. Forced filters everything, which smooths textures "
 		"but can blur 2D elements; the sprite-excluding variant protects UI sprites.",
@@ -1196,6 +1206,9 @@ static struct retro_variable kCoreVariables[] = {
 	{"armsx2_mipmapping", "Hardware mipmapping; enabled|disabled"},
 	{"armsx2_fxaa", "FXAA; disabled|enabled"},
 	{"armsx2_stereo", "Stereo 3D; disabled|enabled"},
+	{"armsx2_stereo_separation", "Stereo 3D separation (percent of the default); 100|0|10|20|30|40|50|60|70|80|90|110|120|130|140|150|160|170|180|190|200"},
+	{"armsx2_stereo_convergence", "Stereo 3D convergence; 0|-100|-90|-80|-70|-60|-50|-40|-30|-20|-10|10|20|30|40|50|60|70|80|90|100"},
+	{"armsx2_dominant_eye", "Stereo 3D dominant eye; both|left|right"},
 	{"armsx2_texture_filtering", "Texture filtering; Bilinear (PS2)|Nearest|Bilinear (Forced)|Bilinear (Forced excluding sprites)"},
 	{"armsx2_anisotropic_filtering", "Anisotropic filtering; 0|2|4|8|16"},
 	{"armsx2_sw_threads", "Software renderer threads; 2|0|1|3|4"},
@@ -1403,6 +1416,25 @@ static void ApplyCoreOptions(bool startup)
 		const bool stereo = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && !std::strcmp(var.value, "enabled");
 		s_base_settings->SetStringValue("EmuCore/GS", "StereoMode",
 			Pcsx2Config::GSOptions::StereoModeNames[static_cast<int>(stereo ? GSStereoMode::FullSideBySide : GSStereoMode::Off)]);
+		// PSXR Wave 2: separation in percent of the fork's default 20; convergence -100..100 as the
+		// fork's convergence depth 20 x 2^(-c/100) (positive: the zero-parallax depth nearer, so the
+		// picture sits farther); the dominant eye as the fork's.
+		var = {"armsx2_stereo_separation", nullptr};
+		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+			s_base_settings->SetFloatValue("EmuCore/GS", "StereoSeparation", 20.0f * std::clamp(std::atoi(var.value), 0, 200) / 100.0f);
+		var = {"armsx2_stereo_convergence", nullptr};
+		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+			s_base_settings->SetFloatValue("EmuCore/GS", "StereoConvergence",
+				20.0f * std::exp2(-static_cast<float>(std::clamp(std::atoi(var.value), -100, 100)) / 100.0f));
+		var = {"armsx2_dominant_eye", nullptr};
+		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+		{
+			const GSStereoDominantEye eye = !std::strcmp(var.value, "left") ? GSStereoDominantEye::Left :
+			                                !std::strcmp(var.value, "right") ? GSStereoDominantEye::Right :
+			                                                                   GSStereoDominantEye::None;
+			s_base_settings->SetStringValue("EmuCore/GS", "StereoDominantEye",
+				Pcsx2Config::GSOptions::StereoDominantEyeNames[static_cast<int>(eye)]);
+		}
 
 		var = {"armsx2_ee_cycle_rate", nullptr};
 		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
