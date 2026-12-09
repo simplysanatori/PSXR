@@ -47,6 +47,11 @@ void SetPendingImmersiveView(const ImmersiveView& view); // at the game's next b
 void OnImmersiveBufferSwap(); // GPU: display start address changed
 void OnImmersiveVBlank();     // frontend: once per emulated frame
 
+// The game's camera space is rarely square: PS1 games pre-scale X or Y in their rotation matrix for the display's
+// pixel shape (Crash Bandicoot's Y rows are 0.625 of X and Z). Mean RT row lengths x/z and y/z since the last call,
+// per projected vertex. False: no RTPS with a real rotation since.
+bool TakeCameraShape(float* x_over_z, float* y_over_z);
+
 // RTPS vertices since the last call (RTPT counts three). Tells 3D games from 2D ones.
 u32 TakeRTPSCount();
 

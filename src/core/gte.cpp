@@ -16,6 +16,8 @@
 #include "common/bitutils.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <array>
 #include <numeric>
 
@@ -42,6 +44,8 @@ struct Config
 
 ALIGN_TO_CACHE_LINE static Config s_config;
 
+#define REGS CPU::g_state.gte_regs
+
 // PSXR Immersive (see gte.h).
 static ImmersiveView s_immersive;
 static ImmersiveView s_immersive_pending;
@@ -49,7 +53,31 @@ static bool s_immersive_has_pending = false;
 static PSXR::FrameLatch s_immersive_latch;
 static u32 s_rtps_count = 0;
 
-#define REGS CPU::g_state.gte_regs
+// Camera shape: the game's RT row lengths, x and y over z, summed over every vertex RTPS projected (so what fills
+// the picture counts most). The ratios are worked out once per new RT.
+static s16 s_shape_rt[3][3] = {};
+static float s_shape_now[2] = {};
+static bool s_shape_now_valid = false;
+static double s_shape_x = 0.0, s_shape_y = 0.0;
+static u32 s_shape_count = 0;
+
+static void MeasureCameraShape()
+{
+  std::memcpy(s_shape_rt, REGS.RT, sizeof(s_shape_rt));
+  double len[3];
+  for (int i = 0; i < 3; i++)
+  {
+    len[i] = std::sqrt(double(REGS.RT[i][0]) * REGS.RT[i][0] + double(REGS.RT[i][1]) * REGS.RT[i][1] +
+                       double(REGS.RT[i][2]) * REGS.RT[i][2]);
+  }
+  s_shape_now_valid = len[2] >= 64.0; // else no rotation to speak of (or a 2D use of RTPS)
+  if (s_shape_now_valid)
+  {
+    s_shape_now[0] = static_cast<float>(len[0] / len[2]);
+    s_shape_now[1] = static_cast<float>(len[1] / len[2]);
+  }
+}
+
 
 ALWAYS_INLINE static u32 CountLeadingBits(u32 value)
 {
@@ -264,6 +292,19 @@ void GTE::OnImmersiveVBlank()
     s_immersive = s_immersive_pending;
     s_immersive_has_pending = false;
   }
+}
+
+bool GTE::TakeCameraShape(float* x_over_z, float* y_over_z)
+{
+  const bool valid = s_shape_count > 0;
+  if (valid)
+  {
+    *x_over_z = static_cast<float>(s_shape_x / s_shape_count);
+    *y_over_z = static_cast<float>(s_shape_y / s_shape_count);
+  }
+  s_shape_x = s_shape_y = 0.0;
+  s_shape_count = 0;
+  return valid;
 }
 
 u32 GTE::TakeRTPSCount()
@@ -729,6 +770,14 @@ void GTE::RTPS(const s16 V[3], u8 shift, bool lm, bool last)
   // PSXR Immersive: the head's camera after the game's, as in scurest's freecam (Freecam::ApplyToVertex in
   // duckstation-3D-Screenshot, GPL-3.0). Integer maths, so the identity pose gives the game's own values exactly.
   s_rtps_count++;
+  if (std::memcmp(REGS.RT, s_shape_rt, sizeof(s_shape_rt)) != 0) [[unlikely]]
+    MeasureCameraShape();
+  if (s_shape_now_valid)
+  {
+    s_shape_x += s_shape_now[0];
+    s_shape_y += s_shape_now[1];
+    s_shape_count++;
+  }
   if (s_immersive.camera)
   {
     const s64 dx = x - s_immersive.trans[0], dy = y - s_immersive.trans[1], dz = z - s_immersive.trans[2];
