@@ -62,6 +62,7 @@ add_library(core
   guncon.h
   gte.cpp
   gte.h
+  psxr_frame_latch.h
   gte_types.h
   host.cpp
   host.h

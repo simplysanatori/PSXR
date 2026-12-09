@@ -43,6 +43,8 @@
 #include "psxr_libretro_depth.h"
 #include "test_host/psxr_libretro_vr.h"
 
+#include "immersive.h" // PSXR Immersive (ps1-immersive lane)
+
 #include <array>
 #include <cstdarg>
 #include <cstring>
@@ -651,7 +653,12 @@ RETRO_EXPORT void retro_set_environment(retro_environment_t cb)
   if (cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log))
     s_core.log = log.log;
 
-  cb(RETRO_ENVIRONMENT_SET_VARIABLES, const_cast<retro_variable*>(s_core_variables));
+  // PSXR Immersive (ps1-immersive lane): its options after the core's own.
+  static std::vector<retro_variable> variables;
+  variables.assign(std::begin(s_core_variables), std::end(s_core_variables) - 1);
+  PSXRImmersive::AppendVariables(variables);
+  variables.push_back({nullptr, nullptr});
+  cb(RETRO_ENVIRONMENT_SET_VARIABLES, variables.data());
 }
 
 RETRO_EXPORT void retro_set_video_refresh(retro_video_refresh_t cb)
@@ -750,13 +757,18 @@ RETRO_EXPORT void retro_reset(void)
 {
   if (System::IsValid())
     System::ResetSystem();
+  PSXRImmersive::Reset(s_core.environment); // PSXR Immersive: the BIOS logo again
 }
 
 RETRO_EXPORT void retro_run(void)
 {
   bool updated = false;
-  if (s_core.environment(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated && ApplyCoreOptions())
-    System::ApplySettings(false);
+  if (s_core.environment(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)
+  {
+    if (ApplyCoreOptions())
+      System::ApplySettings(false);
+    PSXRImmersive::ApplyOptions(s_core.environment); // PSXR Immersive
+  }
 
   if (!System::IsValid())
   {
@@ -767,9 +779,13 @@ RETRO_EXPORT void retro_run(void)
   s_core.input_poll();
   UpdateInput();
 
+  PSXRImmersive::BeforeFrame(s_core.environment); // PSXR Immersive: head pose for this frame
   System::ExecuteFrame();
 
   PresentFrame();
+  // PSXR Immersive: tracked views, psxr_ps1_immersive_ok
+  PSXRImmersive::AfterFrame(s_core.environment, g_gpu ? g_gpu->GetDisplayTextureViewWidth() : 0,
+                            g_gpu ? g_gpu->GetDisplayTextureViewHeight() : 0);
   OutputAudio();
 }
 
@@ -799,6 +815,7 @@ RETRO_EXPORT bool retro_unserialize(const void* data, size_t size)
     ERROR_LOG("retro_unserialize failed: {}", error.GetDescription());
     return false;
   }
+  PSXRImmersive::OnStateLoaded(); // PSXR Immersive
 
   return true;
 }
@@ -823,6 +840,8 @@ RETRO_EXPORT bool retro_load_game(const retro_game_info* game)
 
   if (ApplyCoreOptions())
     System::ApplySettings(false);
+  PSXRImmersive::Reset(s_core.environment);                            // PSXR Immersive
+  PSXRImmersive::ApplyOptions(s_core.environment);
 
   // Vulkan only, and only through negotiation v2 (the frontend makes the device for both).
   retro_hw_render_context_negotiation_interface support = {RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN, 0};
@@ -867,6 +886,7 @@ RETRO_EXPORT void retro_unload_game(void)
   s_core.depth_refused = false;
   s_core.has_3d_sent = -1;
   PSXRStereo::GetStatus() = {};
+  PSXRImmersive::Reset(s_core.environment); // PSXR Immersive
 }
 
 RETRO_EXPORT unsigned retro_get_region(void)

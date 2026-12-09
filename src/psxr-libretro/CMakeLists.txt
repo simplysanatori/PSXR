@@ -2,6 +2,8 @@
 add_library(psxr-libretro SHARED
   host_backends.cpp
   libretro_core.cpp
+  immersive.cpp
+  immersive.h
 )
 
 # Libretro cores are <name>_libretro.so with no "lib" prefix.

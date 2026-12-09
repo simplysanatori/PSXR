@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: (GPL-3.0 OR CC-BY-NC-ND-4.0)
 
 #include "gpu.h"
+#include "gte.h"
 #include "dma.h"
 #include "gpu_shadergen.h"
 #include "host.h"
@@ -1296,6 +1297,7 @@ void GPU::WriteGP1(u32 value)
         m_crtc_state.regs.display_address_start = new_value;
         UpdateCRTCDisplayParameters();
         OnBufferSwapped();
+        GTE::OnImmersiveBufferSwap(); // PSXR Immersive: a game frame ended, take the newest head pose
       }
     }
     break;

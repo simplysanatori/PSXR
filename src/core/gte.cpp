@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: (GPL-3.0 OR CC-BY-NC-ND-4.0)
 
 #include "gte.h"
+#include "psxr_frame_latch.h"
 
 #include "cpu_core.h"
 #include "cpu_core_private.h"
@@ -15,6 +16,8 @@
 #include "common/bitutils.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <array>
 #include <numeric>
 
@@ -42,6 +45,39 @@ struct Config
 ALIGN_TO_CACHE_LINE static Config s_config;
 
 #define REGS CPU::g_state.gte_regs
+
+// PSXR Immersive (see gte.h).
+static ImmersiveView s_immersive;
+static ImmersiveView s_immersive_pending;
+static bool s_immersive_has_pending = false;
+static PSXR::FrameLatch s_immersive_latch;
+static u32 s_rtps_count = 0;
+
+// Camera shape: the game's RT row lengths, x and y over z, summed over every vertex RTPS projected (so what fills
+// the picture counts most). The ratios are worked out once per new RT.
+static s16 s_shape_rt[3][3] = {};
+static float s_shape_now[2] = {};
+static bool s_shape_now_valid = false;
+static double s_shape_x = 0.0, s_shape_y = 0.0;
+static u32 s_shape_count = 0;
+
+static void MeasureCameraShape()
+{
+  std::memcpy(s_shape_rt, REGS.RT, sizeof(s_shape_rt));
+  double len[3];
+  for (int i = 0; i < 3; i++)
+  {
+    len[i] = std::sqrt(double(REGS.RT[i][0]) * REGS.RT[i][0] + double(REGS.RT[i][1]) * REGS.RT[i][1] +
+                       double(REGS.RT[i][2]) * REGS.RT[i][2]);
+  }
+  s_shape_now_valid = len[2] >= 64.0; // else no rotation to speak of (or a 2D use of RTPS)
+  if (s_shape_now_valid)
+  {
+    s_shape_now[0] = static_cast<float>(len[0] / len[2]);
+    s_shape_now[1] = static_cast<float>(len[1] / len[2]);
+  }
+}
+
 
 ALWAYS_INLINE static u32 CountLeadingBits(u32 value)
 {
@@ -226,6 +262,56 @@ bool GTE::DoState(StateWrapper& sw)
 {
   sw.DoArray(REGS.r32, NUM_DATA_REGS + NUM_CONTROL_REGS);
   return !sw.HasError();
+}
+
+void GTE::SetImmersiveView(const ImmersiveView& view)
+{
+  s_immersive = view;
+  s_immersive_has_pending = false;
+}
+
+void GTE::SetPendingImmersiveView(const ImmersiveView& view)
+{
+  s_immersive_pending = view;
+  s_immersive_has_pending = true;
+}
+
+void GTE::OnImmersiveBufferSwap()
+{
+  if (s_immersive_latch.OnSwap() && s_immersive_has_pending)
+  {
+    s_immersive = s_immersive_pending;
+    s_immersive_has_pending = false;
+  }
+}
+
+void GTE::OnImmersiveVBlank()
+{
+  if (s_immersive_latch.OnVBlank() && s_immersive_has_pending)
+  {
+    s_immersive = s_immersive_pending;
+    s_immersive_has_pending = false;
+  }
+}
+
+bool GTE::TakeCameraShape(float* x_over_z, float* y_over_z)
+{
+  const bool valid = s_shape_count > 0;
+  if (valid)
+  {
+    *x_over_z = static_cast<float>(s_shape_x / s_shape_count);
+    *y_over_z = static_cast<float>(s_shape_y / s_shape_count);
+  }
+  s_shape_x = s_shape_y = 0.0;
+  s_shape_count = 0;
+  return valid;
+}
+
+u32 GTE::TakeRTPSCount()
+{
+  const u32 count = s_rtps_count;
+  s_rtps_count = 0;
+  return count;
 }
 
 void GTE::UpdateAspectRatio()
@@ -677,9 +763,30 @@ void GTE::RTPS(const s16 V[3], u8 shift, bool lm, bool last)
   // IR1 = MAC1 = (TRX*1000h + RT11*VX0 + RT12*VY0 + RT13*VZ0) SAR (sf*12)
   // IR2 = MAC2 = (TRY*1000h + RT21*VX0 + RT22*VY0 + RT23*VZ0) SAR (sf*12)
   // IR3 = MAC3 = (TRZ*1000h + RT31*VX0 + RT32*VY0 + RT33*VZ0) SAR (sf*12)
-  const s64 x = dot3(0);
-  const s64 y = dot3(1);
-  const s64 z = dot3(2);
+  s64 x = dot3(0);
+  s64 y = dot3(1);
+  s64 z = dot3(2);
+
+  // PSXR Immersive: the head's camera after the game's, as in scurest's freecam (Freecam::ApplyToVertex in
+  // duckstation-3D-Screenshot, GPL-3.0). Integer maths, so the identity pose gives the game's own values exactly.
+  s_rtps_count++;
+  if (std::memcmp(REGS.RT, s_shape_rt, sizeof(s_shape_rt)) != 0) [[unlikely]]
+    MeasureCameraShape();
+  if (s_shape_now_valid)
+  {
+    s_shape_x += s_shape_now[0];
+    s_shape_y += s_shape_now[1];
+    s_shape_count++;
+  }
+  if (s_immersive.camera)
+  {
+    const s64 dx = x - s_immersive.trans[0], dy = y - s_immersive.trans[1], dz = z - s_immersive.trans[2];
+    const s32* m = s_immersive.rot;
+    x = (s64(m[0]) * dx + s64(m[1]) * dy + s64(m[2]) * dz) >> 16;
+    y = (s64(m[3]) * dx + s64(m[4]) * dy + s64(m[5]) * dz) >> 16;
+    z = (s64(m[6]) * dx + s64(m[7]) * dy + s64(m[8]) * dz) >> 16;
+  }
+
   TruncateAndSetMAC<1>(x, shift);
   TruncateAndSetMAC<2>(y, shift);
   TruncateAndSetMAC<3>(z, shift);
@@ -701,6 +808,21 @@ void GTE::RTPS(const s16 V[3], u8 shift, bool lm, bool last)
   const s64 result = static_cast<s64>(ZeroExtend64(UNRDivide(REGS.H, REGS.SZ3)));
 
   s64 Sx;
+  if (s_immersive.fov) [[unlikely]]
+  {
+    // PSXR Immersive: the headset's field of view. The game's divide above still sets the flags the game reads.
+    const u32 saved_flag = REGS.FLAG.bits;
+    const s64 rx = static_cast<s64>(ZeroExtend64(UNRDivide(s_immersive.fov_h[0], REGS.SZ3)));
+    const s64 ry = static_cast<s64>(ZeroExtend64(UNRDivide(s_immersive.fov_h[1], REGS.SZ3)));
+    REGS.FLAG.bits = saved_flag;
+    Sx = rx * s64(REGS.IR1) + s64(REGS.OFX) + s_immersive.fov_offset[0];
+    const s64 Sy = ry * s64(REGS.IR2) + s64(REGS.OFY) + s_immersive.fov_offset[1];
+    CheckMACOverflow<0>(Sx);
+    CheckMACOverflow<0>(Sy);
+    PushSXY(s32(Sx >> 16), s32(Sy >> 16));
+  }
+  else
+  {
   switch (s_config.aspect_ratio)
   {
     case DisplayAspectRatio::R16_9:
@@ -734,6 +856,7 @@ void GTE::RTPS(const s16 V[3], u8 shift, bool lm, bool last)
   CheckMACOverflow<0>(Sx);
   CheckMACOverflow<0>(Sy);
   PushSXY(s32(Sx >> 16), s32(Sy >> 16));
+  }
 
   if (g_settings.gpu_pgxp_enable)
   {
@@ -769,6 +892,9 @@ void GTE::RTPS(const s16 V[3], u8 shift, bool lm, bool last)
     const float fofy = float(REGS.OFY) / float(1 << 16);
     float precise_x = precise_ir1 * precise_h_div_sz;
 
+    if (s_immersive.fov) [[unlikely]]
+      precise_x = precise_ir1 * (s_immersive.fov_hf[0] / precise_z) + s_immersive.fov_offset_f[0];
+    else
     switch (s_config.aspect_ratio)
     {
       case DisplayAspectRatio::MatchWindow:
@@ -798,6 +924,8 @@ void GTE::RTPS(const s16 V[3], u8 shift, bool lm, bool last)
     precise_x += fofx;
 
     float precise_y = fofy + (precise_ir2 * precise_h_div_sz);
+    if (s_immersive.fov) [[unlikely]]
+      precise_y = fofy + precise_ir2 * (s_immersive.fov_hf[1] / precise_z) + s_immersive.fov_offset_f[1];
 
     precise_x = std::clamp<float>(precise_x, -1024.0f, 1023.0f);
     precise_y = std::clamp<float>(precise_y, -1024.0f, 1023.0f);
@@ -839,10 +967,17 @@ void GTE::Execute_NCLIP(Instruction inst)
   // MAC0 =   SX0*SY1 + SX1*SY2 + SX2*SY0 - SX0*SY2 - SX1*SY0 - SX2*SY1
   REGS.FLAG.Clear();
 
-  TruncateAndSetMAC<0>(s64(REGS.SXY0[0]) * s64(REGS.SXY1[1]) + s64(REGS.SXY1[0]) * s64(REGS.SXY2[1]) +
-                         s64(REGS.SXY2[0]) * s64(REGS.SXY0[1]) - s64(REGS.SXY0[0]) * s64(REGS.SXY2[1]) -
-                         s64(REGS.SXY1[0]) * s64(REGS.SXY0[1]) - s64(REGS.SXY2[0]) * s64(REGS.SXY1[1]),
-                       0);
+  s64 value = s64(REGS.SXY0[0]) * s64(REGS.SXY1[1]) + s64(REGS.SXY1[0]) * s64(REGS.SXY2[1]) +
+              s64(REGS.SXY2[0]) * s64(REGS.SXY0[1]) - s64(REGS.SXY0[0]) * s64(REGS.SXY2[1]) -
+              s64(REGS.SXY1[0]) * s64(REGS.SXY0[1]) - s64(REGS.SXY2[0]) * s64(REGS.SXY1[1]);
+
+  // PSXR Fix Broken Culling: every triangle looks front-facing and none has zero area, so a game that culls by the
+  // sign of NCLIP keeps the faces its own camera would have dropped. scurest's "Disable Culling"
+  // (Screenshot3D::ModifyNCLIP in duckstation-3D-Screenshot, GPL-3.0). Assumes positive = front, as most games do.
+  if (s_immersive.cull_fix) [[unlikely]]
+    value = (value == 0) ? 1 : (value < 0 ? -value : value);
+
+  TruncateAndSetMAC<0>(value, 0);
 
   REGS.FLAG.UpdateError();
 }
@@ -853,6 +988,8 @@ void GTE::Execute_NCLIP_PGXP(Instruction inst)
   {
     REGS.FLAG.Clear();
     REGS.MAC0 = static_cast<s32>(CPU::PGXP::GTE_NCLIP());
+    if (s_immersive.cull_fix) [[unlikely]] // PSXR Fix Broken Culling, as in Execute_NCLIP
+      REGS.MAC0 = (REGS.MAC0 == 0) ? 1 : (REGS.MAC0 < 0 ? -REGS.MAC0 : REGS.MAC0);
   }
   else
   {
