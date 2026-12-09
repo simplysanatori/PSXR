@@ -230,13 +230,19 @@ private:
 };
 CoreAudio s_audio;
 
+void Notice(const std::string& text)
+{
+	if (s_hooks.notice)
+		s_hooks.notice(text);
+}
+
 void ShowToast(const std::string& text)
 {
 	VR::VrShell* shell = PsxrVrHost::Shell();
 	if (s_vr && shell)
 		shell->ShowToast(text);
 	else
-		Host::AddKeyedOSDMessage("PSXRToast", text, Host::OSD_QUICK_DURATION);
+		Notice(text); // the Flat picture has no OSD: the window's status bar
 }
 
 void Finish();
@@ -250,7 +256,7 @@ bool Launch(bool vr, const std::string& state)
 	PsxrVrHost::FillFrontendOptions(&fo);
 	if (vr && !PsxrVrHost::StartXrForCore())
 	{
-		Host::AddKeyedOSDMessage("PSXRFlat", "VR needs an OpenXR runtime and a headset: Flat.", Host::OSD_INFO_DURATION); // draft (PsxrVrHost's)
+		Notice("VR needs an OpenXR runtime and a headset: Flat."); // draft (PsxrVrHost's)
 		PsxrDesktop::FallBackToFlat();
 		vr = false;
 	}
@@ -272,7 +278,7 @@ bool Launch(bool vr, const std::string& state)
 		{
 			std::unique_ptr<VR::Runtime> none;
 			PSXR::Libretro::StopVulkan(none);
-			Host::AddKeyedOSDMessage("PSXRCore", "No Vulkan device for the game.", Host::OSD_ERROR_DURATION); // draft
+			Notice("No Vulkan device for the game."); // draft
 			return false;
 		}
 		s_own_device = true;
@@ -383,7 +389,27 @@ void Finish()
 {
 	if (!s_running)
 		return;
+	// A game that could not start (no disc, no BIOS) or whose core asked to stop: its reason.
+	std::string reason;
+	bool ended_itself = false;
+	if (s_game && s_game->Core().ThreadEnded() && (s_game->Core().LoadFailed() || s_game->Core().ShutdownAsked()))
+	{
+		ended_itself = true;
+		reason = s_game->Core().EndMessage();
+		if (reason.empty() && s_game->Core().LoadFailed())
+			reason = "The game could not start."; // draft (psxr-vrhost's)
+	}
+	const bool was_vr = s_vr;
 	TearDown();
+	if (ended_itself)
+	{
+		Console.WriteLn("PSXR: the game ended itself: %s", reason.empty() ? "(no reason)" : reason.c_str());
+		VR::VrShell* shell = PsxrVrHost::Shell();
+		if (was_vr && shell)
+			shell->GameEnded(reason); // the Games tab, the reason as a toast
+		else if (!reason.empty() && s_hooks.notice)
+			s_hooks.notice(reason); // no game window left for an OSD message
+	}
 	s_running = false;
 	s_vr = false;
 	s_path.clear();
@@ -438,9 +464,7 @@ namespace PsxrCoreHost
 		const std::string core = CorePath(console);
 		if (core.empty())
 		{
-			Host::AddKeyedOSDMessage("PSXRCore",
-				console == "PSP" ? "No PSP core (ppsspp_libretro.so) beside PSXR." : "No PS1 core (psxr_ps1_libretro.so) beside PSXR.", // draft
-				Host::OSD_ERROR_DURATION);
+			Notice(console == "PSP" ? "No PSP core (ppsspp_libretro.so) beside PSXR." : "No PS1 core (psxr_ps1_libretro.so) beside PSXR."); // draft
 			return false;
 		}
 		s_path = path;

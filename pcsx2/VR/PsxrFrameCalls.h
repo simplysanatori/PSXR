@@ -88,6 +88,9 @@ namespace PsxrFrameCalls
 	/// A frame about to go to the frontend: its views when they changed, Immersive's poses for a
 	/// tracked frame, its depth when the GS kept one. The thread that presents it.
 	void Present(retro_environment_t env, const VKLibretro::Frame& frame);
+	/// armsx2_has_3d: whether the game draws 3D (GSPsxr3D), sent with SET_VARIABLE when it changes.
+	/// Present does it for each frame; a frontend that shows frames another way calls it per frame.
+	void NoteHas3d(retro_environment_t env);
 	/// Foveated Rendering's answer into the GS (GSFoveationVK.h). False: the frontend can't foveate.
 	bool AskFoveation(retro_environment_t env);
 	/// A game unloaded: the next frame says its views again.

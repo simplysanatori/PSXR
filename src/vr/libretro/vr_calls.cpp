@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 namespace PSXR::Libretro {
 
@@ -78,6 +79,34 @@ bool VrEnvironment(VrSide& v, unsigned cmd, void* data, unsigned frame, VR::Runt
 {
   switch (cmd)
   {
+    case RETRO_ENVIRONMENT_SHUTDOWN:
+      Log("frame %u: the core asks to shut down%s%s", frame, v.last_message.empty() ? "" : ": ",
+          v.last_message.c_str());
+      v.shutdown_asked = true;
+      *result = true;
+      return true;
+
+    case RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION:
+      if (data)
+        *static_cast<unsigned*>(data) = 1; // SET_MESSAGE_EXT
+      *result = true;
+      return true;
+
+    case RETRO_ENVIRONMENT_SET_MESSAGE:
+    case RETRO_ENVIRONMENT_SET_MESSAGE_EXT:
+    {
+      const char* msg = !data ? nullptr :
+                        cmd == RETRO_ENVIRONMENT_SET_MESSAGE ? static_cast<const retro_message*>(data)->msg :
+                                                               static_cast<const retro_message_ext*>(data)->msg;
+      if (msg && *msg)
+      {
+        v.last_message = msg;
+        Log("frame %u: the core says: %s", frame, msg);
+      }
+      *result = true;
+      return true;
+    }
+
     case RETRO_ENVIRONMENT_SET_VARIABLE:
     {
       // A core sets one of its own options (PS1/PSP: <prefix>_has_3d, <prefix>_immersive_ok). NULL: supported?
@@ -90,6 +119,18 @@ bool VrEnvironment(VrSide& v, unsigned cmd, void* data, unsigned frame, VR::Runt
       if (!var->key || !var->value)
       {
         *result = false;
+        return true;
+      }
+      // Only the read-backs the host reads (<prefix>_has_3d, <prefix>_immersive_ok); a core setting
+      // its other options this way (PPSSPP's ppsspp_change_mac_address01..12) is answered quietly.
+      const std::string key = var->key;
+      const auto ends = [&key](const char* tail) {
+        const size_t n = std::strlen(tail);
+        return key.size() >= n && key.compare(key.size() - n, n, tail) == 0;
+      };
+      if (!ends("_has_3d") && !ends("_immersive_ok"))
+      {
+        *result = true;
         return true;
       }
       std::lock_guard lock(*readback_mutex);

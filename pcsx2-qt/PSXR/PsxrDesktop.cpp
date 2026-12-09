@@ -307,6 +307,8 @@ void RunScript(const QString& path)
 						text.toUtf8().constData(), f && f->window() ? f->window()->metaObject()->className() : "none");
 				});
 			}
+			else if (action == QLatin1String("savestate"))
+				QMetaObject::invokeMethod(g_emu_thread, "saveState", Qt::QueuedConnection, Q_ARG(QString, arg));
 			else if (action == QLatin1String("loadstate"))
 				QMetaObject::invokeMethod(g_emu_thread, "loadState", Qt::QueuedConnection, Q_ARG(QString, arg));
 			else if (action == QLatin1String("settings"))

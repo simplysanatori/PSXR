@@ -33,6 +33,8 @@ namespace PsxrCoreHost
 		std::function<void()> release;
 		/// A game started (`title`) or stopped (empty): the window's actions and title.
 		std::function<void(bool running, const std::string& title)> state;
+		/// A line for the player in the window (a game that could not start, and why).
+		std::function<void(const std::string& text)> notice;
 	};
 	void SetWindowHooks(WindowHooks hooks);
 

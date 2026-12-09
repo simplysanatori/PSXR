@@ -40,6 +40,12 @@ struct VrSide
   /// mutex the caller hands VrEnvironment.
   std::map<std::string, std::string> readback;
   unsigned foveation_calls = 0; ///< PSXR foveation: PSXR_GET_FOVEATION
+  /// RETRO_ENVIRONMENT_SHUTDOWN: the core asked to stop (a boot that failed after load); the host
+  /// ends the run and goes back to the game list.
+  bool shutdown_asked = false;
+  /// The core's last message to the player (SET_MESSAGE, SET_MESSAGE_EXT): the reason shown when it
+  /// stops or fails to load.
+  std::string last_message;
 };
 
 /// The VR calls: true when `cmd` is one of them (`*result` the answer to the core), false for any

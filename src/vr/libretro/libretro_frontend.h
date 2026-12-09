@@ -161,6 +161,12 @@ public:
   bool Join();
   /// The thread is done (the run ended, or the core never loaded).
   bool ThreadEnded() const { return ended; }
+  /// How the run ended, once the thread is done: the core's retro_load_game said no (a missing
+  /// disc), or it asked to shut down (RETRO_ENVIRONMENT_SHUTDOWN). `EndMessage`: what the core last
+  /// told the player, if anything (the reason to show).
+  bool LoadFailed() const { return load_failed; }
+  bool ShutdownAsked() const { return shutdown_asked; }
+  std::string EndMessage() const;
 
   // VR::CoreControl. Requests run on the core's thread between retro_run calls, Done there too; a request when
   // no core runs fails at once on the caller's thread.
@@ -247,6 +253,10 @@ private:
   std::vector<Done> unload_done;   ///< reported after the teardown
   std::atomic<bool> running{false};
   std::atomic<bool> ended{false};
+  std::atomic<bool> load_failed{false};
+  std::atomic<bool> shutdown_asked{false};
+  mutable std::mutex end_mutex;
+  std::string end_message; ///< end_mutex
   std::atomic<bool> paused{false};
   std::atomic<bool> resumed{false}; ///< the pacing starts again from now
   std::atomic<bool> fast_forward{false};

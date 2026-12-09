@@ -235,6 +235,7 @@ void MainWindow::setupAdditionalUi()
 			switchToGameListView();
 		},
 		[this](bool running, const std::string& title) { onPsxrCoreState(running, title); },
+		[this](const std::string& text) { statusBar()->showMessage(QString::fromStdString(text), 10000); },
 	});
 #endif
 

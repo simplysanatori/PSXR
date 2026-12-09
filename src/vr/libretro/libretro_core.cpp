@@ -988,6 +988,12 @@ void LibretroCore::Start()
   thread = std::thread([this] { ThreadMain(); });
 }
 
+std::string LibretroCore::EndMessage() const
+{
+  std::lock_guard lock(end_mutex);
+  return end_message;
+}
+
 bool LibretroCore::Join()
 {
   if (thread.joinable())
@@ -1350,7 +1356,10 @@ bool LibretroCore::Run()
   game.path = spec.game.c_str();
   bool ok = c.retro_load_game(&game);
   if (!ok)
-    Log("retro_load_game failed");
+  {
+    Log("retro_load_game failed%s%s", session.vr.last_message.empty() ? "" : ": ", session.vr.last_message.c_str());
+    load_failed = true;
+  }
   if (ok && (!session.hw_requested || !SetupHWContext()))
   {
     Log("HW context setup failed");
@@ -1409,6 +1418,12 @@ bool LibretroCore::Run()
       // CoreControl's requests, between two retro_runs.
       if (RunCommands())
         break;
+      if (session.vr.shutdown_asked)
+      {
+        Log("the core asked to shut down: the run stops");
+        shutdown_asked = true;
+        break;
+      }
       if (s_xr && s_xr->Ended())
       {
         Log("the XR session ended: the run stops");
@@ -1547,6 +1562,10 @@ bool LibretroCore::Run()
       s_vk.DeviceWaitIdle(s_vk.device);
   }
 
+  {
+    std::lock_guard lock(end_mutex);
+    end_message = session.vr.last_message;
+  }
   const bool pass = ok && image_ok && session.device_mismatches == 0;
   Log("result: %s (device mismatches %u, destroy_device calls %u, vvl errors so far %u)", pass ? "PASS" : "FAIL",
       session.device_mismatches, session.destroy_device_calls, s_validation_errors[s_tag]);
