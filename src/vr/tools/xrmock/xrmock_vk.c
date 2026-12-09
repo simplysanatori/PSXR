@@ -122,7 +122,9 @@ static int64_t formatOf(MockFormatKind kind) {
 static void* createImages(int64_t format, uint64_t usage, int width, int height, int mips, int count) {
     if (!gDevice) return NULL;
     if (!gGdpa) gGdpa = (PFN_vkGetDeviceProcAddr)gGipa(gInstance, "vkGetDeviceProcAddr");
-    VkImage* images = (VkImage*)calloc((size_t)count, sizeof(VkImage));
+    // PSXR vr-menu: the images, then their memory (destroyImages).
+    VkImage* images = (VkImage*)calloc((size_t)count * 2, sizeof(VkImage));
+    VkDeviceMemory* memory = (VkDeviceMemory*)(images + count);
     int depth = format == VK_FORMAT_D24_UNORM_S8_UINT || format == VK_FORMAT_D32_SFLOAT || format == VK_FORMAT_D16_UNORM || format == VK_FORMAT_D32_SFLOAT_S8_UINT;
     VkImageUsageFlags u = 0;
     if (usage & XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT) u |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -175,7 +177,10 @@ static void* createImages(int64_t format, uint64_t usage, int width, int height,
         ai.allocationSize = req.size;
         ai.memoryTypeIndex = type;
         VkDeviceMemory mem;
-        if (DEV(vkAllocateMemory)(gDevice, &ai, NULL, &mem) == VK_SUCCESS) DEV(vkBindImageMemory)(gDevice, images[i], mem, 0);
+        if (DEV(vkAllocateMemory)(gDevice, &ai, NULL, &mem) == VK_SUCCESS) {
+            DEV(vkBindImageMemory)(gDevice, images[i], mem, 0);
+            memory[i] = mem;
+        }
     }
     // As a runtime hands them out: color images in COLOR_ATTACHMENT_OPTIMAL,
     // depth in DEPTH_STENCIL_ATTACHMENT_OPTIMAL (XR_KHR_vulkan_enable2).
@@ -224,6 +229,17 @@ static void* createImages(int64_t format, uint64_t usage, int width, int height,
         DEV(vkDestroyCommandPool)(gDevice, pool, NULL);
     }
     return images;
+}
+
+static void destroyImages(void* images, int count) {
+    if (!images || !gDevice) return;
+    VkImage* im = (VkImage*)images;
+    VkDeviceMemory* memory = (VkDeviceMemory*)(im + count);
+    for (int i = 0; i < count; i++) {
+        if (im[i]) DEV(vkDestroyImage)(gDevice, im[i], NULL);
+        if (memory[i]) DEV(vkFreeMemory)(gDevice, memory[i], NULL);
+    }
+    free(images);
 }
 
 static XrResult fillImages(void* images, int count, XrSwapchainImageBaseHeader* out) {
@@ -507,4 +523,4 @@ static int readCopy(void* h, uint8_t* rgba) {
 }
 
 const MockGfx kMockGfxVk = {"vk", ownsBinding, describeBinding, getProc, formats, formatOf, createImages, fillImages, releaseWaitMs, readImage,
-                            copyRegions, readCopy, freeCopy};
+                            copyRegions, readCopy, freeCopy, destroyImages};

@@ -910,9 +910,11 @@ static XrResult XRAPI_CALL mCreateSession(XrInstance i, const XrSessionCreateInf
     pushState(XR_SESSION_STATE_READY);
     return XR_SUCCESS;
 }
+static void destroyChainImages(void);
 static XrResult XRAPI_CALL mDestroySession(XrSession s) {
     (void)s;
     trace("destroySession");
+    destroyChainImages();
     return XR_SUCCESS;
 }
 static XrResult XRAPI_CALL mCreateRefSpace(XrSession s, const XrReferenceSpaceCreateInfo* ci, XrSpace* out) {
@@ -1087,6 +1089,18 @@ static Chain* chainOf(XrSwapchain sc) {
     return &gChains[i - 1000];
 }
 static int chainId(XrSwapchain sc) { return (int)((uintptr_t)sc - 1000); }
+// PSXR vr-menu: at xrDestroySession the swapchains' images go while the app's device is still
+// there (they were left to vkDestroyDevice: a validation error that was the mock's).
+static void destroyChainImages(void) {
+    LOCK();
+    for (int i = 0; i < gChainCount; i++) {
+        if (gGfx && gGfx->destroy_images && gChains[i].images) {
+            gGfx->destroy_images(gChains[i].images, gChains[i].count);
+            gChains[i].images = NULL;
+        }
+    }
+    UNLOCK();
+}
 static XrResult XRAPI_CALL mDestroySwapchain(XrSwapchain sc) {
     LOCK();
     Chain* c = chainOf(sc);
@@ -1419,7 +1433,7 @@ static int writePng(const char* path, const uint8_t* rgba, int w, int h) {
 
 static void dumpImage(int id, int index, const char* tag) {
     Chain* c = &gChains[id];
-    if (!gDumpDir || !gGfx->read_image || index < 0) return;
+    if (!gDumpDir || !gGfx->read_image || index < 0 || !c->images) return;
     uint8_t* px = (uint8_t*)malloc((size_t)c->w * (size_t)c->h * 4);
     if (!px) return;
     char path[512];

@@ -45,6 +45,9 @@ typedef struct MockGfx {
     // `rgba`, which holds sum(w * h * 4) bytes. 0 on success.
     int (*read_copy)(void* copy, uint8_t* rgba);
     void (*free_copy)(void* copy);
+    // PSXR vr-menu: the images and their memory, at xrDestroySession (the app's device still
+    // there; the dumps at xrEndSession are done). Null: they stay until the process ends.
+    void (*destroy_images)(void* images, int count);
 } MockGfx;
 
 extern const MockGfx kMockGfxVk;
