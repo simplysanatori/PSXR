@@ -189,6 +189,10 @@ namespace Host
 		/// Sets the secrets settings layer. Should follow call to SetBaseSettingsLayer.
 		void SetSecretsSettingsLayer(SettingsInterface* sif);
 
+		/// Drops the base and secrets layers, for a host that frees them and sets new ones later
+		/// (the libretro core between two games in one process).
+		void ClearBaseAndSecretsSettingsLayers();
+
 		/// Sets the game settings layer. Called by VMManager when the game changes.
 		void SetGameSettingsLayer(SettingsInterface* sif, std::unique_lock<std::mutex>& settings_lock);
 

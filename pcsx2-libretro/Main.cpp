@@ -2191,6 +2191,11 @@ RETRO_API void retro_unload_game(void)
 	if (LibretroCore::s_cpu_thread.joinable())
 		LibretroCore::s_cpu_thread.join();
 
+	// The layers point at these; a second retro_load_game in the same process sets new ones.
+	{
+		auto lock = Host::GetSettingsLock();
+		Host::Internal::ClearBaseAndSecretsSettingsLayers();
+	}
 	s_base_settings.reset();
 	s_secrets_settings.reset();
 	LibretroCore::s_content_path.clear();
