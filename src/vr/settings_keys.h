@@ -108,6 +108,20 @@ inline constexpr int kThreeDDepthOn = 50;
 /// Immersive Mode, per game: the head moves the game's camera (a core that has it for the game).
 inline constexpr const char* kImmersiveMode = "VR/immersive_mode";
 inline constexpr bool kImmersiveModeDefault = false;
+/// Internal Resolution, per console and per game (the global value, each game's own over it): the
+/// core's multiple of the console's own resolution, as Azahar VR's resolution_factor (no Auto).
+/// The menu lane's rows write them; StereoScreen sends them to the cores (PS1
+/// psxr_ps1_resolution_scale, PSP ppsspp_internal_resolution, PS2 armsx2_upscale: the GS's
+/// upscale multiplier), two steps more while Immersive runs (vr/stereo/immersive_resolution.h).
+inline constexpr const char* kInternalResolutionPs1 = "VR/internal_resolution_ps1";
+inline constexpr int kInternalResolutionPs1Default = 4;
+inline constexpr int kInternalResolutionPs1Max = 16;
+inline constexpr const char* kInternalResolutionPs2 = "VR/internal_resolution_ps2";
+inline constexpr int kInternalResolutionPs2Default = 2;
+inline constexpr int kInternalResolutionPs2Max = 8;
+inline constexpr const char* kInternalResolutionPsp = "VR/internal_resolution_psp";
+inline constexpr int kInternalResolutionPspDefault = 3;
+inline constexpr int kInternalResolutionPspMax = 10;
 /// Convergence, -100..100 (each eye's picture moves up to 1.5% of its width).
 inline constexpr const char* kConvergence = "VR/convergence";
 inline constexpr int kConvergenceDefault = 0;
@@ -210,12 +224,18 @@ inline constexpr bool kFlatSwapEyesDefault = false;
 
 // PSXR display: Azahar VR's display, stats and controller settings (common/settings.h vr_*; the
 // rows are the menu lane's, the values these). Stored as Azahar stores them.
-/// Refresh Rate in Hz (Azahar's vr_refresh_rate, 72 / 90 / 120): the highest rate the headset
-/// offers up to it (vr/refresh_rate.h). Per game. Shown only where the runtime offers two rates
-/// or more; SteamVR on the Frame offers its per-app one only (the launcher sets it). Azahar's
-/// default is 90 for standalone headsets; PSXR's is 120 (owner, Frame test 1).
+/// Refresh Rate (Azahar's vr_refresh_rate, RC3): 0 Off (the system's rate), 1 Auto (follows the
+/// game's FPS: 120 Hz for 60 FPS, 90 or 120 for 30; vr/refresh_rate.h AutoSelector), else Hz
+/// (72 / 90 / 120 / 144: the highest offered up to it). Per game. Shown only where the runtime
+/// offers two rates or more; SteamVR on the Frame offers its per-app one only (the launcher sets
+/// it). Azahar's default is Off on the Frame and 90 on the Quest; PSXR's is 120 on the Frame and
+/// PC VR (owner, Frame test 1) and Azahar's 90 on the standalone headsets (Quest, XR Elite).
 inline constexpr const char* kRefreshRate = "VR/refresh_rate";
+#if defined(__ANDROID__)
+inline constexpr int kRefreshRateDefault = 90;
+#else
 inline constexpr int kRefreshRateDefault = 120;
+#endif
 /// Dynamic Resolution (Azahar's vr_dynamic_resolution): the internal resolution goes down a step
 /// while the GPU misses frames and back up when it holds them, never under the Internal
 /// Resolution setting (vr/dynamic_resolution.h). Per game.
