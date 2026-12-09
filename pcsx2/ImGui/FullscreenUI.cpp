@@ -1803,16 +1803,7 @@ void FullscreenUI::DrawPauseMenu(MainWindowType type)
 				if (ActiveButton(FSUI_ICONSTR(ICON_FA_PLAY, "Resume Game"), false) || WantsToCloseMenu())
 					ClosePauseMenu();
 
-				if (ActiveButton(FSUI_ICONSTR(ICON_FA_SLIDERS, "Stereo Overlay"), false))
-				{
-					ClosePauseMenu();
-					Host::RunOnCPUThread([] { StereoscopyOverlay::ToggleFromPauseMenu(); });
-				}
-				if (ActiveButton(FSUI_ICONSTR(ICON_FA_FORWARD, "Cycle Convergence"), false))
-				{
-					ClosePauseMenu();
-					Host::RunOnCPUThread([] { VMManager::CycleStereoConvergence(); });
-				}
+				// PSXR: the upstream stereo overlay and convergence cycling stay off the pause menu (PSXR's own 3D setting only).
 
 				if (ActiveButton(FSUI_ICONSTR(ICON_FA_FORWARD_FAST, "Toggle Frame Limit"), false))
 				{

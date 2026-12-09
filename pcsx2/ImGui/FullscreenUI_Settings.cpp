@@ -3699,7 +3699,7 @@ void FullscreenUI::DrawGraphicsSettingsPage(SettingsInterface* bsi, bool show_ad
 	}
 
 	EndMenuButtons();
-	DrawStereoscopySettings(bsi);
+	// PSXR: no upstream stereo picker; 3D is PSXR's own setting (Geometry 3D), which sets StereoMode.
 }
 
 void FullscreenUI::DrawOSDSettingsPage()

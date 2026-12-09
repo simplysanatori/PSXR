@@ -75,7 +75,8 @@ TEST(Stereoscopy, ObsoleteModeFallsBackWithoutMigration)
 	SettingsLoadWrapper load(settings);
 	Pcsx2Config::GSOptions options;
 	options.LoadSave(load);
-	EXPECT_EQ(options.StereoMode, GSStereoMode::HalfSideBySide);
+	// PSXR: an unknown mode falls back to the default, which is Off here.
+	EXPECT_EQ(options.StereoMode, GSStereoMode::Off);
 }
 
 TEST(Stereoscopy, HalfFormatsCompressTheWholeImage)

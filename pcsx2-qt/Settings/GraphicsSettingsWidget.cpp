@@ -69,7 +69,7 @@ GraphicsSettingsWidget::GraphicsSettingsWidget(SettingsWindow* settings_dialog, 
 	SettingsInterface* sif = dialog()->getSettingsInterface();
 
 	setupHeader(m_header);
-	setupStereoscopyTab();
+	// PSXR: no upstream stereo page; 3D is PSXR's own setting (Geometry 3D), which sets StereoMode.
 	m_display_tab = setupTab(m_display, tr("Display"));
 	m_hardware_rendering_tab = setupTab(m_hw, tr("Rendering"));
 	m_software_rendering_tab = setupTab(m_sw, tr("Rendering"));
