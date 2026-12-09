@@ -7,4 +7,5 @@ namespace PsxrHooks
 {
 	void (*AdjustConfig)(Pcsx2Config& config) = nullptr;
 	void (*VSync)() = nullptr;
+	void (*StateLoaded)() = nullptr;
 } // namespace PsxrHooks

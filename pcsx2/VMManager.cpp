@@ -2865,6 +2865,8 @@ bool VMManager::DoLoadState(const char* filename, Error* error)
 
 	Host::OnSaveStateLoaded(filename, true);
 	PadScript::OnStateLoaded();
+	if (PsxrHooks::StateLoaded) // PSXR desktop: Immersive's hooked camera
+		PsxrHooks::StateLoaded();
 	if (g_InputRecording.isActive())
 	{
 		g_InputRecording.handleLoadingSavestate();

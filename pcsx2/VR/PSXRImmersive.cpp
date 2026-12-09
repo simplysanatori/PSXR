@@ -275,6 +275,8 @@ namespace PSXRImmersive
 	void OnStateLoaded()
 	{
 		std::lock_guard lock(s_mutex);
+		if (s_enabled)
+			Console.WriteLn("(VR) Immersive: a state was loaded; the camera driver forgets the old guest and plants its hooks again");
 		VR::CameraDriver::OnStateLoaded();
 	}
 

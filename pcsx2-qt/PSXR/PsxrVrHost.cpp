@@ -642,6 +642,7 @@ namespace PsxrVrHost
 		s_store = &store;
 		PsxrHooks::AdjustConfig = AdjustConfig;
 		PsxrHooks::VSync = VSync;
+		PsxrHooks::StateLoaded = [] { PSXRImmersive::OnStateLoaded(); };
 		VKLibretro::SetFrameSink(OnGsFrame, nullptr);
 		s_flat_subscription = store.Subscribe(Keys::kFlat, [](const std::string&, const PSXR::VR::SettingValue&) {
 			OnQtThread(Follow);
@@ -675,6 +676,7 @@ namespace PsxrVrHost
 		VKLibretro::SetFrameSink(nullptr, nullptr);
 		PsxrHooks::AdjustConfig = nullptr;
 		PsxrHooks::VSync = nullptr;
+		PsxrHooks::StateLoaded = nullptr;
 		SetGsOnHeadset(false);
 		s_xr_frames = nullptr;
 		s_vr = false;
