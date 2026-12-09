@@ -5,6 +5,8 @@
 # its own thread, its frames on the VR module's screen, CoreControl. psxr-vrhost (src/vr/host) runs it.
 add_library(psxr_libretro STATIC
 	libretro_core.cpp
+	vr_calls.cpp
+	vr_calls.h
 	vulkan_device.cpp)
 target_include_directories(psxr_libretro PUBLIC
 	"${PSXR_ROOT}/3rdparty/libretro"
