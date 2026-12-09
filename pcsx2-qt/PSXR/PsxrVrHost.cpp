@@ -376,7 +376,8 @@ public:
 					s_analog_frames = 6;
 					break;
 				case VR::CoreCommand::ChangeDisc:
-					r.ok = false; // PCSX2's own Change Disc menu
+				case VR::CoreCommand::FrameAdvance:
+					r.ok = false; // PCSX2's own menu and hotkey
 					break;
 			}
 			if (done)

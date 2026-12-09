@@ -85,6 +85,8 @@ const char* CommandName(CoreCommand c) {
         return "analog";
     case CoreCommand::ChangeDisc:
         return "change disc";
+    case CoreCommand::FrameAdvance:
+        return "frame advance";
     }
     return "?";
 }
@@ -1037,6 +1039,11 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
                 st.Close();
             } else {
                 st.Open(input, true);
+                // PSXR qt-cores: no game (pcsx2-qt idle in VR): the Games tab, a game's buttons
+                // would do nothing.
+                if (!st.core) {
+                    st.menu.GoTo(UI::MenuTab::Games);
+                }
             }
         } else if (!st.open && o.events.quick_save) {
             st.Request(CoreCommand::SaveState, st.StatePath("quick"));

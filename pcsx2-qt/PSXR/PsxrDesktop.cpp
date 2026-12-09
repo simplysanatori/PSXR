@@ -373,7 +373,7 @@ void RunScript(const QString& path)
 					{QStringLiteral("Left"), Qt::Key_Left}, {QStringLiteral("Right"), Qt::Key_Right},
 					{QStringLiteral("F1"), Qt::Key_F1}, {QStringLiteral("F2"), Qt::Key_F2}, {QStringLiteral("F3"), Qt::Key_F3},
 					{QStringLiteral("F4"), Qt::Key_F4}, {QStringLiteral("F8"), Qt::Key_F8}, {QStringLiteral("Space"), Qt::Key_Space},
-					{QStringLiteral("Tab"), Qt::Key_Tab}};
+					{QStringLiteral("Tab"), Qt::Key_Tab}, {QStringLiteral("F7"), Qt::Key_F7}};
 				const auto it = keys.find(arg);
 				QWindow* target = nullptr;
 				for (QWindow* w : QGuiApplication::allWindows())

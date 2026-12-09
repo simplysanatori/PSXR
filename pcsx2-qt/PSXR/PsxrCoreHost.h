@@ -51,6 +51,8 @@ namespace PsxrCoreHost
 	bool Paused();
 	void SetPaused(bool paused);
 	void Reset();
+	/// Paused, then exactly one frame of the game (PCSX2's Frame Advance hotkey).
+	void FrameAdvance();
 	/// Loads a save state of the running game (a file its core made).
 	void LoadState(const std::string& path);
 
