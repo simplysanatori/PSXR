@@ -83,11 +83,15 @@ bool VrEnvironment(VrSide& v, unsigned cmd, void* data, unsigned frame, VR::Runt
       // A core sets one of its own options (PS1/PSP: <prefix>_has_3d, <prefix>_immersive_ok). NULL: supported?
       const auto* var = static_cast<const retro_variable*>(data);
       if (!var)
+      {
         *result = true;
-      return true;
+        return true;
+      }
       if (!var->key || !var->value)
+      {
         *result = false;
-      return true;
+        return true;
+      }
       std::lock_guard lock(*readback_mutex);
       auto& old = v.readback[var->key];
       if (old != var->value)
@@ -102,11 +106,15 @@ bool VrEnvironment(VrSide& v, unsigned cmd, void* data, unsigned frame, VR::Runt
       // PSXR foveation: false only where the shared device has no shading rate attachment (the core sets nothing up).
       auto* out = static_cast<retro_psxr_foveation*>(data);
       if (!PSXR::VR::Foveation::DeviceCanFoveate())
+      {
         *result = false;
-      return true;
+        return true;
+      }
       if (!out || out->version < 1)
+      {
         *result = true;
-      return true;
+        return true;
+      }
       PSXR::VR::Foveation::Answer a = PSXR::VR::Foveation::Latest();
       if (a.serial == 0) // no headset frame yet (or no headset): the test switch, fixed in the middle
       {
@@ -145,8 +153,10 @@ bool VrEnvironment(VrSide& v, unsigned cmd, void* data, unsigned frame, VR::Runt
       // The eyes the next presented tracked frame was drawn for (PSP); without it, the last GET_VR_FRAME_STATE's.
       const auto* fs = static_cast<const retro_vr_frame_state*>(data);
       if (!fs)
+      {
         *result = true;
-      return true;
+        return true;
+      }
       for (int e = 0; e < 2; e++)
       {
         std::memcpy(v.posed[e].position, fs->eyes[e].position, sizeof(v.posed[e].position));
@@ -164,8 +174,10 @@ bool VrEnvironment(VrSide& v, unsigned cmd, void* data, unsigned frame, VR::Runt
       // the core sending it for the whole session.
       const auto* d = static_cast<const retro_psxr_depth_image*>(data);
       if (!d)
+      {
         *result = true;
-      return true;
+        return true;
+      }
       if (d->version < 1 || !d->image)
       {
         v.have_depth = false;
@@ -232,8 +244,10 @@ bool VrEnvironment(VrSide& v, unsigned cmd, void* data, unsigned frame, VR::Runt
     case RETRO_ENVIRONMENT_GET_VR_FRAME_STATE:
       v.vr_frame_state_calls++;
       if (!(v.vr_status & RETRO_VIDEO_VIEWS_STATUS_HMD))
+      {
         *result = false;
-      return true;
+        return true;
+      }
       FillFrameState(v, xr, static_cast<retro_vr_frame_state*>(data));
       *result = true;
       return true;
