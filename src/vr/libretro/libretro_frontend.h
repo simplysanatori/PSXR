@@ -224,6 +224,7 @@ private:
   std::atomic<bool> fast_forward{false};
   std::chrono::steady_clock::time_point ff_since; ///< SetFastForward's caller
   uint64_t ff_frames = 0;
+  uint64_t ff_pictures = 0; ///< pictures made for the headset when Fast Forward went on
   std::atomic<unsigned> analog_frames{0};
   std::atomic<uint64_t> frames{0};
   std::atomic<const char*> console{""};

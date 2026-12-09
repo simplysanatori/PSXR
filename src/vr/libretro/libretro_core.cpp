@@ -99,6 +99,7 @@ struct Session
   bool have_image = false;
   std::vector<VkSemaphore> image_semaphores; // set_image's, waited once by the screen pass (--xr)
   float aspect = 4.0f / 3.0f;                // the game's shape (av info, SET_GEOMETRY)
+  float fps = 0.0f;                          // the core's rate (av info)
   unsigned semaphores_dropped = 0;
   unsigned frame_width = 0, frame_height = 0;
   unsigned frames_presented = 0, frames_duped = 0;
@@ -124,7 +125,7 @@ Session* s_session = nullptr;
 LibretroCore* s_core = nullptr; // the one running
 // The headset's picture numbers go on from one core to the next, so the pacing never takes a new
 // game's first picture for the one before again.
-uint64_t s_pictures = 0;
+std::atomic<uint64_t> s_pictures{0};
 constexpr unsigned kAnalogPressFrames = 6; // the Analog button's press: 100 ms at 60 fps
 
 VkDevice DeviceForCore(VkPhysicalDevice gpu, const VkDeviceCreateInfo* ci)
@@ -553,7 +554,8 @@ bool Environment(unsigned cmd, void* data)
       auto* t = static_cast<retro_throttle_state*>(data);
       const bool ff = s_core && s_core->FastForward();
       t->mode = ff ? RETRO_THROTTLE_FAST_FORWARD : RETRO_THROTTLE_NONE;
-      t->rate = 0.0f; // the core's own rate, or as fast as it goes
+      // Normal running: the core's own rate. Fast Forward: 0, as fast as it goes.
+      t->rate = ff || !s_session ? 0.0f : s_session->fps;
       return true;
     }
 
@@ -952,12 +954,13 @@ bool SaveState(const std::string& path, size_t* out_size)
   return f.good();
 }
 
-bool LoadState(const std::string& path)
+bool LoadState(const std::string& path, bool log = true)
 {
   std::ifstream f(path, std::ios::binary);
   std::vector<uint8_t> state((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
   const bool ok = !state.empty() && s_session->core.retro_unserialize(state.data(), state.size());
-  Log("load state %s: %s", path.c_str(), ok ? "ok" : "FAILED");
+  if (log)
+    Log("load state %s: %s", path.c_str(), ok ? "ok" : "FAILED");
   return ok;
 }
 
@@ -1184,13 +1187,15 @@ void LibretroCore::SetFastForward(bool on)
   {
     ff_since = now;
     ff_frames = frames;
+    ff_pictures = s_pictures;
     Log("control: fast forward on at frame %llu", static_cast<unsigned long long>(frames.load()));
     return;
   }
   const double s = std::chrono::duration<double>(now - ff_since).count();
   const uint64_t n = frames - ff_frames;
-  Log("control: fast forward off: %llu frames in %.2f s (%.1f a second)", static_cast<unsigned long long>(n), s,
-      s > 0.0 ? n / s : 0.0);
+  const uint64_t p = s_pictures - ff_pictures;
+  Log("control: fast forward off: %llu frames, %llu pictures in %.2f s (%.1f pictures a second)",
+      static_cast<unsigned long long>(n), static_cast<unsigned long long>(p), s, s > 0.0 ? p / s : 0.0);
   resumed = true; // the pacing starts again from now, no catching up
 }
 
@@ -1379,13 +1384,28 @@ bool LibretroCore::Run()
     session.aspect = av.geometry.aspect_ratio > 0.0f ? av.geometry.aspect_ratio :
                      av.geometry.base_height        ? static_cast<float>(av.geometry.base_width) / av.geometry.base_height :
                                                       4.0f / 3.0f;
+    session.fps = static_cast<float>(av.timing.fps);
     if (s_xr)
       s_xr->SetCoreFps(av.timing.fps);
 
+    bool state_ok = true;
     if (!spec.load_state.empty())
     {
-      RunFrames(2); // let the core settle before unserialize
-      Libretro::LoadState(spec.load_state);
+      // Let the core settle before unserialize: ARMSX2 boots its VM on its own thread and refuses a state
+      // until the VM is up, so a slow disc start fails a load after a fixed 2 frames. A retry each frame
+      // (paced, its dupes come back at once) for up to 10 s.
+      RunFrames(2);
+      int tries = 1;
+      state_ok = Libretro::LoadState(spec.load_state, false);
+      const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      for (; !state_ok && std::chrono::steady_clock::now() < give_up; tries++)
+      {
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        RunFrames(1);
+        state_ok = Libretro::LoadState(spec.load_state, false);
+      }
+      Log("load state %s: %s (frame %u, %d tries)", spec.load_state.c_str(), state_ok ? "ok" : "FAILED", session.frame,
+          tries);
     }
 
     const auto frame_time = std::chrono::duration<double>(1.0 / (av.timing.fps > 1.0 ? av.timing.fps : 60.0));
@@ -1476,7 +1496,7 @@ bool LibretroCore::Run()
     }
     Log("threads now %zu (was %zu)", ThreadNames().size(), threads_before);
 
-    image_ok = hooks.finished ? hooks.finished(*this) : true;
+    image_ok = (hooks.finished ? hooks.finished(*this) : true) && state_ok;
     running = false;
   }
 
