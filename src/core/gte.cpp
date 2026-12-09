@@ -50,6 +50,7 @@ ALIGN_TO_CACHE_LINE static Config s_config;
 static ImmersiveView s_immersive;
 static ImmersiveView s_immersive_pending;
 static bool s_immersive_has_pending = false;
+static u32 s_immersive_shown_serial = 0;
 static PSXR::FrameLatch s_immersive_latch;
 static u32 s_rtps_count = 0;
 
@@ -268,6 +269,8 @@ void GTE::SetImmersiveView(const ImmersiveView& view)
 {
   s_immersive = view;
   s_immersive_has_pending = false;
+  if (!view.camera)
+    s_immersive_shown_serial = 0; // off: the frontend stops treating the picture as tracked at once
 }
 
 void GTE::SetPendingImmersiveView(const ImmersiveView& view)
@@ -278,6 +281,8 @@ void GTE::SetPendingImmersiveView(const ImmersiveView& view)
 
 void GTE::OnImmersiveBufferSwap()
 {
+  // The picture now on screen was drawn with the view in use until this swap.
+  s_immersive_shown_serial = s_immersive.camera ? s_immersive.serial : 0;
   if (s_immersive_latch.OnSwap() && s_immersive_has_pending)
   {
     s_immersive = s_immersive_pending;
@@ -287,11 +292,26 @@ void GTE::OnImmersiveBufferSwap()
 
 void GTE::OnImmersiveVBlank()
 {
-  if (s_immersive_latch.OnVBlank() && s_immersive_has_pending)
+  if (s_immersive_latch.OnVBlank())
   {
-    s_immersive = s_immersive_pending;
-    s_immersive_has_pending = false;
+    // No swap for a while: the game draws where it shows (or doesn't draw); the shown picture is the current view's.
+    s_immersive_shown_serial = s_immersive.camera ? s_immersive.serial : 0;
+    if (s_immersive_has_pending)
+    {
+      s_immersive = s_immersive_pending;
+      s_immersive_has_pending = false;
+    }
   }
+}
+
+const GTE::ImmersiveView& GTE::GetImmersiveView()
+{
+  return s_immersive;
+}
+
+u32 GTE::GetShownImmersiveSerial()
+{
+  return s_immersive_shown_serial;
 }
 
 bool GTE::TakeCameraShape(float* x_over_z, float* y_over_z)

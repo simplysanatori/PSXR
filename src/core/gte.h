@@ -41,11 +41,21 @@ struct ImmersiveView
   float fov_offset_f[2] = {}; // same as fov_offset, in pixels (PGXP)
 
   bool cull_fix = false; // NCLIP never says back-facing (scurest's "Disable Culling")
+
+  // With Geometry 3D (core/psxr_stereo.h): each eye half the IPD from this camera. A 3D vertex at PGXP w moves
+  // across by eye_parallax / w in VRAM NDC (the right eye to the left, the left eye to the right): what a camera
+  // moved sideways by half the IPD sees, convergence at infinity. 0: both eyes see this camera's picture.
+  float eye_parallax = 0.0f;
+  u32 serial = 0; // the frontend's number for this pose (0: none), see GetShownImmersiveSerial
 };
 void SetImmersiveView(const ImmersiveView& view); // now (turning Immersive off, tests)
 void SetPendingImmersiveView(const ImmersiveView& view); // at the game's next buffer swap (Azahar's FrameLatch)
 void OnImmersiveBufferSwap(); // GPU: display start address changed
 void OnImmersiveVBlank();     // frontend: once per emulated frame
+const ImmersiveView& GetImmersiveView(); // the camera vertices are being moved with now (GPU: eye parallax)
+/// The serial of the view the picture on screen was drawn with: the one in use until the game's last buffer swap
+/// (or the VBlank fallback). 0: drawn without the head camera.
+u32 GetShownImmersiveSerial();
 
 // The game's camera space is rarely square: PS1 games pre-scale X or Y in their rotation matrix for the display's
 // pixel shape (Crash Bandicoot's Y rows are 0.625 of X and Z). Mean RT row lengths x/z and y/z since the last call,
