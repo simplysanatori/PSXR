@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // PSXR host3d: see menu_settings_3d.h. Names and tooltips: notes/3D-NAMES.md's approved table
 // (Azahar VR's, src/frame_xr/menu/tab_menu.cpp; HUD Depth's and Window Parallax's as the table
-// has them). The lock reasons, 3D Depth's "Off" and Immersive Mode's tooltip are drafts.
+// has them). Immersive Mode's tooltip and "Turn up 3D Depth to change it." are the owner's
+// (2026-12-09, 3D-NAMES.md); the other lock reason and 3D Depth's "Off" are drafts.
 
 #include "vr/menu/menu_settings_3d.h"
 
@@ -86,10 +87,10 @@ void AddThreeDRows(std::vector<SettingRow>& rows) {
         rows.push_back(std::move(row));
     }
     {
-        // Draft tooltip: Azahar's row has its own kinds (Wide, Full); PSXR's is Off / On.
+        // Owner's tooltip (2026-12-09); Azahar's row has its own kinds (Wide, Full), PSXR's is Off / On.
         SettingRow row = Base(ImmersiveMode, Keys::kImmersiveMode, RowKind::Segmented,
                               "Immersive Mode",
-                              "Turn your head to look around the game: your head moves its camera.",
+                              "Draws the game world around you: turn your head to look around it.",
                               Stored::Bool, Keys::kImmersiveModeDefault ? 1.0 : 0.0);
         row.section = MenuSection::Immersive;
         row.options = {{"Off", 0.0, {}}, {"On", 1.0, {}}};
@@ -183,7 +184,7 @@ Lock ThreeDLock(const SettingRow& row, const SettingState& state) {
 std::string ExplainThreeDLock(Lock lock) {
     switch (lock) {
     case Lock::No3D:
-        return "Turn up 3D Depth to change this.";
+        return "Turn up 3D Depth to change it.";
     case Lock::Not3DMode:
         return "This game's 3D can't change this.";
     default:

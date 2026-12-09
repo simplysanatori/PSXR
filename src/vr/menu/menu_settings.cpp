@@ -559,8 +559,8 @@ std::string ExplainLock(Lock lock) {
         return "This game's core doesn't hand over its layers yet.";
     case Lock::Game3D: // PSXR diorama, draft
         return "The Diorama is for 2D games; this one is 3D.";
-    case Lock::NoScreen: // PSXR shaders, draft
-        return "Immersive has no screen to put a shader on.";
+    case Lock::NoScreen: // PSXR shaders; the owner's wording (2026-12-09)
+        return "Turn off Immersive Mode to change it.";
     case Lock::None:
         break;
     }
