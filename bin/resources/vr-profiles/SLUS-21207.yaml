@@ -1,0 +1,101 @@
+# SPDX-FileCopyrightText: 2026 PSXR contributors
+# SPDX-License-Identifier: GPL-3.0
+# PSXR VR profile (not one of Patrick Carey's; LICENSE.md in this folder covers only his files). Format: his
+# PenguinScreen2 profile format as ported to PSXR, plus PSXR's camera.headBasis. How the camera was found and
+# how the cave works: SLUS-21207.md next to this file; cave source: tools/psxr-vr-caves/SLUS-21207.s.
+
+SLUS-21207:
+  name: "Dragon Quest VIII: Journey of the Cursed King"
+  crcs: [0xF4715852]
+  camera:
+    # This build of the game: the words around the hook site (field camera update's epilogue).
+    guards:
+      - { address: 0x00167C70, equals: 0xFA610040, width: 4 }
+      - { address: 0x00167C78, equals: 0xC7B40000, width: 4 }
+    # The head's rotation for the cave, every vsync (identity while Immersive is off).
+    headBasis:
+      - { address: 0x000F2200, counter: 0x000F2240 }
+    silence:
+      # 80 cave words at 0x000F2000-0x000F213F (SLUS-21207.s)
+      - { address: 0x000F2000, on: 0x3C08000F, off: 0x00000000 }
+      - { address: 0x000F2004, on: 0x35082200, off: 0x00000000 }
+      - { address: 0x000F2008, on: 0x8D090040, off: 0x00000000 }
+      - { address: 0x000F200C, on: 0x25290001, off: 0x00000000 }
+      - { address: 0x000F2010, on: 0xAD090040, off: 0x00000000 }
+      - { address: 0x000F2014, on: 0xC6640010, off: 0x00000000 }
+      - { address: 0x000F2018, on: 0xC6650014, off: 0x00000000 }
+      - { address: 0x000F201C, on: 0xC6660018, off: 0x00000000 }
+      - { address: 0x000F2020, on: 0xC6670020, off: 0x00000000 }
+      - { address: 0x000F2024, on: 0xC6680024, off: 0x00000000 }
+      - { address: 0x000F2028, on: 0xC6690028, off: 0x00000000 }
+      - { address: 0x000F202C, on: 0xC66A0030, off: 0x00000000 }
+      - { address: 0x000F2030, on: 0xC66B0034, off: 0x00000000 }
+      - { address: 0x000F2034, on: 0xC66C0038, off: 0x00000000 }
+      - { address: 0x000F2038, on: 0xC50D0000, off: 0x00000000 }
+      - { address: 0x000F203C, on: 0xC50E0004, off: 0x00000000 }
+      - { address: 0x000F2040, on: 0xC50F0008, off: 0x00000000 }
+      - { address: 0x000F2044, on: 0x46046C02, off: 0x00000000 }
+      - { address: 0x000F2048, on: 0x46077442, off: 0x00000000 }
+      - { address: 0x000F204C, on: 0x46118400, off: 0x00000000 }
+      - { address: 0x000F2050, on: 0x460A7C42, off: 0x00000000 }
+      - { address: 0x000F2054, on: 0x46118400, off: 0x00000000 }
+      - { address: 0x000F2058, on: 0xE6700010, off: 0x00000000 }
+      - { address: 0x000F205C, on: 0x46056C02, off: 0x00000000 }
+      - { address: 0x000F2060, on: 0x46087442, off: 0x00000000 }
+      - { address: 0x000F2064, on: 0x46118400, off: 0x00000000 }
+      - { address: 0x000F2068, on: 0x460B7C42, off: 0x00000000 }
+      - { address: 0x000F206C, on: 0x46118400, off: 0x00000000 }
+      - { address: 0x000F2070, on: 0xE6700014, off: 0x00000000 }
+      - { address: 0x000F2074, on: 0x46066C02, off: 0x00000000 }
+      - { address: 0x000F2078, on: 0x46097442, off: 0x00000000 }
+      - { address: 0x000F207C, on: 0x46118400, off: 0x00000000 }
+      - { address: 0x000F2080, on: 0x460C7C42, off: 0x00000000 }
+      - { address: 0x000F2084, on: 0x46118400, off: 0x00000000 }
+      - { address: 0x000F2088, on: 0xE6700018, off: 0x00000000 }
+      - { address: 0x000F208C, on: 0xC50D0010, off: 0x00000000 }
+      - { address: 0x000F2090, on: 0xC50E0014, off: 0x00000000 }
+      - { address: 0x000F2094, on: 0xC50F0018, off: 0x00000000 }
+      - { address: 0x000F2098, on: 0x46046C02, off: 0x00000000 }
+      - { address: 0x000F209C, on: 0x46077442, off: 0x00000000 }
+      - { address: 0x000F20A0, on: 0x46118400, off: 0x00000000 }
+      - { address: 0x000F20A4, on: 0x460A7C42, off: 0x00000000 }
+      - { address: 0x000F20A8, on: 0x46118400, off: 0x00000000 }
+      - { address: 0x000F20AC, on: 0xE6700020, off: 0x00000000 }
+      - { address: 0x000F20B0, on: 0x46056C02, off: 0x00000000 }
+      - { address: 0x000F20B4, on: 0x46087442, off: 0x00000000 }
+      - { address: 0x000F20B8, on: 0x46118400, off: 0x00000000 }
+      - { address: 0x000F20BC, on: 0x460B7C42, off: 0x00000000 }
+      - { address: 0x000F20C0, on: 0x46118400, off: 0x00000000 }
+      - { address: 0x000F20C4, on: 0xE6700024, off: 0x00000000 }
+      - { address: 0x000F20C8, on: 0x46066C02, off: 0x00000000 }
+      - { address: 0x000F20CC, on: 0x46097442, off: 0x00000000 }
+      - { address: 0x000F20D0, on: 0x46118400, off: 0x00000000 }
+      - { address: 0x000F20D4, on: 0x460C7C42, off: 0x00000000 }
+      - { address: 0x000F20D8, on: 0x46118400, off: 0x00000000 }
+      - { address: 0x000F20DC, on: 0xE6700028, off: 0x00000000 }
+      - { address: 0x000F20E0, on: 0xC50D0020, off: 0x00000000 }
+      - { address: 0x000F20E4, on: 0xC50E0024, off: 0x00000000 }
+      - { address: 0x000F20E8, on: 0xC50F0028, off: 0x00000000 }
+      - { address: 0x000F20EC, on: 0x46046C02, off: 0x00000000 }
+      - { address: 0x000F20F0, on: 0x46077442, off: 0x00000000 }
+      - { address: 0x000F20F4, on: 0x46118400, off: 0x00000000 }
+      - { address: 0x000F20F8, on: 0x460A7C42, off: 0x00000000 }
+      - { address: 0x000F20FC, on: 0x46118400, off: 0x00000000 }
+      - { address: 0x000F2100, on: 0xE6700030, off: 0x00000000 }
+      - { address: 0x000F2104, on: 0x46056C02, off: 0x00000000 }
+      - { address: 0x000F2108, on: 0x46087442, off: 0x00000000 }
+      - { address: 0x000F210C, on: 0x46118400, off: 0x00000000 }
+      - { address: 0x000F2110, on: 0x460B7C42, off: 0x00000000 }
+      - { address: 0x000F2114, on: 0x46118400, off: 0x00000000 }
+      - { address: 0x000F2118, on: 0xE6700034, off: 0x00000000 }
+      - { address: 0x000F211C, on: 0x46066C02, off: 0x00000000 }
+      - { address: 0x000F2120, on: 0x46097442, off: 0x00000000 }
+      - { address: 0x000F2124, on: 0x46118400, off: 0x00000000 }
+      - { address: 0x000F2128, on: 0x460C7C42, off: 0x00000000 }
+      - { address: 0x000F212C, on: 0x46118400, off: 0x00000000 }
+      - { address: 0x000F2130, on: 0xE6700038, off: 0x00000000 }
+      - { address: 0x000F2134, on: 0xDFBF0050, off: 0x00000000 }
+      - { address: 0x000F2138, on: 0x08059F1F, off: 0x00000000 }
+      - { address: 0x000F213C, on: 0x00000000, off: 0x00000000 }
+      # the hook: j 0x000F2000 in place of 0xDFBF0050
+      - { address: 0x00167C74, on: 0x0803C800, off: 0xDFBF0050 }

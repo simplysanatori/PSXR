@@ -254,6 +254,20 @@ void ConsolesOptions() {
         CHECK(core.values["armsx2_stereo"] == "disabled");
         UI::WriteSetting(store, UI::SettingId::ThreeDDepth, 50, UI::Scope::PerGame, kDq8);
         CHECK(core.values["armsx2_stereo"] == "enabled");
+        // psxr/ps2-immersive: armsx2_immersive, only once the core says the game has a camera profile.
+        core.options["armsx2_immersive"] = {"disabled", "enabled"};
+        s.Attach(core.Access());
+        CHECK(s.Caps().immersive && !s.Caps().immersive_ok);
+        UI::WriteSetting(store, UI::SettingId::ImmersiveMode, 1, UI::Scope::PerGame, kDq8);
+        CHECK(core.values["armsx2_immersive"] == "disabled");
+        CHECK(core.values["armsx2_stereo"] == "enabled");
+        core.read_back["armsx2_immersive_ok"] = "true";
+        s.Poll();
+        CHECK(core.values["armsx2_immersive"] == "enabled");
+        CHECK(core.values["armsx2_stereo"] == "disabled");
+        CHECK(core.hmd);
+        CHECK(s.Toggle() == StereoScreen::Result::Off);
+        CHECK(core.values["armsx2_immersive"] == "disabled");
         s.Attach(StereoScreen::CoreAccess{});
     }
 }
@@ -288,7 +302,7 @@ void CoreWithoutStereo() {
     CHECK(s.Toggle() == StereoScreen::Result::NoStereo);
     SettingValue v;
     CHECK(!store.Get(UI::PerGameKey(Keys::kImmersiveMode, kCrash), &v));
-    // PS2 has no Immersive: the chord writes nothing.
+    // A PS2 core without armsx2_immersive: the chord writes nothing.
     FakeCore ps2 = FakeCore::Ps2();
     StereoScreen p(store, kDq8, "PS2");
     p.Attach(ps2.Access());

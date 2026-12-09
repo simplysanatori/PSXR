@@ -51,6 +51,7 @@ public:
     static constexpr const char* kPs2Option = "armsx2_stereo";
     static constexpr const char* kPs1Option = "psxr_ps1_stereo";
     static constexpr const char* kPs1Immersive = "psxr_ps1_immersive";
+    static constexpr const char* kPs2Immersive = "armsx2_immersive"; ///< psxr/ps2-immersive
     static constexpr const char* kPspOption = "psxr_psp_vr";
     static constexpr const char* kDepthOption = "psxr_depth";
     static constexpr const char* kOn = "enabled";

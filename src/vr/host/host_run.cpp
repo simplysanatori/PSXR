@@ -412,6 +412,17 @@ bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std
   Libretro::RunHooks hooks;
   // One writer of the pad: press= and the controllers (through the shell) together.
   hooks.before_frame = [&](LibretroCore& core, unsigned frame) {
+    // PSXR ps2-immersive: pose=FRAME:YAW:PITCH, the head from that frame on (the latest one started).
+    for (auto it = spec.poses.rbegin(); it != spec.poses.rend(); ++it)
+    {
+      if (frame >= it->frame)
+      {
+        if (frame == it->frame)
+          Log("frame %u: head pose yaw %.1f pitch %.1f", frame, it->pose.yaw_deg, it->pose.pitch_deg);
+        core.SetPose(it->pose);
+        break;
+      }
+    }
     if (spec.presses.empty() && !shell)
       return;
     Libretro::PadState pad{};

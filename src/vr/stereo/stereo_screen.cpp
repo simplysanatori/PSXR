@@ -214,6 +214,7 @@ std::map<std::string, std::string> StereoScreen::OptionsFor(Mode mode, bool imme
         o[kPspOption] = immersive ? "immersive" : geometry ? "stereo" : kOff;
     } else {
         o[kPs2Option] = geometry ? kOn : kOff;
+        o[kPs2Immersive] = immersive ? kOn : kOff; // psxr/ps2-immersive: games with a camera profile
     }
     o[kDepthOption] = zbuffer ? kOn : kOff;
     // Geometry 3D's tuning, for the core's own drawing.
@@ -351,7 +352,7 @@ ThreeDCaps StereoScreen::Caps() const {
     c.zbuffer = HasZBuffer();
     c.immersive = console == "PS1"   ? CoreHas(kPs1Immersive, kOn)
                   : console == "PSP" ? CoreHas(kPspOption, "immersive")
-                                     : false;
+                                     : CoreHas(kPs2Immersive, kOn);
     if (core.read_back) {
         c.has_3d = core.read_back(prefix + "_has_3d") != "false";
         c.immersive_ok = core.read_back(prefix + "_immersive_ok") == "true";
@@ -373,7 +374,7 @@ StereoScreen::Result StereoScreen::Toggle() {
         }
         const bool has = console == "PS1"   ? CoreHas(kPs1Immersive, kOn)
                          : console == "PSP" ? CoreHas(kPspOption, "immersive")
-                                            : false;
+                                            : CoreHas(kPs2Immersive, kOn);
         if (!has) {
             VR_LOG_INFO("3D: this core has no Immersive");
             return Result::NoStereo;

@@ -52,6 +52,7 @@
 #include "USB/USB.h"
 #include "Vif_Dynarec.h"
 #include "VMManager.h"
+#include "VR/CameraDriver.h" // PSXR Immersive
 #include "ps2/BiosTools.h"
 #include "DEV9/ACATA.h"
 #include "DEV9/ACATAPI.h"
@@ -4027,6 +4028,10 @@ void VMManager::Internal::VSyncOnCPUThread()
 	Pad::UpdateMacroButtons();
 
 	Patch::ApplyVsyncPatches();
+
+	// PSXR Immersive (ps2-immersive lane): the head pose into the game's camera, per its VR profile
+	// (VR/CameraDriver.cpp, ported from PenguinScreen2). Off unless the libretro core switches it on.
+	VR::CameraDriver::Apply();
 
 	// Frame advance must be done *before* pumping messages, because otherwise
 	// we'll immediately reduce the counter we just set.

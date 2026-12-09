@@ -47,6 +47,7 @@
 #include "vr/shell/game_scan.h"
 #include "vr/shell/vr_shell.h"
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <climits>
@@ -155,6 +156,18 @@ bool ParseRunArg(RunSpec& spec, const std::string& arg)
     spec.png = value;
   else if (key == "vrtest")
     spec.vrtest = value;
+  else if (key == "pose") // PSXR ps2-immersive: FRAME:YAW:PITCH
+  {
+    const auto f = Split(value, ':');
+    if (f.size() != 3)
+      return false;
+    PSXR::Host::RunSpec::PoseStep step;
+    step.frame = static_cast<unsigned>(std::strtoul(f[0].c_str(), nullptr, 10));
+    step.pose.yaw_deg = std::strtof(f[1].c_str(), nullptr);
+    step.pose.pitch_deg = std::strtof(f[2].c_str(), nullptr);
+    spec.poses.push_back(step);
+    std::sort(spec.poses.begin(), spec.poses.end(), [](const auto& a, const auto& b) { return a.frame < b.frame; });
+  }
   else if (key == "state")
     spec.state = value;
   else if (key == "state_at")
@@ -317,7 +330,7 @@ int main(int argc, char* argv[])
   {
     std::fprintf(stderr, "usage: %s [--sys DIR --save DIR --validate --probe --keep-loaded --no-restore-signals] "
                          "--run core=... game=... frames=N png=... [opt=k=v] [press=F:L:btns] [mash=A:B:P:btns] "
-                         "[vr=off|stereo|hmd] [vrtest=PREFIX] [ctl=F:pause|resume|reset|save:P|load:P|unload|sleep:MS] ...\n"
+                         "[vr=off|stereo|hmd] [vrtest=PREFIX] [pose=F:YAW:PITCH] [ctl=F:pause|resume|reset|save:P|load:P|unload|sleep:MS] ...\n"
                          "       --xr [--vr-set KEY=VALUE] [--games DIR] [--core ps1|ps2|psp=PATH] [--play-frames N]\n"
                          "            [--play-png PREFIX] [--idle S]: the runs in turn in the headset (OpenXR)\n",
                  argv[0]);

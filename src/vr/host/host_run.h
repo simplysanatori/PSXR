@@ -40,6 +40,13 @@ struct RunSpec
   unsigned shots = 0; // PNG every N frames: <png without .png>-<frame>.png
   std::vector<Press> presses;
   std::vector<CtlStep> ctl;
+  // PSXR ps2-immersive: pose=FRAME:YAW:PITCH (degrees; the head the host hands out from FRAME on; needs vr=hmd).
+  struct PoseStep
+  {
+    unsigned frame = 0;
+    Libretro::Pose pose;
+  };
+  std::vector<PoseStep> poses;
 };
 
 /// One --run (or a game the menu started): the core on its thread, ctl= from this one. True when it passed.
