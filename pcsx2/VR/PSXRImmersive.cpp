@@ -13,6 +13,7 @@
 #include "fmt/format.h"
 
 #include <cmath>
+#include <mutex>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -50,6 +51,9 @@ namespace PSXRImmersive
 {
 	namespace
 	{
+		// pcsx2-qt calls in from the CPU thread (vsync) and the GS thread (ShownFrame); the libretro
+		// core from its one thread. The state below is the mutex's.
+		std::recursive_mutex s_mutex;
 		bool s_enabled = false;
 		bool s_tracked = false;
 		bool s_ok_sent = false;
@@ -148,6 +152,7 @@ namespace PSXRImmersive
 
 	void ApplyOptions(retro_environment_t env)
 	{
+		std::lock_guard lock(s_mutex);
 		retro_variable var = {"armsx2_immersive", nullptr};
 		const bool on = env(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && !std::strcmp(var.value, "enabled");
 		if (on != s_enabled)
@@ -158,6 +163,7 @@ namespace PSXRImmersive
 
 	void BeforeFrame(retro_environment_t env)
 	{
+		std::lock_guard lock(s_mutex);
 		InstallDevMemLog();
 		VR::CameraDriver::HeadSnapshot head;
 		if (!s_enabled)
@@ -195,12 +201,14 @@ namespace PSXRImmersive
 
 	bool Tracked()
 	{
+		std::lock_guard lock(s_mutex);
 		s_tracked = s_enabled && VR::CameraDriver::GetStatus().tracking;
 		return s_tracked;
 	}
 
 	void ShownFrame(retro_environment_t env, unsigned take)
 	{
+		std::lock_guard lock(s_mutex);
 		if (s_poses_refused || !s_enabled)
 			return;
 		VR::CameraDriver::Take t;
@@ -249,6 +257,7 @@ namespace PSXRImmersive
 
 	void AfterFrame(retro_environment_t env)
 	{
+		std::lock_guard lock(s_mutex);
 		const VR::CameraDriver::Status st = VR::CameraDriver::GetStatus();
 		// A game with a profile this port can drive; nothing running: false.
 		const bool ok = st.drivable;
@@ -265,11 +274,15 @@ namespace PSXRImmersive
 
 	void OnStateLoaded()
 	{
+		std::lock_guard lock(s_mutex);
+		if (s_enabled)
+			Console.WriteLn("(VR) Immersive: a state was loaded; the camera driver forgets the old guest and plants its hooks again");
 		VR::CameraDriver::OnStateLoaded();
 	}
 
 	void Reset()
 	{
+		std::lock_guard lock(s_mutex);
 		s_tracked = false;
 		s_poses_refused = false;
 		s_poses_sent = s_poses_missed = 0;

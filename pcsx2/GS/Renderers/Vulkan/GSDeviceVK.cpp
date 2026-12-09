@@ -7686,10 +7686,43 @@ bool GSDeviceVK::CompileImGuiPipeline()
 	return true;
 }
 
+// PSXR: where the last frame's OSD (ImGui) was drawn, in its pixels: PsxrDepthDraw marks those
+// rectangles at the screen plane in the depth canvas, so Z-Buffer 3D leaves messages and menus
+// flat and readable instead of bending them with the game under them.
+static std::vector<GSVector4> s_psxr_imgui_rects;
+
+static void PsxrNoteImGuiRects(const ImDrawData* draw_data)
+{
+	s_psxr_imgui_rects.clear();
+	for (int l = 0; l < draw_data->CmdLists.Size; l++)
+	{
+		const ImDrawList* list = draw_data->CmdLists[l];
+		for (const ImDrawCmd& cmd : list->CmdBuffer)
+		{
+			float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+			for (u32 i = 0; i < cmd.ElemCount; i++)
+			{
+				const ImDrawVert& v = list->VtxBuffer[list->IdxBuffer[cmd.IdxOffset + i] + cmd.VtxOffset];
+				x0 = std::min(x0, v.pos.x);
+				y0 = std::min(y0, v.pos.y);
+				x1 = std::max(x1, v.pos.x);
+				y1 = std::max(y1, v.pos.y);
+			}
+			x0 = std::max(x0, cmd.ClipRect.x);
+			y0 = std::max(y0, cmd.ClipRect.y);
+			x1 = std::min(x1, cmd.ClipRect.z);
+			y1 = std::min(y1, cmd.ClipRect.w);
+			if (x1 > x0 && y1 > y0 && s_psxr_imgui_rects.size() < 256)
+				s_psxr_imgui_rects.emplace_back(x0, y0, x1, y1);
+		}
+	}
+}
+
 void GSDeviceVK::RenderImGui()
 {
 	ImGui::Render();
 	const ImDrawData* draw_data = ImGui::GetDrawData();
+	PsxrNoteImGuiRects(draw_data); // PSXR depth: the OSD stays at the screen
 	if (draw_data->CmdLists.Size == 0)
 		return;
 
@@ -7739,7 +7772,7 @@ void GSDeviceVK::RenderImGui()
 		py = phys_h * 0.5f - y;
 	};
 
-	const bool meta_stereo = GSConfig.StereoMode == GSStereoMode::Meta && GSConfig.StereoMetaReady;
+	const bool meta_stereo = GSImGuiPerEye(); // PSXR: a VR frontend's packed eyes too
 	const int eye_count = meta_stereo ? 2 : 1;
 	for (int pass = 0; pass < draw_data->CmdLists.Size * eye_count; pass++)
 	{
@@ -12709,6 +12742,16 @@ void main()
 		SetUtilityPushConstants(k, sizeof(k));
 		DoStretchRect(static_cast<GSTextureVK*>(q.depth), q.uv, canvas.get(), q.canvas, m_psxr_depth_pipeline,
 			Nearest, false);
+	}
+	// PSXR: the OSD's rectangles at 1.0, the near plane the host keeps at the screen (as the game's
+	// HUD): the messages and menus drawn over the picture are not shifted by its depth.
+	for (const GSVector4& r : s_psxr_imgui_rects)
+	{
+		const float k[4] = {0.0f, 1.0f, 0.0f, 0.0f};
+		SetUtilityPushConstants(k, sizeof(k));
+		DoStretchRect(static_cast<GSTextureVK*>(quads.front().depth), GSVector4(0.0f, 0.0f, 1.0f, 1.0f), canvas.get(),
+			r.min(GSVector4(static_cast<float>(pres.x), static_cast<float>(pres.y)).xyxy()).max(GSVector4::zero()),
+			m_psxr_depth_pipeline, Nearest, false);
 	}
 	EndRenderPass();
 	m_psxr_depth_drawn = true;

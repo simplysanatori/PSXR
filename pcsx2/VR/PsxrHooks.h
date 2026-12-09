@@ -15,4 +15,7 @@ namespace PsxrHooks
 	extern void (*AdjustConfig)(Pcsx2Config& config);
 	/// Each vsync, on the CPU thread: the headset's controllers into the game's pad.
 	extern void (*VSync)();
+	/// A save state was loaded (VMManager::DoLoadState, the CPU thread): Immersive repairs and
+	/// re-arms a hooked game camera, as the libretro core does after retro_unserialize.
+	extern void (*StateLoaded)();
 } // namespace PsxrHooks
