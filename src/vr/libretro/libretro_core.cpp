@@ -23,6 +23,7 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <fstream>
+#include <thread>
 #include <unistd.h>
 
 namespace PSXR::Libretro {
@@ -1311,7 +1312,16 @@ bool LibretroCore::Run()
 
     if (!spec.load_state.empty())
     {
-      RunFrames(2); // let the core settle before unserialize
+      // Let the core settle before unserialize. ARMSX2 boots its VM on its own thread and can't take a state
+      // until retro_serialize_size() says one fits (S5): frames at the core's rate, up to 10 s, for that.
+      RunFrames(2);
+      unsigned waited = 0;
+      for (; waited < 600 && c.retro_serialize_size() == 0; waited++)
+      {
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        RunFrames(1);
+      }
+      Log("state size %zu after %u more frames", c.retro_serialize_size(), waited);
       Libretro::LoadState(spec.load_state);
     }
 
