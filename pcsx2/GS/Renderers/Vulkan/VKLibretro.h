@@ -80,6 +80,8 @@ namespace VKLibretro
 		// pixels (x, y, width, height); swapped eyes are already swapped here.
 		bool stereo = false;
 		u32 eye[2][4] = {};
+		// PSXR Immersive: the camera take of the vsync this frame was presented at (VR::CameraDriver::GsTag).
+		u32 take = 0;
 	};
 	void PublishFrame(const Frame& frame);
 	bool ConsumeFrame(Frame* out_frame); // true if a new frame arrived since the last consume
