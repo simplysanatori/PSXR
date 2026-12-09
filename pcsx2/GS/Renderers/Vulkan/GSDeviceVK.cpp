@@ -3423,7 +3423,7 @@ void GSDeviceVK::Destroy()
 	// frontend stopped sampling at context_destroy.
 	if (VKLibretro::Active || GSHeadless::IsEnabled())
 	{
-		if (VKLibretro::Active) // PSXR desktop: pcsx2-qt's VR host lets go of the backbuffers first
+		if (VKLibretro::ForPsxrHost()) // PSXR desktop: pcsx2-qt's VR host lets go of the backbuffers first
 			VKLibretro::NotifyClosing();
 		WaitForGPUIdle();
 		for (std::unique_ptr<GSTextureVK>& bb : s_libretro_bb)
@@ -3492,7 +3492,7 @@ void GSDeviceVK::Destroy()
 
 bool GSDeviceVK::UpdateWindow()
 {
-	if (VKLibretro::Active) // PSXR desktop: the headset shows the game, the window has no surface
+	if (VKLibretro::ForPsxrHost()) // PSXR desktop: the headset shows the game, the window has no surface
 		return true;
 	DestroySurface();
 
@@ -4171,14 +4171,14 @@ bool GSDeviceVK::CreateDeviceAndSwapChain()
 
 	// PSXR desktop: pcsx2-qt's VR host turns VKLibretro on with no frontend to wrap the loader, and
 	// a device before this one may have unloaded the library: wrap it now (once; a no-op if done).
-	if (VKLibretro::Active)
+	if (VKLibretro::ForPsxrHost())
 		VKLibretro::InstallWraps();
 
 	if (!AcquireWindow(true))
 		return false;
 	// PSXR desktop: pcsx2-qt still has its window while the headset shows the game; the GS draws
 	// for VKLibretro with no surface (the headset's instance has no window system extensions).
-	if (VKLibretro::Active)
+	if (VKLibretro::ForPsxrHost())
 		m_window_info.type = m_window_info.pending_type = WindowInfo::Type::Surfaceless;
 	m_window_system = GetWindowSystemExtensions(m_window_info);
 

@@ -86,6 +86,9 @@ namespace VKLibretro
 	// its submit), with no libretro frontend in between. Null: none.
 	using FrameSink = void (*)(const Frame& frame, void* opaque);
 	void SetFrameSink(FrameSink sink, void* opaque);
+	// PSXR desktop: VKLibretro is on for pcsx2-qt's VR host (a sink is set), not for a libretro
+	// frontend; only then does GSDeviceVK do the host's parts (wraps, no surface, no window updates).
+	bool ForPsxrHost();
 	// PSXR desktop: the device is about to go (GS thread): the sink gets an empty frame and lets go
 	// of the published images before they are freed.
 	void NotifyClosing();

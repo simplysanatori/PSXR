@@ -180,6 +180,12 @@ namespace VKLibretro
 		s_sink_opaque = opaque;
 	}
 
+	bool ForPsxrHost()
+	{
+		std::lock_guard<std::mutex> lock(s_frame_mutex);
+		return Active && s_sink != nullptr;
+	}
+
 	void NotifyClosing()
 	{
 		FrameSink sink;
