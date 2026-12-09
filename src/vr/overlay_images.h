@@ -36,6 +36,10 @@ public:
     /// another size, here) and starts its copy, or queues it behind the one in flight. False when
     /// nothing can be shown.
     bool Upload(XrSession session, VkFormat format, OverlayImage image, const OverlayPixels& pixels);
+    /// Makes `image`'s swapchain and both staging buffers for `width` x `height`, their memory
+    /// touched, so the first Upload only copies. Shows nothing.
+    bool Prepare(XrSession session, VkFormat format, OverlayImage image, uint32_t width,
+                 uint32_t height);
     /// Once a frame, before the layers: releases the copies that finished, starts queued ones.
     void Poll();
     /// The swapchain holding `image`'s last released picture, or null.

@@ -688,6 +688,19 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
                                                    in.have_input && HandUsed(input, h, st.profile));
     }
     st.Sweep(in);
+    // The menu's swapchain and the beams' picture before it first opens: that frame only copies.
+    if (!st.beam_sent) {
+        st.beam_sent = true;
+        const FrameXr::Menu::Canvas& front = st.renderer->Front();
+        OverlayPixels& panel = out->upload[static_cast<int>(OverlayImage::Panel)];
+        panel.width = static_cast<uint32_t>(front.w);
+        panel.height = static_cast<uint32_t>(front.h);
+        panel.prepare = true;
+        out->upload[static_cast<int>(OverlayImage::Beam)] = {
+            st.beam_art.data(),
+            static_cast<uint32_t>(FrameXr::Vis::kBeamLevels * FrameXr::Vis::kBeamTexWidth),
+            static_cast<uint32_t>(FrameXr::Vis::kBeamTexHeight)};
+    }
     if (st.open && in.have_input) {
         st.Pointer(input, out);
         if (st.open) {
@@ -722,13 +735,6 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
                         "most %.1f ms",
                         static_cast<unsigned long long>(stats.draws), stats.last_ms, stats.max_ms);
         }
-    }
-    if (!st.beam_sent) {
-        st.beam_sent = true;
-        out->upload[static_cast<int>(OverlayImage::Beam)] = {
-            st.beam_art.data(),
-            static_cast<uint32_t>(FrameXr::Vis::kBeamLevels * FrameXr::Vis::kBeamTexWidth),
-            static_cast<uint32_t>(FrameXr::Vis::kBeamTexHeight)};
     }
     OverlayQuad& q = out->quads[0];
     q.visible = st.renderer->Taken() >= st.open_seq; // not the picture of an earlier opening

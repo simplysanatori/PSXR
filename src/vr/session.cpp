@@ -725,6 +725,9 @@ void Runtime::FrameLoop() {
                 if (overlay.upload[i].pixels) {
                     overlays.Upload(session, swapchain_format, static_cast<OverlayImage>(i),
                                     overlay.upload[i]);
+                } else if (overlay.upload[i].prepare) {
+                    overlays.Prepare(session, swapchain_format, static_cast<OverlayImage>(i),
+                                     overlay.upload[i].width, overlay.upload[i].height);
                 }
             }
             hooks_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -

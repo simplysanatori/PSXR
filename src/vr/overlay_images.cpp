@@ -203,6 +203,29 @@ void OverlayImages::DestroyChain(Chain& chain) {
     chain.acquired = false;
 }
 
+bool OverlayImages::Prepare(XrSession session, VkFormat format_, OverlayImage image,
+                            uint32_t width, uint32_t height) {
+    if (!vk || !pool || width == 0 || height == 0) {
+        return false;
+    }
+    Chain& chain = chains[static_cast<int>(image)];
+    if (!EnsureChain(session, format_, chain, width, height)) {
+        return false;
+    }
+    const VkDeviceSize bytes = VkDeviceSize{width} * height * 4;
+    for (size_t slot = 0; slot < chain.staging.size(); slot++) {
+        Staging& st = chain.staging[slot];
+        if (static_cast<int>(slot) == chain.copying || st.buffer) {
+            continue; // in use or made already
+        }
+        if (!EnsureStaging(st, bytes)) {
+            return false;
+        }
+        std::memset(st.mapped, 0, static_cast<size_t>(bytes)); // its pages now, not at the copy
+    }
+    return true;
+}
+
 bool OverlayImages::Upload(XrSession session, VkFormat format_, OverlayImage image,
                            const OverlayPixels& px) {
     if (!vk || !pool || !px.pixels || px.width == 0 || px.height == 0) {
