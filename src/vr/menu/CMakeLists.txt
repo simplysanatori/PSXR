@@ -20,6 +20,8 @@ add_library(psxr_vr_menu STATIC
 	md3.cpp
 	md3.h
 	md3_fonts.h
+	menu_controller.cpp
+	menu_controller.h
 	menu_settings.cpp
 	menu_settings.h
 	name_chip.h
@@ -32,3 +34,7 @@ add_library(psxr_vr_menu STATIC
 	vr_menu.h)
 target_link_libraries(psxr_vr_menu PUBLIC psxr_vr_ui psxr_vr_settings)
 target_compile_features(psxr_vr_menu PUBLIC cxx_std_20)
+
+add_executable(menu_controller_test tests/menu_controller_test.cpp)
+target_link_libraries(menu_controller_test PRIVATE psxr_vr_menu)
+add_test(NAME menu_controller COMMAND menu_controller_test)
