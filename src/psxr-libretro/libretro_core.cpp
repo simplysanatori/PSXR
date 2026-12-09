@@ -21,6 +21,7 @@
 #include "core/system.h"
 
 #include "util/audio_stream.h"
+#include "util/cd_image.h"
 #include "util/gpu_device.h"
 #include "util/imgui_fullscreen.h"
 #include "util/imgui_manager.h"
@@ -389,6 +390,8 @@ static bool BootSystem()
   if (!System::BootSystem(std::move(params), &error))
   {
     ERROR_LOG("Failed to boot '{}': {}", s_core.game_path, error.GetDescription());
+    // Past retro_load_game: ask the frontend to stop rather than run on with no picture.
+    s_core.environment(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
     return false;
   }
 
@@ -936,6 +939,19 @@ RETRO_EXPORT bool retro_load_game(const retro_game_info* game)
 {
   if (!s_core.process_started || !game || !game->path)
     return false;
+
+  // The disc must open now: the system boots later (context_reset), and a boot that fails there leaves the frontend
+  // showing black. A broken .m3u (an entry that doesn't resolve), a missing or bad image: no game, and the reason.
+  {
+    Error error;
+    const char* path = game->path;
+    const bool program = System::IsExeFileName(path) || System::IsPsfFileName(path);
+    if (program ? !FileSystem::FileExists(path) : !CDImage::Open(path, false, &error))
+    {
+      ERROR_LOG("Can't load '{}': {}", path, program ? "the file doesn't exist" : error.GetDescription());
+      return false;
+    }
+  }
 
   s_core.game_path = game->path;
 
