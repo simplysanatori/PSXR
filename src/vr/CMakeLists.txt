@@ -46,6 +46,8 @@ endif()
 # The VR menu (no XR or Vulkan): the canvas, the Material 3 kit and the menu itself.
 add_subdirectory(ui)
 add_subdirectory(menu)
+enable_testing()
+
 # The controller drawings (PadArt) and the input layer between OpenXR actions and the cores.
 foreach(dir padart input libretro)
 	if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${dir}/CMakeLists.txt")
@@ -56,5 +58,9 @@ endforeach()
 # psxr-menu-dump: every tab and page of the VR menu as PNG, with the layout checks.
 add_executable(psxr-menu-dump menu/menu_dump.cpp)
 target_link_libraries(psxr-menu-dump PRIVATE psxr_vr_menu psxr_vr_png)
+if(TARGET psxr_vr_padart)
+	target_link_libraries(psxr-menu-dump PRIVATE psxr_vr_padart)
+	target_compile_definitions(psxr-menu-dump PRIVATE PSXR_HAVE_PADART)
+endif()
 
 add_subdirectory(host)

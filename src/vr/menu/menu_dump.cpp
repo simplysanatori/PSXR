@@ -229,7 +229,10 @@ void CheckText(const std::string& shot, const std::vector<DrawnText>& drawn) {
 // Until PadArt has its drawings: the area the pad takes, named.
 void DrawPadSlot(Kit* kit, Canvas* canvas, const Rect& area, const MenuState& state, int lit) {
 #ifdef PSXR_HAVE_PADART
-    PSXR::VR::PadArt::DrawMenuPad(kit, canvas, area, state, lit);
+    const PadKind kind = state.settings.console == Console::PSP ? PadKind::Psp : PadKind::DualShock;
+    const PadProfile profile =
+        state.settings.profile == Profile::Quest ? PadProfile::Quest : PadProfile::Frame;
+    DrawPad(kit, canvas, area, kind, DefaultPadLabels(kind, profile), lit);
 #else
     (void)canvas;
     (void)lit;
