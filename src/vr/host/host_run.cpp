@@ -462,6 +462,9 @@ bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std
                           file.find("ps1") != std::string::npos || file.find("duckstation") != std::string::npos ?
                                                                      "PS1" :
                                                                      "PS2";
+    // A headset shows each eye its own picture: the cores may send two (PPSSPP draws its stereo only then).
+    if (run.vr_status == 0)
+      run.vr_status = RETRO_VIDEO_VIEWS_STATUS_PRESENTS | RETRO_VIDEO_VIEWS_STATUS_STEREO;
     stereo = std::make_unique<VR::StereoScreen>(*xr->Settings(), game.key, console);
     stereo->AddStartOptions(&run.options);
     stereo->SetZBufferSink([xr](const VR::ZBufferSettings& z) { xr->SetZBuffer(z); });
