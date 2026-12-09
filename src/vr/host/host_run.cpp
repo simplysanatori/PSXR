@@ -388,16 +388,27 @@ void DriveControl(LibretroCore& core, const RunSpec& spec, CtlCheck& check)
 
 } // namespace
 
-bool RunCore(const RunSpec& spec, VR::Runtime* xr)
+bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std::string& states_dir)
 {
   CtlCheck check;
   if (spec.png.size() > 4)
     check.prefix = spec.png.substr(0, spec.png.size() - 4) + "-ctl";
 
   Libretro::RunHooks hooks;
+  // One writer of the pad: press= and the controllers (through the shell) together.
   hooks.before_frame = [&](LibretroCore& core, unsigned frame) {
+    if (spec.presses.empty() && !shell)
+      return;
+    Libretro::PadState pad{};
     if (!spec.presses.empty())
-      core.SetPad(0, {static_cast<uint16_t>(PressedMask(spec, frame))});
+      pad.buttons = static_cast<uint16_t>(PressedMask(spec, frame));
+    if (shell)
+    {
+      const VR::ShellPad from = shell->Pad();
+      pad.buttons |= static_cast<uint16_t>(from.joypad);
+      std::memcpy(pad.analog, from.analog, sizeof(pad.analog));
+    }
+    core.SetPad(0, pad);
   };
   hooks.after_frame = [&](LibretroCore& core) {
     const unsigned frame = static_cast<unsigned>(core.Frames());
@@ -429,9 +440,24 @@ bool RunCore(const RunSpec& spec, VR::Runtime* xr)
   };
 
   LibretroCore core(spec.run, hooks);
+  // The game's name for per-game settings and its states: the file's stem.
+  std::string key = spec.run.game;
+  if (const size_t slash = key.find_last_of("/\\"); slash != std::string::npos)
+    key = key.substr(slash + 1);
+  if (const size_t dot = key.find_last_of('.'); dot != std::string::npos && dot > 0)
+    key = key.substr(0, dot);
+  if (xr)
+    xr->SetGame(key);
+  if (shell)
+    shell->SetCore(&core, {key, key, states_dir});
   core.Start();
   DriveControl(core, spec, check);
-  return core.Join();
+  const bool ok = core.Join();
+  if (shell)
+    shell->SetCore(nullptr, {});
+  if (xr)
+    xr->SetGame({});
+  return ok;
 }
 
 } // namespace PSXR::Host

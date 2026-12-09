@@ -1,0 +1,683 @@
+// SPDX-FileCopyrightText: 2026 PSXR contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "vr/shell/vr_shell.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <set>
+#include <vector>
+
+#include "vr/input/pad_filter.h"
+#include "vr/log.h"
+#include "vr/menu/md3.h"
+#include "vr/menu/menu_controller.h"
+#include "vr/menu/menu_settings.h"
+#include "vr/menu/vr_menu.h"
+#include "vr/pointer/beam.h"
+#include "vr/pointer/geometry.h"
+#include "vr/settings_keys.h"
+#include "vr/ui/png_write.h"
+#ifdef PSXR_HAVE_PADART
+#include "vr/padart/pad_art.h"
+#endif
+
+namespace PSXR::VR {
+
+namespace {
+
+namespace In = PSXR::VR::Input;
+namespace UI = PSXR::VR::UI;
+namespace Fx = FrameXr::Input;
+using Clock = std::chrono::steady_clock;
+
+constexpr float kPanelDistance = 1.2f; // VrMenu's 1.25 mm a dp is at 1.2 m
+constexpr float kPanelWidth = UI::VrMenu::WIDTH * UI::VrMenu::METRES_PER_DP;
+constexpr float kPanelHeight = UI::VrMenu::HEIGHT * UI::VrMenu::METRES_PER_DP;
+constexpr float kBeamWidth = 0.008f;  // Azahar VR's visuals.cpp
+constexpr float kBeamLength = 2.0f;   // a ray that misses the panel
+constexpr float kTriggerOn = In::PadFilter::PRESS_ON;
+constexpr float kTriggerOff = In::PadFilter::PRESS_OFF;
+constexpr float kFlickOn = 0.6f, kFlickOff = 0.3f;
+constexpr uint64_t kSweepFrames = 12; // XR frames on a page before its picture is taken
+
+XrPosef ToXr(const Fx::Posef& p) {
+    return {{p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w},
+            {p.position.x, p.position.y, p.position.z}};
+}
+
+Fx::Posef FromXr(const XrPosef& p) {
+    return {{p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w},
+            {p.position.x, p.position.y, p.position.z}};
+}
+
+const char* CommandName(CoreCommand c) {
+    switch (c) {
+    case CoreCommand::Pause:
+        return "pause";
+    case CoreCommand::Resume:
+        return "resume";
+    case CoreCommand::Reset:
+        return "reset";
+    case CoreCommand::SaveState:
+        return "save state";
+    case CoreCommand::LoadState:
+        return "load state";
+    case CoreCommand::Unload:
+        return "unload";
+    }
+    return "?";
+}
+
+/// Frame's controllers (valve/frame_controller), else Quest's layout.
+UI::Profile ProfileOf(const std::string& path) {
+    return path.empty() || path.find("frame_controller") != std::string::npos ? UI::Profile::Frame
+                                                                              : UI::Profile::Quest;
+}
+
+/// The InputFrame as PadFilter's two hands. Frame: A, B, X, Y and Menu on the right, View and
+/// the D-Pad on the left. Quest: X, Y and Menu on the left.
+In::ControllerState Controllers(const Fx::InputFrame& f, UI::Profile profile) {
+    In::ControllerState cs;
+    const auto hand = [](const Fx::HandInput& h, In::HandState& out) {
+        out.trigger = h.trigger;
+        out.grip = h.grip;
+        out.stick_x = h.stick.x;
+        out.stick_y = h.stick.y;
+        out.buttons |= h.bumper ? In::Bit(In::kBumper) : 0u;
+        out.buttons |= h.stick_click ? In::Bit(In::kStick) : 0u;
+    };
+    hand(f.hand[0], cs.left);
+    hand(f.hand[1], cs.right);
+    const auto set = [](In::HandState& h, In::Control c, bool on) {
+        h.buttons |= on ? In::Bit(c) : 0u;
+    };
+    In::HandState& xy = profile == UI::Profile::Frame ? cs.right : cs.left;
+    set(cs.right, In::kA, f.a);
+    set(cs.right, In::kB, f.b);
+    set(xy, In::kX, f.x);
+    set(xy, In::kY, f.y);
+    set(xy, In::kMenu, f.menu);
+    set(cs.left, In::kView, f.view);
+    set(cs.left, In::kDpadUp, f.dpad_up);
+    set(cs.left, In::kDpadDown, f.dpad_down);
+    set(cs.left, In::kDpadLeft, f.dpad_left);
+    set(cs.left, In::kDpadRight, f.dpad_right);
+    return cs;
+}
+
+/// A stick pushed past kFlickOn is one step until it is back under kFlickOff.
+int Flick(float value, int* held) {
+    const int dir = value > kFlickOn ? 1 : value < -kFlickOn ? -1 : 0;
+    if (std::abs(value) < kFlickOff) {
+        *held = 0;
+        return 0;
+    }
+    if (dir != 0 && dir != *held) {
+        *held = dir;
+        return dir;
+    }
+    return 0;
+}
+
+std::string When(const std::filesystem::path& path) {
+    std::error_code ec;
+    const auto t = std::filesystem::last_write_time(path, ec);
+    if (ec) {
+        return {};
+    }
+    const auto sys = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
+        t - std::filesystem::file_time_type::clock::now() + std::chrono::system_clock::now());
+    const std::time_t tt = std::chrono::system_clock::to_time_t(sys);
+    std::tm tm{};
+    localtime_r(&tt, &tm);
+    char text[32];
+    std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M", &tm);
+    return text;
+}
+
+/// What the D-Pad reaches from the first control, of all it can go to (menu_dump's CheckReach).
+std::pair<int, int> PadReach(const std::vector<UI::MenuWidget>& widgets, std::string* missed) {
+    const bool popup = std::any_of(widgets.begin(), widgets.end(), [](const UI::MenuWidget& w) {
+        return w.item == UI::MenuItem::PopupOption;
+    });
+    std::vector<const UI::MenuWidget*> all;
+    for (const UI::MenuWidget& w : widgets) {
+        if (UI::PadFocusable(w, popup)) {
+            all.push_back(&w);
+        }
+    }
+    if (all.empty()) {
+        return {0, 0};
+    }
+    std::set<const UI::MenuWidget*> seen{all.front()};
+    std::vector<const UI::MenuWidget*> todo{all.front()};
+    while (!todo.empty()) {
+        const UI::MenuWidget* w = todo.back();
+        todo.pop_back();
+        for (const auto [dx, dy] : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
+            const UI::MenuWidget* n = UI::PadStep(widgets, *w, dx, dy);
+            if (n && seen.insert(n).second) {
+                todo.push_back(n);
+            }
+        }
+    }
+    for (const UI::MenuWidget* w : all) {
+        if (!seen.count(w)) {
+            *missed += (missed->empty() ? "" : ", ") + (w->label.empty() ? w->value : w->label);
+        }
+    }
+    return {static_cast<int>(seen.size()), static_cast<int>(all.size())};
+}
+
+struct SweepPage {
+    const char* name;
+    UI::MenuTab tab;
+    UI::MenuPage page;
+};
+
+constexpr SweepPage kSweep[] = {
+    {"main", UI::MenuTab::Main, UI::MenuPage::Main},
+    {"save", UI::MenuTab::Main, UI::MenuPage::Save},
+    {"load", UI::MenuTab::Main, UI::MenuPage::Load},
+    {"games", UI::MenuTab::Games, UI::MenuPage::Main},
+    {"position", UI::MenuTab::Position, UI::MenuPage::Main},
+    {"controls", UI::MenuTab::Controls, UI::MenuPage::Main},
+    {"settings", UI::MenuTab::Settings, UI::MenuPage::Main},
+};
+
+#ifdef PSXR_HAVE_PADART
+void DrawPadArt(FrameXr::Menu::Kit* kit, FrameXr::Menu::Canvas* canvas,
+                const FrameXr::Menu::Rect& area, const UI::MenuState& state, int lit) {
+    const UI::PadKind kind =
+        state.settings.console == UI::Console::PSP ? UI::PadKind::Psp : UI::PadKind::DualShock;
+    const UI::PadProfile profile = state.settings.profile == UI::Profile::Quest
+                                       ? UI::PadProfile::Quest
+                                       : UI::PadProfile::Frame;
+    UI::DrawPad(kit, canvas, area, kind, UI::DefaultPadLabels(kind, profile), lit);
+}
+#endif
+
+} // namespace
+
+struct VrShell::State {
+    VrShell* owner;
+    ShellOptions opt;
+    In::PadFilter filter;
+    UI::MenuController menu;
+    FrameXr::Menu::Kit kit;
+    FrameXr::Menu::Canvas canvas;
+    UI::VrMenu::DrawExtras extras;
+    std::vector<uint32_t> beam_art;
+    bool beam_sent = false;
+
+    CoreControl* core = nullptr;
+    ShellGame game;
+    UI::Profile profile = UI::Profile::Frame;
+    std::string profile_path;
+    std::string console;
+    bool had_input = false;
+
+    bool open = false;
+    bool paused_by_menu = false;
+    bool drawn = false;
+    UI::MenuState drawn_state;
+    XrPosef panel{{0, 0, 0, 1}, {0, 0, -kPanelDistance}};
+
+    // While open: what was down the frame before, so a press is a press made in the menu.
+    Fx::InputFrame prev;
+    bool a_armed = false, b_armed = false, bumper_armed[2] = {};
+    std::array<bool, 2> trigger_armed{}, trigger_down{};
+    int pointer_hand = 1;
+    bool on_panel = false;
+    int flick_x = 0, flick_y = 0;
+
+    int sweep_step = -1; ///< -1: not begun; past the pages: done
+    uint64_t sweep_next = 0;
+    double draw_ms_max = 0.0;
+    unsigned draws = 0;
+
+    State(VrShell* owner_, ShellOptions o)
+        : owner{owner_}, opt{std::move(o)}, menu{*opt.settings}, kit{opt.px_per_dp} {
+        canvas.Init(static_cast<int>(std::lround(UI::VrMenu::WIDTH * opt.px_per_dp)),
+                    static_cast<int>(std::lround(UI::VrMenu::HEIGHT * opt.px_per_dp)));
+#ifdef PSXR_HAVE_PADART
+        extras.draw_pad = DrawPadArt;
+#endif
+        const std::vector<uint8_t> art = FrameXr::Vis::BeamArt();
+        beam_art.resize(art.size() / 4);
+        std::memcpy(beam_art.data(), art.data(), beam_art.size() * 4);
+    }
+
+    UI::Console GameConsole() const {
+        return core ? UI::ConsoleFromName(core->Console()) : UI::Console::None;
+    }
+
+    In::PadConfig PadConfigFor() const {
+        const UI::SettingValues v = UI::ReadSettings(*opt.settings, game.key);
+        const auto value = [&](UI::SettingId id) {
+            return static_cast<int>(std::lround(v.game[static_cast<size_t>(id)]));
+        };
+        In::PadConfig c;
+        c.profile = profile == UI::Profile::Frame ? In::Profile::Frame : In::Profile::Quest;
+        const UI::Console console = GameConsole();
+        c.console = console == UI::Console::PS1   ? In::Console::PS1
+                    : console == UI::Console::PSP ? In::Console::PSP
+                                                  : In::Console::PS2;
+        c.face_buttons = value(UI::SettingId::FaceButtons) == Keys::kFaceAlternate
+                             ? In::FaceButtons::Alternate
+                             : In::FaceButtons::ByPosition;
+        c.shoulders = value(UI::SettingId::Shoulders) == Keys::kShouldersL2R2
+                          ? In::Shoulders::TriggersAsL2R2
+                          : In::Shoulders::TriggersAsL1R1;
+        const int stick = value(UI::SettingId::LeftStick);
+        c.left_stick = stick == Keys::kLeftStickStick  ? In::LeftStickMode::Stick
+                       : stick == Keys::kLeftStickDPad ? In::LeftStickMode::DPad
+                                                       : In::LeftStickMode::Auto;
+        return c;
+    }
+
+    std::string StatePath(const std::string& what) const {
+        return game.states_dir + "/" + game.key + "." + what + ".state";
+    }
+
+    void FillSaves() {
+        UI::MenuSaves& saves = menu.MutableState().saves;
+        saves.has_quick_save = !game.key.empty() && std::filesystem::exists(StatePath("quick"));
+        for (int i = 0; i < UI::NUM_SLOTS; i++) {
+            saves.slots[static_cast<size_t>(i)] =
+                game.key.empty() ? std::string() : When(StatePath("slot" + std::to_string(i + 1)));
+        }
+    }
+
+    void Request(CoreCommand command, const std::string& path = {}) {
+        if (!core) {
+            VR_LOG_WARNING("shell: %s: no game runs", CommandName(command));
+            return;
+        }
+        if (!path.empty()) {
+            std::error_code ec;
+            std::filesystem::create_directories(game.states_dir, ec);
+        }
+        VR_LOG_INFO("shell: %s%s%s", CommandName(command), path.empty() ? "" : " ", path.c_str());
+        VrShell* shell = owner;
+        core->Request(command, path, [shell](const CoreCommandResult& r) {
+            std::scoped_lock lock{shell->done_mutex};
+            shell->done.push_back(r);
+        });
+    }
+
+    bool PausesGame() const {
+        return opt.settings->GetBool(Keys::kMenuPausesGame, Keys::kMenuPausesGameDefault);
+    }
+
+    /// Menu Pauses Game: paused while open, and only resumed if the menu paused it.
+    void ApplyPause() {
+        const bool want = open && PausesGame();
+        if (want && !paused_by_menu && core && core->Running() && !core->Paused()) {
+            paused_by_menu = true;
+            Request(CoreCommand::Pause);
+        } else if (!want && paused_by_menu) {
+            paused_by_menu = false;
+            Request(CoreCommand::Resume);
+        }
+    }
+
+    void Open(const Fx::InputFrame& in, bool have_input) {
+        UI::MenuContext ctx;
+        ctx.game = game.key;
+        ctx.title = game.title;
+        ctx.console = GameConsole();
+        ctx.profile = profile;
+        ctx.can_curve = true;
+        menu.Open(ctx);
+        FillSaves();
+        // In front of the head, level, facing it (the head's yaw only).
+        Fx::Vec3f head{0.0f, 0.0f, 0.0f};
+        Fx::Vec3f ahead{0.0f, 0.0f, -1.0f};
+        if (have_input && in.head_active) {
+            head = in.head.position;
+            const Fx::Vec3f f = Fx::Rotate(in.head.orientation, {0.0f, 0.0f, -1.0f});
+            if (std::hypot(f.x, f.z) > 0.1f) {
+                ahead = Fx::Normalized(Fx::Vec3f{f.x, 0.0f, f.z});
+            }
+        }
+        const Fx::Vec3f at = head + ahead * kPanelDistance;
+        panel = ToXr({Fx::FaceViewer(at, head, {0.0f, 1.0f, 0.0f}), at});
+        // What is down now opened it, or was held: only a new press counts.
+        prev = in;
+        a_armed = b_armed = false;
+        bumper_armed[0] = bumper_armed[1] = false;
+        trigger_armed = {false, false};
+        trigger_down = {false, false};
+        on_panel = false;
+        flick_x = flick_y = 0;
+        open = true;
+        drawn = false;
+        VR_LOG_INFO("shell: menu opened (%s controllers)",
+                    profile == UI::Profile::Frame ? "Frame" : "Quest");
+        ApplyPause();
+    }
+
+    void Close() {
+        if (!open) {
+            return;
+        }
+        open = false;
+        drawn = false;
+        VR_LOG_INFO("shell: menu closed");
+        ApplyPause();
+    }
+
+    void Handle(const std::vector<UI::MenuEvent>& events) {
+        for (const UI::MenuEvent& e : events) {
+            switch (e.action) {
+            case UI::MenuAction::Close:
+                Close();
+                break;
+            case UI::MenuAction::QuickSave:
+                Request(CoreCommand::SaveState, StatePath("quick"));
+                break;
+            case UI::MenuAction::QuickLoad:
+                Request(CoreCommand::LoadState, StatePath("quick"));
+                break;
+            case UI::MenuAction::SaveSlot:
+                Request(CoreCommand::SaveState, StatePath("slot" + std::to_string(e.index)));
+                break;
+            case UI::MenuAction::LoadSlot:
+                Request(CoreCommand::LoadState, StatePath("slot" + std::to_string(e.index)));
+                break;
+            case UI::MenuAction::Restart:
+                Request(CoreCommand::Reset);
+                break;
+            case UI::MenuAction::SettingChanged: {
+                const auto id = static_cast<UI::SettingId>(e.index);
+                VR_LOG_INFO("shell: setting %s changed", UI::GetSettingRow(id).key.c_str());
+                if (id == UI::SettingId::MenuPausesGame) {
+                    ApplyPause();
+                } else if (id == UI::SettingId::FaceButtons || id == UI::SettingId::Shoulders ||
+                           id == UI::SettingId::LeftStick) {
+                    filter.SetConfig(PadConfigFor());
+                }
+                // Distance, Size and Screen Curve: the session reads the store every frame.
+                break;
+            }
+            default:
+                VR_LOG_INFO("shell: menu action %d is not wired yet", static_cast<int>(e.action));
+                break;
+            }
+        }
+    }
+
+    /// The beam's hand: the one whose trigger was pressed last.
+    void Pointer(const Fx::InputFrame& in, FrameOverlay* out) {
+        const Fx::PanelQuad quad{FromXr(panel), kPanelWidth, kPanelHeight, true, 0.0f};
+        std::array<Fx::QuadHit, 2> hits{};
+        for (int h = 0; h < 2; h++) {
+            const Fx::HandInput& hand = in.hand[static_cast<size_t>(h)];
+            const bool was = trigger_down[static_cast<size_t>(h)];
+            trigger_down[static_cast<size_t>(h)] = hand.trigger > (was ? kTriggerOff : kTriggerOn);
+            if (!trigger_down[static_cast<size_t>(h)]) {
+                trigger_armed[static_cast<size_t>(h)] = true;
+            }
+            if (hand.active) {
+                hits[static_cast<size_t>(h)] = Fx::IntersectQuad(Fx::RayFromPose(hand.aim), quad);
+                if (!was && trigger_down[static_cast<size_t>(h)]) {
+                    pointer_hand = h;
+                }
+            }
+        }
+        const size_t p = static_cast<size_t>(pointer_hand);
+        const Fx::HandInput& hand = in.hand[p];
+        const Fx::QuadHit& hit = hits[p];
+        const bool on = hand.active && hit.in_bounds;
+        if (on) {
+            Handle(menu.Pointer(hit.u * UI::VrMenu::WIDTH, hit.v * UI::VrMenu::HEIGHT,
+                                trigger_down[p] && trigger_armed[p]));
+        } else if (on_panel) {
+            Handle(menu.Pointer(-1.0f, -1.0f, false));
+        }
+        on_panel = on;
+        // The beams: the pointing hand's at full strength, the other one's faint.
+        const Fx::Posef head = in.head_active ? in.head : Fx::Posef{{0, 0, 0, 1}, {0, 0, 0}};
+        for (int h = 0; h < 2 && open; h++) {
+            const Fx::HandInput& hh = in.hand[static_cast<size_t>(h)];
+            if (!hh.active) {
+                continue;
+            }
+            const Fx::Ray ray = Fx::RayFromPose(hh.aim);
+            const Fx::QuadHit& hhit = hits[static_cast<size_t>(h)];
+            const Fx::Vec3f end =
+                hhit.in_bounds ? hhit.point_world : ray.origin + ray.direction * kBeamLength;
+            const auto beam = FrameXr::Vis::PlaceBeam(ray.origin, end, head, kBeamWidth);
+            const auto level = FrameXr::Vis::BeamLevel(h == pointer_hand ? 1.0f : 0.35f);
+            if (!beam || !level) {
+                continue;
+            }
+            OverlayQuad& q = out->quads[static_cast<size_t>(1 + h)];
+            q.visible = true;
+            q.image = OverlayImage::Beam;
+            q.pose = ToXr(beam->pose);
+            q.width_m = beam->width;
+            q.height_m = beam->length;
+            q.rect = {{*level * FrameXr::Vis::kBeamTexWidth, 0},
+                      {FrameXr::Vis::kBeamTexWidth, FrameXr::Vis::kBeamTexHeight}};
+        }
+    }
+
+    /// The pad in the menu: B and the bumpers always; the D-Pad, the stick and A only while the
+    /// beam is off the panel. A acts when let go.
+    void Pad(const Fx::InputFrame& in) {
+        UI::MenuPad pad;
+        const bool quest = profile == UI::Profile::Quest;
+        // Quest has no bumpers: the grips change tabs.
+        const bool bumper[2] = {quest ? in.hand[0].grip > kTriggerOn : in.hand[0].bumper,
+                                quest ? in.hand[1].grip > kTriggerOn : in.hand[1].bumper};
+        for (int h = 0; h < 2; h++) {
+            if (!bumper[h]) {
+                bumper_armed[h] = true;
+            } else if (bumper_armed[h]) {
+                bumper_armed[h] = false;
+                pad.tab = h == 0 ? -1 : 1;
+            }
+        }
+        if (!in.b) {
+            b_armed = true;
+        } else if (b_armed) {
+            b_armed = false;
+            pad.b = true;
+        }
+        if (!on_panel) {
+            pad.dx = in.dpad_right && !prev.dpad_right ? 1 : in.dpad_left && !prev.dpad_left ? -1 : 0;
+            pad.dy = in.dpad_down && !prev.dpad_down ? 1 : in.dpad_up && !prev.dpad_up ? -1 : 0;
+            const int fx = Flick(in.hand[0].stick.x, &flick_x);
+            const int fy = Flick(-in.hand[0].stick.y, &flick_y);
+            pad.dx = pad.dx != 0 ? pad.dx : fx;
+            pad.dy = pad.dy != 0 ? pad.dy : fy;
+            if (in.a) {
+                a_armed = a_armed || !prev.a;
+            } else if (a_armed) {
+                a_armed = false;
+                pad.a = true;
+            }
+        }
+        if (pad.dx || pad.dy || pad.a || pad.b || pad.tab) {
+            Handle(menu.Pad(pad));
+        }
+    }
+
+    void SweepPicture(uint64_t frame) {
+        const SweepPage& page = kSweep[sweep_step];
+        const std::string path = opt.sweep_dir + "/menu-" + page.name + ".png";
+        const std::vector<UI::MenuWidget> widgets = UI::VrMenu::Layout(menu.State());
+        std::string missed;
+        const auto [reached, total] = PadReach(widgets, &missed);
+        const bool ok = Png::Write(path, canvas, true);
+        VR_LOG_INFO("shell: menu sweep %s (xr frame %llu): %s%s; %zu widgets; pad reaches %d/%d%s%s",
+                    page.name, static_cast<unsigned long long>(frame), ok ? "" : "can't write ",
+                    path.c_str(), widgets.size(), reached, total, missed.empty() ? "" : " (MISSES ",
+                    missed.empty() ? "" : (missed + ")").c_str());
+        // Where a scripted beam has to point (panel dp, from the top left).
+        for (const UI::MenuWidget& w : widgets) {
+            if (w.item == UI::MenuItem::QuickSave || w.item == UI::MenuItem::QuickLoad ||
+                w.item == UI::MenuItem::SaveState || w.item == UI::MenuItem::LoadState) {
+                VR_LOG_INFO("shell: menu sweep %s: \"%s\" at %.0f,%.0f dp", page.name,
+                            w.label.c_str(), w.rect.Cx(), (w.rect.y0 + w.rect.y1) * 0.5f);
+            }
+        }
+    }
+
+    /// Test: opens the menu at opt.sweep_at and takes each page's picture kSweepFrames later.
+    /// Nothing on a page is pressed.
+    void Sweep(const FrameInput& in) {
+        constexpr int kPages = static_cast<int>(std::size(kSweep));
+        if (opt.sweep_at == 0 || sweep_step >= kPages || in.frame < opt.sweep_at) {
+            return;
+        }
+        if (sweep_step < 0) {
+            if (!open) {
+                Open(*in.input, in.have_input);
+            }
+            sweep_step = 0;
+        } else if (in.frame >= sweep_next) {
+            SweepPicture(in.frame);
+            if (++sweep_step >= kPages) {
+                VR_LOG_INFO("shell: menu sweep done, %d pages", kPages);
+                Close();
+                return;
+            }
+        } else {
+            return;
+        }
+        menu.GoTo(kSweep[sweep_step].tab);
+        menu.MutableState().page = kSweep[sweep_step].page;
+        sweep_next = in.frame + kSweepFrames;
+    }
+};
+
+VrShell::VrShell(ShellOptions options) : s{std::make_unique<State>(this, std::move(options))} {}
+
+VrShell::~VrShell() = default;
+
+void VrShell::SetCore(CoreControl* core, const ShellGame& game) {
+    std::scoped_lock lock{core_mutex};
+    s->core = core;
+    s->game = game;
+    s->paused_by_menu = false;
+    if (core) {
+        s->filter.SetConfig(s->PadConfigFor());
+        VR_LOG_INFO("shell: %s \"%s\", states in %s", core->Console(), game.key.c_str(),
+                    game.states_dir.c_str());
+    }
+}
+
+ShellPad VrShell::Pad() const {
+    std::scoped_lock lock{pad_mutex};
+    return pad;
+}
+
+void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
+    std::scoped_lock lock{core_mutex};
+    State& st = *s;
+    {
+        std::deque<CoreCommandResult> results;
+        {
+            std::scoped_lock done_lock{done_mutex};
+            results.swap(done);
+        }
+        for (const CoreCommandResult& r : results) {
+            VR_LOG_INFO("shell: %s %s%s%s", CommandName(r.command), r.ok ? "ok" : "failed",
+                        r.detail.empty() ? "" : ": ", r.detail.c_str());
+            if (st.open && r.command == CoreCommand::SaveState) {
+                st.FillSaves();
+            }
+        }
+    }
+    // The core names its console once it loaded the game.
+    const std::string console = st.core ? st.core->Console() : "";
+    if (in.profile != st.profile_path || console != st.console) {
+        st.profile_path = in.profile;
+        st.console = console;
+        st.profile = ProfileOf(in.profile);
+        st.filter.SetConfig(st.PadConfigFor());
+    }
+    static const Fx::InputFrame kNone{};
+    const Fx::InputFrame& input = in.have_input && in.input ? *in.input : kNone;
+    if (!in.have_input && st.had_input) {
+        st.filter.Reset(); // not FOCUSED: nothing held counts
+    }
+    st.had_input = in.have_input;
+
+    ShellPad game_pad;
+    if (in.have_input) {
+        const In::PadOutput o =
+            st.filter.Update(Controllers(input, st.profile), in.now_ns, st.open);
+        game_pad.joypad = o.joypad;
+        game_pad.analog[0][0] = o.left_x;
+        game_pad.analog[0][1] = o.left_y;
+        game_pad.analog[1][0] = o.right_x;
+        game_pad.analog[1][1] = o.right_y;
+        if (o.events.open_menu) {
+            if (st.open) {
+                st.Close();
+            } else {
+                st.Open(input, true);
+            }
+        } else if (!st.open && o.events.quick_save) {
+            st.Request(CoreCommand::SaveState, st.StatePath("quick"));
+        } else if (!st.open && o.events.quick_load) {
+            st.Request(CoreCommand::LoadState, st.StatePath("quick"));
+        }
+    }
+    {
+        std::scoped_lock pad_lock{pad_mutex};
+        pad = game_pad;
+    }
+
+    st.Sweep(in);
+    if (st.open && in.have_input) {
+        st.Pointer(input, out);
+        st.Pad(input);
+        st.prev = input;
+    }
+    if (!st.open) {
+        return;
+    }
+    const UI::MenuState& state = st.menu.State();
+    if (!st.drawn || !(state == st.drawn_state)) {
+        const auto t0 = Clock::now();
+        UI::VrMenu::Draw(&st.kit, &st.canvas, state,
+                         [](const std::string&) { return nullptr; }, nullptr, &st.extras);
+        const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+        st.draw_ms_max = std::max(st.draw_ms_max, ms);
+        if (st.draws++ % 50 == 0) {
+            VR_LOG_INFO("shell: menu drawn %u times, this one %.1f ms, at most %.1f ms", st.draws,
+                        ms, st.draw_ms_max);
+        }
+        st.drawn_state = state;
+        st.drawn = true;
+        out->upload[static_cast<int>(OverlayImage::Panel)] = {
+            st.canvas.px.data(), static_cast<uint32_t>(st.canvas.w),
+            static_cast<uint32_t>(st.canvas.h)};
+    }
+    if (!st.beam_sent) {
+        st.beam_sent = true;
+        out->upload[static_cast<int>(OverlayImage::Beam)] = {
+            st.beam_art.data(),
+            static_cast<uint32_t>(FrameXr::Vis::kBeamLevels * FrameXr::Vis::kBeamTexWidth),
+            static_cast<uint32_t>(FrameXr::Vis::kBeamTexHeight)};
+    }
+    OverlayQuad& q = out->quads[0];
+    q.visible = true;
+    q.image = OverlayImage::Panel;
+    q.pose = st.panel;
+    q.width_m = kPanelWidth;
+    q.height_m = kPanelHeight;
+}
+
+} // namespace PSXR::VR

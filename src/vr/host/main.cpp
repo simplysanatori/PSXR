@@ -26,11 +26,15 @@
 // psxr-vrhost (PSXR vr-core): --xr makes the instance and the shared device through the OpenXR runtime
 // (src/vr/session.h, XR_KHR_vulkan_enable2) and hands each presented frame to the headset's screen
 // (vr/core_frame.h); one --run only. --vr-set KEY=VALUE sets a VR setting (vr/settings_keys.h).
+// vr-menu: with --xr the controllers drive the game's pad and the VR menu (vr/shell/vr_shell.h). Test:
+// PSXR_TEST_MENU_SWEEP=N opens the menu at XR frame N and writes each page as menu-<page>.png to
+// PSXR_TEST_MENU_SWEEP_DIR, else MOCK_XR_DUMP_DIR, else the save dir.
 
 #include "host_run.h"
 
 #include "vr/session.h"
 #include "vr/settings_store.h"
+#include "vr/shell/vr_shell.h"
 
 #include <climits>
 #include <cstdio>
@@ -51,6 +55,7 @@ bool s_xr_wanted = false; // --xr: the OpenXR runtime makes the instance and dev
 // --xr: the VR module's runtime and settings.
 std::unique_ptr<PSXR::VR::Runtime> s_xr;
 PSXR::VR::MemorySettingsStore s_vr_settings;
+std::unique_ptr<PSXR::VR::VrShell> s_shell;
 
 //////////////////////////////////////////////////////////////////////////
 // Command line
@@ -271,6 +276,18 @@ int main(int argc, char* argv[])
     PSXR::VR::RuntimeOptions xo;
     xo.app_name = "psxr-vrhost";
     xo.settings = &s_vr_settings;
+    PSXR::VR::ShellOptions so;
+    so.settings = &s_vr_settings;
+    if (const char* at = std::getenv("PSXR_TEST_MENU_SWEEP"))
+    {
+      so.sweep_at = std::strtoull(at, nullptr, 10);
+      const char* dir = std::getenv("PSXR_TEST_MENU_SWEEP_DIR");
+      if (!dir || !*dir)
+        dir = std::getenv("MOCK_XR_DUMP_DIR");
+      so.sweep_dir = dir && *dir ? dir : s_opt.save_dir;
+    }
+    s_shell = std::make_unique<PSXR::VR::VrShell>(so);
+    xo.hooks = s_shell.get();
     s_xr = std::make_unique<PSXR::VR::Runtime>(xo);
     if (!s_xr->CreateInstance())
       return 1;
@@ -282,13 +299,14 @@ int main(int argc, char* argv[])
   std::vector<std::string> results;
   for (const RunSpec& spec : runs)
   {
-    const bool ok = PSXR::Host::RunCore(spec, s_xr.get());
+    const bool ok = PSXR::Host::RunCore(spec, s_xr.get(), s_shell.get(), s_opt.save_dir + "/states");
     passed += ok ? 1 : 0;
     results.push_back(std::string(ok ? "PASS " : "FAIL ") + spec.run.core);
   }
 
   // The session, then the device and the instance, then the XR instance (libretro_frontend.h).
   PSXR::Libretro::StopVulkan(s_xr);
+  s_shell.reset(); // after the session's last frame
 
   for (const std::string& r : results)
     Log("%s", r.c_str());

@@ -1,0 +1,67 @@
+// SPDX-FileCopyrightText: 2026 PSXR contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+// PSXR vr-menu: the session's FrameHooks (frame_hooks.h). Each XR frame: the controllers through
+// PadFilter to the game's pad; Menu held opens the VR menu in front of the head; the beam
+// (vr/pointer) or the pad works it (MenuController); what it asks for goes to CoreControl. The
+// menu is drawn on the CPU only when its MenuState changed. Also the menu sweep for tests.
+
+#pragma once
+
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <string>
+
+#include "vr/core_control.h"
+#include "vr/frame_hooks.h"
+#include "vr/settings_store.h"
+
+namespace PSXR::VR {
+
+struct ShellOptions {
+    SettingsStore* settings = nullptr;
+    float px_per_dp = 1.5f;
+    /// Test: at this XR frame the menu opens and goes through its tabs and the Save page, each
+    /// drawn to <sweep_dir>/menu-<page>.png. 0: no sweep.
+    uint64_t sweep_at = 0;
+    std::string sweep_dir;
+};
+
+/// The game the shell works for.
+struct ShellGame {
+    std::string key;        ///< per-game settings and state names (the file's stem)
+    std::string title;
+    std::string states_dir; ///< quick and slot states
+};
+
+/// What the game's pad gets (PadFilter's PadOutput, without the events).
+struct ShellPad {
+    uint32_t joypad = 0;      ///< 1 << RETRO_DEVICE_ID_JOYPAD_*
+    int16_t analog[2][2] = {}; ///< [left, right][x, y]
+};
+
+class VrShell final : public FrameHooks {
+public:
+    explicit VrShell(ShellOptions options);
+    ~VrShell() override;
+
+    /// The running core, or null before it goes. Any thread: waits for the frame being worked.
+    void SetCore(CoreControl* core, const ShellGame& game);
+    /// The pad for the game, any thread.
+    ShellPad Pad() const;
+
+    void OnFrame(const FrameInput& in, FrameOverlay* out) override;
+
+private:
+    struct State;
+    std::unique_ptr<State> s;
+    mutable std::mutex pad_mutex;
+    ShellPad pad;
+    std::mutex core_mutex; ///< held through OnFrame
+    // Done callbacks, from the core's thread.
+    std::mutex done_mutex;
+    std::deque<CoreCommandResult> done;
+};
+
+} // namespace PSXR::VR

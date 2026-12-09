@@ -5,4 +5,4 @@
 # on a screen in the headset (or the mock runtime, src/vr/tools/xrmock). The frontend itself is
 # psxr_libretro (src/vr/libretro); this is the command line and the test checks.
 add_executable(psxr-vrhost main.cpp host_run.cpp)
-target_link_libraries(psxr-vrhost PRIVATE psxr_libretro psxr_vr ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(psxr-vrhost PRIVATE psxr_libretro psxr_vr_shell psxr_vr ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})

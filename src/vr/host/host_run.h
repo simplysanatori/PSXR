@@ -9,6 +9,7 @@
 #pragma once
 
 #include "libretro_frontend.h"
+#include "vr/shell/vr_shell.h"
 
 #include <string>
 #include <vector>
@@ -42,6 +43,8 @@ struct RunSpec
 };
 
 /// One --run: the core on its thread, ctl= from this one. True when it passed.
-bool RunCore(const RunSpec& spec, VR::Runtime* xr);
+/// `shell`: the controllers' pad is added to press=, and the menu works this core (null without --xr). Quick and
+/// slot states go to `states_dir`.
+bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std::string& states_dir);
 
 } // namespace PSXR::Host
