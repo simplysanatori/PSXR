@@ -11,7 +11,12 @@
 #include "vr/flat/flat_presenter.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <thread>
 #include <cmath>
+#include <cstdlib>
 #include <functional>
 #include <utility>
 
@@ -126,18 +131,86 @@ struct FlatPresenter::Impl {
     std::vector<VkImage> images;
     VkFormat format = VK_FORMAT_UNDEFINED;
     uint32_t width = 0, height = 0;
-    bool stale = false; ///< out of date or suboptimal: made again at the next Present
+    std::atomic<bool> stale{false}; ///< out of date or suboptimal: made again at the next Present
+
+    // The present (vkQueuePresentKHR) on a thread of its own, so a slow window system (an X server
+    // that copies every picture) never holds up the core: while one is under way, the next frames
+    // are not drawn for the window. On its own queue when there is one (no wait on the shared lock).
+    std::thread present_thread;
+    std::mutex present_job_mutex;
+    std::condition_variable present_cv;
+    bool present_busy = false, present_quit = false; ///< present_job_mutex
+    uint32_t present_index = 0;                       ///< present_job_mutex
+    VkQueue present_queue = VK_NULL_HANDLE;           ///< the shared queue when VK_NULL_HANDLE
+    QueueLock* present_queue_lock = nullptr;          ///< present_queue's (SetPresentQueue)
+    unsigned skipped = 0;                             ///< frames not drawn: a present under way
+
+    QueueLock& PresentLock() { return present_queue ? *present_queue_lock : *queue_lock; }
+    VkQueue PresentQueue() const { return present_queue ? present_queue : queue; }
+    bool PresentBusy() {
+        std::scoped_lock lock{present_job_mutex};
+        return present_busy;
+    }
+    void WaitPresentIdle() {
+        std::unique_lock lock{present_job_mutex};
+        present_cv.wait(lock, [this] { return !present_busy; });
+    }
+    void PresentLoop() {
+        for (;;) {
+            uint32_t index = 0;
+            VkSwapchainKHR chain = VK_NULL_HANDLE;
+            {
+                std::unique_lock lock{present_job_mutex};
+                present_cv.wait(lock, [this] { return present_quit || present_busy; });
+                if (present_quit) {
+                    return;
+                }
+                index = present_index;
+                chain = swapchain;
+            }
+            VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+            pi.waitSemaphoreCount = 1;
+            pi.pWaitSemaphores = &rendered[index];
+            pi.swapchainCount = 1;
+            pi.pSwapchains = &chain;
+            pi.pImageIndices = &index;
+            VkResult r;
+            {
+                LockGuard guard{PresentLock()};
+                r = vkQueuePresentKHR(PresentQueue(), &pi);
+            }
+            if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
+                stale = true;
+            } else if (r != VK_SUCCESS) {
+                VR_LOG_ERROR("flat: vkQueuePresentKHR: %d", static_cast<int>(r));
+            }
+            {
+                std::scoped_lock lock{present_job_mutex};
+                present_busy = false;
+            }
+            present_cv.notify_all();
+        }
+    }
+    double time_wait = 0.0, time_passes = 0.0, time_draw = 0.0, time_present = 0.0; ///< the log's sums
+    unsigned timed = 0;
     bool logged_size = false;
 
     std::mutex game_mutex;
     std::string game; ///< game_mutex
 
+    void DeviceWaitIdle() {
+        LockGuard guard{*queue_lock};
+        if (present_queue) {
+            LockGuard present_guard{*present_queue_lock};
+            vkDeviceWaitIdle(device);
+        } else {
+            vkDeviceWaitIdle(device);
+        }
+    }
     void DestroySwapchain() {
         if (swapchain) {
-            {
-                LockGuard guard{*queue_lock};
-                vkDeviceWaitIdle(device);
-            }
+            WaitPresentIdle();
+            DeviceWaitIdle();
             WaitDone();
             screen.ForgetTargets(images);
             for (VkSemaphore sem : rendered) {
@@ -290,6 +363,7 @@ struct FlatPresenter::Impl {
     }
 
     bool MakeSwapchain() {
+        WaitPresentIdle(); // the old chain is the next create's oldSwapchain
         VkSurfaceCapabilitiesKHR caps{};
         if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu, surface, &caps) != VK_SUCCESS) {
             return false;
@@ -496,6 +570,8 @@ bool FlatPresenter::Init(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, Vk
         Shutdown();
         return false;
     }
+    s.present_quit = false;
+    s.present_thread = std::thread([&s] { s.PresentLoop(); });
     return true;
 }
 
@@ -508,6 +584,14 @@ void FlatPresenter::Shutdown() {
         std::scoped_lock lock{s.present_mutex};
         s.DestroySurface();
         s.window = {};
+    }
+    if (s.present_thread.joinable()) {
+        {
+            std::scoped_lock lock{s.present_job_mutex};
+            s.present_quit = true;
+        }
+        s.present_cv.notify_all();
+        s.present_thread.join();
     }
     if (s.vkDeviceWaitIdle) {
         LockGuard guard{*s.queue_lock};
@@ -557,6 +641,11 @@ void FlatPresenter::ClearWindow() {
 
 void FlatPresenter::SetZBuffer(const ZBufferSettings& settings) {
     d->passes.SetZBuffer(settings);
+}
+
+void FlatPresenter::SetPresentQueue(VkQueue queue, QueueLock* lock) {
+    d->present_queue = lock ? queue : VK_NULL_HANDLE;
+    d->present_queue_lock = lock;
 }
 
 void FlatPresenter::RequestScreenshot(const std::string& path, std::function<void(bool)> done) {
@@ -609,9 +698,20 @@ bool FlatPresenter::PresentLocked(const CoreFrame& frame, bool* waited) {
     if ((!s.swapchain || s.stale) && !s.MakeSwapchain()) {
         return false;
     }
+    using Clock = std::chrono::steady_clock;
+    const auto ms = [](Clock::time_point a, Clock::time_point b) {
+        return std::chrono::duration<double, std::milli>(b - a).count();
+    };
+    const Clock::time_point t0 = Clock::now();
+    // A present still under way: this frame is not drawn for the window (the core goes on).
+    if (s.PresentBusy()) {
+        s.skipped++;
+        return false;
+    }
     // One frame in flight, as the headset's: the one before is done before its command buffers
     // are recorded again.
     s.WaitDone();
+    const Clock::time_point t1 = Clock::now();
     std::string game;
     {
         std::scoped_lock game_lock{s.game_mutex};
@@ -627,6 +727,13 @@ bool FlatPresenter::PresentLocked(const CoreFrame& frame, bool* waited) {
     const CoreFrame& shown = s.passes_ok && s.passes.Shade(eyes, s.settings, game, &shaded) ? shaded : eyes;
     // A pass that drew waited on the frame's semaphores (its output has none).
     *waited = shown.color.image != frame.color.image;
+    const Clock::time_point t2 = Clock::now();
+    // A test of the cost (PSXR_FLAT_NO_WINDOW=1): the passes run, nothing goes to the window.
+    static const bool no_window = std::getenv("PSXR_FLAT_NO_WINDOW") != nullptr;
+    if (no_window) {
+        presented++;
+        return true;
+    }
 
     uint32_t index = 0;
     VkResult r = s.vkAcquireNextImageKHR(s.device, s.swapchain, kWait, VK_NULL_HANDLE, s.acquire_fence, &index);
@@ -692,21 +799,28 @@ bool FlatPresenter::PresentLocked(const CoreFrame& frame, bool* waited) {
     // The core draws its next frame meanwhile: the shared queue keeps the order (the headset's
     // way, Runtime::SubmitFrame); the next Present waits for this one first.
     s.done_pending = true;
-    VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-    pi.waitSemaphoreCount = 1;
-    pi.pWaitSemaphores = &s.rendered[index];
-    pi.swapchainCount = 1;
-    pi.pSwapchains = &s.swapchain;
-    pi.pImageIndices = &index;
+    const Clock::time_point t3 = Clock::now();
     {
-        LockGuard guard{*s.queue_lock};
-        r = s.vkQueuePresentKHR(s.queue, &pi);
+        std::scoped_lock lock{s.present_job_mutex};
+        s.present_index = index;
+        s.present_busy = true;
     }
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
-        s.stale = true;
-    } else if (r != VK_SUCCESS) {
-        VR_LOG_ERROR("flat: vkQueuePresentKHR: %d", static_cast<int>(r));
-        return false;
+    s.present_cv.notify_all();
+    const Clock::time_point t4 = Clock::now();
+    s.time_wait += ms(t0, t1);
+    s.time_passes += ms(t1, t2);
+    s.time_draw += ms(t2, t3);
+    (void)t4;
+    s.timed++;
+    if (s.timed == 600) {
+        // Where a Present's time goes, on the presenting thread (the core's): the GPU's last frame,
+        // the passes, the acquire and the drawing's submits, the present call.
+        VR_LOG_INFO("flat: per frame %.2f ms waiting for the last one, %.2f ms passes, %.2f ms acquire and draw "
+                    "(the present on its own thread); %u frames not drawn, a present under way",
+                    s.time_wait / s.timed, s.time_passes / s.timed, s.time_draw / s.timed, s.skipped);
+        s.skipped = 0;
+        s.time_wait = s.time_passes = s.time_draw = s.time_present = 0.0;
+        s.timed = 0;
     }
     if (!s.logged_size || presented % 600 == 0) {
         s.logged_size = true;

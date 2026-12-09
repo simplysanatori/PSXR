@@ -370,7 +370,10 @@ void RunScript(const QString& path)
 				// system hands it over: PCSX2's bindings take it (InputManager).
 				static const std::map<QString, int> keys = {{QStringLiteral("Return"), Qt::Key_Return},
 					{QStringLiteral("K"), Qt::Key_K}, {QStringLiteral("Up"), Qt::Key_Up}, {QStringLiteral("Down"), Qt::Key_Down},
-					{QStringLiteral("Left"), Qt::Key_Left}, {QStringLiteral("Right"), Qt::Key_Right}};
+					{QStringLiteral("Left"), Qt::Key_Left}, {QStringLiteral("Right"), Qt::Key_Right},
+					{QStringLiteral("F1"), Qt::Key_F1}, {QStringLiteral("F2"), Qt::Key_F2}, {QStringLiteral("F3"), Qt::Key_F3},
+					{QStringLiteral("F4"), Qt::Key_F4}, {QStringLiteral("F8"), Qt::Key_F8}, {QStringLiteral("Space"), Qt::Key_Space},
+					{QStringLiteral("Tab"), Qt::Key_Tab}};
 				const auto it = keys.find(arg);
 				QWindow* target = nullptr;
 				for (QWindow* w : QGuiApplication::allWindows())
@@ -387,6 +390,56 @@ void RunScript(const QString& path)
 						QCoreApplication::postEvent(target, new QKeyEvent(QEvent::KeyRelease, k, Qt::NoModifier));
 					});
 				}
+			}
+			else if (action == QLatin1String("action"))
+			{
+				// A menu bar action by its object name ("actionViewGameProperties").
+				for (QWidget* w : QApplication::topLevelWidgets())
+					if (w->inherits("MainWindow"))
+						if (auto* a = w->findChild<QAction*>(arg))
+						{
+							Console.WriteLn("PSXR script: action %s (%s)", arg.toUtf8().constData(), a->isEnabled() ? "enabled" : "DISABLED");
+							if (a->isEnabled())
+								a->trigger();
+						}
+			}
+			else if (action == QLatin1String("menu"))
+			{
+				// "menu menuSaveState 2": the menu as it opens, then its third item.
+				const QString name = arg.section(QLatin1Char(' '), 0, 0);
+				const int index = arg.section(QLatin1Char(' '), 1, 1).toInt();
+				for (QWidget* w : QApplication::topLevelWidgets())
+					if (w->inherits("MainWindow"))
+						if (auto* m = w->findChild<QMenu*>(name))
+						{
+							Q_EMIT m->aboutToShow();
+							QString items;
+							for (QAction* a : m->actions())
+								items += a->text() + (a->isChecked() ? QStringLiteral("*") : QString()) +
+										 (a->isEnabled() ? QString() : QStringLiteral(" (off)")) + QStringLiteral("; ");
+							Console.WriteLn("PSXR script: menu %s: %s", name.toUtf8().constData(), items.toUtf8().constData());
+							if (index >= 0 && index < m->actions().size() && m->actions()[index]->isEnabled())
+								m->actions()[index]->trigger();
+						}
+			}
+			else if (action == QLatin1String("menuplay"))
+			{
+				// The VR menu's Play as the shell calls it (ShellOptions::play): "menuplay PS1 PATH".
+				PsxrCoreHost::PlayFromMenu(arg.section(QLatin1Char(' '), 1).toStdString(), arg.section(QLatin1Char(' '), 0, 0).toStdString());
+			}
+			else if (action == QLatin1String("gamedepth"))
+			{
+				// The running PS1/PSP game's own 3D Depth, as its Properties' VR page writes it.
+				const std::string key = PsxrCoreHost::GameKey();
+				PSXR::VR::UI::WriteSetting(*PsxrDesktop::Store(), PSXR::VR::UI::SettingId::ThreeDDepth, arg.toDouble(),
+					PSXR::VR::UI::Scope::PerGame, key);
+				Console.WriteLn("PSXR script: 3D Depth %s for %s", arg.toUtf8().constData(), key.c_str());
+			}
+			else if (action == QLatin1String("closewindows"))
+			{
+				for (QWidget* w : QApplication::topLevelWidgets())
+					if (w->inherits("SettingsWindow") && w->isVisible())
+						w->close();
 			}
 			else if (action == QLatin1String("coreload"))
 				PsxrCoreHost::LoadState(arg.toStdString());

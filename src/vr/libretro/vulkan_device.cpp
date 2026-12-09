@@ -785,10 +785,11 @@ VKAPI_ATTR VkResult VKAPI_CALL HostQueueWaitIdle(VkQueue queue)
 
 VKAPI_ATTR VkResult VKAPI_CALL HostDeviceWaitIdle(VkDevice device)
 {
-  // Needs every queue of the device externally synchronised; the shared one is ours to lock.
+  // Needs every queue of the device externally synchronised; the shared one is ours to lock, and
+  // the second one too (pcsx2-qt's Flat presents on it).
   if (device != s_vk.device)
     return reinterpret_cast<PFN_vkDeviceWaitIdle>(s_vk.GetDeviceProcAddr(device, "vkDeviceWaitIdle"))(device);
-  QueueGuard lock;
+  DeviceGuard lock;
   return s_vk.DeviceWaitIdle(device);
 }
 

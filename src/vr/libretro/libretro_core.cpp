@@ -304,7 +304,7 @@ void ContextDestroy()
   if (!vk.device || !s.vk_interface.device)
     return;
   {
-    QueueGuard lock;
+    DeviceGuard lock;
     vk.DeviceWaitIdle(vk.device);
   }
   if (s.hw.context_destroy)
@@ -1600,7 +1600,7 @@ bool LibretroCore::Run()
   }
 
   {
-    QueueGuard lock;
+    DeviceGuard lock;
     if (s_vk.device)
       s_vk.DeviceWaitIdle(s_vk.device);
   }

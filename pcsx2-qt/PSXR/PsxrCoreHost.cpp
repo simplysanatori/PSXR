@@ -322,6 +322,18 @@ bool Launch(bool vr, const std::string& state)
 		s_own_device = true;
 		const auto& vk = PSXR::Libretro::s_vk;
 		s_flat = std::make_unique<VR::Flat::FlatPresenter>();
+		// The window's presents on the family's second queue when the shared device has one (the
+		// cores and the passes use the first): a slow present never holds the shared queue's lock.
+		for (const auto& [family, count] : vk.device_queues)
+		{
+			if (family == vk.queue_family && count >= 2)
+			{
+				VkQueue second = VK_NULL_HANDLE;
+				reinterpret_cast<PFN_vkGetDeviceQueue>(vk.GetDeviceProcAddr(vk.device, "vkGetDeviceQueue"))(
+					vk.device, family, 1, &second);
+				s_flat->SetPresentQueue(second, &PSXR::Libretro::s_vk.second_queue_lock);
+			}
+		}
 		if (!s_flat->Init(vk.GetInstanceProcAddr, vk.instance, vk.gpu, vk.device, vk.queue_family, vk.queue,
 				vk.queue_lock, PsxrDesktop::Store()))
 		{
@@ -617,6 +629,7 @@ namespace PsxrCoreHost
 			return;
 		s_game->Core().Request(paused ? VR::CoreCommand::Pause : VR::CoreCommand::Resume);
 		s_paused = paused;
+		::Console.WriteLn("PSXR: %s", paused ? "paused" : "resumed");
 		s_audio.SetPaused(paused);
 	}
 
@@ -713,8 +726,11 @@ namespace PsxrCoreHost
 
 	void SetFastForward(bool on)
 	{
-		if (s_running && s_game)
+		if (s_running && s_game && s_game->Core().FastForward() != on)
+		{
 			s_game->Core().SetFastForward(on);
+			::Console.WriteLn("PSXR: fast forward %s", on ? "on" : "off");
+		}
 	}
 
 	bool FastForward()
