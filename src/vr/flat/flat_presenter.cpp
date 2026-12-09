@@ -25,7 +25,8 @@ namespace PSXR::VR::Flat {
     X(vkAcquireNextImageKHR) X(vkQueuePresentKHR) X(vkCreateCommandPool) X(vkDestroyCommandPool)   \
     X(vkAllocateCommandBuffers) X(vkResetCommandBuffer) X(vkBeginCommandBuffer)                    \
     X(vkEndCommandBuffer) X(vkCmdPipelineBarrier) X(vkQueueSubmit) X(vkCreateFence)                \
-    X(vkDestroyFence) X(vkWaitForFences) X(vkResetFences) X(vkDeviceWaitIdle)
+    X(vkDestroyFence) X(vkWaitForFences) X(vkResetFences) X(vkDeviceWaitIdle) X(vkCreateSemaphore)              \
+    X(vkDestroySemaphore)
 
 namespace {
 
@@ -107,6 +108,8 @@ struct FlatPresenter::Impl {
     VkCommandPool pool = VK_NULL_HANDLE;
     VkCommandBuffer before = VK_NULL_HANDLE, after = VK_NULL_HANDLE;
     VkFence acquire_fence = VK_NULL_HANDLE, done_fence = VK_NULL_HANDLE;
+    bool done_pending = false; ///< the last frame's submit, its fence not waited yet (one in flight)
+    std::vector<VkSemaphore> rendered; ///< per swapchain image: drawn, the present waits on it
 
     // The window: `present_mutex` is held through Present, SetWindow and ClearWindow.
     std::mutex present_mutex;
@@ -129,10 +132,23 @@ struct FlatPresenter::Impl {
                 LockGuard guard{*queue_lock};
                 vkDeviceWaitIdle(device);
             }
+            WaitDone();
             screen.ForgetTargets(images);
+            for (VkSemaphore sem : rendered) {
+                vkDestroySemaphore(device, sem, nullptr);
+            }
+            rendered.clear();
             vkDestroySwapchainKHR(device, swapchain, nullptr);
             swapchain = VK_NULL_HANDLE;
             images.clear();
+        }
+    }
+    // The last frame's GPU work is done: its command buffers and the core's images are free.
+    void WaitDone() {
+        if (done_pending) {
+            vkWaitForFences(device, 1, &done_fence, VK_TRUE, kWait);
+            vkResetFences(device, 1, &done_fence);
+            done_pending = false;
         }
     }
     void DestroySurface() {
@@ -252,6 +268,11 @@ struct FlatPresenter::Impl {
         width = extent.width;
         height = extent.height;
         stale = false;
+        rendered.assign(n, VK_NULL_HANDLE);
+        for (VkSemaphore& sem : rendered) {
+            VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+            vkCreateSemaphore(device, &sci, nullptr, &sem);
+        }
         if (!screen.AddTargets(images, format, width, height)) {
             VR_LOG_ERROR("flat: the screen pass cannot draw into the window's images");
             DestroySwapchain();
@@ -262,17 +283,19 @@ struct FlatPresenter::Impl {
         return true;
     }
 
-    bool Submit(VkCommandBuffer cmd, VkFence fence) {
+    bool Submit(VkCommandBuffer cmd, VkFence fence, VkSemaphore signal = VK_NULL_HANDLE) {
         VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cmd;
+        si.signalSemaphoreCount = signal ? 1 : 0;
+        si.pSignalSemaphores = &signal;
         LockGuard guard{*queue_lock};
         return vkQueueSubmit(queue, 1, &si, fence) == VK_SUCCESS;
     }
 
     // The swapchain image from `from` to `to` (one command buffer, its own submit).
     bool Transition(VkCommandBuffer cmd, VkImage image, VkImageLayout from, VkImageLayout to,
-                    VkFence fence) {
+                    VkFence fence, VkSemaphore signal = VK_NULL_HANDLE) {
         vkResetCommandBuffer(cmd, 0);
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -295,7 +318,7 @@ struct FlatPresenter::Impl {
         }
         vkCmdPipelineBarrier(cmd, src, dst, 0, 0, nullptr, 0, nullptr, 1, &b);
         vkEndCommandBuffer(cmd);
-        return Submit(cmd, fence);
+        return Submit(cmd, fence, signal);
     }
 };
 
@@ -470,6 +493,9 @@ bool FlatPresenter::PresentLocked(const CoreFrame& frame, bool* waited) {
     if ((!s.swapchain || s.stale) && !s.MakeSwapchain()) {
         return false;
     }
+    // One frame in flight, as the headset's: the one before is done before its command buffers
+    // are recorded again.
+    s.WaitDone();
     std::string game;
     {
         std::scoped_lock game_lock{s.game_mutex};
@@ -523,7 +549,7 @@ bool FlatPresenter::PresentLocked(const CoreFrame& frame, bool* waited) {
     ok = ok && s.screen.Draw(shown, target, regions, n == 2);
     *waited = *waited || ok;
     ok = ok && s.Transition(s.after, target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                            VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, s.done_fence);
+                            VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, s.done_fence, s.rendered[index]);
     if (!ok) {
         VR_LOG_ERROR("flat: drawing the frame failed");
         LockGuard guard{*s.queue_lock};
@@ -531,11 +557,12 @@ bool FlatPresenter::PresentLocked(const CoreFrame& frame, bool* waited) {
         s.vkResetFences(s.device, 1, &s.done_fence);
         return false;
     }
-    // The frame's images are the core's again once this is done (the core may draw the next).
-    s.vkWaitForFences(s.device, 1, &s.done_fence, VK_TRUE, kWait);
-    s.vkResetFences(s.device, 1, &s.done_fence);
-    s.screen.Wait();
+    // The core draws its next frame meanwhile: the shared queue keeps the order (the headset's
+    // way, Runtime::SubmitFrame); the next Present waits for this one first.
+    s.done_pending = true;
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    pi.waitSemaphoreCount = 1;
+    pi.pWaitSemaphores = &s.rendered[index];
     pi.swapchainCount = 1;
     pi.pSwapchains = &s.swapchain;
     pi.pImageIndices = &index;
@@ -563,6 +590,7 @@ bool FlatPresenter::PresentLocked(const CoreFrame& frame, bool* waited) {
 void FlatPresenter::CoreStopped() {
     Impl& s = *d;
     std::scoped_lock lock{s.present_mutex};
+    s.WaitDone();
     s.screen.Idle();
     if (s.passes_ok) {
         s.passes.CoreStopped();

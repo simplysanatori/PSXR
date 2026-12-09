@@ -10,6 +10,7 @@
 
 #include "pcsx2/Config.h"
 #include "pcsx2/Host.h"
+#include "pcsx2/VMManager.h"
 #include "pcsx2/Host/AudioStream.h"
 #include "pcsx2/SIO/Pad/Pad.h"
 #include "pcsx2/SIO/Pad/PadDualshock2.h"
@@ -239,6 +240,7 @@ void ShowToast(const std::string& text)
 }
 
 void Finish();
+void RestartPadPoll();
 
 // Makes the device the game goes on and starts its core (the Qt thread). `state`: a state to load
 // once the core runs (a VR <-> Flat switch), empty none.
@@ -389,13 +391,26 @@ void Finish()
 	if (s_watch)
 		s_watch->stop();
 	PsxrVrHost::CoreEnded();
+	RestartPadPoll();
 	Console.WriteLn("PSXR: the game stopped");
 	if (s_hooks.state)
 		s_hooks.state(false, {});
 }
 
+// The pads' poll: every 8 ms while a game of this slot runs, PCSX2's 100 ms otherwise (no VM).
+void RestartPadPoll()
+{
+	QMetaObject::invokeMethod(g_emu_thread, [] {
+		if (VMManager::HasValidVM())
+			return; // the VM polls them itself
+		g_emu_thread->stopBackgroundControllerPollTimer();
+		g_emu_thread->startBackgroundControllerPollTimer();
+	}, Qt::QueuedConnection);
+}
+
 void Watch()
 {
+	RestartPadPoll();
 	if (!s_watch)
 	{
 		s_watch = new QTimer(qApp);

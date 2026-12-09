@@ -34,6 +34,7 @@
 #include <QtCore/QTimer>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QImage>
+#include <QtGui/QKeyEvent>
 #include <QtGui/QScreen>
 #include <QtGui/QWindow>
 #include <QtWidgets/QApplication>
@@ -360,6 +361,27 @@ void RunScript(const QString& path)
 					PsxrDesktop::Store()->Set(key.toStdString(), value == QLatin1String("true"));
 				else
 					PsxrDesktop::Store()->Set(key.toStdString(), static_cast<int64_t>(value.toLongLong()));
+			}
+			else if (action == QLatin1String("key"))
+			{
+				// A key pressed and let go on the game's window ("key Return"), as the window
+				// system hands it over: PCSX2's bindings take it (InputManager).
+				static const std::map<QString, int> keys = {{QStringLiteral("Return"), Qt::Key_Return},
+					{QStringLiteral("K"), Qt::Key_K}, {QStringLiteral("Up"), Qt::Key_Up}, {QStringLiteral("Down"), Qt::Key_Down},
+					{QStringLiteral("Left"), Qt::Key_Left}, {QStringLiteral("Right"), Qt::Key_Right}};
+				const auto it = keys.find(arg);
+				QWindow* target = nullptr;
+				for (QWindow* w : QGuiApplication::allWindows())
+					if (w->inherits("DisplaySurface") && w->isExposed())
+						target = w;
+				Console.WriteLn("PSXR script: key %s on %s", arg.toUtf8().constData(), target ? "the game's window" : "NO window");
+				if (target && it != keys.end())
+				{
+					QCoreApplication::postEvent(target, new QKeyEvent(QEvent::KeyPress, it->second, Qt::NoModifier));
+					QTimer::singleShot(200, qApp, [target, k = it->second] {
+						QCoreApplication::postEvent(target, new QKeyEvent(QEvent::KeyRelease, k, Qt::NoModifier));
+					});
+				}
 			}
 			else if (action == QLatin1String("coreload"))
 				PsxrCoreHost::LoadState(arg.toStdString());

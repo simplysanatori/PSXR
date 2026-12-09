@@ -76,9 +76,10 @@ public:
     /// The running game's per-game key (its own values for the passes), any thread.
     void SetGame(const std::string& key);
 
-    /// One frame of the core (the presenting thread): the passes, then the window. Waits on the
-    /// frame's semaphores (the screen pass does) and for its own GPU work before it returns, so
-    /// the core may reuse its image after. False: nothing shown (no window, or the swapchain could
+    /// One frame of the core (the presenting thread): the passes, then the window, submitted on
+    /// the shared queue after the frame's semaphores. One frame in flight, as the headset's
+    /// (Runtime::SubmitFrame): the next Present waits for this one's GPU work; the core's next
+    /// frame comes after it in the queue. False: nothing shown (no window, or the swapchain could
     /// not be made).
     bool Present(const CoreFrame& frame);
     /// A core stopped (the presenting thread): the passes let go of its images.
