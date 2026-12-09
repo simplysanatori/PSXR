@@ -2531,7 +2531,7 @@ void GPU_HW::LoadVertices()
         const bool sprite_like = !(pgxp && valid_w && is_3d) && IsPossibleSpritePolygon(vertices.data());
         psxr_alpha = PSXRLayerDraw(sprite_like ? PSXRLayerKind::Sprite : PSXRLayerKind::Polygon, textured,
                                    rc.transparency_enable, pgxp && valid_w && is_3d,
-                                   r.add32(GSVector4i::cxpr(0, 0, 1, 1)));
+                                   r); // a quad's vertices are its pixel edges: 16x16 is 16 wide
       }
       if (pgxp && valid_w && m_stereo_wanted)
         PSXRProbeConvergence(vertices.data(), num_vertices);

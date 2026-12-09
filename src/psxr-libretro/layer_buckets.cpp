@@ -29,6 +29,7 @@ constexpr int64_t kHudPieceDraw = 25;     // a HUD piece outside a box is drawn 
 constexpr int kHudAge = 20;               // frames a HUD piece has been around (not needed inside a HUD box)
 constexpr int kMotionStep = 128;          // motion score: + this a frame it moves, times 7/8 every frame
 constexpr int kHudMotion = 160;           // a HUD piece's motion score is below this
+constexpr int kMovedMotion = 600;         // this much (moving a good few frames running): it walks about
 constexpr int kBoxStill = 3;              // frames a text box holds still
 constexpr int64_t kBoxInside = 900;       // a piece is in a box when this much of it is
 constexpr int kTiledDraws = 12;           // a tiled plane: this many draws...
@@ -38,7 +39,9 @@ constexpr int64_t kPlaneCover = 450;      // a group over this much is a plane w
 constexpr int64_t kSpriteMaxDraw = 450;   // a sprite's biggest single draw
 constexpr int64_t kBigTile = 60;          // a draw this big is a piece of a picture (a plane cut in big tiles)
 constexpr int64_t kBackdropOverlap = 1150; // tiles of a backdrop may add up to this much (they overlap a little)
-constexpr int kAnchorSlack = 2;           // pixels a still piece may wobble
+constexpr int kAnchorSlack = 2;
+constexpr int32_t kFrameSlack = 10;
+constexpr int64_t kPictureCover = 40;     // tiles of one picture adding up to this much: a sprite in pieces       // a box's frame may stick out this far around it           // pixels a still piece may wobble
 constexpr uint8_t kMaxRunOrdinal = 3;
 
 constexpr uint64_t Mix(uint64_t x)
@@ -114,7 +117,8 @@ struct Buckets::Group
   int64_t anchor_cx = 0, anchor_cy = 0; // area-weighted centre then, 1/16 pixel
   int still_frames = 0;             // frames in a row it held still
   int motion = 0;                   // motion score
-  bool overlay = false;             // last frame: semi-transparent over most of the screen: no claim from now on
+  bool overlay = false;
+  bool moved = false;               // it has walked about at some point: a character, never a HUD piece             // last frame: semi-transparent over most of the screen: no claim from now on
 };
 
 // A group's draws in this frame.
@@ -341,6 +345,12 @@ void Buckets::Commit(uint8_t g, uint8_t proposed)
     }
     if (grp.candidate_frames >= kHysteresisFrames)
     {
+      if (m->explain)
+      {
+        char line[64];
+        std::snprintf(line, sizeof(line), "change g%u %u -> %u\n", g, grp.layer, proposed);
+        m->explain_text += line;
+      }
       grp.layer = proposed;
       grp.candidate_frames = 0;
       m_stats.bucket_changes++;
@@ -401,6 +411,7 @@ void Buckets::EndFrame()
                        Abs(static_cast<int>(cy - grp.anchor_cy)) <= kAnchorSlack * 16;
     grp.still_frames = still ? grp.still_frames + 1 : 0;
     grp.motion = grp.motion * 7 / 8 + ((still || grp.age == 0) ? 0 : kMotionStep);
+    grp.moved |= grp.motion >= kMovedMotion;
     if (!still)
     {
       grp.anchor_rect = f.rect;
@@ -414,11 +425,13 @@ void Buckets::EndFrame()
   std::vector<int64_t> covered(order.size());
   for (size_t i = 0; i < order.size(); i++)
     covered[i] = std::min(cover[i], s.frame[order[i]].area_sum * 1000 / A);
-  // A plane's piece: opaque, flat, and a big draw or all tiles.
+  // A plane's piece: flat, and a big draw or all tiles; opaque, or a big textured picture drawn in the
+  // semi-transparent mode (Tokimeki Memorial's scenes: most texels opaque, the see-through bit on a few).
   const auto plane_piece = [&](size_t k) {
     const FrameGroup& f = s.frame[order[k]];
-    return !f.semi && f.perspective == 0 &&
-           (f.max_draw_area * 1000 >= kBigTile * A || (f.tile_draws == f.draws && f.draws > 0));
+    const bool big = f.max_draw_area * 1000 >= kBigTile * A;
+    return f.perspective == 0 && (!f.semi || (f.textured && big)) &&
+           (big || (f.tile_draws == f.draws && f.draws > 0));
   };
 
   // Overlays (fades, glows) in pieces: no claim from the next frame on.
@@ -481,6 +494,7 @@ void Buckets::EndFrame()
   for (size_t i = 0; i < order.size(); i++)
     unit[i] = i;
   std::vector<bool> in_run(order.size(), false);
+  std::vector<Role> run_role(order.size(), kRoleNone);
   for (size_t i = lead; i < order.size();)
   {
     // Pieces of one plane are at one depth and scroll together, when the console says.
@@ -501,17 +515,21 @@ void Buckets::EndFrame()
     size_t j = i;
     int64_t sum = 0;
     uint32_t last = 0;
-    while (j < order.size() && plane_piece(j) && together(i, j) &&
+    // Textured only: an untextured block after a picture is a box, not a piece of it.
+    while (j < order.size() && plane_piece(j) && s.frame[order[j]].textured && together(i, j) &&
            (j == i || s.frame[order[j]].first < last || (big(j) && big(j - 1))))
     {
       last = std::max(last, s.frame[order[j]].last);
       sum += covered[j++];
     }
-    if (j - i >= 2 && sum >= kPlaneCover)
+    // Enough of the screen: a plane. Less, but a solid picture in pieces (a portrait in 16x16 tiles, one group
+    // per palette): a sprite, all of it.
+    if (j - i >= 2 && (sum >= kPlaneCover || sum >= kPictureCover))
     {
       for (size_t k = i; k < j; k++)
       {
         in_run[k] = true;
+        run_role[k] = (sum >= kPlaneCover) ? kRolePlane : kRoleSprite;
         unit[k] = i;
       }
     }
@@ -521,13 +539,9 @@ void Buckets::EndFrame()
   // The rest in draw order, so a piece can take the role of a box or sprite drawn before it that holds it.
   // `fallback`: what a HUD candidate is if it turns out not to be the HUD (below).
   std::vector<Role> fallback(order.size(), kRolePlane);
+  std::vector<bool> holds(order.size(), false); // a HUD box or window: what is inside it is HUD
   for (size_t i = lead; i < order.size(); i++)
   {
-    if (in_run[i])
-    {
-      role[i] = kRolePlane;
-      continue;
-    }
     const FrameGroup& f = s.frame[order[i]];
     const Group& grp = s.groups[order[i]];
     const int64_t own = Area(f.rect);
@@ -546,10 +560,13 @@ void Buckets::EndFrame()
     Role holder = kRoleNone;
     for (size_t j = lead; j < i && own > 0; j++)
     {
-      if ((role[j] == kRoleHud && cover[j] <= kHudBoxCover) || role[j] == kRoleSprite)
+      if ((role[j] == kRoleHud && holds[j]) || role[j] == kRoleSprite)
       {
-        if (Area(Intersect(f.rect, s.frame[order[j]].rect)) * 1000 >= kBoxInside * own &&
-            Area(s.frame[order[j]].rect) > own)
+        // A HUD box holds its frame too, which sits just outside it.
+        Rect hold = s.frame[order[j]].rect;
+        if (holds[j])
+          hold = {hold.x0 - kFrameSlack, hold.y0 - kFrameSlack, hold.x1 + kFrameSlack, hold.y1 + kFrameSlack};
+        if (Area(Intersect(f.rect, hold)) * 1000 >= kBoxInside * own && Area(hold) > own)
         {
           holder = role[j];
         }
@@ -561,19 +578,30 @@ void Buckets::EndFrame()
       continue;
     }
 
-    // HUD boxes: at an edge, semi-transparent or untextured, holding still.
-    if (edge(i, true) && cover[i] <= kHudBoxCover && (f.semi || !f.textured) &&
-        f.perspective == 0 && grp.still_frames >= kBoxStill)
+    // A piece of a plane or picture in tiles (found above): that, not HUD.
+    if (in_run[i])
     {
-      role[i] = kRoleHud;
+      role[i] = fallback[i] = run_role[i];
       continue;
     }
 
-    // HUD pieces: at an edge, around a while and holding still, drawn in small bits (still scenery at an edge,
+    // HUD boxes: untextured (a textured window is found through the text it holds, below), at an edge, holding
+    // still. A textured picture drawn semi-transparent at an edge is scenery, not a box.
+    if (edge(i, true) && cover[i] <= kHudBoxCover && !f.textured &&
+        f.perspective == 0 && grp.still_frames >= kBoxStill)
+    {
+      role[i] = kRoleHud;
+      holds[i] = true;
+      continue;
+    }
+
+    // HUD pieces: at an edge, around a while, holding still and never seen walking about (a character standing
+    // still at the bottom is not a HUD), a row of things (glyphs, digits, icons: a lone sprite isn't, nor a
+    // shadow), drawn in small bits (still scenery at an edge,
     // rocks in front, is drawn in bigger ones) and not a wide tiled strip (the ground).
     const bool wide_strip = tiled && int64_t{f.rect.x1 - f.rect.x0} * 1000 >= kWide * W; // a line of text isn't
     if (f.perspective == 0 && !wide_strip && f.max_draw_area * 1000 <= kHudPieceDraw * A && edge(i, false) && grp.age >= static_cast<uint32_t>(kHudAge) &&
-        grp.motion < kHudMotion)
+        grp.motion < kHudMotion && !grp.moved && f.draws >= 2 && f.semi_draws < f.draws)
     {
       role[i] = kRoleHud;
       continue;
@@ -600,6 +628,7 @@ void Buckets::EndFrame()
           Area(b) > own && Area(Intersect(r, b)) * 1000 >= kBoxInside * own)
       {
         role[j] = kRoleHud;
+        holds[j] = true;
       }
     }
   }
@@ -623,6 +652,25 @@ void Buckets::EndFrame()
         scene_after = true;
     }
   }
+
+  // A settled piece of a picture (big pieces or tiles) keeps being a plane or a sprite, whichever it has been:
+  // which of its tiles are on the screen changes as the camera pans, and with it whether its run covers enough
+  // to count as a plane. Its texture decides what it is, not where it is.
+  for (size_t i = lead; i < order.size(); i++)
+  {
+    const Group& grp = s.groups[order[i]];
+    if ((role[i] != kRolePlane && role[i] != kRoleSprite) || !plane_piece(i) || !grp.has_layer ||
+        grp.age <= static_cast<uint32_t>(kSettleFrames) || grp.layer == kBackdrop || grp.layer == kHud)
+    {
+      continue;
+    }
+    role[i] = (grp.layer % 2) ? kRolePlane : kRoleSprite;
+    if (role[i] == kRoleSprite)
+      unit[i] = i; // out of any plane unit
+  }
+  for (size_t i = 0; i < order.size(); i++)
+    if (role[i] == kRolePlane && role[unit[i]] != kRolePlane)
+      unit[i] = i; // its run's first group isn't a plane any more: a plane of its own
 
   // Plane tiers: far to near, a plane in tiles as one. By depth if any plane has one, else by scroll speed if
   // every plane has one and they differ, else by draw order (the order list already is).
@@ -672,15 +720,35 @@ void Buckets::EndFrame()
       std::stable_sort(sorted.begin(), sorted.end(),
                        [&](size_t a, size_t b) { return unit_speed(a) < unit_speed(b); });
   }
+  // A plane keeps the tier it has (planes coming and going while the camera pans would otherwise move every
+  // other one): far to near, a plane takes its old tier if that is no nearer than the planes before it allow
+  // and no farther than the one before it, else the tier its place among this frame's planes gives.
+  const auto committed_tier = [&](size_t i, bool sprite) {
+    const Group& grp = s.groups[order[i]];
+    if (!grp.has_layer || grp.layer == kBackdrop || grp.layer == kHud)
+      return -1;
+    const bool is_sprite = (grp.layer % 2) == 0;
+    return is_sprite == sprite ? (grp.layer - 1) / 2 : -1;
+  };
   std::vector<int> tier(order.size(), 0);
   const int64_t P = static_cast<int64_t>(sorted.size());
+  int prev = 0;
   for (int64_t k = 0; k < P; k++)
-    tier[sorted[static_cast<size_t>(k)]] = (P == 1) ? 1 : static_cast<int>((k * 2 + (P - 1) / 2) / (P - 1));
+  {
+    const size_t u = sorted[static_cast<size_t>(k)];
+    const int want = (P == 1) ? 1 : static_cast<int>((k * 2 + (P - 1) / 2) / (P - 1));
+    const int old = committed_tier(u, false);
+    const int t = (old >= prev) ? old : std::max(prev, want);
+    tier[u] = t;
+    prev = t;
+  }
   for (size_t i = 0; i < order.size(); i++)
     tier[i] = tier[unit[i]];
 
-  // Each group's layer.
+  // Each group's layer. A sprite stands on the last plane drawn before it, or keeps the plane it stood on if one
+  // of that tier was drawn before it this frame too.
   int last_plane_tier = 0;
+  uint32_t tiers_before = 0; // bit per tier of the planes drawn so far
   for (size_t i = 0; i < order.size(); i++)
   {
     uint8_t layer = kBackdrop;
@@ -694,12 +762,17 @@ void Buckets::EndFrame()
         break;
       case kRolePlane:
         last_plane_tier = tier[i];
+        tiers_before |= 1u << tier[i];
         layer = static_cast<uint8_t>(kFarPlane + 2 * tier[i]);
         break;
       case kRoleSprite:
       default:
-        layer = static_cast<uint8_t>(kFarSprites + 2 * last_plane_tier);
+      {
+        const int old = committed_tier(i, true);
+        const int t = (old >= 0 && (tiers_before & (1u << old))) ? old : last_plane_tier;
+        layer = static_cast<uint8_t>(kFarSprites + 2 * t);
         break;
+      }
     }
     if (s.explain)
     {

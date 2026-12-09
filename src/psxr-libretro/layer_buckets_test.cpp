@@ -175,7 +175,8 @@ void TestHysteresis()
     Frame f;
     f.Add(Kind::Fill, 0, {0, 0, W, H});
     f.Tiles(kTileset, {0, 160, W, H});
-    f.Add(Kind::Sprite, kHero, {x, 8, x + 16, 24});
+    for (int i = 0; i < 3; i++) // a counter: three digits
+      f.Add(Kind::Sprite, kFont, {x + i * 8, 8, x + i * 8 + 8, 16});
     return f.Run(b);
   };
   std::vector<uint8_t> g;
@@ -523,6 +524,79 @@ void TestPaletteTilesAndTexturedWindow()
   CHECK_EQ(b.GroupLayer(g[tiles + n_tiles + 2]), kHud);     // its text
 }
 
+/// Valkyrie Profile, recorded (vp-6000.state, frame 550): Lenneth, one 24x41 draw, standing still at the left
+/// edge near the bottom with her shadow (two small semi-transparent draws) under her, after the scene.
+void TestStandingCharacterAtEdge()
+{
+  std::printf("standing character at the edge\n");
+  Buckets b;
+  std::vector<uint8_t> g;
+  for (int t = 0; t < 120; t++)
+  {
+    Frame f;
+    f.Add(Kind::Fill, 0, {0, 0, 319, 224});
+    for (int y = 0; y < 224; y += 16)
+      for (int x = 0; x < 320; x += 32)
+        f.Add(Kind::Polygon, 0xB000 + static_cast<uint64_t>((x / 32 + y / 16) % 6), {x, y, x + 32, y + 16});
+    f.Add(Kind::Sprite, 0xC000, {25, 182, 37, 196}, true);      // shadow, two halves
+    f.Add(Kind::Sprite, 0xC000, {37, 182, 49, 196}, true);
+    f.Add(Kind::Sprite, 0xC100, {25, 150, 49, 191});             // Lenneth
+    g = f.Run(b);
+  }
+  CHECK(b.GroupLayer(g[g.size() - 1]) != kHud);
+  CHECK(b.GroupLayer(g[g.size() - 2]) != kHud);
+}
+
+/// Tokimeki Memorial, recorded (toki-nav/portrait.state, frame 100): the room in big pieces, the class (Yoshio
+/// and classmates) as eight big tiles drawn in the semi-transparent mode, Yoshio's face on top, then the green
+/// text box (untextured), its frame pieces around it and the text with its shadow (two groups, glyphs mixed).
+void TestTokimekiClassroom()
+{
+  std::printf("Tokimeki classroom\n");
+  Buckets b;
+  std::vector<uint8_t> g;
+  const int w = 320, h = 224;
+  for (int t = 0; t < 60; t++)
+  {
+    Frame f;
+    for (int y = 160; y < 224; y += 32)                            // the checkered border at the bottom
+      for (int x = 0; x < 320; x += 32)
+        f.Add(Kind::Sprite, 0xD000, {x, y, x + 32, y + 32});
+    f.Add(Kind::Sprite, 0xD100, {191, 0, 319, 159});               // the room
+    f.Add(Kind::Sprite, 0xD200, {0, 0, 191, 159});
+    for (int i = 0; i < 8; i++)                                    // the class, semi-transparent mode
+    {
+      const int x = (i % 4) * 128, y = (i / 4) * 119;
+      f.Add(Kind::Sprite, 0xD300 + static_cast<uint64_t>(i), {x, y, x + 128, y + 120}, true);
+    }
+    f.Add(Kind::Sprite, 0xD400, {103, 0, 215, 31}, true);         // Yoshio's hair
+    for (int i = 0; i < 4; i++)
+      f.Add(Kind::Sprite, 0xD500, {103 + i * 36, 31, 139 + i * 36, 159}, true); // Yoshio
+    f.Add(Kind::Polygon, 0, {26, 165, 293, 218});                   // the box, untextured
+    for (int i = 0; i < 4; i++)                                    // its frame
+      f.Add(Kind::Sprite, 0xD600, {23 + i * 72, 217, 95 + i * 72, 224}, true);
+    f.Add(Kind::Sprite, 0xD700, {15, 158, 31, 222}, true);
+    for (int i = 0; i < 19; i++)                                   // text and its shadow, mixed
+    {
+      const int x = 32 + (i % 20) * 12, y = 170 + (i / 20) * 16;
+      f.Add(Kind::Sprite, 0xD800, {x + 1, y + 1, x + 13, y + 15});
+      f.Add(Kind::Sprite, 0xD900, {x, y, x + 12, y + 14});
+    }
+    g = f.Run(b);
+  }
+  (void)w;
+  (void)h;
+  CHECK_EQ(b.GroupLayer(g[0]), kBackdrop);
+  for (size_t i = 22; i < 30; i++)
+    CHECK(b.GroupLayer(g[i]) != kHud);                             // the class isn't HUD
+  CHECK(b.GroupLayer(g[31]) != kHud);                              // Yoshio isn't
+  const size_t box = 35;
+  CHECK_EQ(b.GroupLayer(g[box]), kHud);
+  CHECK_EQ(b.GroupLayer(g[box + 1]), kHud);                        // its frame
+  CHECK_EQ(b.GroupLayer(g[box + 6]), kHud);                        // text
+  CHECK_EQ(b.GroupLayer(g[box + 7]), kHud);                        // shadow
+}
+
 void TestDeterministic()
 {
   std::printf("same input, same table\n");
@@ -560,6 +634,8 @@ int main()
   TestDialogueScene();
   TestStillPieceBeforeSceneIsNotHud();
   TestPaletteTilesAndTexturedWindow();
+  TestStandingCharacterAtEdge();
+  TestTokimekiClassroom();
   TestDeterministic();
   std::printf("%d checks, %d failed\n", s_checks, s_failures);
   return s_failures == 0 ? 0 : 1;
