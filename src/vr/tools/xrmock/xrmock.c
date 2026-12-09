@@ -1622,10 +1622,18 @@ static XrResult XRAPI_CALL mEndSession(XrSession s) {
             strcat(hist, t);
         }
         const int known = gFirstSets - gFirstUnknown;
+        int median = 0, below = 0;
+        for (int k = FIRST_LO; k <= FIRST_HI; k++) {
+            below += gFirstAge[k - FIRST_LO];
+            if (2 * below >= known) {
+                median = k;
+                break;
+            }
+        }
         fprintf(stderr,
                 "xrmock: tracked pictures at their first display, refreshes from the time their eyes were located for (actual minus "
-                "predicted): %s; mean %.2f; %d pictures, %d with poses not from a locate\n",
-                hist, known ? gFirstSum / known : 0.0, gFirstSets, gFirstUnknown);
+                "predicted): %s; median %d, mean %.2f; %d pictures, %d with poses not from a locate\n",
+                hist, median, known ? gFirstSum / known : 0.0, gFirstSets, gFirstUnknown);
     }
     if (gReleases) {
         fprintf(stderr, "xrmock: queue drain time at the releases: <0.5 ms %d, 0.5-1 %d, 1-2 %d, 2-4 %d, >4 %d\n", gWaitHist[0], gWaitHist[1], gWaitHist[2],
@@ -1980,8 +1988,10 @@ static XrResult XRAPI_CALL mEndFrame(XrSession s, const XrFrameEndInfo* ei) {
 static struct {
     XrTime time;
     XrPosef pose[2];
+    long seq; // PSXR imm-polish: the newest of several locates with the same poses wins
 } gLocates[LOCATES];
 static int gLocateNext = 0;
+static long gLocateSeq = 0;
 static XrResult XRAPI_CALL mLocateViews(XrSession s, const XrViewLocateInfo* li, XrViewState* vs, uint32_t cap, uint32_t* count, XrView* v) {
     (void)s;
     vs->viewStateFlags = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_TRACKED_BIT |
@@ -2022,6 +2032,7 @@ static XrResult XRAPI_CALL mLocateViews(XrSession s, const XrViewLocateInfo* li,
         gLocates[gLocateNext].pose[e] = v[e].pose;
     }
     gLocates[gLocateNext].time = li->displayTime;
+    gLocates[gLocateNext].seq = ++gLocateSeq;
     gLocateNext = (gLocateNext + 1) % LOCATES;
     UNLOCK();
     return XR_SUCCESS;
@@ -2043,8 +2054,8 @@ static void checkPoses(const XrCompositionLayerProjection* p, XrTime displayTime
     for (int i = 0; i < LOCATES; i++) {
         if (!gLocates[i].time) continue;
         if (samePose(&gLocates[i].pose[0], &p->views[0].pose)) {
-            left = i;
-            if (samePose(&gLocates[i].pose[1], &p->views[1].pose)) both = i;
+            if (left < 0 || gLocates[i].seq > gLocates[left].seq) left = i;
+            if (samePose(&gLocates[i].pose[1], &p->views[1].pose) && (both < 0 || gLocates[i].seq > gLocates[both].seq)) both = i;
         }
     }
     if (both < 0) {
@@ -2062,6 +2073,8 @@ static void checkPoses(const XrCompositionLayerProjection* p, XrTime displayTime
         const long f = lround((double)(displayTime - t) / (double)gPeriod);
         gFirstAge[(f < FIRST_LO ? FIRST_LO : f > FIRST_HI ? FIRST_HI : f) - FIRST_LO]++;
         gFirstSum += (double)(displayTime - t) / (double)gPeriod;
+        if (f >= FIRST_HI || f <= FIRST_LO)
+            trace("first display %ld refreshes from the locate (locate %ld of %ld)", f, gLocates[both].seq, gLocateSeq);
     }
     if (t == displayTime) gPoseSameTime++;
     else if (t < displayTime) gPoseEarlier++;
