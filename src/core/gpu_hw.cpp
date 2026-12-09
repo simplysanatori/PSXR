@@ -4354,7 +4354,9 @@ void GPU_HW::PSXRSetEyeUniforms(int eye)
   const float eye_f = static_cast<float>(eye);
   const float shift = (is_3d && !immersive.camera) ? eye_f * m_eye_shift_ndc : 0.0f;
   const float parallax = (is_3d && immersive.camera) ? -eye_f * immersive.eye_parallax : 0.0f;
-  const float hud = (eye != 0 && !is_3d) ? eye_f * m_hud_shift_ndc : 0.0f;
+  // HUD Depth with Immersive: 2D at zero shift is at infinity (no screen plane), so it can only come nearer.
+  const float hud_ndc = immersive.camera ? std::min(m_hud_shift_ndc, 0.0f) : m_hud_shift_ndc;
+  const float hud = (eye != 0 && !is_3d) ? eye_f * hud_ndc : 0.0f;
   const float zoom = (is_3d && !immersive.camera) ? m_camera_zoom : 1.0f;
   const float conv = m_convergence.value;
 
