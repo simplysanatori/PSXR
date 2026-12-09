@@ -31,6 +31,7 @@
 #include "vr/settings_store.h"
 #include "vr/frame_hooks.h"
 #include "vr/overlay_images.h"
+#include "vr/xr_frame_times.h"
 #include "vr/vulkan_bridge.h"
 #include "vr/xr_actions.h"
 #include "vr/xr_includes.h"
@@ -136,6 +137,7 @@ private:
     std::string profile;  ///< the XR thread
     OverlayImages overlays; ///< the XR thread
     uint64_t xr_frame = 0;
+    XrFrameTimes frame_times; ///< the XR thread
     std::mutex game_mutex;
     std::string game_key; ///< game_mutex
     Pacing pacing;
