@@ -952,7 +952,16 @@ void VrShell::SetStereoToggle(std::function<void()> toggle) {
 
 void VrShell::SetGames(FrameXr::Menu::GamesList games) {
     std::scoped_lock lock{s->games_mutex};
-    VR_LOG_INFO("shell: the Games tab lists %zu games", games ? games->games.size() : size_t{0});
+    size_t ps1 = 0, ps2 = 0, psp = 0;
+    if (games) {
+        for (const FrameXr::Menu::GameEntry& g : games->games) {
+            ps1 += g.system == FrameXr::Menu::GameSystem::PS1;
+            ps2 += g.system == FrameXr::Menu::GameSystem::PS2;
+            psp += g.system == FrameXr::Menu::GameSystem::PSP;
+        }
+    }
+    VR_LOG_INFO("shell: the Games tab lists %zu games (PS1 %zu, PS2 %zu, PSP %zu)",
+                games ? games->games.size() : size_t{0}, ps1, ps2, psp);
     s->games = std::move(games);
     s->games_new = true;
 }
