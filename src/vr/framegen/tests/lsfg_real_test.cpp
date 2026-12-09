@@ -236,7 +236,7 @@ int main() {
     uint8_t* mapped = nullptr;
     {
         VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bci.size = frame_bytes * 8; // 4 inputs (2 frames x 2 eyes) and 2 x 3 outputs... reused
+        bci.size = frame_bytes * (2 + 2 * LSFG_MAX_GENERATIONS); // 2 inputs, then the outputs
         bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
         vkCreateBuffer(device, &bci, nullptr, &buf);
         VkMemoryRequirements r{};
@@ -294,8 +294,17 @@ int main() {
     const VkBufferImageCopy region{0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0, 0, 0},
                                    {kW, kH, 1}};
 
-    for (const int ngen : {1, 3}) {
-        std::printf("-- %dx: %d generated frame%s\n", ngen + 1, ngen, ngen > 1 ? "s" : "");
+    // Azahar's 2x and 4x at its own times; PSXR's extension: 6x (5 frames) and frames at chosen
+    // times (lsfg_chain_set_timestamp), as placed at a PAL game's refreshes (50 -> 120: 0.2, 0.62).
+    struct Case {
+        int ngen;
+        std::vector<float> ts; ///< empty: the chain's own (g + 1) / (ngen + 1)
+    };
+    for (const Case& cs : {Case{1, {}}, Case{3, {}}, Case{5, {}}, Case{2, {0.2f, 0.625f}},
+                           Case{3, {0.1f, 0.45f, 0.9f}}}) {
+        const int ngen = cs.ngen;
+        std::printf("-- %d generated frame%s%s\n", ngen, ngen > 1 ? "s" : "",
+                    cs.ts.empty() ? " at the chain's own times" : " at chosen times");
         lsfg_chain* chains[2] = {};
         VkImage outs[2][LSFG_MAX_GENERATIONS] = {};
         for (int e = 0; e < 2; e++) {
@@ -312,6 +321,11 @@ int main() {
             ctx.ubo_align = std::max<VkDeviceSize>(props.limits.minUniformBufferOffsetAlignment, 16);
             ctx.mem_props = mp;
             ctx.get_device_proc_addr = gdpa;
+            ctx.log_msg = [](int is_error, const char* msg, void*) {
+                if (is_error) {
+                    std::printf("   %s\n", msg);
+                }
+            };
             chains[e] = lsfg_chain_new(&ctx, &mods, VkExtent2D{kW, kH}, 1.0f, views);
             CHECK(chains[e] != nullptr);
         }
@@ -335,6 +349,11 @@ int main() {
                 lsfg_chain_shared(chains[e], cb, frame);
             }
             if (frame == 1) {
+                for (int e = 0; e < 2 && !cs.ts.empty(); e++) {
+                    for (int g = 0; g < ngen; g++) {
+                        lsfg_chain_set_timestamp(chains[e], ngen, g, cs.ts[g]);
+                    }
+                }
                 vkCmdResetQueryPool(cb, ts_pool, 0, 2);
                 for (int e = 0; e < 2; e++) {
                     for (int g = 0; g < ngen; g++) {
@@ -375,7 +394,7 @@ int main() {
             for (int e = 0; e < 2; e++) {
                 x[e] = SquareX(mapped + (2 + e * LSFG_MAX_GENERATIONS + g) * frame_bytes);
             }
-            const double t = static_cast<double>(g + 1) / (ngen + 1);
+            const double t = cs.ts.empty() ? static_cast<double>(g + 1) / (ngen + 1) : cs.ts[g];
             const double want = real[0][0] + t * kMove;
             std::printf("   frame %d (t=%.2f): left square at x=%.1f (linear %.1f), right %.1f; "
                         "parallax %.1f px (real %u)\n",
@@ -386,6 +405,7 @@ int main() {
                 prev[e] = x[e];
             }
             CHECK(std::fabs((x[0] - x[1]) - kParallax) <= 3.0); // both eyes alike
+            CHECK(std::fabs(x[0] - want) <= 4.0);                 // at its time
         }
         std::printf("   GPU %.3f ms for %d generated frame%s, both eyes %ux%u (%.3f ms each)\n",
                     gen_ms, ngen, ngen > 1 ? "s" : "", kW, kH, gen_ms / ngen);
