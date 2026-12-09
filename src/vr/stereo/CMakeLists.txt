@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 PSXR contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# PSXR vr-stereo: Geometry 3D on the Stereo Screen (the setting, the core option, the toggle) and
+# its unit test. No OpenXR, no libretro.
+add_library(psxr_vr_stereo STATIC stereo_screen.cpp stereo_screen.h)
+target_link_libraries(psxr_vr_stereo PUBLIC psxr_vr psxr_vr_menu psxr_vr_settings)
+if(NOT MSVC)
+	target_compile_options(psxr_vr_stereo PRIVATE -Wall -Wextra)
+endif()
+
+enable_testing()
+add_executable(stereo_screen_test tests/stereo_screen_test.cpp)
+target_link_libraries(stereo_screen_test PRIVATE psxr_vr_stereo)
+add_test(NAME stereo_screen COMMAND stereo_screen_test)

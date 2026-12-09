@@ -39,7 +39,7 @@ public:
     /// The value used while a key has none of its own (the settings table's defaults).
     virtual void SetDefault(const std::string& key, const SettingValue& value) = 0;
     /// The key's own value goes (a game's value back to the global one); callbacks get the
-    /// default, if the key has one.
+    /// default, if the key has one, else the value it had (read the store for what applies now).
     virtual void Erase(const std::string& key) = 0;
 
     /// `key` empty: every key. Returns an id for Unsubscribe.

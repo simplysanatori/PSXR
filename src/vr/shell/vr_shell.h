@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -50,6 +51,9 @@ public:
     void SetCore(CoreControl* core, const ShellGame& game);
     /// The pad for the game, any thread.
     ShellPad Pad() const;
+    /// PSXR vr-stereo: what PadFilter's stereo event does (vr/stereo/stereo_screen.h Toggle), on
+    /// the XR thread while the menu is shut. Any thread; empty: nothing.
+    void SetStereoToggle(std::function<void()> toggle);
 
     void OnFrame(const FrameInput& in, FrameOverlay* out) override;
 
@@ -59,6 +63,7 @@ private:
     mutable std::mutex pad_mutex;
     ShellPad pad;
     std::mutex core_mutex; ///< held through OnFrame
+    std::function<void()> stereo_toggle; ///< core_mutex
     // Done callbacks, from the core's thread.
     std::mutex done_mutex;
     std::deque<CoreCommandResult> done;

@@ -87,6 +87,10 @@ public:
     /// The running game's per-game key (menu_settings.h): the screen reads its own values first.
     /// Empty: the global ones.
     void SetGame(const std::string& key);
+    /// The settings the screen reads (RuntimeOptions::settings; null: none).
+    SettingsStore* Settings() const {
+        return options.settings;
+    }
 
     // CoreFrameSink (the core's thread).
     bool WantsFrames() const override;

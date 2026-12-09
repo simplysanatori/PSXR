@@ -43,6 +43,7 @@ enum class SettingId : int {
     Display,
     Background,
     KeyColor,
+    Geometry3D, ///< PSXR vr-stereo: Settings, Display (PS2)
     Count,
 };
 
