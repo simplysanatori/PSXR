@@ -65,6 +65,16 @@ if [ ! -f "$INI" ]; then
   grep -q '^SetupWizardIncomplete = false$' "$INI" || echo "first start: the settings were not written"
 fi
 
+# The Steam Frame controllers drawn in VR: made from SteamVR's own models once (install.sh does it too), in the
+# background so this start does not wait; the next start draws them. 5 minutes at most.
+MODELS=$DATA/ARMSX2/frame-models
+if [ ! -f "$MODELS/frame_controller_right.model" ] && [ -x "$APP/bin/armsx2-qt" ] &&
+   [ -d /opt/steamvr/drivers/frame_controller/resources/rendermodels ]; then
+  echo "controller models: making them in the background"
+  LD_LIBRARY_PATH="$APP/lib" timeout 300 nice -n 19 "$APP/bin/armsx2-qt" --frame-controller-models "$MODELS" \
+    > "$DATA/logs/frame-models.log" 2>&1 &
+fi
+
 ARGS=(-datapath "$DATA" -fullscreen)
 [ "$BIGPICTURE" = 1 ] && ARGS+=(-bigpicture)
 [ -n "$STATE" ] && ARGS+=(-statefile "$STATE")
