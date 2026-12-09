@@ -170,6 +170,11 @@ bool GSRenderer::Merge(int field)
 	int y_offset[3] = { 0, 0, 0 };
 	const bool feedback_merge = m_regs->EXTWRITE.WRITE == 1;
 
+	// PSXR depth: GetOutput fills these for the circuits it finds kept depth for.
+	m_psxr_circuits.clear();
+	m_psxr_src[0] = {};
+	m_psxr_src[1] = {};
+
 	// Need to do this here, if the user has Anti-Blur enabled, these offsets can get wiped out/changed.
 	const bool game_deinterlacing = (PCRTCDisplays.PCRTCDisplays[0].prevFramebufferOffsets.y != PCRTCDisplays.PCRTCDisplays[0].framebufferOffsets.y) !=
 	                                (PCRTCDisplays.PCRTCDisplays[1].prevFramebufferOffsets.y != PCRTCDisplays.PCRTCDisplays[1].framebufferOffsets.y);
@@ -454,6 +459,37 @@ bool GSRenderer::Merge(int field)
 	{
 		// the two outputs are identical, skip drawing one of them (the one that is alpha blended)
 		tex[0] = nullptr;
+	}
+
+	// PSXR depth: each shown circuit's read and display rects, as the merge below uses them, for
+	// the present to map the kept depth onto the canvas (GSPsxrDepth.h). RC2 first, as it is drawn.
+	if (GSPsxrDepth::Enabled() && !feedback_merge && fs.x > 0 && fs.y > 0)
+	{
+		for (int i = 1; i >= 0; i--)
+		{
+			const GSPsxrDepth::Source& src = m_psxr_src[i];
+			if (!tex[i] || !src.depth || !PCRTCDisplays.PCRTCDisplays[i].enabled)
+				continue;
+			GSPsxrDepth::Circuit c;
+			c.depth = src.depth;
+			c.scale = src.scale;
+			c.rt_uv = src_gs_read[i];
+			c.dst_norm = dst[i] / GSVector4(fs).xyxy();
+			// target UV -> GS pixel -> the kept copy's UV
+			c.rt_uv_to_depth_uv = GSVector2(src.rt_px_to_depth_uv.x / src.rt_px_to_rt_uv.x,
+				src.rt_px_to_depth_uv.y / src.rt_px_to_rt_uv.y);
+			if (src.hud)
+			{
+				for (const GSVector4i& r : *src.hud)
+					c.hud.push_back(GSVector4(r) * GSVector4(src.rt_px_to_rt_uv.x, src.rt_px_to_rt_uv.y,
+						src.rt_px_to_rt_uv.x, src.rt_px_to_rt_uv.y));
+			}
+			// One picture read by both circuits the same way: once is enough.
+			if (!m_psxr_circuits.empty() && m_psxr_circuits.back().depth == c.depth &&
+				(m_psxr_circuits.back().rt_uv == c.rt_uv).alltrue() && (m_psxr_circuits.back().dst_norm == c.dst_norm).alltrue())
+				continue;
+			m_psxr_circuits.push_back(std::move(c));
+		}
 	}
 
 	const u32 c = (m_regs->BGCOLOR.U32[0] & 0x00FFFFFFu) | (m_regs->PMODE.ALP << 24);
@@ -1458,6 +1494,17 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 		else
 			g_gs_device->RemotePlayVSync(nullptr, GSVector4::zero(), GSVector4::zero());
 #endif
+
+		// PSXR depth: the shown frame's kept depth, mapped onto the canvas as the frame is
+		// (GSPsxrDepth.h), drawn before the present opens. Mono only: in Geometry 3D the core
+		// draws both eyes itself. Nothing for a frame without kept depth (FMVs, 2D screens).
+		if (GSPsxrDepth::Enabled() && current && !blank_frame && !m_psxr_circuits.empty() &&
+			GSConfig.GetStereoRenderMode() == GSStereoMode::Off)
+		{
+			const std::vector<GSPsxrDepth::Quad> quads = GSPsxrDepth::Quads(m_psxr_circuits, src_uv, draw_rect);
+			if (!quads.empty())
+				g_gs_device->PsxrDepthDraw(quads);
+		}
 
 		if (BeginPresentFrame(false))
 		{

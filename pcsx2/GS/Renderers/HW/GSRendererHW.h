@@ -574,6 +574,31 @@ private:
 	float m_userhacks_tcoffset_x = 0.0f;
 	float m_userhacks_tcoffset_y = 0.0f;
 	float m_stereo_ui_detect_threshold_cutoff = 0.0f;
+
+	// PSXR depth (GSPsxrDepth.h): the frame being drawn, per target (its depth-writing 3D draws
+	// and HUD rectangles since the depth buffer's last clear), and the depth kept at that clear.
+	struct PsxrDepthTarget
+	{
+		u32 bp = 0;
+		u32 z_draws = 0;
+		std::vector<GSVector4i> hud;
+	};
+	struct PsxrDepthKept
+	{
+		GSTexture* depth = nullptr; ///< R32F copy of the depth buffer at its clear
+		u32 rt_bp = ~0u;           ///< the target the copy is the depth of
+		std::array<u32, 8> shown_bp{}; ///< buffers that target was copied into whole (a display buffer)
+		u32 shown = 0;
+		GSVector2 rt_px_to_depth_uv;
+		float scale = 1.0f;
+		std::vector<GSVector4i> hud;
+		u32 age = 0;               ///< vsyncs since the copy
+	};
+	u32 m_psxr_ds_bp = ~0u; ///< the depth buffer followed (the last one cleared)
+	std::vector<PsxrDepthTarget> m_psxr_targets;
+	PsxrDepthKept m_psxr_kept;
+	void PsxrDepthNoteDraw(GSTextureCache::Target* rt, GSTextureCache::Target* ds, GSTextureCache::Source* src);
+	void PsxrDepthRelease();
 	GSStereoProjection::Tracker m_stereo_projection;
 	GSStereoShadow::Tracker m_stereo_shadow;
 	bool m_stereo_inverted_shadow_draw = false;

@@ -138,6 +138,7 @@ GSRendererHW::~GSRendererHW()
 
 void GSRendererHW::Destroy()
 {
+	PsxrDepthRelease();
 	CopyRunDisarm();
 	DropAllDeferredScratchCopies();
 	BurstMemoFlushWaiting();
@@ -153,6 +154,7 @@ void GSRendererHW::ReleaseDeviceObjects()
 	g_texture_cache->ReleaseKeptDeviceObjects();
 	// Only compared against a target's texture, but a texture of the new device can take its address.
 	m_date_chain_rt = nullptr;
+	PsxrDepthRelease();
 	GSRenderer::ReleaseDeviceObjects();
 }
 
@@ -319,9 +321,115 @@ void GSRendererHW::VSync(u32 field, bool registers_written, bool idle_frame)
 	// Inversion transactions are scoped to one rendered field.
 	m_stereo_shadow.Reset();
 	s_stereo_diagnostics.EndFrame();
+	// PSXR depth: a kept copy goes stale (FMVs, 2D screens), or isn't wanted any more.
+	if (m_psxr_kept.depth && (!GSPsxrDepth::Enabled() || ++m_psxr_kept.age > GSPsxrDepth::kMaxAge))
+		PsxrDepthRelease();
 	GSRenderer::VSync(field, registers_written, idle_frame);
 	if (GSConfig.StereoProjectionDepth && GSConfig.GetStereoRenderMode() != GSStereoMode::Off && !idle_frame)
 		m_stereo_projection.EndFrame();
+}
+
+void GSRendererHW::PsxrDepthRelease()
+{
+	if (m_psxr_kept.depth)
+		g_gs_device->Recycle(m_psxr_kept.depth);
+	m_psxr_kept = {};
+	m_psxr_targets.clear();
+	m_psxr_ds_bp = ~0u;
+}
+
+// PSXR depth: called for every draw while psxr_depth is on, before it is drawn (GSPsxrDepth.h).
+// A full-target, constant-Z, always-passing Z write with Z on is the depth buffer's clear: the
+// frame before it is done, so its depth is copied and tagged with the target that took the most
+// depth-writing draws, with that target's HUD. Between clears: count each target's depth-writing
+// 3D draws (ZTST GEQUAL/GREATER), and keep as HUD the rect of each draw on a target without a
+// depth test (no Z buffer, ZTE off or ZTST ALWAYS) that is not full-screen (fades, full-screen
+// effects). A whole-picture copy of the tagged target into another (the display buffer) shows it.
+void GSRendererHW::PsxrDepthNoteDraw(GSTextureCache::Target* rt, GSTextureCache::Target* ds, GSTextureCache::Source* src)
+{
+	if (!rt)
+		return;
+	const GSVector2i size = rt->GetUnscaledSize();
+	const float area = static_cast<float>(std::max(m_r.width(), 0)) * static_cast<float>(std::max(m_r.height(), 0));
+	const bool full = area >= GSPsxrDepth::kFullScreen * static_cast<float>(size.x) * static_cast<float>(size.y);
+	const bool z_on = ds && m_cached_ctx.TEST.ZTE;
+	const bool z_write = z_on && !m_cached_ctx.ZBUF.ZMSK;
+	const u32 ztst = m_cached_ctx.TEST.ZTST;
+
+	if (z_write && ztst == ZTST_ALWAYS && full && m_vt.m_eq.z)
+	{
+		// The clear. Keep the frame before it, if it drew 3D with this depth buffer.
+		const PsxrDepthTarget* best = nullptr;
+		if (ds->m_TEX0.TBP0 == m_psxr_ds_bp)
+		{
+			for (const PsxrDepthTarget& t : m_psxr_targets)
+			{
+				if (!best || t.z_draws > best->z_draws)
+					best = &t;
+			}
+		}
+		if (best && best->z_draws > 0)
+		{
+			GSTexture* const dtex = ds->m_texture;
+			GSTexture* copy = m_psxr_kept.depth;
+			if (!copy || copy->GetWidth() != dtex->GetWidth() || copy->GetHeight() != dtex->GetHeight())
+			{
+				if (copy)
+					g_gs_device->Recycle(copy);
+				copy = g_gs_device->CreateRenderTarget(dtex->GetWidth(), dtex->GetHeight(), GSTexture::Format::DepthColor, false);
+			}
+			if (copy)
+			{
+				g_gs_device->StretchRect(dtex, copy, ShaderConvert::DEPTH_COPY, Filter::Nearest);
+				m_psxr_kept.depth = copy;
+				m_psxr_kept.rt_bp = best->bp;
+				m_psxr_kept.shown = 0;
+				m_psxr_kept.rt_px_to_depth_uv = GSVector2(ds->m_scale / static_cast<float>(dtex->GetWidth()),
+					ds->m_scale / static_cast<float>(dtex->GetHeight()));
+				m_psxr_kept.scale = GSPsxrDepth::ScaleForBits(32 - 8 * GSLocalMemory::m_psm[ds->m_TEX0.PSM].fmt);
+				m_psxr_kept.hud = best->hud;
+				m_psxr_kept.age = 0;
+			}
+		}
+		m_psxr_targets.clear();
+		m_psxr_ds_bp = ds->m_TEX0.TBP0;
+		return;
+	}
+
+	// A copy of the kept target into another, whole: the display buffer.
+	if (m_psxr_kept.depth && src && src->m_from_target && src->m_from_target->m_TEX0.TBP0 == m_psxr_kept.rt_bp &&
+		rt->m_TEX0.TBP0 != m_psxr_kept.rt_bp && full)
+	{
+		if (m_psxr_kept.shown < m_psxr_kept.shown_bp.size())
+			m_psxr_kept.shown_bp[m_psxr_kept.shown++] = rt->m_TEX0.TBP0;
+		return;
+	}
+
+	const bool scene = z_write && (ztst == ZTST_GEQUAL || ztst == ZTST_GREATER);
+	const bool flat = !z_on || ztst == ZTST_ALWAYS;
+	if (!scene && (!flat || full))
+		return;
+	if (scene && m_psxr_ds_bp == ~0u)
+		m_psxr_ds_bp = ds->m_TEX0.TBP0;
+	if (scene && ds->m_TEX0.TBP0 != m_psxr_ds_bp)
+		return;
+	PsxrDepthTarget* t = nullptr;
+	for (PsxrDepthTarget& e : m_psxr_targets)
+	{
+		if (e.bp == rt->m_TEX0.TBP0)
+			t = &e;
+	}
+	if (!t)
+	{
+		if (m_psxr_targets.size() >= 16)
+			return;
+		t = &m_psxr_targets.emplace_back();
+		t->bp = rt->m_TEX0.TBP0;
+	}
+	if (scene)
+		t->z_draws++;
+	else if (t->hud.size() < GSPsxrDepth::kMaxHudRects)
+		t->hud.push_back(m_r);
 }
 
 GSTexture* GSRendererHW::GetOutput(int i, float& scale, int& y_offset)
@@ -359,6 +467,22 @@ GSTexture* GSRendererHW::GetOutput(int i, float& scale, int& y_offset)
 		rt->Update();
 		t = rt->m_texture;
 		scale = rt->m_scale;
+
+		// PSXR depth: the kept depth, when this target is the one it was kept for or a copy of it.
+		if (GSPsxrDepth::Enabled() && m_psxr_kept.depth &&
+			(rt->m_TEX0.TBP0 == m_psxr_kept.rt_bp ||
+				std::find(m_psxr_kept.shown_bp.begin(), m_psxr_kept.shown_bp.begin() + m_psxr_kept.shown, rt->m_TEX0.TBP0) !=
+					m_psxr_kept.shown_bp.begin() + m_psxr_kept.shown))
+		{
+			GSPsxrDepth::Source& out = m_psxr_src[index];
+			out.depth = m_psxr_kept.depth;
+			out.rt_px_to_depth_uv = m_psxr_kept.rt_px_to_depth_uv;
+			out.rt_px_to_rt_uv = GSVector2(rt->m_scale / static_cast<float>(t->GetWidth()), rt->m_scale / static_cast<float>(t->GetHeight()));
+			out.scale = m_psxr_kept.scale;
+			out.hud = &m_psxr_kept.hud;
+			if (i < 0)
+				m_psxr_src[0] = out;
+		}
 
 		const int delta = bp_adj - rt->m_TEX0.TBP0;
 		if (delta > 0 && curFramebuffer.FBW != 0)
@@ -6904,6 +7028,9 @@ void GSRendererHW::Draw()
 	else if (!skip_draw && !is_possible_mem_clear && !m_texture_shuffle && !m_channel_shuffle && !m_using_temp_z && !m_in_target_draw)
 		OpenRowRun(rt, ds, no_rt, no_ds);
 
+	// PSXR depth: the shown frame's depth and HUD are kept from here (GSPsxrDepth.h).
+	if (GSPsxrDepth::Enabled())
+		PsxrDepthNoteDraw(rt, ds, src);
 	if (!skip_draw)
 		DrawPrims(rt, ds, src, tmm);
 
