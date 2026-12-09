@@ -91,9 +91,9 @@ inline constexpr int kThreeDGeometry = 2;
 /// Geometry 3D: what 3D Depth turns on where the core has both kinds.
 inline constexpr int kThreeDConversionDefault = kThreeDGeometry;
 /// 3D Depth, 0..100 (Azahar's factor_3d: 100 = 2.2% of the picture's width per eye); 0 is Off,
-/// plain 2D. Off by default, as Geometry 3D's switch was (Azahar's default is 50).
+/// plain 2D. 50 by default, Azahar's: 3D on (owner, 2026-12-09).
 inline constexpr const char* kThreeDDepth = "VR/3d_depth";
-inline constexpr int kThreeDDepthDefault = 0;
+inline constexpr int kThreeDDepthDefault = 50;
 /// The 3D Depth a game gets from Geometry 3D's old switch.
 inline constexpr int kThreeDDepthOn = 50;
 /// Immersive Mode, per game: the head moves the game's camera (a core that has it for the game).

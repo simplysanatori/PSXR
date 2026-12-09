@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 PSXR contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
-// StereoScreen (host3d): 3D Depth Off by default (plain 2D), Geometry 3D's switch and Display's
+// StereoScreen (host3d): 3D Depth 50 by default (3D on, owner 2026-12-09; 0 is plain 2D), Geometry 3D's switch and Display's
 // Immersive still read, the start options per console, 3D Depth as the switch where the core has
 // one kind, the chord on Immersive Mode, the menu's writes reaching the core, a core with no 3D
 // left alone, the read-backs (has_3d, immersive_ok) in Caps and in the options, Z-Buffer 3D's
@@ -97,15 +97,15 @@ struct FakeCore {
 const std::string kDq8 = "SLUS-21207";
 const std::string kCrash = "SCUS-94900";
 
-void DefaultOff() {
-    g_name = "default off";
+void DefaultOn() {
+    g_name = "default on";
     MemorySettingsStore store;
     UI::SetDefaults(store);
     StereoScreen s(store, kDq8, "PS2");
-    CHECK(!s.On());
+    CHECK(s.On()); // 3D Depth 50: Geometry 3D, PS2's one kind
     std::map<std::string, std::string> opts;
     s.AddStartOptions(&opts);
-    CHECK(opts[StereoScreen::kPs2Option] == StereoScreen::kOff);
+    CHECK(opts[StereoScreen::kPs2Option] == StereoScreen::kOn);
     CHECK(opts[StereoScreen::kDepthOption] == StereoScreen::kOff);
     // The command line's value stays.
     std::map<std::string, std::string> given{{StereoScreen::kPs2Option, StereoScreen::kOn}};
@@ -118,7 +118,7 @@ void DefaultOff() {
           rows[0]->label == "Stereoscopic 3D" && rows[1]->id == UI::SettingId::ThreeDDepth &&
           rows[2]->id == UI::SettingId::ThreeDConversion);
     const UI::SettingRow& depth = UI::GetSettingRow(UI::SettingId::ThreeDDepth);
-    CHECK(depth.default_value == 0.0 && UI::FormatValue(depth, 0.0) == "Off" &&
+    CHECK(depth.default_value == 50.0 && UI::FormatValue(depth, 0.0) == "Off" &&
           UI::FormatValue(depth, 50.0) == "50%");
     const UI::SettingRow& row = UI::GetSettingRow(UI::SettingId::ThreeDConversion);
     CHECK(row.key == Keys::kThreeDConversion);
@@ -182,6 +182,7 @@ void ConsolesOptions() {
     g_name = "options per console";
     MemorySettingsStore store;
     UI::SetDefaults(store);
+    store.Set(Keys::kThreeDDepth, int64_t{0}); // from plain 2D (the default is 50)
     {
         FakeCore core = FakeCore::Ps1();
         StereoScreen s(store, kCrash, "PS1");
@@ -368,6 +369,7 @@ void ZBufferSink() {
     g_name = "Z-Buffer sink";
     MemorySettingsStore store;
     UI::SetDefaults(store);
+    store.Set(Keys::kThreeDDepth, int64_t{0}); // from plain 2D (the default is 50)
     StereoScreen s(store, kDq8, "PS2");
     ZBufferSettings got;
     int calls = 0;
@@ -410,7 +412,7 @@ void Separation() {
 } // namespace
 
 int main() {
-    DefaultOff();
+    DefaultOn();
     OldSwitchRead();
     ConsolesOptions();
     ToggleImmersive();

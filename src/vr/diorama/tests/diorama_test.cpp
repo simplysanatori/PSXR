@@ -342,6 +342,7 @@ TEST_CASE(SettingsAsConfig, "[psxr][diorama]") {
     CHECK_FALSE(Diorama::LayersShown(c));
 
     store.Set(Keys::kLayerSeparation, int64_t{3});
+    store.Set(Keys::kThreeDDepth, int64_t{0});
     c = Diorama::ReadConfig(store, "");
     CHECK(c.depth_level == 0u); // 3D Depth Off (host3d): no layers
     store.Set(Keys::kThreeDDepth, int64_t{50});
@@ -414,6 +415,7 @@ TEST_CASE(DioramaOptionsSetsCore, "[psxr][diorama]") {
         CHECK_FALSE(options.LayersOn());
         REQUIRE(sets.size() == 1u);
         CHECK(sets.back().second == "disabled");
+        store.Set(Keys::kThreeDDepth, int64_t{0});
         store.Set(Keys::kLayerSeparation, int64_t{2});
         CHECK_FALSE(options.LayersOn()); // 3D Depth Off (host3d)
         store.Set(Keys::kThreeDDepth, int64_t{50});
