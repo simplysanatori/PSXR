@@ -15,11 +15,24 @@
 #include "pcsx2/SIO/Pad/PadDualshock2.h"
 #include "pcsx2/VMManager.h"
 #include "pcsx2/VR/PsxrHooks.h"
+#include "pcsx2/VR/PsxrFrameCalls.h" // before any other libretro header (its include order)
+#include "pcsx2/VR/PSXRImmersive.h"
+#include "pcsx2/GS/Renderers/Common/GSPsxrDepth.h"
+#include "pcsx2/GS/Renderers/Vulkan/GSFoveationVK.h"
 
 #include "common/Console.h"
 
 #include "adapter_internal.h" // vr/libretro: the shared Vulkan device
+#include "vr_calls.h"          // vr/libretro: the VR calls, answered as for a libretro core
+
+// PsxrFrameCalls.h came first with the core's copy of the view calls, which has no status bits.
+#ifndef RETRO_VIDEO_VIEWS_STATUS_PRESENTS
+#define RETRO_VIDEO_VIEWS_STATUS_PRESENTS (1 << 0)
+#define RETRO_VIDEO_VIEWS_STATUS_STEREO (1 << 1)
+#define RETRO_VIDEO_VIEWS_STATUS_HMD (1 << 2)
+#endif
 #include "vr/libretro/libretro_frontend.h"
+#include "vr/post/post_shaders.h"
 #include "vr/session.h"
 #include "vr/settings_keys.h"
 #include "vr/shell/vr_shell.h"
@@ -59,6 +72,63 @@ std::string s_game; // the running game's serial (Qt thread)
 void OnQtThread(std::function<void()> job)
 {
 	QMetaObject::invokeMethod(qApp, std::move(job), Qt::QueuedConnection);
+}
+
+// ---- The native PS2's libretro environment (step 1 of the one app, PLAN.md) ----
+//
+// The PS2 VR code the libretro core has (pcsx2/VR: PsxrFrameCalls, PSXRImmersive) talks to its
+// frontend through environment calls. Here pcsx2-qt is that frontend: the VR calls get the same
+// answers psxr-vrhost gives a libretro core (src/vr/libretro/vr_calls.h), the options are
+// StereoScreen's (below). The GS thread (a presented frame), the CPU thread (each vsync) and the
+// Qt thread call in; one mutex keeps the calls' state.
+
+std::mutex s_env_mutex;
+std::mutex s_readback_mutex;               // VrSide::readback (StereoScreen reads it on its threads)
+PSXR::Libretro::VrSide s_side;             // s_env_mutex
+std::atomic<unsigned> s_env_frame{0};      // vsyncs, for the logs
+std::vector<std::string> s_option_storage; // GET_VARIABLE's answers stay alive (s_env_mutex)
+
+std::string Option(const char* key);
+
+bool NativeEnvironment(unsigned cmd, void* data)
+{
+	std::lock_guard lock(s_env_mutex);
+	VR::Runtime* xr = s_xr_frames.load();
+	if (bool result = false; PSXR::Libretro::VrEnvironment(s_side, cmd, data, s_env_frame, xr, &s_readback_mutex, &result))
+		return result;
+	switch (cmd)
+	{
+		case RETRO_ENVIRONMENT_GET_VARIABLE:
+		{
+			auto* var = static_cast<retro_variable*>(data);
+			const std::string value = Option(var->key);
+			if (value.empty())
+				return false;
+			if (s_option_storage.size() > 64)
+				s_option_storage.erase(s_option_storage.begin(), s_option_storage.begin() + 32);
+			s_option_storage.push_back(value);
+			var->value = s_option_storage.back().c_str();
+			return true;
+		}
+		default:
+			return false;
+	}
+}
+
+// The headset is there (VR on): GET_VR_FRAME_STATE answers, as psxr-vrhost's HMD status.
+void SetHmd(bool on)
+{
+	std::lock_guard lock(s_env_mutex);
+	s_side.vr_status = on ? (RETRO_VIDEO_VIEWS_STATUS_PRESENTS | RETRO_VIDEO_VIEWS_STATUS_STEREO | RETRO_VIDEO_VIEWS_STATUS_HMD) : 0;
+}
+
+// An option StereoScreen set that the PS2 reads itself (the rest go through AdjustConfig).
+void ApplyNativeOption(const std::string& key)
+{
+	if (key == "psxr_depth")
+		GSPsxrDepth::s_enabled.store(Option("psxr_depth") == "enabled", std::memory_order_relaxed);
+	else if (key == "armsx2_immersive")
+		PSXRImmersive::ApplyOptions(NativeEnvironment);
 }
 
 // ---- PSXR's 3D for the GS: StereoScreen's ARMSX2 options, without a libretro core ----
@@ -103,6 +173,8 @@ const std::map<std::string, std::vector<std::string>>& OptionValues()
 		for (int i = -100; i <= 100; i += 10)
 			v["armsx2_stereo_convergence"].push_back(std::to_string(i));
 		v["armsx2_dominant_eye"] = {"both", "left", "right"};
+		v["armsx2_immersive"] = {"disabled", "enabled"}; // PSXR Immersive (pcsx2/VR/PSXRImmersive.h)
+		v["psxr_depth"] = {"disabled", "enabled"};       // Z-Buffer 3D: the GS keeps the shown frame's depth
 		return v;
 	}();
 	return values;
@@ -163,7 +235,7 @@ VR::StereoScreen::CoreAccess NativeAccess()
 	VR::StereoScreen::CoreAccess access;
 	access.set = [](const std::string& key, const std::string& value) {
 		if (!OptionValues().contains(key))
-			return false; // no Z-Buffer 3D or Immersive in the native GS yet
+			return false;
 		{
 			std::scoped_lock lock{s_options_mutex};
 			std::string& now = s_options[key];
@@ -172,6 +244,7 @@ VR::StereoScreen::CoreAccess NativeAccess()
 			now = value;
 		}
 		Console.WriteLn("PSXR: %s = %s", key.c_str(), value.c_str());
+		ApplyNativeOption(key);
 		PostApplySettings();
 		return true;
 	};
@@ -179,8 +252,11 @@ VR::StereoScreen::CoreAccess NativeAccess()
 		const auto it = OptionValues().find(key);
 		return it == OptionValues().end() ? std::vector<std::string>{} : it->second;
 	};
+	// What the PS2 said for its own options (armsx2_immersive_ok, from PSXRImmersive::AfterFrame).
 	access.read_back = [](const std::string& key) {
-		return key == "armsx2_immersive_ok" ? std::string("false") : std::string();
+		std::lock_guard lock(s_readback_mutex);
+		const auto it = s_side.readback.find(key);
+		return it == s_side.readback.end() ? std::string() : it->second;
 	};
 	access.set_hmd = [](bool) {};
 	return access;
@@ -213,6 +289,13 @@ void SendAxis(int i, u32 bind, float value)
 void VSync()
 {
 	s_frames++;
+	s_env_frame++;
+	// As the libretro core's retro_run: the read-back of the frame before, then the head for the
+	// EE's next vsync, then this frame's foveation rings.
+	PSXRImmersive::AfterFrame(NativeEnvironment);
+	PSXRImmersive::BeforeFrame(NativeEnvironment);
+	if (GSFoveation::FrontendCan())
+		PsxrFrameCalls::AskFoveation(NativeEnvironment);
 	if (s_analog_frames > 0 && --s_analog_frames == 0)
 		Pad::SetControllerState(0, PadDualshock2::PAD_ANALOG, 0.0f);
 	if (!s_shell || !s_vr)
@@ -327,8 +410,9 @@ void OnGsFrame(const VKLibretro::Frame& f, void*)
 		xr->CoreStarting();
 		s_stopped = false;
 	}
-	if (!xr->WantsFrames())
-		return;
+	// What the PS2 tells a frontend about the frame (its views, Immersive's poses, its depth), then
+	// the headset's frame from it, the same way psxr-vrhost makes one for the libretro core.
+	PsxrFrameCalls::Present(NativeEnvironment, f);
 	VR::CoreFrame c;
 	c.color.image = f.image;
 	c.color.view = f.view;
@@ -336,19 +420,17 @@ void OnGsFrame(const VKLibretro::Frame& f, void*)
 	c.color.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 	c.color.width = f.width;
 	c.color.height = f.height;
-	if (f.stereo)
-	{
-		c.stereo = true;
-		for (int i = 0; i < 2; i++)
-			c.eye_rect[i] = {static_cast<int32_t>(f.eye[i][0]), static_cast<int32_t>(f.eye[i][1]), f.eye[i][2], f.eye[i][3]};
-	}
-	else
-	{
-		c.eye_rect[0] = {0, 0, f.width, f.height};
-	}
-	const VR::PixelRect& r = c.eye_rect[0];
-	c.aspect = r.height ? static_cast<float>(r.width) / static_cast<float>(r.height) : 4.0f / 3.0f;
+	c.aspect = f.height ? static_cast<float>(f.width) / static_cast<float>(f.height) : 4.0f / 3.0f; // the canvas, 1:1
 	c.picture = ++s_picture;
+	{
+		std::lock_guard lock(s_env_mutex);
+		PSXR::Libretro::BuildVrFrame(s_side, f.width, f.height, c.aspect, xr, &c);
+	}
+	c.color.scale = c.right.scale = PSXR::VR::Post::NativeScale("PS2", c.eye_rect[0].width, c.eye_rect[0].height);
+	if (s_core.FastForward() && xr->FrameInFlight())
+		return;
+	if (!xr->WantsFrames())
+		return;
 	xr->SubmitFrame(c);
 }
 
@@ -425,6 +507,13 @@ void StopXr()
 	s_xr->WaitEnded(5000);
 	PSXR::Libretro::StopVulkan(s_xr);
 	s_shell.reset();
+	// With PSXR_VK_VALIDATE: what the validation layer said (the test runs' check).
+	unsigned errors = 0, warnings = 0;
+	for (const auto& [tag, n] : PSXR::Libretro::ValidationErrors())
+		errors += n;
+	for (const auto& [tag, n] : PSXR::Libretro::ValidationWarnings())
+		warnings += n;
+	Console.WriteLn("PSXR: validation errors %u, warnings %u", errors, warnings);
 }
 
 // VKLibretro's say: the GS on the headset's device, or its own (the GS thread, between devices).
@@ -440,9 +529,14 @@ void SetGsOnHeadset(bool on)
 		VKLibretro::SetPacing(false);
 		VKLibretro::Active = true;
 		s_xr_frames = s_xr.get();
+		SetHmd(true);
+		// Foveated Rendering: asked before the GS makes its device, as the libretro core does at load.
+		GSFoveation::SetFrontendCan(PsxrFrameCalls::AskFoveation(NativeEnvironment));
 	}
 	else
 	{
+		SetHmd(false);
+		GSFoveation::SetFrontendCan(false);
 		VKLibretro::Active = false;
 		VKLibretro::Init = {};
 		VKLibretro::SetHWRenderInterface(nullptr);
@@ -459,6 +553,11 @@ void AttachGame()
 		auto stereo = std::make_shared<VR::StereoScreen>(*s_store, s_game, "PS2");
 		if (s_xr)
 			stereo->SetMaxShift([] { VR::Runtime* xr = s_xr_frames.load(); return xr ? xr->MaxShift() : 1.0f; });
+		// Z-Buffer 3D: the headset's pass makes the eyes from the PS2's depth (as psxr-vrhost).
+		stereo->SetZBufferSink([](const VR::ZBufferSettings& z) {
+			if (VR::Runtime* xr = s_xr_frames.load())
+				xr->SetZBuffer(z);
+		});
 		stereo->Attach(NativeAccess());
 		SetStereo(std::move(stereo));
 	}
@@ -663,7 +762,10 @@ namespace PsxrVrHost
 			if (serial == s_game)
 				return;
 			s_game = serial;
+			PSXRImmersive::Reset();
+			PsxrFrameCalls::Reset();
 			AttachGame();
+			PSXRImmersive::ApplyOptions(NativeEnvironment);
 			PostApplySettings();
 		});
 	}
