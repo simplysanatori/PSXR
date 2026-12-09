@@ -876,6 +876,13 @@ void cpuinfo_arm_linux_init(void) {
 			&temp_l2,
 			&temp_l3);
 
+		/*
+		 * PSXR: the counting pass above decides from the decoded L2 alone; this pass must too, or a core whose
+		 * L2 is unknown to the decoder but per-core in sysfs writes an L2 that was never allocated (a null
+		 * l2 under Android's ARM translation on x86, where the decoder knows no L2).
+		 */
+		const bool decoded_l2 = temp_l2.size != 0;
+
 		/* Try to read L2 cache size from sysfs (more accurate) */
 		uint32_t sysfs_l2_size =
 			cpuinfo_linux_read_sysfs_cache_size(arm_linux_processors[i].system_processor_id, 2);
@@ -890,7 +897,7 @@ void cpuinfo_arm_linux_init(void) {
 		}
 
 		/* Check if L2 is per-core by reading sysfs */
-		bool l2_is_per_core = (sysfs_l2_size > 0) &&
+		bool l2_is_per_core = decoded_l2 && (sysfs_l2_size > 0) &&
 			cpuinfo_linux_is_l2_per_core(arm_linux_processors[i].system_processor_id);
 
 		if (temp_l3.size != 0 || l2_is_per_core) {
@@ -935,7 +942,7 @@ void cpuinfo_arm_linux_init(void) {
 			} else if (l3_index < l3_count) {
 				processors[i].cache.l3 = l3 + l3_index;
 			}
-		} else if (temp_l2.size != 0) {
+		} else if (decoded_l2) {
 			/* Assume L2 is shared by cores in the same cluster */
 			if (arm_linux_processors[i].package_leader_id == arm_linux_processors[i].system_processor_id) {
 				l2_index += 1;
