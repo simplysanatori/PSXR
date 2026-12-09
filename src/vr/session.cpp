@@ -258,6 +258,9 @@ bool Runtime::Start(VkQueue queue_) {
                         vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock)) {
         super_res.Shutdown();
     }
+    // PSXR frame gen: the same (without it Frame Generation stays off).
+    frame_gen.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
+                   vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock);
     if (options.hooks &&
         !overlays.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
                        vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock)) {
@@ -577,8 +580,28 @@ void Runtime::SubmitFrame(const CoreFrame& core_frame) {
     // makes the eyes' pictures (the host's Z-Buffer 3D) goes before this point; the screen pass
     // and the swapchain's size take what it gives (its own images when a shader is on). ====
     CoreFrame shaded;
-    const CoreFrame& frame = ShadeFrame(core_frame, &shaded) ? shaded : core_frame;
+    const CoreFrame& shown = ShadeFrame(core_frame, &shaded) ? shaded : core_frame;
     // ==== end PSXR shaders ====
+    // ==== PSXR frame gen: the generated frames first, each handed off on its own, then the real
+    // one (the release thread holds each until its time, then the pacing gate). ====
+    FrameGen::Output generated[FrameGen::kMaxOutputs];
+    const int outputs = GenerateFrames(shown, generated);
+    for (int i = 0; i + 1 < outputs; i++) {
+        PresentFrame(generated[i].frame, generated[i].not_before_ns);
+        WaitReleased();
+        if (!WantsFrames()) {
+            return;
+        }
+    }
+    if (outputs > 0) {
+        PresentFrame(generated[outputs - 1].frame, generated[outputs - 1].not_before_ns);
+    } else {
+        PresentFrame(shown, 0);
+    }
+}
+
+void Runtime::PresentFrame(const CoreFrame& frame, int64_t not_before_ns) {
+    // ==== end PSXR frame gen ====
     const PixelRect left = frame.RectOf(Eye::Left);
     const PixelRect right = frame.RectOf(Eye::Right);
     const bool stereo = frame.stereo && !right.Empty();
@@ -633,6 +656,7 @@ void Runtime::SubmitFrame(const CoreFrame& core_frame) {
     pending.stereo = stereo;
     pending.aspect = frame.aspect > 0.1f ? frame.aspect : 4.0f / 3.0f;
     pending.picture = frame.picture;
+    pending.not_before_ns = not_before_ns; // PSXR frame gen
     handoff_cv.notify_all();
 }
 
@@ -652,6 +676,9 @@ void Runtime::ReleaseLoop() {
         const bool finished = presenter.Wait();
         if (!finished) {
             s_unfinished++;
+        }
+        if (job.not_before_ns > 0) { // PSXR frame gen: a frame's place between two game frames
+            std::this_thread::sleep_until(Clock::time_point(std::chrono::nanoseconds(job.not_before_ns)));
         }
         // The gate keeps a ~60 (30, 20) picture game's pictures 2 (4, 6) refreshes each at 120 Hz;
         // PAL's 50 has no such cadence, so its pictures go at once (todo, xr_pacer.h).
@@ -983,6 +1010,7 @@ void Runtime::CoreStopped() {
     presenter.Idle();    // lets go of the views of the core's images
     post.Idle();         // PSXR shaders: the same
     super_res.Idle();    // PSXR super resolution: the same, and its history starts again
+    frame_gen.Reset();   // PSXR frame gen: the chains' history is of this game
     super_res.ResetHistory();
 }
 
@@ -1085,6 +1113,7 @@ void Runtime::Shutdown() {
     }
     post.Shutdown(); // PSXR shaders
     super_res.Shutdown(); // PSXR super resolution
+    frame_gen.Destroy();  // PSXR frame gen
     presenter.Shutdown();
     overlays.Shutdown();
     if (vulkan) {

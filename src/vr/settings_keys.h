@@ -105,4 +105,12 @@ inline constexpr int kSuperResolutionDefault = 0; ///< Off
 inline constexpr const char* kSuperResolutionSharpness = "VR/super_resolution_sharpness";
 inline constexpr double kSuperResolutionSharpnessDefault = 75.0;
 
+// PSXR frame gen: Azahar VR's Frame Generation rows (vr/framegen), per game, every console. The
+// stored values are Azahar's (vr_frame_gen: 0 Off, 1 2x, 2 3x, 3 60, 4 90, 5 120 FPS).
+inline constexpr const char* kFrameGen = "VR/frame_gen";
+inline constexpr int kFrameGenDefault = 0; ///< Off
+/// Flow Scale, percent, 25..100 (Azahar's vr_frame_gen_flow).
+inline constexpr const char* kFrameGenFlow = "VR/frame_gen_flow";
+inline constexpr double kFrameGenFlowDefault = 75.0;
+
 } // namespace PSXR::VR::Keys

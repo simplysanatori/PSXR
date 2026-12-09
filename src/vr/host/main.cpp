@@ -40,6 +40,7 @@
 
 #include "host_run.h"
 
+#include "vr/framegen/dll_files.h" // PSXR frame gen
 #include "vr/post/shader_files.h"
 #include "vr/session.h"
 #include "vr/settings_store.h"
@@ -355,6 +356,8 @@ int main(int argc, char* argv[])
         folders.push_back(exe.parent_path() / "shaders");
       PSXR::VR::Post::SetShaderFolders(std::move(folders));
     }
+    // PSXR frame gen: Import Lossless.dll copies into <user folder>/lsfg, where it looks first.
+    PSXR::VR::FrameGen::SetUserFolder(s_opt.save_dir);
     so.play = [](const std::string& path, const std::string& console) {
       std::scoped_lock lock{s_play_mutex};
       s_play.emplace_back(path, console);
