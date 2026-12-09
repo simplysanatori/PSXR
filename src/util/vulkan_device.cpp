@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: (GPL-3.0 OR CC-BY-NC-ND-4.0)
 
 #include "vulkan_device.h"
+#include "vulkan_psxr_foveation.h"
+#include "psxr_foveation.h"
 #include "vulkan_builders.h"
 #include "vulkan_pipeline.h"
 #include "vulkan_stream_buffer.h"
@@ -513,6 +515,17 @@ bool VulkanDevice::SelectDeviceExtensions(ExtensionList* extension_list, bool en
            m_optional_extensions.vk_ext_full_screen_exclusive ? "supported" : "NOT supported");
 #endif
 
+  // A PSXR test: PSXR_VK_NO_DYNAMIC_RENDERING=1 draws with render passes as a device without dynamic rendering does
+  // (to run the render pass 2 side of foveation on a desktop GPU).
+  if (const char* val = std::getenv("PSXR_VK_NO_DYNAMIC_RENDERING");
+      val && StringUtil::FromChars<bool>(val).value_or(false) && m_optional_extensions.vk_khr_dynamic_rendering)
+  {
+    m_optional_extensions.vk_khr_dynamic_rendering = false;
+    m_optional_extensions.vk_khr_dynamic_rendering_local_read = false;
+    m_optional_extensions.vk_ext_fragment_shader_interlock = false;
+    WARNING_LOG("PSXR_VK_NO_DYNAMIC_RENDERING: drawing with render passes");
+  }
+
   if (IsBrokenMobileDriver())
   {
     // Push descriptor is broken on Adreno v502.. don't want to think about dynamic rendending.
@@ -537,6 +550,26 @@ bool VulkanDevice::SelectDeviceExtensions(ExtensionList* extension_list, bool en
     m_optional_extensions.vk_khr_dynamic_rendering_local_read = false;
     WARNING_LOG("Disabling VK_KHR_dynamic_rendering_local_read on broken AMD driver.");
 #endif
+  }
+
+  // PSXR foveation: VK_KHR_fragment_shading_rate (and VK_KHR_create_renderpass2, which it needs) only after the host
+  // said yes, and only where the GPU has the attachment rate. Nothing else changes when it doesn't.
+  m_optional_extensions.vk_khr_fragment_shading_rate = false;
+  if (PSXRFoveationVK::WantExtensions())
+  {
+    const auto listed = [&](const char* name) {
+      return std::any_of(available_extension_list.begin(), available_extension_list.end(),
+                         [&](const VkExtensionProperties& p) { return std::strcmp(p.extensionName, name) == 0; });
+    };
+    if (listed(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME) && listed(VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME) &&
+        PSXRFoveationVK::SupportsAttachmentRate(m_physical_device))
+    {
+      m_optional_extensions.vk_khr_fragment_shading_rate =
+        SupportsExtension(VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME, false) &&
+        SupportsExtension(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME, false);
+    }
+    INFO_LOG("PSXR foveation: VK_KHR_fragment_shading_rate {}",
+             m_optional_extensions.vk_khr_fragment_shading_rate ? "enabled" : "NOT available (foveation off)");
   }
 
   // Don't bother checking for maintenance 4/5 if we don't have 1-3, i.e. Vulkan 1.1.
@@ -701,6 +734,8 @@ bool VulkanDevice::CreateDevice(VkSurfaceKHR surface, bool enable_validation_lay
     if (m_optional_extensions.vk_ext_fragment_shader_interlock)
       Vulkan::AddPointerToChain(&device_info, &fragment_shader_interlock_feature);
   }
+  if (m_optional_extensions.vk_khr_fragment_shading_rate)
+    Vulkan::AddPointerToChain(&device_info, PSXRFoveationVK::DeviceFeatures());
 
   VkResult res;
   if (s_has_external_context && s_external_context.create_device)
@@ -1151,6 +1186,7 @@ VkRenderPass VulkanDevice::GetRenderPass(const GPUPipeline::GraphicsConfig& conf
 
   key.samples = static_cast<u8>(config.samples);
   key.feedback_loop = config.render_pass_flags;
+  key.psxr_foveated = ((config.render_pass_flags & GPUPipeline::PSXRFoveated) && PSXRFoveationVK::Enabled()) ? 1 : 0;
 
   const auto it = m_render_pass_cache.find(key);
   return (it != m_render_pass_cache.end()) ? it->second : CreateCachedRenderPass(key);
@@ -1187,6 +1223,7 @@ VkRenderPass VulkanDevice::GetRenderPass(VulkanTexture* const* rts, u32 num_rts,
   }
 
   key.feedback_loop = feedback_loop;
+  key.psxr_foveated = ((feedback_loop & GPUPipeline::PSXRFoveated) && PSXRFoveationVK::Enabled()) ? 1 : 0;
 
   const auto it = m_render_pass_cache.find(key);
   return (it != m_render_pass_cache.end()) ? it->second : CreateCachedRenderPass(key);
@@ -1966,7 +2003,8 @@ VkRenderPass VulkanDevice::CreateCachedRenderPass(RenderPassCacheKey key)
                                             subpass_dependency_ptr};
 
   VkRenderPass pass;
-  const VkResult res = vkCreateRenderPass(m_device, &pass_info, nullptr, &pass);
+  const VkResult res = key.psxr_foveated ? PSXRFoveationVK::CreateRenderPass(m_device, pass_info, &pass) :
+                                           vkCreateRenderPass(m_device, &pass_info, nullptr, &pass);
   if (res != VK_SUCCESS)
   {
     LOG_VULKAN_ERROR(res, "vkCreateRenderPass failed: ");
@@ -1994,6 +2032,16 @@ VkFramebuffer VulkanDevice::CreateFramebuffer(GPUTexture* const* rts, u32 num_rt
     fbb.AddAttachment(static_cast<VulkanTexture*>(rts[i])->GetView());
   if (ds)
     fbb.AddAttachment(static_cast<VulkanTexture*>(ds)->GetView());
+
+  // PSXR foveation: the eye's rate image after the others (the render pass from GetRenderPass has it).
+  if ((flags & GPUPipeline::PSXRFoveated) && PSXRFoveationVK::Enabled())
+  {
+    const VkImageView rate = PSXRFoveationVK::RateView(rt_or_ds->GetWidth(), rt_or_ds->GetHeight(),
+                                                       (flags & GPUPipeline::PSXRFoveatedRightEye) ? 1 : 0);
+    if (rate == VK_NULL_HANDLE)
+      return VK_NULL_HANDLE;
+    fbb.AddAttachment(rate);
+  }
 
   return fbb.Create(dev.m_device, false);
 }
@@ -2180,6 +2228,14 @@ bool VulkanDevice::CreateDevice(std::string_view adapter, bool threaded_presenta
   if (!CreateAllocator() || !CreatePersistentDescriptorPool() || !CreateCommandBuffers() || !CreatePipelineLayouts())
     return false;
 
+  // PSXR foveation: the attachment's properties and images, only with the extension (the host said yes).
+  if (m_optional_extensions.vk_khr_fragment_shading_rate &&
+      !PSXRFoveationVK::Init(m_instance, m_physical_device, m_device, m_allocator,
+                             m_optional_extensions.vk_khr_dynamic_rendering))
+  {
+    m_optional_extensions.vk_khr_fragment_shading_rate = false;
+  }
+
   if (threaded_presentation)
     StartPresentThread();
 
@@ -2249,6 +2305,7 @@ void VulkanDevice::DestroyDevice()
   DestroyPersistentDescriptorPool();
   DestroyPipelineLayouts();
   DestroyCommandBuffers();
+  PSXRFoveationVK::Shutdown(); // PSXR foveation: its rate images, before the allocator
   DestroyAllocator();
 
   for (auto& it : m_render_pass_cache)
@@ -3454,12 +3511,34 @@ void VulkanDevice::BeginRenderPass()
     }
   }
 
-  if (m_optional_extensions.vk_khr_dynamic_rendering &&
-      (m_optional_extensions.vk_khr_dynamic_rendering_local_read ||
-       !(m_current_render_pass_flags & GPUPipeline::ColorFeedbackLoop)))
+  const bool dynamic_rendering = m_optional_extensions.vk_khr_dynamic_rendering &&
+                                 (m_optional_extensions.vk_khr_dynamic_rendering_local_read ||
+                                  !(m_current_render_pass_flags & GPUPipeline::ColorFeedbackLoop));
+
+  // PSXR foveation: a pass that may have the shading rate attachment gets it under dynamic rendering while the level
+  // is above Off; a render pass made with it always has it (all full rate when Off). Its rate image is brought up
+  // to date here, outside the pass.
+  VkRenderingFragmentShadingRateAttachmentInfoKHR fsr_attachment = {
+    VK_STRUCTURE_TYPE_RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_INFO_KHR, nullptr, VK_NULL_HANDLE,
+    VK_IMAGE_LAYOUT_FRAGMENT_SHADING_RATE_ATTACHMENT_OPTIMAL_KHR, {}};
+  if ((m_current_render_pass_flags & GPUPipeline::PSXRFoveated) && PSXRFoveationVK::Enabled() &&
+      (m_num_current_render_targets > 0 || m_current_depth_target) &&
+      (!dynamic_rendering || PSXRFoveation::Active()))
+  {
+    const VulkanTexture* const rt_or_ds =
+      (m_num_current_render_targets > 0) ? m_current_render_targets[0] : m_current_depth_target;
+    const int eye = (m_current_render_pass_flags & GPUPipeline::PSXRFoveatedRightEye) ? 1 : 0;
+    PSXRFoveationVK::Refresh(GetCurrentCommandBuffer(), rt_or_ds->GetWidth(), rt_or_ds->GetHeight(), eye);
+    fsr_attachment.imageView = PSXRFoveationVK::RateView(rt_or_ds->GetWidth(), rt_or_ds->GetHeight(), eye);
+    fsr_attachment.shadingRateAttachmentTexelSize = {PSXRFoveationVK::Texel(), PSXRFoveationVK::Texel()};
+  }
+
+  if (dynamic_rendering)
   {
     VkRenderingInfoKHR ri = {
       VK_STRUCTURE_TYPE_RENDERING_INFO_KHR, nullptr, 0u, {}, 1u, 0u, 0u, nullptr, nullptr, nullptr};
+    if (fsr_attachment.imageView != VK_NULL_HANDLE)
+      ri.pNext = &fsr_attachment;
 
     std::array<VkRenderingAttachmentInfoKHR, MAX_RENDER_TARGETS> attachments;
     VkRenderingAttachmentInfoKHR depth_attachment;
@@ -3728,6 +3807,21 @@ void VulkanDevice::EndRenderPass()
 
 void VulkanDevice::SetPipeline(GPUPipeline* pipeline)
 {
+  // PSXR foveation: a pipeline not made for the shading rate attachment ends a pass that may have it, and the targets
+  // stay bound without it (GPU_HW marks only its VRAM pipelines; anything else drawn there is caught here).
+  if ((m_current_render_pass_flags & GPUPipeline::PSXRFoveated) && pipeline &&
+      !(static_cast<VulkanPipeline*>(pipeline)->GetRenderPassFlags() & GPUPipeline::PSXRFoveated))
+  {
+    static u32 s_unfoveated_pipelines = 0;
+    if (s_unfoveated_pipelines++ < 4)
+      WARNING_LOG("PSXR foveation: a pipeline without the foveation bit in a foveated pass, the pass goes without");
+    SetRenderTargets(reinterpret_cast<GPUTexture* const*>(m_current_render_targets.data()),
+                     m_num_current_render_targets, m_current_depth_target,
+                     static_cast<GPUPipeline::RenderPassFlag>(
+                       m_current_render_pass_flags &
+                       ~(GPUPipeline::PSXRFoveated | GPUPipeline::PSXRFoveatedRightEye)));
+  }
+
   // First draw? Bind everything.
   if (m_dirty_flags & DIRTY_FLAG_INITIAL)
   {
@@ -3943,7 +4037,11 @@ void VulkanDevice::PreDrawCheck()
     BeginRenderPass();
 
   DebugAssert(!(m_dirty_flags & DIRTY_FLAG_INITIAL));
-  const u32 update_mask = (m_current_render_pass_flags ? ~0u : ~DIRTY_FLAG_INPUT_ATTACHMENT);
+  // PSXR: the foveation bits don't count here.
+  const u32 update_mask = ((m_current_render_pass_flags & ~(GPUPipeline::PSXRFoveated | GPUPipeline::PSXRFoveatedRightEye |
+                                                            GPUPipeline::PSXRCoarse)) ?
+                             ~0u :
+                             ~DIRTY_FLAG_INPUT_ATTACHMENT);
   const u32 dirty = m_dirty_flags & update_mask;
   m_dirty_flags = m_dirty_flags & ~update_mask;
 

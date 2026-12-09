@@ -600,6 +600,11 @@ void Vulkan::GraphicsPipelineBuilder::SetDynamicRenderingDepthAttachment(VkForma
   m_rendering.stencilAttachmentFormat = stencil_format;
 }
 
+void Vulkan::GraphicsPipelineBuilder::AddToCreateInfoChain(const void* ptr)
+{
+  AddPointerToChain(&m_ci, ptr);
+}
+
 void Vulkan::GraphicsPipelineBuilder::AddDynamicRenderingInputAttachment(u32 color_attachment_index)
 {
   AddPointerToChain(&m_ci, &m_rendering_input_attachment_locations);
