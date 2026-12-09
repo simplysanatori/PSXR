@@ -662,6 +662,7 @@ void Runtime::FrameLoop() {
     SettingsStore* settings = options.settings;
     FrameXr::Input::InputFrame input_frame;
     std::string game;
+    Clock::time_point last_work_end{}; // XrFrameTimes
     while (!quit.load()) {
         if (!lost.load() && !PollEvents()) {
             break;
@@ -681,6 +682,7 @@ void Runtime::FrameLoop() {
         }
         XrFrameWaitInfo fwi{XR_TYPE_FRAME_WAIT_INFO};
         XrFrameState fs{XR_TYPE_FRAME_STATE};
+        const auto wait_call = Clock::now(); // XrFrameTimes
         XrResult r = xr.xrWaitFrame(session, &fwi, &fs);
         if (XR_FAILED(r)) {
             VR_LOG_ERROR("xr: xrWaitFrame: %s", ResultName(r));
@@ -688,6 +690,7 @@ void Runtime::FrameLoop() {
             continue;
         }
         period_ns = fs.predictedDisplayPeriod;
+        const auto work_start = Clock::now(); // XrFrameTimes
         XrFrameBeginInfo fbi{XR_TYPE_FRAME_BEGIN_INFO};
         r = queue_lock.With([&] { return xr.xrBeginFrame(session, &fbi); });
         if (XR_FAILED(r)) {
@@ -700,6 +703,7 @@ void Runtime::FrameLoop() {
         // The controllers, then the shell (menu, pointer, pad). Before the screen's layers: an
         // overlay's new picture is copied and released outside screens_mutex.
         FrameOverlay overlay;
+        int64_t hooks_ns = 0;
         if (options.hooks) {
             FrameInput in;
             in.input = &input_frame;
@@ -714,13 +718,21 @@ void Runtime::FrameLoop() {
                             Clock::now().time_since_epoch())
                             .count();
             in.frame = xr_frame;
+            const auto hooks_start = Clock::now();
             options.hooks->OnFrame(in, &overlay);
+            overlays.Poll(); // copies that finished are released, queued ones start
             for (int i = 0; i < kOverlayImages; i++) {
                 if (overlay.upload[i].pixels) {
                     overlays.Upload(session, swapchain_format, static_cast<OverlayImage>(i),
                                     overlay.upload[i]);
+                } else if (overlay.upload[i].prepare) {
+                    overlays.Prepare(session, swapchain_format, static_cast<OverlayImage>(i),
+                                     overlay.upload[i].width, overlay.upload[i].height);
                 }
             }
+            hooks_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() -
+                                                                            hooks_start)
+                           .count();
         }
 
         // The screen's place and shape: the game's own values (Per-Game), else the global ones.
@@ -826,6 +838,16 @@ void Runtime::FrameLoop() {
             s_shown++;
             s_layers += static_cast<uint32_t>(layers.size());
         }
+        const auto work_end = Clock::now();
+        frame_times.Add(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(work_end - work_start).count(),
+            hooks_ns,
+            last_work_end.time_since_epoch().count() == 0
+                ? 0
+                : std::chrono::duration_cast<std::chrono::nanoseconds>(wait_call - last_work_end)
+                      .count(),
+            fs.predictedDisplayTime, fs.predictedDisplayPeriod);
+        last_work_end = work_end;
     }
 }
 
@@ -847,6 +869,7 @@ void Runtime::LogSummary(double seconds) {
                 s_releases.exchange(0), s_timeouts.exchange(0), s_dropped.exchange(0),
                 s_unfinished.exchange(0), w, h, stereo ? "stereo" : "mono",
                 queue_lock.TakeMaxWaitUs() / 1000.0);
+    VR_LOG_INFO("xr: XR thread %.1fs: %s", seconds, frame_times.TakeLine().c_str());
     pacing.Second(seconds);
 }
 
