@@ -1,41 +1,86 @@
-# ARMSX2 — Native ARM64 JIT Fork of PCSX2
-[![All Platforms](https://img.shields.io/github/actions/workflow/status/ARMSX2/ARMSX2/build-all.yml?branch=master&label=All%20Platforms)](https://github.com/ARMSX2/ARMSX2/actions/workflows/build-all.yml)
+# PSXR
 
-ARMSX2 is a free and open-source PlayStation 2 (PS2) emulator based on PCSX2. Its purpose is to emulate the PS2's hardware, using a combination of MIPS CPU [Interpreters](<https://en.wikipedia.org/wiki/Interpreter_(computing)>), [Recompilers](https://en.wikipedia.org/wiki/Dynamic_recompilation) and a [Virtual Machine](https://en.wikipedia.org/wiki/Virtual_machine) which manages hardware states and PS2 system memory. This allows you to play PS2 games on your phone, PC, or gaming handheld, with many additional features and benefits.
+PS1, PS2 and PSP games in VR, running on the Valve Steam Frame. PC VR, Meta Quest and Vive XR Elite builds are coming.
 
-## Thank You
+It's my own project, built on [ARMSX2](https://github.com/ARMSX2/ARMSX2) (the PCSX2 fork with ARM64 recompilers) for PS2, DuckStation's GPL-3.0 code from September 2024 for PS1, and [PPSSPP](https://github.com/hrydgard/ppsspp) for PSP. I also make [Azahar VR](https://github.com/simplysanatori/AzaharVR) for 3DS, DS and GBA games and [Boto VR](https://github.com/simplysanatori/BotoVR) for GameCube and Wii.
 
-The ARMSX2 team is eternally indebted to the [PCSX2 project](https://pcsx2.net) it is based on. We are so fortunate to build on their 20 years of hardcore development.
+![PSXR](docs/images/cover.png)
 
-## About This Fork
+Not released yet.
 
-<img width="1920" height="1080" alt="ARMSX2" src="https://github.com/user-attachments/assets/c4170730-9fc0-4e75-9c66-bb605397a6b2" />
+## Features
 
-▶️ Watch: [PS2 Emulation on Android Has LEVELED UP](https://www.youtube.com/watch?v=noFBhUGmSYU) (Retro Game Corps)
+- Stereoscopic 3D with Geometry 3D for PS2 games
+- VR menu with global and per-game settings
+- Start another game without leaving VR
+- Quick Save and Quick Load
+- **Edit Controls**, with **Share Buttons**
+- Controls drawn for Steam Frame, Quest and XR Elite controllers, with L3 and R3 always the game's
 
-The upstream PCSX2 project ships an ARM64 *interpreter* build for ARM, but its high-performance **JIT recompilers** (EE, IOP, VU0, VU1, and vtlb fast memory) are x86-64 only. 
+## How it works
 
-**This fork exists to close that gap.** The goal is to preserve the correctness features of 20 years of PCSX2 development, while generating the fastest native ARM performance possible.
+- The game runs on the Frame itself and draws both eyes. Nothing is streamed from a PC.
+- One app holds all three emulators.
+- You supply your own games and the BIOS from your own consoles.
 
-**Current status:**
-- ✅ EE, VU (COP2, mVU, VU1), IOP jits fully complete with extensive unit test framework
-- ✅ Enhanced interpreter with no known accuracy divergence tested against real ps2 hardware
-- ✅ hardware-accurate floating point emulation in jit
-- ✅ hardware-accurate software renderer
-- ✅ Custom Adreno and Mali drivers with corresponding renderer backend
+## Requirements
 
-### Why LLMs / AI Were Used
+- A Steam Frame
+- Your own PS1, PS2 and PSP games
+- The BIOS from your own PS1 and PS2
 
-Our development team has seasoned developers with previous compiler experience, credits on shipped PS2 games, and contributions to many emulators for other platforms.
-However, we still use AI for development. Our goal is to produce the best emulator we can *by any means*. We are sensitive to the political issues surrounding AI, and we do not want our usage to be considered as a blanket endorsement of the technology.
-Still, we're just too passionate about making a good emulator to not use every tool at our disposal, even if it makes us look worse in the eyes of some. This isn't about us, it's about the emulator.
+## Controls
 
-## System Requirements
+One drawing covers the PS1 and PS2 controllers. The PSP has its own.
 
-ARMSX2 targets ARM64 across desktop (macOS, Windows, Linux) and mobile (Android, iOS/iPadOS), all from the single shared core. See [System Requirements](https://armsx2.net/docs/system-requirements) for details, and the [ARMSX2 docs](https://armsx2.net/docs/) for setup guides.
+<img src="docs/images/controls.png" width="49%" alt="Steam Frame"> <img src="docs/images/controls-quest.png" width="49%" alt="Quest and XR Elite">
 
-Please note that a BIOS dump from a legitimately-owned PS2 console is required to use the emulator. See [Dumping your BIOS](https://armsx2.net/docs/dumping-bios) and [Importing your BIOS](https://armsx2.net/docs/importing-bios).
+L3 and R3 always go to the game. Shortcuts sit behind **View** on the Frame and **Menu** on Quest and XR Elite.
 
-## Building
+| Steam Frame | Quest and XR Elite | What it does |
+|---|---|---|
+| **View**, **Menu** | **Menu** then **A**, **Menu** | Select, Start |
+| Hold **Menu** for 1 second | Hold **Menu** for 1 second | VR menu |
+| **View**, then right bumper | **Menu**, then right grip | Quick Save |
+| **View**, then left bumper held | **Menu**, then left grip held | Quick Load |
+| **View**, then right trigger | **Menu**, then right trigger | Fast Forward on or off |
+| **View**, then **L3** | **Menu**, then **B** | Immersive Mode on or off |
+| **View**, then **R3** | **Menu**, then **R3** | Reset the screen or view |
+| D-Pad | Left stick on **Auto** or **D-Pad** | D-Pad |
+| Hold **View** for 1.5 seconds | VR menu | Stop the game |
+| Grip | VR menu, **Move Screens** | Move the screen |
 
-Check out our [github actions](https://github.com/ARMSX2/ARMSX2/actions/workflows/build-all.yml) for the latest build recipe
+These are the defaults. The full list is in [docs/CONTROLS.md](docs/CONTROLS.md).
+
+## Roadmap (planned)
+
+- Geometry 3D and Z-Buffer 3D for PS1 and PSP, and Immersive for all three consoles
+- A **Mods** tab with the patches, cheats and texture packs from [PlayStation Game Fixes](https://github.com/simplysanatori/ps-game-fixes)
+- PC VR, then Meta Quest and Vive XR Elite
+
+## More
+
+- [Controls](docs/CONTROLS.md)
+- [ARMSX2's README](README.upstream.md)
+
+## Support
+
+https://ko-fi.com/sana748653
+
+## Credits
+
+- [ARMSX2](https://github.com/ARMSX2/ARMSX2) team: PS2 emulation, ARM64 recompilers, the desktop app
+- [PCSX2](https://pcsx2.net): the base of ARMSX2
+- [DuckStation](https://github.com/stenzek/duckstation) by Connor McLaughlin: PS1 emulation, from its last GPL-3.0 code
+- [PPSSPP](https://github.com/hrydgard/ppsspp) by Henrik Rydgård and contributors: PSP emulation and its VR support
+- [pcsx2-stereoscopic](https://github.com/AndrewGDX/pcsx2-stereoscopic) by AndrewGDX: PS2 stereo 3D
+- [Azahar VR](https://github.com/simplysanatori/AzaharVR): the VR layer and menu
+- [Exo 2](https://github.com/google/fonts/tree/main/ofl/exo2) (SIL OFL 1.1): the PSXR wordmark
+
+## Licence
+
+GPL-3.0 ([COPYING.GPLv3](COPYING.GPLv3)). PSXR is not affiliated with or endorsed by Sony Interactive Entertainment.
+
+## How this was made
+
+I started this project and used AI (Claude) to speed up development. I write, review and fix code by hand all the way through, keep the AI's work checked and reined in, and aim to keep the port as lightweight as possible. I test it on my own Steam Frame.
