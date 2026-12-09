@@ -21,6 +21,8 @@ public:
     /// Gives /interaction_profiles/valve/frame_controller. Without it SteamVR translates the
     /// Frame's controllers into another profile and the D-pad, View and the bumpers are missing.
     static constexpr const char* kFrameControllerExtension = "XR_VALVE_frame_controller_interaction";
+    /// PSXR android: the VIVE XR Elite's controllers (asked for on Android only).
+    static constexpr const char* kFocus3ControllerExtension = "XR_HTC_vive_focus3_controller_interaction";
 
     XrActions() = default;
     ~XrActions();
@@ -28,8 +30,8 @@ public:
     XrActions& operator=(const XrActions&) = delete;
 
     /// After xrCreateInstance: the actions and the suggested bindings. `has_frame_controller`:
-    /// kFrameControllerExtension was enabled.
-    bool Create(XrInstance instance, bool has_frame_controller);
+    /// kFrameControllerExtension was enabled; `has_focus3`: kFocus3ControllerExtension was.
+    bool Create(XrInstance instance, bool has_frame_controller, bool has_focus3 = false);
     /// After xrCreateSession: attaches the set and makes the aim spaces.
     bool Attach(XrSession session);
     /// xrSyncActions, every action, the aim poses and the head (`view` in `base`) at `time`.

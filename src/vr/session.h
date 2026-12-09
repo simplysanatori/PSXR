@@ -58,7 +58,21 @@ struct RuntimeOptions {
     /// The menu, the pointer and the pad (vr/shell): called on the XR thread each frame. Null: no
     /// input is read and nothing is drawn over the screen.
     FrameHooks* hooks = nullptr;
+    /// PSXR android: the JavaVM* and the activity (a global ref), for xrInitializeLoaderKHR and
+    /// XrInstanceCreateInfoAndroidKHR. Null off Android. Meta's runtime wants the activity, not
+    /// the application context (a plain context leaves the session in IDLE).
+    void* android_vm = nullptr;
+    void* android_activity = nullptr;
 };
+
+/// PSXR: the layers a frame can really carry. Meta's runtime reports 32 and drops the whole frame
+/// (XR_ERROR_LAYER_LIMIT_EXCEEDED) above 16; Azahar VR's LayerLimitFor.
+inline uint32_t LayerLimitFor(const std::string& system_name, uint32_t reported) {
+    const bool meta = system_name.find("Oculus") != std::string::npos ||
+                      system_name.find("Meta") != std::string::npos ||
+                      system_name.find("Quest") != std::string::npos;
+    return meta && reported > 16 ? 16 : reported;
+}
 
 /// One XR session showing one core's picture on a floating screen. Start order: CreateInstance,
 /// then the host makes its Vulkan instance and device through Vulkan() (VulkanHooks), then

@@ -145,6 +145,21 @@ bool Runtime::CreateInstance() {
         return false;
     }
     auto& xr = Xr();
+#ifdef __ANDROID__
+    // PSXR android: the Khronos loader finds the runtime through the activity (Azahar VR's).
+    if (options.android_vm && options.android_activity && xr.xrInitializeLoaderKHR) {
+        XrLoaderInitInfoAndroidKHR init{XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR};
+        init.applicationVM = options.android_vm;
+        init.applicationContext = options.android_activity;
+        const XrResult init_r =
+            xr.xrInitializeLoaderKHR(reinterpret_cast<const XrLoaderInitInfoBaseHeaderKHR*>(&init));
+        if (XR_FAILED(init_r)) {
+            VR_LOG_ERROR("xr: xrInitializeLoaderKHR: %s", ResultName(init_r));
+            return false;
+        }
+        VR_LOG_INFO("xr: Android OpenXR loader initialized");
+    }
+#endif
     uint32_t count = 0;
     XrResult r = xr.xrEnumerateInstanceExtensionProperties(nullptr, 0, &count, nullptr);
     if (XR_FAILED(r)) {
@@ -174,6 +189,16 @@ bool Runtime::CreateInstance() {
     if (options.hooks && offers(XrActions::kFrameControllerExtension)) {
         enabled_extensions.emplace_back(XrActions::kFrameControllerExtension);
     }
+#ifdef __ANDROID__
+    // PSXR android: the activity for the instance; the XR Elite's controllers by their own profile.
+    if (options.android_vm && options.android_activity &&
+        offers(XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME)) {
+        enabled_extensions.emplace_back(XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME);
+    }
+    if (options.hooks && offers(XrActions::kFocus3ControllerExtension)) {
+        enabled_extensions.emplace_back(XrActions::kFocus3ControllerExtension);
+    }
+#endif
     // PSXR foveation: the eye gaze where the runtime offers it (only this one: SteamVR on the
     // Frame refused the instance with META/FB foveation's). Never a reason to fail: dropped
     // and asked again below.
@@ -187,6 +212,14 @@ bool Runtime::CreateInstance() {
         list += " " + n;
     }
     XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO};
+#ifdef __ANDROID__
+    XrInstanceCreateInfoAndroidKHR android_ci{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
+    if (HasExtension(XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME)) {
+        android_ci.applicationVM = options.android_vm;
+        android_ci.applicationActivity = options.android_activity;
+        ci.next = &android_ci;
+    }
+#endif
     std::strncpy(ci.applicationInfo.applicationName, options.app_name.c_str(),
                  XR_MAX_APPLICATION_NAME_SIZE - 1);
     ci.applicationInfo.applicationVersion = 1;
@@ -221,7 +254,8 @@ bool Runtime::CreateInstance() {
     }
     // Before the session: the bindings are suggested once, then attached to it.
     if (options.hooks) {
-        actions_ok = actions.Create(instance, HasExtension(XrActions::kFrameControllerExtension));
+        actions_ok = actions.Create(instance, HasExtension(XrActions::kFrameControllerExtension),
+                                    HasExtension(XrActions::kFocus3ControllerExtension));
         if (!actions_ok) {
             VR_LOG_ERROR("xr: no controller actions: the menu and the pad get no input");
         }
@@ -247,7 +281,7 @@ bool Runtime::CreateInstance() {
     XrSystemProperties sys{XR_TYPE_SYSTEM_PROPERTIES};
     xr.xrGetSystemProperties(instance, system, &sys);
     system_name = sys.systemName;
-    max_layers = std::max<uint32_t>(1, sys.graphicsProperties.maxLayerCount);
+    max_layers = std::max<uint32_t>(1, LayerLimitFor(system_name, sys.graphicsProperties.maxLayerCount));
     max_width = std::max<uint32_t>(256, sys.graphicsProperties.maxSwapchainImageWidth);
     max_height = std::max<uint32_t>(256, sys.graphicsProperties.maxSwapchainImageHeight);
     VR_LOG_INFO("xr: system %s (max %u layers, %ux%u max swapchain)", sys.systemName, max_layers,

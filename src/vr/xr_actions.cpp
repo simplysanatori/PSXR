@@ -113,7 +113,7 @@ XrActions::~XrActions() {
     Destroy();
 }
 
-bool XrActions::Create(XrInstance instance_, bool has_frame_controller) {
+bool XrActions::Create(XrInstance instance_, bool has_frame_controller, bool has_focus3) {
     Destroy();
     instance = instance_;
     hand_path[0] = ToPath(instance, "/user/hand/left");
@@ -205,6 +205,11 @@ bool XrActions::Create(XrInstance instance_, bool has_frame_controller) {
     touch.push_back({y, path("/user/hand/left/input/y/click")});
     touch.push_back({menu, path("/user/hand/left/input/menu/click")});
     Suggest(instance, "/interaction_profiles/oculus/touch_controller", touch);
+    // PSXR android: the XR Elite's Focus 3 controllers (squeeze/value and the same buttons as
+    // Touch). Quest 3/3S's Touch Plus takes the Touch bindings above.
+    if (has_focus3) {
+        Suggest(instance, "/interaction_profiles/htc/vive_focus3_controller", touch);
+    }
     return true;
 }
 
