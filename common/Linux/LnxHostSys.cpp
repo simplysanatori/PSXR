@@ -661,8 +661,17 @@ bool PageFaultHandler::Install(Error* error)
 	// Android keeps one process across game launches, so the VM lifecycle can call
 	// Install() more than once. Make it idempotent instead of tripping the release
 	// assert below (which aborts the CPU thread on the second game boot).
+	// Idempotent by what is installed, not by a flag: a host running several cores
+	// in one process (PSXR) puts its own handlers back between them, and the next
+	// boot has to take SIGSEGV again or the first fastmem fault is a crash.
 	if (s_installed)
-		return true;
+	{
+		struct sigaction current;
+		if (sigaction(SIGSEGV, nullptr, &current) == 0 && (current.sa_flags & SA_SIGINFO) &&
+			current.sa_sigaction == SignalHandler)
+			return true;
+		s_installed = false;
+	}
 	pxAssertRel(!s_installed, "Page fault handler has already been installed.");
 
 	struct sigaction sa;
