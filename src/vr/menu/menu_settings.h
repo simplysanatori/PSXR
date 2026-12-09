@@ -63,6 +63,12 @@ enum class SettingId : int {
     AutoDepth,
     InvertDepth,
     EdgeFill,
+    // PSXR foveation: Settings, Graphics, before Shader (vr/foveation/foveation_rows.h)
+    FoveatedRendering,
+    FoveationInnerRing,
+    FoveationMiddleRing,
+    FoveationMiddleRate,
+    FoveationOuterRate,
     // PSXR shaders: Settings, Graphics, the Picture block (Azahar VR's rows, vr/post)
     Shader,
     CustomShader, ///< a file name in the store, a number on the row (vr/post/shader_files.h)
@@ -186,6 +192,8 @@ struct SettingState {
     /// psxr_layers there); `game_3d`: the core says the game is 3D.
     bool layers_ok = false;
     bool game_3d = false;
+    /// PSXR foveation: the device has variable-rate shading (vr/foveation/foveation_state.h).
+    bool can_foveate = false;
 
     /// The value shown: the game's in Per-Game, else the global one.
     double Get(SettingId id) const;
@@ -199,7 +207,7 @@ struct SettingState {
 
 /// Why a row can't be changed.
 enum class Lock { None, GlobalOnly, NoGame, CannotCurve, NoImmersive, No3D, Not3DMode, NoLayers,
-                  Game3D, NoScreen };
+                  Game3D, NoScreen, CannotFoveate };
 
 /// Whether the row is on the menu at all (console, controllers, shown_with).
 bool IsShown(const SettingRow& row, const SettingState& state);

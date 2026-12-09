@@ -57,6 +57,9 @@ endif()
 
 enable_testing()
 
+# PSXR foveation: the rings, the gaze in each eye's picture, the cores' answer (no XR or Vulkan).
+add_subdirectory(foveation)
+
 # PSXR shaders: the post-process pass (in psxr_vr) and its CPU half (the menu's Shader rows).
 add_subdirectory(post)
 

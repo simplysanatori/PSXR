@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <utility>
 
+#include "vr/foveation/foveation_rows.h" // PSXR foveation
 #include "vr/menu/menu_settings_3d.h"
 #include "vr/post/post_shaders.h"
 #include "vr/post/shader_files.h"
@@ -210,6 +211,7 @@ std::vector<SettingRow> MakeRows() {
              {"Crop", Keys::kEdgeFillCrop, "Trims both sides."},
              {"Black", Keys::kEdgeFillBlack, "Leaves it black."}})));
     }
+    Foveation::AddRows(rows); // PSXR foveation: Azahar's place, right before Shader
     // ---- Settings, Graphics: PSXR shaders, the Picture block (Azahar VR's rows, names, choices,
     // tooltips and order: Shader, then Custom Shader or Shader Strength and CRT Curvature). It goes
     // right below the 3D block. ----
@@ -532,6 +534,9 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
     if (const Lock lock = DioramaLock(row, state); lock != Lock::None) {
         return lock;
     }
+    if (const Lock lock = Foveation::RowLock(row, state); lock != Lock::None) { // PSXR foveation
+        return lock;
+    }
     // PSXR shaders: Immersive has no screen; the shader runs on the screen modes only (3D Depth
     // Off, plain 2D, included). ImmersiveOn is the one place that knows how Immersive is chosen.
     if ((row.id == SettingId::Shader || row.id == SettingId::CustomShader ||
@@ -561,6 +566,8 @@ std::string ExplainLock(Lock lock) {
         return "The Diorama is for 2D games; this one is 3D.";
     case Lock::NoScreen: // PSXR shaders; the owner's wording (2026-12-09)
         return "Turn off Immersive Mode to change it.";
+    case Lock::CannotFoveate: // PSXR foveation; the owner's wording (2026-12-09)
+        return Foveation::kCannotFoveate;
     case Lock::None:
         break;
     }
@@ -731,6 +738,7 @@ void WriteSetting(SettingsStore& store, SettingId id, double value, Scope scope,
     } else if (scope == Scope::Global) {
         store.Set(row.key, stored);
     }
+    Foveation::AfterWrite(store, id, value, scope, game); // PSXR foveation: a level's rings
 }
 
 void UseGlobalValues(SettingsStore& store, MenuSection section, const std::string& game) {
