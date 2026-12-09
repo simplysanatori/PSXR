@@ -49,7 +49,8 @@ namespace PSXRImmersive
 		bool s_tracked = false;
 		bool s_ok_sent = false;
 		bool s_ok_reported = false;
-		bool s_frame_state_refused = false;
+		unsigned s_frame_state_retry = 0; // retro_runs until GET_VR_FRAME_STATE is asked again after a refusal
+		bool s_frame_state_said = false;
 
 		// PSXR_IMMERSIVE_POSE=yaw,pitch[,x,y,z] (degrees, metres): a fixed head for desktop runs without a frontend
 		// pose. Development only.
@@ -136,7 +137,7 @@ namespace PSXRImmersive
 			VR::CameraDriver::SetHead(head);
 			return;
 		}
-		if (!DevPose(&head) && !s_frame_state_refused)
+		if (!DevPose(&head) && (s_frame_state_retry == 0 || --s_frame_state_retry == 0))
 		{
 			retro_vr_frame_state fs = {};
 			if (env(RETRO_ENVIRONMENT_GET_VR_FRAME_STATE, &fs))
@@ -149,9 +150,12 @@ namespace PSXRImmersive
 			}
 			else
 			{
-				// No headset (or a frontend without the call): no pose, so the camera stays the game's.
-				s_frame_state_refused = true;
-				Console.WriteLn("(VR) Immersive: the frontend gives no VR frame state; the camera stays the game's.");
+				// No headset now (or a frontend without the call): no pose, so the camera stays the game's. Asked
+				// again about once a second.
+				s_frame_state_retry = 60;
+				if (!s_frame_state_said)
+					Console.WriteLn("(VR) Immersive: the frontend gives no VR frame state; the camera stays the game's.");
+				s_frame_state_said = true;
 			}
 		}
 		VR::CameraDriver::SetHead(head);
@@ -159,7 +163,7 @@ namespace PSXRImmersive
 
 	bool Tracked()
 	{
-		s_tracked = s_enabled && VR::CameraDriver::GetStatus().armed;
+		s_tracked = s_enabled && VR::CameraDriver::GetStatus().tracking;
 		return s_tracked;
 	}
 
@@ -188,6 +192,7 @@ namespace PSXRImmersive
 	{
 		s_tracked = false;
 		s_ok_sent = false;
-		s_frame_state_refused = false;
+		s_frame_state_retry = 0;
+		s_frame_state_said = false;
 	}
 }

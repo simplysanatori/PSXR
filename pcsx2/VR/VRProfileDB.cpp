@@ -533,6 +533,14 @@ namespace
 			}
 			CameraHeadBasisOp op;
 			op.address = addr.value();
+			if (n.has_child("counter"))
+			{
+				const std::optional<u32> c = parseAddress(nodeVal(n["counter"]));
+				if (c.has_value() && inMainRam(c.value(), 4) && (c.value() & 3) == 0)
+					op.counter_address = c.value();
+				else
+					Console.WarningFmt("(VR) ProfileDB: Serial '{}' camera.headBasis counter is not a word in main RAM; ignoring it.", serial);
+			}
 			readOptionalFloat(serial, n, "axisSignYaw", "camera.headBasis axisSignYaw", op.axis_sign_yaw);
 			readOptionalFloat(serial, n, "axisSignPitch", "camera.headBasis axisSignPitch", op.axis_sign_pitch);
 			readOptionalFloat(serial, n, "axisSignRoll", "camera.headBasis axisSignRoll", op.axis_sign_roll);

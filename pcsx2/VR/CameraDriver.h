@@ -29,6 +29,7 @@ namespace VR::CameraDriver
 		bool has_profile = false; ///< a profile with a camera block matched the disc
 		bool drivable = false;    ///< ... and this port can drive it (immersive_ok)
 		bool armed = false;       ///< switched on, pose valid, guards pass: writing this vsync
+		bool tracking = false;    ///< armed, and the game's camera took the head lately (PSXR: headBasis counter)
 		unsigned writes = 0;      ///< camera ops written at the last armed vsync
 	};
 

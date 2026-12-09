@@ -111,9 +111,13 @@ namespace VR::ProfileDB
 	// the j-th head axis (right, up, back) in the reference space's coordinates, i.e. the transpose of the head's
 	// rotation matrix. Identity whenever the driver is not armed, so a cave still reached sees no turn. The
 	// cave owns how the game's axes map onto these (`axisSign*` flips an axis before the write).
+	//
+	// `counter`: a word the cave adds one to each time it runs. Then the driver calls a frame tracked only while
+	// it keeps moving (the game is drawing its 3D camera), not on screens where the camera code does not run.
 	struct CameraHeadBasisOp
 	{
 		u32 address = 0;
+		u32 counter_address = 0; ///< 0: none (tracked whenever armed)
 		float axis_sign_yaw = 1.0f;
 		float axis_sign_pitch = 1.0f;
 		float axis_sign_roll = 1.0f;

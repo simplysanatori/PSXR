@@ -503,6 +503,9 @@ namespace VR::CameraDriver
 
 		// PSXR: camera.headBasis. Rows of the transposed head rotation (see CameraHeadBasisOp); identity when off.
 		std::vector<u32> s_basis_written; // addresses the driver wrote a turned basis to
+		u32 s_counter_last = 0;           // the cave's run counter at the last vsync
+		u64 s_counter_moved_vsync = 0;    // when it last changed
+		constexpr u64 kCounterQuietVsyncs = 8; // a 20 fps game updates its camera every 3 vsyncs
 
 		void WriteBasis(u32 address, const Mat3& m)
 		{
@@ -754,9 +757,11 @@ namespace VR::CameraDriver
 		Status s_status;
 		std::atomic<bool> s_state_loaded{false};
 
-		void PublishStatus(const std::string& serial, const ProfileDB::Profile* profile, bool armed, unsigned writes)
+		void PublishStatus(const std::string& serial, const ProfileDB::Profile* profile, bool armed, unsigned writes,
+			bool tracking = false)
 		{
 			std::lock_guard lock(s_status_mutex);
+			s_status.tracking = armed && tracking;
 			s_status.serial = serial;
 			s_status.has_profile = profile && profile->camera.has_value();
 			s_status.drivable = s_status.has_profile && profile->camera->Drivable();
@@ -980,7 +985,22 @@ namespace VR::CameraDriver
 		}
 
 		WriteCodeHookScratch(euler, pose);
-		PublishStatus(serial, profile, true, written);
+
+		// PSXR: tracked while the cave keeps running (a profile without a counter: whenever armed).
+		bool tracking = true;
+		for (const ProfileDB::CameraHeadBasisOp& op : cam.head_basis)
+		{
+			if (!op.counter_address)
+				continue;
+			const u32 c = memRead32(op.counter_address);
+			if (c != s_counter_last)
+			{
+				s_counter_last = c;
+				s_counter_moved_vsync = s_vsync_counter;
+			}
+			tracking = s_counter_moved_vsync && s_vsync_counter - s_counter_moved_vsync <= kCounterQuietVsyncs;
+		}
+		PublishStatus(serial, profile, true, written, tracking);
 	}
 
 	void OnStateLoaded()
