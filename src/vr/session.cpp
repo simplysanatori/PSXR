@@ -1,0 +1,845 @@
+// Copyright 2026 AzaharFrame contributors
+// Licensed under GPLv3 or any later version
+// Refer to the license.txt file included.
+// PSXR vr-core: see session.h. CreateXrInstance, CreateSession, OnState, PollEvents, StateName,
+// MakeQuad / MakeCylinder, EnsureSwapchain, Acquire and ReleaseFrame follow Azahar VR's
+// src/frame_xr/session.cpp and app.cpp (b10dbbfca), with one screen instead of three.
+
+#include "vr/session.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+
+#include "vr/layer_plan.h"
+#include "vr/log.h"
+#include "vr/platform.h"
+#include "vr/retired_swapchains.h"
+#include "vr/screen_geometry.h"
+#include "vr/settings_keys.h"
+#include "vr/xr_loader.h"
+#include "vr/xr_pacer.h"
+
+namespace PSXR::VR {
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+// Azahar's preference: sRGB first (the screen pass writes linear values into it).
+constexpr VkFormat kFormatPreference[] = {VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_B8G8R8A8_SRGB,
+                                          VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM};
+
+const char* StateName(XrSessionState s) {
+    switch (s) {
+    case XR_SESSION_STATE_IDLE:
+        return "IDLE";
+    case XR_SESSION_STATE_READY:
+        return "READY";
+    case XR_SESSION_STATE_SYNCHRONIZED:
+        return "SYNCHRONIZED";
+    case XR_SESSION_STATE_VISIBLE:
+        return "VISIBLE";
+    case XR_SESSION_STATE_FOCUSED:
+        return "FOCUSED";
+    case XR_SESSION_STATE_STOPPING:
+        return "STOPPING";
+    case XR_SESSION_STATE_LOSS_PENDING:
+        return "LOSS_PENDING";
+    case XR_SESSION_STATE_EXITING:
+        return "EXITING";
+    default:
+        return "UNKNOWN";
+    }
+}
+
+struct Quad {
+    XrSwapchain swapchain = XR_NULL_HANDLE;
+    XrRect2Di image_rect{};
+    XrPosef pose{};
+    XrExtent2Df size{};
+    XrEyeVisibility eye = XR_EYE_VISIBILITY_BOTH;
+    XrCompositionLayerFlags flags = 0;
+};
+
+XrCompositionLayerQuad MakeQuad(XrSpace space, const Quad& q) {
+    XrCompositionLayerQuad layer{XR_TYPE_COMPOSITION_LAYER_QUAD};
+    layer.layerFlags = q.flags;
+    layer.space = space;
+    layer.eyeVisibility = q.eye;
+    layer.subImage.swapchain = q.swapchain;
+    layer.subImage.imageRect = q.image_rect;
+    layer.subImage.imageArrayIndex = 0;
+    layer.pose = q.pose;
+    layer.size = q.size;
+    return layer;
+}
+
+// AzaharFrame curve: a game screen may be a cylinder layer; the rest are quads. Both start with
+// the base header, so the list of layers points into this.
+union ScreenLayer {
+    XrCompositionLayerQuad quad;
+    XrCompositionLayerCylinderKHR cylinder;
+    ScreenLayer() : quad{XR_TYPE_COMPOSITION_LAYER_QUAD} {}
+    ScreenLayer(const XrCompositionLayerQuad& q) : quad(q) {}
+    ScreenLayer(const XrCompositionLayerCylinderKHR& c) : cylinder(c) {}
+    const XrCompositionLayerBaseHeader* Header() const {
+        return reinterpret_cast<const XrCompositionLayerBaseHeader*>(this);
+    }
+};
+
+/// The quad `q` bent as a section of a cylinder of `radius` (screen_geometry.h CylinderFor).
+XrCompositionLayerCylinderKHR MakeCylinder(XrSpace space, const Quad& q, float radius) {
+    const Screen::Cylinder c = Screen::CylinderFor(q.pose, q.size.width, q.size.height, radius);
+    XrCompositionLayerCylinderKHR layer{XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR};
+    layer.layerFlags = q.flags;
+    layer.space = space;
+    layer.eyeVisibility = q.eye;
+    layer.subImage.swapchain = q.swapchain;
+    layer.subImage.imageRect = q.image_rect;
+    layer.subImage.imageArrayIndex = 0;
+    layer.pose = c.pose;
+    layer.radius = c.radius;
+    layer.centralAngle = c.central_angle;
+    layer.aspectRatio = c.aspect_ratio;
+    return layer;
+}
+
+uint32_t RoundUp(uint32_t v, uint32_t to) {
+    return (v + to - 1) / to * to;
+}
+
+} // namespace
+
+Runtime::Runtime(RuntimeOptions options_) : options{std::move(options_)} {}
+
+Runtime::~Runtime() {
+    Shutdown();
+}
+
+bool Runtime::HasExtension(const char* name) const {
+    return std::find(enabled_extensions.begin(), enabled_extensions.end(), name) !=
+           enabled_extensions.end();
+}
+
+bool Runtime::CreateInstance() {
+    if (!LoadLoader()) {
+        return false;
+    }
+    auto& xr = Xr();
+    uint32_t count = 0;
+    XrResult r = xr.xrEnumerateInstanceExtensionProperties(nullptr, 0, &count, nullptr);
+    if (XR_FAILED(r)) {
+        VR_LOG_ERROR("xr: no OpenXR runtime (%s): is SteamVR installed and XR_RUNTIME_JSON right?",
+                     ResultName(r));
+        return false;
+    }
+    std::vector<XrExtensionProperties> offered(count, {XR_TYPE_EXTENSION_PROPERTIES});
+    xr.xrEnumerateInstanceExtensionProperties(nullptr, count, &count, offered.data());
+    const auto offers = [&](const char* name) {
+        return std::any_of(offered.begin(), offered.end(),
+                           [&](const auto& p) { return std::strcmp(name, p.extensionName) == 0; });
+    };
+    if (!offers(XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME)) {
+        VR_LOG_ERROR("xr: the runtime has no Vulkan binding (XR_KHR_vulkan_enable2)");
+        return false;
+    }
+    enabled_extensions = {XR_KHR_VULKAN_ENABLE2_EXTENSION_NAME};
+    // Screen Curve; the refresh rate (120 Hz on the Frame). Never a reason to fail.
+    for (const char* name : {XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME,
+                             XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME}) {
+        if (offers(name)) {
+            enabled_extensions.emplace_back(name);
+        }
+    }
+    std::vector<const char*> names;
+    std::string list;
+    for (const auto& n : enabled_extensions) {
+        names.push_back(n.c_str());
+        list += " " + n;
+    }
+    XrInstanceCreateInfo ci{XR_TYPE_INSTANCE_CREATE_INFO};
+    std::strncpy(ci.applicationInfo.applicationName, options.app_name.c_str(),
+                 XR_MAX_APPLICATION_NAME_SIZE - 1);
+    ci.applicationInfo.applicationVersion = 1;
+    std::strncpy(ci.applicationInfo.engineName, "PSXR", XR_MAX_ENGINE_NAME_SIZE - 1);
+    ci.applicationInfo.engineVersion = 1;
+    ci.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
+    ci.enabledExtensionCount = static_cast<uint32_t>(names.size());
+    ci.enabledExtensionNames = names.data();
+    r = xr.xrCreateInstance(&ci, &instance);
+    if (XR_FAILED(r)) {
+        VR_LOG_ERROR("xr: xrCreateInstance: %s", ResultName(r));
+        instance = XR_NULL_HANDLE;
+        return false;
+    }
+    if (!LoadInstanceFunctions(instance)) {
+        Shutdown();
+        return false;
+    }
+    XrInstanceProperties props{XR_TYPE_INSTANCE_PROPERTIES};
+    xr.xrGetInstanceProperties(instance, &props);
+    runtime_name = props.runtimeName;
+    VR_LOG_INFO("xr: runtime %s %u.%u.%u, extensions:%s", props.runtimeName,
+                static_cast<unsigned>(XR_VERSION_MAJOR(props.runtimeVersion)),
+                static_cast<unsigned>(XR_VERSION_MINOR(props.runtimeVersion)),
+                static_cast<unsigned>(XR_VERSION_PATCH(props.runtimeVersion)), list.c_str());
+
+    XrSystemGetInfo sgi{XR_TYPE_SYSTEM_GET_INFO};
+    sgi.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
+    r = xr.xrGetSystem(instance, &sgi, &system);
+    if (XR_FAILED(r)) {
+        VR_LOG_ERROR("xr: no headset (%s)", ResultName(r));
+        Shutdown();
+        return false;
+    }
+    XrSystemProperties sys{XR_TYPE_SYSTEM_PROPERTIES};
+    xr.xrGetSystemProperties(instance, system, &sys);
+    system_name = sys.systemName;
+    max_layers = std::max<uint32_t>(1, sys.graphicsProperties.maxLayerCount);
+    max_width = std::max<uint32_t>(256, sys.graphicsProperties.maxSwapchainImageWidth);
+    max_height = std::max<uint32_t>(256, sys.graphicsProperties.maxSwapchainImageHeight);
+    VR_LOG_INFO("xr: system %s (max %u layers, %ux%u max swapchain)", sys.systemName, max_layers,
+                max_width, max_height);
+
+    vulkan = std::make_unique<VulkanBridge>(instance, system);
+    if (!vulkan->Init()) {
+        Shutdown();
+        return false;
+    }
+    return true;
+}
+
+bool Runtime::Start(VkQueue queue_) {
+    queue = queue_;
+    if (!vulkan || !vulkan->Device() || !queue) {
+        VR_LOG_ERROR("xr: Start without the Vulkan device");
+        return false;
+    }
+    if (!presenter.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(),
+                        vulkan->PhysicalDevice(), vulkan->Device(), vulkan->QueueFamily(), queue,
+                        &queue_lock)) {
+        return false;
+    }
+    if (!CreateSession()) {
+        return false;
+    }
+    pacing.Configure(true); // releases set under screens_mutex: one ended frame shows one picture
+    quit = false;
+    frame_thread = std::thread([this] { FrameLoop(); });
+    release_thread = std::thread([this] { ReleaseLoop(); });
+    return true;
+}
+
+void Runtime::SetCoreFps(double fps) {
+    core_fps = fps;
+    XrPacer::Get().emu_frame_us.store(XrPacer::FramePeriodUs(fps), std::memory_order_relaxed);
+    VR_LOG_INFO("xr: the core runs at %.3f fps%s", fps,
+                XrPacer::NearSixty(fps) ? ""
+                                        : " (not near 60: the 120 Hz pacing gate stays off; "
+                                          "PAL pacing is a todo, xr_pacer.h)");
+}
+
+bool Runtime::CreateSession() {
+    auto& xr = Xr();
+    session_ended = false;
+    state = XR_SESSION_STATE_UNKNOWN;
+    XrGraphicsBindingVulkan2KHR binding{XR_TYPE_GRAPHICS_BINDING_VULKAN2_KHR};
+    binding.instance = vulkan->Instance();
+    binding.physicalDevice = vulkan->PhysicalDevice();
+    binding.device = vulkan->Device();
+    binding.queueFamilyIndex = vulkan->QueueFamily();
+    binding.queueIndex = 0; // the cores and the screen pass share queue 0 of the family
+    XrSessionCreateInfo sci{XR_TYPE_SESSION_CREATE_INFO};
+    sci.next = &binding;
+    sci.systemId = system;
+    XrResult r = xr.xrCreateSession(instance, &sci, &session);
+    if (XR_FAILED(r)) {
+        VR_LOG_ERROR("xr: xrCreateSession: %s", ResultName(r));
+        session = XR_NULL_HANDLE;
+        return false;
+    }
+    RequestRefreshRate();
+
+    XrReferenceSpaceCreateInfo rs{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
+    rs.poseInReferenceSpace = {{0, 0, 0, 1}, {0, 0, 0}};
+    rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+    r = xr.xrCreateReferenceSpace(session, &rs, &local_space);
+    if (XR_SUCCEEDED(r)) {
+        rs.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+        r = xr.xrCreateReferenceSpace(session, &rs, &view_space);
+    }
+    if (XR_FAILED(r)) {
+        VR_LOG_ERROR("xr: xrCreateReferenceSpace: %s", ResultName(r));
+        DestroySession();
+        return false;
+    }
+    uint32_t format_count = 0;
+    xr.xrEnumerateSwapchainFormats(session, 0, &format_count, nullptr);
+    std::vector<int64_t> formats(format_count);
+    xr.xrEnumerateSwapchainFormats(session, format_count, &format_count, formats.data());
+    for (const VkFormat f : kFormatPreference) {
+        if (std::find(formats.begin(), formats.end(), static_cast<int64_t>(f)) != formats.end()) {
+            swapchain_format = f;
+            break;
+        }
+    }
+    if (swapchain_format == VK_FORMAT_UNDEFINED) {
+        VR_LOG_ERROR("xr: the runtime offers no 8-bit RGBA swapchain format");
+        DestroySession();
+        return false;
+    }
+    VR_LOG_INFO("xr: session made; the screen's swapchain in VkFormat %d",
+                static_cast<int>(swapchain_format));
+    return true;
+}
+
+// AzaharFrame dbl: the rates offered, logged; 120 Hz asked for on the Steam Frame only (PS1/PS2
+// at 59.94 show each picture twice; PAL's 50 has no even cadence there, xr_pacer.h).
+void Runtime::RequestRefreshRate() {
+    auto& xr = Xr();
+    if (!xr.xrEnumerateDisplayRefreshRatesFB || !xr.xrGetDisplayRefreshRateFB ||
+        !HasExtension(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME)) {
+        return;
+    }
+    uint32_t n = 0;
+    std::vector<float> rates;
+    if (XR_SUCCEEDED(xr.xrEnumerateDisplayRefreshRatesFB(session, 0, &n, nullptr)) && n > 0) {
+        rates.resize(n);
+        if (XR_FAILED(xr.xrEnumerateDisplayRefreshRatesFB(session, n, &n, rates.data()))) {
+            rates.clear();
+        }
+    }
+    float now = 0.0f;
+    xr.xrGetDisplayRefreshRateFB(session, &now);
+    std::string list;
+    for (const float hz : rates) {
+        char text[16];
+        std::snprintf(text, sizeof(text), "%s%.1f", list.empty() ? "" : " ", hz);
+        list += text;
+    }
+    VR_LOG_INFO("xr: display refresh rates offered: %s Hz (now %.1f Hz)",
+                list.empty() ? "none listed" : list.c_str(), now);
+    const bool frame = Platform::kMaySteamFrame &&
+                       Platform::IsSteamFrameRuntime(runtime_name, system_name);
+    const bool has_120 =
+        std::any_of(rates.begin(), rates.end(), [](float hz) { return std::abs(hz - 120.0f) < 0.5f; });
+    if (!options.frame_120hz || !frame || !has_120 || std::abs(now - 120.0f) < 0.5f ||
+        !xr.xrRequestDisplayRefreshRateFB) {
+        return;
+    }
+    const XrResult r = xr.xrRequestDisplayRefreshRateFB(session, 120.0f);
+    VR_LOG_INFO("xr: refresh rate: asked for 120 Hz (Steam Frame): %s", ResultName(r));
+}
+
+void Runtime::OnState(XrSessionState new_state) {
+    auto& xr = Xr();
+    const XrSessionState old_state = state.exchange(new_state);
+    VR_LOG_INFO("xr: session %s -> %s", StateName(old_state), StateName(new_state));
+    switch (new_state) {
+    case XR_SESSION_STATE_READY: {
+        XrSessionBeginInfo bi{XR_TYPE_SESSION_BEGIN_INFO};
+        bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+        const XrResult r = xr.xrBeginSession(session, &bi);
+        if (XR_FAILED(r)) {
+            VR_LOG_ERROR("xr: xrBeginSession: %s", ResultName(r));
+        } else {
+            running = true;
+        }
+        break;
+    }
+    case XR_SESSION_STATE_STOPPING: {
+        running = false;
+        // No acquire is started from here on (WantsFrames); the frame being drawn finishes and
+        // is released first, so the runtime has the last picture when the session ends.
+        {
+            std::scoped_lock produce{produce_mutex};
+            WaitReleased();
+        }
+        const XrResult r = queue_lock.With([&] { return xr.xrEndSession(session); });
+        if (XR_FAILED(r)) {
+            VR_LOG_ERROR("xr: xrEndSession: %s", ResultName(r));
+        }
+        break;
+    }
+    case XR_SESSION_STATE_EXITING:
+    case XR_SESSION_STATE_LOSS_PENDING: {
+        running = false;
+        std::scoped_lock lock{ended_mutex};
+        session_ended = true;
+        ended_cv.notify_all();
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+// Returns false once the instance is lost.
+bool Runtime::PollEvents() {
+    auto& xr = Xr();
+    while (true) {
+        XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
+        const XrResult r = xr.xrPollEvent(instance, &event);
+        if (r == XR_EVENT_UNAVAILABLE) {
+            return true;
+        }
+        if (XR_FAILED(r)) {
+            VR_LOG_ERROR("xr: xrPollEvent: %s", ResultName(r));
+            lost = true;
+            return false;
+        }
+        switch (event.type) {
+        case XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED: {
+            const auto& e = reinterpret_cast<const XrEventDataSessionStateChanged&>(event);
+            OnState(e.state);
+            break;
+        }
+        case XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING: {
+            VR_LOG_ERROR("xr: instance loss pending (the runtime is going away)");
+            running = false;
+            lost = true;
+            std::scoped_lock lock{ended_mutex};
+            ended_cv.notify_all();
+            return false;
+        }
+        case XR_TYPE_EVENT_DATA_EVENTS_LOST:
+            VR_LOG_WARNING("xr: events lost");
+            break;
+        case XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING:
+            // SteamVR's recenter moves LOCAL, and the screen (placed in LOCAL) with it.
+            VR_LOG_INFO("xr: the runtime recentred");
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+bool Runtime::WantsFrames() const {
+    return running.load() && session != XR_NULL_HANDLE && !quit.load() && !core_stopped.load();
+}
+
+// The core's thread. Never two swapchains changed at once: the old one waits for its held image,
+// and goes only once the new one has a picture on view (Azahar's flash3 rule).
+bool Runtime::EnsureSwapchain(uint32_t width, uint32_t height) {
+    if (chain.handle && chain.width >= width && chain.height >= height) {
+        return true;
+    }
+    // Frame lesson: no swapchain changes unless the session is FOCUSED (SteamVR on the Frame
+    // dropped frames and once lost the session on changes while VISIBLE). The first one is made
+    // as soon as the session runs.
+    if (chain.handle && state.load() != XR_SESSION_STATE_FOCUSED) {
+        return true; // the picture is scaled into the one there is
+    }
+    // Grow only, rounded: PS2 games change their resolution often.
+    width = std::min(RoundUp(std::max(width, chain.width), 64), max_width);
+    height = std::min(RoundUp(std::max(height, chain.height), 64), max_height);
+    auto& xr = Xr();
+    XrSwapchain made = XR_NULL_HANDLE;
+    XrSwapchainCreateInfo ci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    ci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT |
+                    XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
+    ci.format = swapchain_format;
+    ci.sampleCount = 1;
+    ci.width = width;
+    ci.height = height;
+    ci.faceCount = 1;
+    ci.arraySize = 1;
+    ci.mipCount = 1; // SteamVR on the Frame allocates level 0 only
+    const XrResult r = queue_lock.With([&] { return xr.xrCreateSwapchain(session, &ci, &made); });
+    if (XR_FAILED(r)) {
+        VR_LOG_ERROR("xr: xrCreateSwapchain %ux%u: %s", width, height, ResultName(r));
+        return chain.handle != XR_NULL_HANDLE;
+    }
+    uint32_t count = 0;
+    xr.xrEnumerateSwapchainImages(made, 0, &count, nullptr);
+    std::vector<XrSwapchainImageVulkan2KHR> images(count, {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR});
+    xr.xrEnumerateSwapchainImages(made, count, &count,
+                                  reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data()));
+    Chain fresh;
+    fresh.handle = made;
+    fresh.width = width;
+    fresh.height = height;
+    for (const auto& image : images) {
+        fresh.images.push_back(image.image);
+    }
+    presenter.AddTargets(fresh.images, swapchain_format, width, height);
+    {
+        std::scoped_lock lock{screens_mutex};
+        if (old_chain.handle) {
+            DestroyChain(old_chain); // never shown again: the newer one had a picture
+            old_chain_done = false;
+        }
+        if (chain.handle) {
+            if (chain.has_image) {
+                old_chain = std::move(chain); // on view until `fresh` has a picture
+            } else {
+                DestroyChain(chain);
+            }
+        }
+        chain = std::move(fresh);
+    }
+    VR_LOG_INFO("xr: screen swapchain %ux%u, %u images%s", width, height, count,
+                old_chain.handle ? " (the one before stays on view until it has a picture)" : "");
+    return true;
+}
+
+void Runtime::DestroyChain(Chain& c) {
+    if (!c.handle) {
+        return;
+    }
+    presenter.ForgetTargets(c.images);
+    if (c.waited) {
+        XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        queue_lock.With([&] { return Xr().xrReleaseSwapchainImage(c.handle, &ri); });
+    }
+    queue_lock.With([&] { return Xr().xrDestroySwapchain(c.handle); });
+    RetiredSwapchains::Note(reinterpret_cast<uint64_t>(c.handle));
+    c = {};
+}
+
+void Runtime::WaitReleased() {
+    std::unique_lock lock{handoff_mutex};
+    handoff_cv.wait(lock, [&] { return !pending.set || quit.load(); });
+}
+
+void Runtime::SubmitFrame(const CoreFrame& frame) {
+    if (!WantsFrames() || !frame.HasPicture()) {
+        s_dropped++;
+        return;
+    }
+    std::scoped_lock produce{produce_mutex};
+    // One frame in flight: the last one is released (its fence waited, its pacing slot taken).
+    WaitReleased();
+    if (!WantsFrames()) {
+        return;
+    }
+    {
+        // The swapchain before went off view (the frame loop saw the new one shown): it goes
+        // here, on the thread that owns the screen pass.
+        std::scoped_lock lock{screens_mutex};
+        if (old_chain.handle && old_chain_done) {
+            DestroyChain(old_chain);
+            old_chain_done = false;
+        }
+    }
+    const PixelRect left = frame.RectOf(Eye::Left);
+    const PixelRect right = frame.RectOf(Eye::Right);
+    const bool stereo = frame.stereo && !right.Empty();
+    const uint32_t eye_w = std::max(left.width, stereo ? right.width : 0u);
+    const uint32_t eye_h = std::max(left.height, stereo ? right.height : 0u);
+    if (!EnsureSwapchain(eye_w, stereo ? eye_h * 2 : eye_h)) {
+        s_dropped++;
+        return;
+    }
+    // Acquire and wait (Azahar's Acquire): the acquire under the queue lock, the wait without.
+    auto& xr = Xr();
+    if (!chain.acquired) {
+        XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+        const XrResult r = queue_lock.With(
+            [&] { return xr.xrAcquireSwapchainImage(chain.handle, &ai, &chain.index); });
+        if (XR_FAILED(r)) {
+            VR_LOG_ERROR("xr: xrAcquireSwapchainImage: %s", ResultName(r));
+            s_dropped++;
+            return;
+        }
+        chain.acquired = true;
+    }
+    XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+    wi.timeout = 100'000'000; // 100 ms; the compositor holds an image for a refresh or two
+    const XrResult wr = xr.xrWaitSwapchainImage(chain.handle, &wi);
+    if (wr == XR_TIMEOUT_EXPIRED) {
+        s_timeouts++; // kept acquired: the next frame waits for the same image again
+        return;
+    }
+    if (XR_FAILED(wr)) {
+        VR_LOG_ERROR("xr: xrWaitSwapchainImage: %s", ResultName(wr));
+        s_dropped++;
+        return;
+    }
+    chain.acquired = false;
+    chain.waited = true;
+
+    // Mono: the whole image. Stereo: the left eye on top, the right eye below.
+    ScreenPresenter::Region regions[2];
+    if (stereo) {
+        regions[0] = {0.0f, 0.0f, 1.0f, 0.5f};
+        regions[1] = {0.0f, 0.5f, 1.0f, 0.5f};
+    }
+    if (!presenter.Draw(frame, chain.images[chain.index], regions, stereo)) {
+        // Nothing drawn: released as it is (it still holds an older picture or nothing).
+        s_dropped++;
+    } else {
+        s_draws++;
+    }
+    std::scoped_lock lock{handoff_mutex};
+    pending.set = true;
+    pending.stereo = stereo;
+    pending.aspect = frame.aspect > 0.1f ? frame.aspect : 4.0f / 3.0f;
+    pending.picture = frame.picture;
+    handoff_cv.notify_all();
+}
+
+// Azahar's handoff thread: an image goes to the runtime only once the GPU finished it, and then
+// at the pacing gate's slot.
+void Runtime::ReleaseLoop() {
+    while (true) {
+        Pending job;
+        {
+            std::unique_lock lock{handoff_mutex};
+            handoff_cv.wait(lock, [&] { return pending.set || quit.load(); });
+            if (!pending.set) {
+                return; // quit with nothing in flight
+            }
+            job = pending;
+        }
+        const bool finished = presenter.Wait();
+        if (!finished) {
+            s_unfinished++;
+        }
+        pacing.WaitSlot(release_serial, job.picture);
+        {
+            // Set releases: under screens_mutex, so a frame's layers see this picture or the one
+            // before, whole.
+            std::scoped_lock lock{screens_mutex};
+            if (chain.handle && chain.waited) {
+                XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+                const XrResult r = queue_lock.With(
+                    [&] { return Xr().xrReleaseSwapchainImage(chain.handle, &ri); });
+                if (XR_FAILED(r)) {
+                    VR_LOG_ERROR("xr: xrReleaseSwapchainImage: %s", ResultName(r));
+                }
+                chain.waited = false;
+                chain.has_image = true;
+                chain.stereo = job.stereo;
+                chain.aspect = job.aspect;
+                chain.serial = ++release_serial;
+                s_releases++;
+            }
+        }
+        std::scoped_lock lock{handoff_mutex};
+        pending.set = false;
+        handoff_cv.notify_all();
+    }
+}
+
+void Runtime::FrameLoop() {
+    QueueLock::MarkXrThread();
+    auto& xr = Xr();
+    auto second_start = Clock::now();
+    std::vector<ScreenLayer> screen_layers;
+    std::vector<const XrCompositionLayerBaseHeader*> layers;
+    SettingsStore* settings = options.settings;
+    while (!quit.load()) {
+        if (!lost.load() && !PollEvents()) {
+            break;
+        }
+        const auto now = Clock::now();
+        const double seconds = std::chrono::duration<double>(now - second_start).count();
+        if (seconds >= 1.0) {
+            LogSummary(seconds);
+            second_start = now;
+        }
+        if (session_ended.load() || lost.load()) {
+            break;
+        }
+        if (!running.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            continue;
+        }
+        XrFrameWaitInfo fwi{XR_TYPE_FRAME_WAIT_INFO};
+        XrFrameState fs{XR_TYPE_FRAME_STATE};
+        XrResult r = xr.xrWaitFrame(session, &fwi, &fs);
+        if (XR_FAILED(r)) {
+            VR_LOG_ERROR("xr: xrWaitFrame: %s", ResultName(r));
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            continue;
+        }
+        period_ns = fs.predictedDisplayPeriod;
+        XrFrameBeginInfo fbi{XR_TYPE_FRAME_BEGIN_INFO};
+        r = queue_lock.With([&] { return xr.xrBeginFrame(session, &fbi); });
+        if (XR_FAILED(r)) {
+            VR_LOG_ERROR("xr: xrBeginFrame: %s", ResultName(r));
+            continue;
+        }
+        s_frames++;
+
+        // The screen's place and shape (the menu lane moves it; LOCAL keeps it where it was put).
+        const float distance = static_cast<float>(
+            settings ? settings->GetDouble(Keys::kScreenDistance, Keys::kScreenDistanceDefault)
+                     : Keys::kScreenDistanceDefault);
+        const float height = static_cast<float>(
+            settings ? settings->GetDouble(Keys::kScreenHeight, Keys::kScreenHeightDefault)
+                     : Keys::kScreenHeightDefault);
+        const float offset_y = static_cast<float>(
+            settings ? settings->GetDouble(Keys::kScreenOffsetY, Keys::kScreenOffsetYDefault)
+                     : Keys::kScreenOffsetYDefault);
+        const uint32_t curve_deg = static_cast<uint32_t>(std::max<int64_t>(
+            0, settings ? settings->GetInt(Keys::kScreenCurve, Keys::kScreenCurveDefault)
+                        : Keys::kScreenCurveDefault));
+        const bool cylinder_ok = HasExtension(XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
+
+        uint64_t shown_serial = 0;
+        bool shown = false;
+        {
+            std::scoped_lock lock{screens_mutex};
+            pacing.NoteLatchTime();
+            // The newest chain with a picture; the one before while the new one has none.
+            const Chain* c = chain.has_image ? &chain : (old_chain.has_image ? &old_chain : nullptr);
+            screen_layers.clear();
+            if (c && fs.shouldRender) {
+                const Screen::Placement place =
+                    Screen::PlaceScreen(distance, offset_y, height, c->aspect);
+                const float radius = cylinder_ok ? Screen::CurveRadius(place.size.width, curve_deg)
+                                                 : 0.0f;
+                const int eyes = c->stereo ? 2 : 1;
+                for (int e = 0; e < eyes; e++) {
+                    Quad q;
+                    q.swapchain = c->handle;
+                    const int32_t h = static_cast<int32_t>(c->stereo ? c->height / 2 : c->height);
+                    q.image_rect = {{0, e * h}, {static_cast<int32_t>(c->width), h}};
+                    q.pose = place.pose;
+                    q.size = place.size;
+                    q.eye = !c->stereo ? XR_EYE_VISIBILITY_BOTH
+                            : e == 0   ? XR_EYE_VISIBILITY_LEFT
+                                       : XR_EYE_VISIBILITY_RIGHT;
+                    if (radius > 0.0f) {
+                        screen_layers.emplace_back(MakeCylinder(local_space, q, radius));
+                    } else {
+                        screen_layers.emplace_back(MakeQuad(local_space, q));
+                    }
+                }
+                shown_serial = c->serial;
+                shown = true;
+            }
+            // layer_plan.h: no passthrough and no models' layer yet; one projection layer at most.
+            Vis::AssembleLayers<const XrCompositionLayerBaseHeader*>(
+                layers, nullptr, nullptr, 0, screen_layers.size(),
+                [&](std::size_t i) { return screen_layers[i].Header(); });
+            if (layers.size() > max_layers) {
+                layers.resize(max_layers);
+            }
+            XrFrameEndInfo fei{XR_TYPE_FRAME_END_INFO};
+            fei.displayTime = fs.predictedDisplayTime;
+            fei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+            fei.layerCount = static_cast<uint32_t>(layers.size());
+            fei.layers = layers.empty() ? nullptr : layers.data();
+            r = queue_lock.With([&] { return xr.xrEndFrame(session, &fei); });
+            if (XR_FAILED(r)) {
+                VR_LOG_ERROR("xr: xrEndFrame: %s", ResultName(r));
+            }
+            pacing.NoteLatch(shown_serial, fs.predictedDisplayPeriod, shown);
+            // Azahar's DropOldScreens: the one before goes once the new one was on view (on the
+            // core's thread, SubmitFrame).
+            if (old_chain.handle && shown && c == &chain && r == XR_SUCCESS) {
+                old_chain_done = true;
+            }
+        }
+        if (shown) {
+            s_shown++;
+            s_layers += static_cast<uint32_t>(layers.size());
+        }
+    }
+}
+
+void Runtime::LogSummary(double seconds) {
+    uint32_t w = 0, h = 0;
+    bool stereo = false;
+    {
+        std::scoped_lock lock{screens_mutex};
+        w = chain.width;
+        h = chain.height;
+        stereo = chain.stereo;
+    }
+    const int64_t p = period_ns.load();
+    VR_LOG_INFO("xr: %.1fs %s at %.0f Hz: %u frames (%u with the screen, %u layers), %u drawn, "
+                "%u released, %u wait timeouts, %u dropped, %u unfinished; screen %ux%u %s; "
+                "queue lock max wait %.2f ms (XR thread)",
+                seconds, StateName(state.load()), p > 0 ? 1e9 / p : 0.0, s_frames.exchange(0),
+                s_shown.exchange(0), s_layers.exchange(0), s_draws.exchange(0),
+                s_releases.exchange(0), s_timeouts.exchange(0), s_dropped.exchange(0),
+                s_unfinished.exchange(0), w, h, stereo ? "stereo" : "mono",
+                queue_lock.TakeMaxWaitUs() / 1000.0);
+    pacing.Second(seconds);
+}
+
+void Runtime::CoreStopped() {
+    core_stopped = true;
+    WaitReleased();
+    presenter.Idle(); // lets go of the views of the core's images
+}
+
+void Runtime::RequestExit() {
+    if (!session || session_ended.load() || lost.load()) {
+        return;
+    }
+    const XrResult r = Xr().xrRequestExitSession(session);
+    VR_LOG_INFO("xr: xrRequestExitSession: %s", ResultName(r));
+    if (XR_FAILED(r)) {
+        // Not running (READY never came): nothing to end cleanly.
+        std::scoped_lock lock{ended_mutex};
+        session_ended = true;
+        ended_cv.notify_all();
+    }
+}
+
+bool Runtime::WaitEnded(int timeout_ms) {
+    std::unique_lock lock{ended_mutex};
+    return ended_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                             [&] { return session_ended.load() || lost.load(); });
+}
+
+void Runtime::DestroySession() {
+    auto& xr = Xr();
+    running = false;
+    if (vulkan && vulkan->Device()) {
+        presenter.Idle();
+    }
+    {
+        std::scoped_lock lock{screens_mutex};
+        DestroyChain(old_chain);
+        DestroyChain(chain);
+    }
+    if (view_space) {
+        xr.xrDestroySpace(view_space);
+        view_space = XR_NULL_HANDLE;
+    }
+    if (local_space) {
+        xr.xrDestroySpace(local_space);
+        local_space = XR_NULL_HANDLE;
+    }
+    if (session) {
+        queue_lock.With([&] { return xr.xrDestroySession(session); });
+        session = XR_NULL_HANDLE;
+    }
+}
+
+void Runtime::Shutdown() {
+    quit = true;
+    {
+        std::scoped_lock lock{handoff_mutex};
+        handoff_cv.notify_all();
+    }
+    if (release_thread.joinable()) {
+        release_thread.join();
+    }
+    if (frame_thread.joinable()) {
+        frame_thread.join();
+    }
+    if (session) {
+        DestroySession();
+    }
+    presenter.Shutdown();
+    if (vulkan) {
+        vulkan->Destroy(); // after the session, before the XR instance
+        vulkan.reset();
+    }
+    if (instance) {
+        Xr().xrDestroyInstance(instance);
+        instance = XR_NULL_HANDLE;
+        UnloadInstanceFunctions();
+    }
+}
+
+} // namespace PSXR::VR

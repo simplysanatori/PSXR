@@ -24,4 +24,19 @@ target_include_directories(psxr_vr_headers INTERFACE
 	"${PSXR_ROOT}/3rdparty/openxr/include"
 	"${PSXR_ROOT}/src")
 
+# The module: OpenXR session, the screen pass, pacing, the settings store. Platform split in
+# platform.h (Linux x86_64 and aarch64; Windows meant to compile).
+add_library(psxr_vr STATIC
+	log.cpp
+	pacing.cpp
+	screen_present.cpp
+	session.cpp
+	settings_store.cpp
+	vulkan_bridge.cpp
+	xr_loader.cpp)
+target_link_libraries(psxr_vr PUBLIC psxr_vr_headers Threads::Threads ${CMAKE_DL_LIBS})
+if(NOT MSVC)
+	target_compile_options(psxr_vr PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+endif()
+
 add_subdirectory(host)
