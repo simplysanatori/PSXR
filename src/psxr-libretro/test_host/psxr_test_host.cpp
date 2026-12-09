@@ -452,8 +452,9 @@ std::vector<uint8_t> QuerySupported(const FeatureStruct& fs)
   return s;
 }
 
-// What the cores asked for in --probe on the desktop (RTX 3080, NVIDIA 1.4) and the arm64 build's needs; filtered
-// by what the device has. PSXR's XR host adds the OpenXR runtime's xrGetVulkanDeviceExtensionsKHR list to this.
+// What the cores asked for in --probe on the desktop (RTX 3080, NVIDIA 1.4), filtered by what the device has. Cores
+// pick extensions by availability, so another GPU (Turnip on the Frame) needs its own probe. PSXR's XR host adds the
+// OpenXR runtime's xrGetVulkanDeviceExtensionsKHR list to this.
 const char* const kUnionExtensions[] = {
   // PS1 (DuckStation)
   "VK_EXT_memory_budget", "VK_KHR_get_memory_requirements2", "VK_KHR_bind_memory2", "VK_KHR_dedicated_allocation",
@@ -465,7 +466,6 @@ const char* const kUnionExtensions[] = {
   "VK_KHR_push_descriptor", "VK_EXT_provoking_vertex", "VK_KHR_calibrated_timestamps",
   "VK_EXT_attachment_feedback_loop_layout", "VK_EXT_line_rasterization", "VK_EXT_device_fault",
   "VK_EXT_descriptor_indexing", "VK_KHR_vulkan_memory_model", "VK_EXT_robustness2",
-  "VK_ARM_rasterization_order_attachment_access",
   // PSP (PPSSPP): it asks for the swapchain set even with no surface; a windowed PSXR needs them anyway
   "VK_KHR_swapchain", "VK_KHR_present_id", "VK_KHR_present_wait", "VK_KHR_present_mode_fifo_latest_ready",
 };
