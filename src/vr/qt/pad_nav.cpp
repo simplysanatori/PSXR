@@ -538,8 +538,17 @@ void PadNav::Move(QWidget* window, QWidget* focus, NavAction action) {
         return;
     }
     if (auto* view = qobject_cast<QAbstractItemView*>(focus)) { // tables
-        Key(window, arrow);
-        (void)view;
+        // PSXR qt-cores: up from the first row leaves the table (pcsx2-qt's game list: to the
+        // system chips above it), as the tree's and the list's edges do.
+        const QModelIndex cur = view->currentIndex();
+        const int rows = view->model() ? view->model()->rowCount(view->rootIndex()) : 0;
+        if (up && (!cur.isValid() || cur.row() == 0)) {
+            tab(false);
+        } else if (down && cur.isValid() && cur.row() == rows - 1) {
+            tab(true);
+        } else {
+            Key(window, arrow);
+        }
         return;
     }
     if (qobject_cast<QTabBar*>(focus) || qobject_cast<QAbstractSlider*>(focus)) {
