@@ -228,16 +228,20 @@ void ConsolesOptions() {
         s.Attach(StereoScreen::CoreAccess{});
     }
     {
-        // PSP: Geometry 3D only (its core lists psxr_depth but sends no depth yet): 3D Depth is
-        // the switch.
+        // PSP: both kinds since psxr/psp-depth (PPSSPP sends its depth): 3D Conversion picks.
         FakeCore core = FakeCore::Psp();
         StereoScreen s(store, "NPUH10125", "PSP");
         s.Attach(core.Access());
         CHECK(core.values["psxr_psp_vr"] == "disabled");
-        CHECK(s.Caps().geometry && !s.Caps().zbuffer);
-        UI::WriteSetting(store, UI::SettingId::ThreeDConversion, Keys::kThreeDOff,
-                         UI::Scope::PerGame, "NPUH10125");
+        CHECK(s.Caps().geometry && s.Caps().zbuffer);
         UI::WriteSetting(store, UI::SettingId::ThreeDDepth, 50, UI::Scope::PerGame, "NPUH10125");
+        CHECK(core.values["psxr_psp_vr"] == "stereo"); // Geometry 3D, the default
+        UI::WriteSetting(store, UI::SettingId::ThreeDConversion, Keys::kThreeDZBuffer,
+                         UI::Scope::PerGame, "NPUH10125");
+        CHECK(core.values["psxr_psp_vr"] == "disabled");
+        CHECK(core.values["psxr_depth"] == "enabled");
+        UI::WriteSetting(store, UI::SettingId::ThreeDConversion, Keys::kThreeDGeometry,
+                         UI::Scope::PerGame, "NPUH10125");
         CHECK(core.values["psxr_psp_vr"] == "stereo");
         UI::WriteSetting(store, UI::SettingId::Convergence, 40, UI::Scope::PerGame, "NPUH10125");
         CHECK(core.values["psxr_psp_stereo_convergence"] == "40");
@@ -355,7 +359,7 @@ void CapsAndRows() {
     CHECK(lock(UI::SettingId::DominantEye) == UI::Lock::Not3DMode);
     CHECK(lock(UI::SettingId::WindowParallax) == UI::Lock::Not3DMode);
     CHECK(!UI::ExplainLock(UI::Lock::No3D).empty());
-    // One kind only (PSP and PS2 today): no 3D Conversion row, 3D Depth is the switch.
+    // One kind only (PS2 today): no 3D Conversion row, 3D Depth is the switch.
     const auto has_conversion = [&] {
         for (const UI::SettingRow* r : UI::GetRows(UI::MenuSection::Display, st)) {
             if (r->id == UI::SettingId::ThreeDConversion) {

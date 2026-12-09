@@ -40,6 +40,9 @@ struct ZBufferSettings {
     int hud_depth = 0;                        ///< HUD Depth, -50..50
     DepthShift::DominantEye dominant = DepthShift::DominantEye::Balanced;
     bool parallax = false; ///< Window Parallax
+    /// Not a setting: 0..1, how much of the shift is shown. The host eases Z-Buffer 3D in when a
+    /// core starts sending depth and out when it stops (a 2D menu), Runtime::SubmitFrame.
+    float strength = 1.0f;
 };
 
 /// One eye's push constants as the passes take them (depth_shift_info.glsl), worked out on the CPU
@@ -77,11 +80,17 @@ public:
 
     /// Both eyes of `frame` (one picture, `frame.depth` its depth) side by side into the pass's
     /// image: `out` is `frame` showing them (stereo, no depth, no semaphores: the pass waited on
-    /// them). False: nothing made, show `frame` as it is.
+    /// them). False: nothing made, show `frame` as it is. A frame without depth reuses the last
+    /// shift map (the easing out after the core stopped sending depth) if it is the same size.
+    /// `strength` above (ZBufferSettings) scales the shift either way.
     bool Make(const CoreFrame& frame, const ZBufferSettings& s, float holo, float max_shift,
               CoreFrame* out);
     /// Waits for the last Make's GPU work and frees the views made for the core's images.
     void Idle();
+    /// Idle, and the shift map is no longer the last picture's (a core stopped).
+    void Forget();
+    /// Whether a frame of this picture size without depth can be eased out (a shift map of it).
+    bool CanReuseMap(const CoreFrame& frame) const;
 
 private:
     struct Fns;
@@ -125,6 +134,8 @@ private:
     Image eyes;      ///< both eyes, side by side, the core's format
     std::vector<VkImageView> frame_views;
     int logged = 0;
+    bool map_valid = false; ///< shift_map holds the last depth frame's map
+    bool map_reversed = false, map_linear = false; ///< that frame's depth flags
 };
 
 } // namespace PSXR::VR

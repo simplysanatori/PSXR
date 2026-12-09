@@ -88,8 +88,11 @@ DepthShiftPush DepthShiftPushFor(const PixelRect& rect, bool reversed, bool line
     const float y0 = static_cast<float>(rect.y);
     const float x1 = x0 + w;
     const float y1 = y0 + h;
-    float shift_px = DS::ShiftPixels(static_cast<uint32_t>(std::clamp(s.depth_pct, 0, 100)), w);
-    float conv_px = DS::ConvergenceOffset(s.convergence, w, true);
+    // `strength` eases the whole shift in and out (Runtime::SubmitFrame); 1: as the rows say.
+    const float strength = std::clamp(s.strength, 0.0f, 1.0f);
+    float shift_px =
+        strength * DS::ShiftPixels(static_cast<uint32_t>(std::clamp(s.depth_pct, 0, 100)), w);
+    float conv_px = strength * DS::ConvergenceOffset(s.convergence, w, true);
     // layer_depth.h: the eyes' pictures of a far point never farther apart than the eyes.
     const float far_apart = 2.0f * shift_px + 2.0f * std::max(conv_px, 0.0f);
     const float limit = std::max(max_shift, 0.0f) * w;
@@ -145,7 +148,7 @@ DepthShiftPush DepthShiftPushFor(const PixelRect& rect, bool reversed, bool line
     p.shift[3] = x1 - 0.5f;
     // HUD Depth: the layers' shift for this eye, in the picture's pixels.
     const float hud_ndc = DS::HudDepthShiftNdc(s.hud_depth, true);
-    p.layer[2] = side * hud_ndc * 0.5f * w;
+    p.layer[2] = strength * side * hud_ndc * 0.5f * w;
     // Convergence: the whole eye's picture moves (the right eye's right for a positive value).
     p.more[3] = side * conv_px;
     return p;
@@ -498,6 +501,18 @@ VkImageView DepthShiftPass::ViewOf(const ScreenImage& image, bool depth_aspect) 
     return view;
 }
 
+void DepthShiftPass::Forget() {
+    Idle();
+    map_valid = false;
+}
+
+bool DepthShiftPass::CanReuseMap(const CoreFrame& frame) const {
+    const PixelRect rect = frame.RectOf(Eye::Left);
+    return map_valid && !frame.stereo && !rect.Empty() &&
+           shift_map.width == static_cast<uint32_t>(rect.x) + rect.width &&
+           shift_map.height == static_cast<uint32_t>(rect.y) + rect.height;
+}
+
 void DepthShiftPass::Idle() {
     if (!vk || !device) {
         return;
@@ -514,9 +529,11 @@ void DepthShiftPass::Idle() {
 
 bool DepthShiftPass::Make(const CoreFrame& frame, const ZBufferSettings& s, float holo,
                           float max_shift, CoreFrame* out) {
-    if (!vk || frame.stereo || !frame.depth.image || !frame.color.image ||
+    // No depth: the eye passes alone over the last shift map (easing out), if it fits.
+    const bool reuse = !frame.depth.image;
+    if (!vk || frame.stereo || !frame.color.image ||
         frame.color.layout == VK_IMAGE_LAYOUT_UNDEFINED ||
-        frame.depth.layout == VK_IMAGE_LAYOUT_UNDEFINED) {
+        (reuse ? !CanReuseMap(frame) : frame.depth.layout == VK_IMAGE_LAYOUT_UNDEFINED)) {
         return false;
     }
     const PixelRect rect = frame.RectOf(Eye::Left);
@@ -532,10 +549,12 @@ bool DepthShiftPass::Make(const CoreFrame& frame, const ZBufferSettings& s, floa
     if (!map_pipeline || !eye_pipeline) {
         return false;
     }
-    if ((shift_map.width != frame_w || shift_map.height != frame_h) &&
-        !MakeImage(shift_map, kMapFormat, frame_w, frame_h, RenderPassFor(kMapFormat))) {
-        VR_LOG_ERROR("Z-Buffer 3D: no memory for a %ux%u shift map", frame_w, frame_h);
-        return false;
+    if (shift_map.width != frame_w || shift_map.height != frame_h) {
+        map_valid = false;
+        if (!MakeImage(shift_map, kMapFormat, frame_w, frame_h, RenderPassFor(kMapFormat))) {
+            VR_LOG_ERROR("Z-Buffer 3D: no memory for a %ux%u shift map", frame_w, frame_h);
+            return false;
+        }
     }
     if ((eyes.width != 2 * rect.width || eyes.height != rect.height || eyes.format != out_format) &&
         !MakeImage(eyes, out_format, 2 * rect.width, rect.height, RenderPassFor(out_format))) {
@@ -544,8 +563,8 @@ bool DepthShiftPass::Make(const CoreFrame& frame, const ZBufferSettings& s, floa
     }
     const bool depth_aspect = IsDepthFormat(frame.depth.format);
     const VkImageView color_view = ViewOf(frame.color, false);
-    const VkImageView depth_view = ViewOf(frame.depth, depth_aspect);
-    if (!color_view || !depth_view) {
+    const VkImageView depth_view = reuse ? VK_NULL_HANDLE : ViewOf(frame.depth, depth_aspect);
+    if (!color_view || (!reuse && !depth_view)) {
         VR_LOG_ERROR("Z-Buffer 3D: no view of the core's images");
         return false;
     }
@@ -564,7 +583,9 @@ bool DepthShiftPass::Make(const CoreFrame& frame, const ZBufferSettings& s, floa
                                               {nearest, shift_map.view,
                                                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
         VkWriteDescriptorSet w[4]{};
-        for (int i = 0; i < 4; i++) {
+        // Reusing the map: only the eye pass's set (its map is the last one, already drawn).
+        const int first = reuse ? 2 : 0;
+        for (int i = first; i < 4; i++) {
             w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             w[i].dstSet = i < 2 ? map_set : eye_set;
             w[i].dstBinding = static_cast<uint32_t>(i % 2);
@@ -572,7 +593,7 @@ bool DepthShiftPass::Make(const CoreFrame& frame, const ZBufferSettings& s, floa
             w[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             w[i].pImageInfo = i < 2 ? &map_infos[i] : &eye_infos[i - 2];
         }
-        vk->vkUpdateDescriptorSets(device, 4, w, 0, nullptr);
+        vk->vkUpdateDescriptorSets(device, static_cast<uint32_t>(4 - first), w + first, 0, nullptr);
     }
 
     vk->vkResetCommandBuffer(cmd, 0);
@@ -587,7 +608,8 @@ bool DepthShiftPass::Make(const CoreFrame& frame, const ZBufferSettings& s, floa
     uint32_t n_after = 0;
     const ScreenImage* sources[2] = {&frame.color, &frame.depth};
     const VkImageLayout reads[2] = {color_read, depth_read};
-    for (int i = 0; i < 2; i++) {
+    const uint32_t n_sources = reuse ? 1 : 2;
+    for (uint32_t i = 0; i < n_sources; i++) {
         VkImageMemoryBarrier& b = before[i];
         b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
         b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
@@ -610,8 +632,8 @@ bool DepthShiftPass::Make(const CoreFrame& frame, const ZBufferSettings& s, floa
         }
     }
     vk->vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 2,
-                             before);
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr,
+                             n_sources, before);
 
     const VkClearValue clear{};
     const auto pass = [&](const Image& target, VkPipeline pipeline, VkDescriptorSet set,
@@ -639,18 +661,21 @@ bool DepthShiftPass::Make(const CoreFrame& frame, const ZBufferSettings& s, floa
                                &push);
         vk->vkCmdDraw(cmd, 3, 1, 0, 0);
     };
-    // The shift map, both eyes': over the picture.
-    pass(shift_map, map_pipeline, map_set, [&] {
-        draw({{rect.x, rect.y}, {rect.width, rect.height}},
-             DepthShiftPushFor(rect, frame.depth_reversed, frame.depth_linear, frame.depth_linear, s,
-                               -1, holo, max_shift));
-    });
-    // Each eye over the map, side by side.
+    // The shift map, both eyes': over the picture (kept as it is while easing out).
+    if (!reuse) {
+        pass(shift_map, map_pipeline, map_set, [&] {
+            draw({{rect.x, rect.y}, {rect.width, rect.height}},
+                 DepthShiftPushFor(rect, frame.depth_reversed, frame.depth_linear,
+                                   frame.depth_linear, s, -1, holo, max_shift));
+        });
+    }
+    // Each eye over the map, side by side (easing out: the map's depth's flags).
+    const bool reversed = reuse ? map_reversed : frame.depth_reversed;
+    const bool linear = reuse ? map_linear : frame.depth_linear;
     pass(eyes, eye_pipeline, eye_set, [&] {
         for (int eye = 0; eye < 2; eye++) {
             draw({{static_cast<int32_t>(eye * rect.width), 0}, {rect.width, rect.height}},
-                 DepthShiftPushFor(rect, frame.depth_reversed, frame.depth_linear,
-                                   frame.depth_linear, s, eye, holo, max_shift));
+                 DepthShiftPushFor(rect, reversed, linear, linear, s, eye, holo, max_shift));
         }
     });
     if (n_after) {
@@ -675,7 +700,12 @@ bool DepthShiftPass::Make(const CoreFrame& frame, const ZBufferSettings& s, floa
         return false;
     }
     in_flight = true;
-    if (logged < 2) {
+    if (!reuse) {
+        map_valid = true;
+        map_reversed = frame.depth_reversed;
+        map_linear = frame.depth_linear;
+    }
+    if (logged < 2 && !reuse) {
         logged++;
         const DepthShiftPush l =
             DepthShiftPushFor(rect, frame.depth_reversed, frame.depth_linear, frame.depth_linear, s,

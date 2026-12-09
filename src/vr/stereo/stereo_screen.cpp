@@ -162,9 +162,9 @@ bool StereoScreen::ImmersiveActive() const {
 }
 
 bool StereoScreen::HasZBuffer() const {
-    // PPSSPP lists psxr_depth but sends no depth yet (psxr/psp-vr): no Z-Buffer 3D on PSP until it
-    // does.
-    return console != "PSP" && CoreHas(kDepthOption, kOn);
+    // Every core that lists psxr_depth sends its depth (PPSSPP since psxr/psp-depth: only on frames
+    // with a 3D scene; the host eases between the shifted and the flat picture).
+    return CoreHas(kDepthOption, kOn);
 }
 
 bool StereoScreen::HasGeometry() const {

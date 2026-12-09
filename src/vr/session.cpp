@@ -607,8 +607,24 @@ void Runtime::SubmitFrame(const CoreFrame& core_frame) {
         std::scoped_lock lock{zbuffer_mutex};
         zb = zbuffer;
     }
+    // Eased in over kZBufferEaseFrames when the core starts sending depth, and out when it stops
+    // (PSP sends none for a 2D menu): the last shift map over the flat picture, fading (Azahar's
+    // eased convergence is the model). A tracked frame or Z-Buffer 3D off: flat at once.
+    const bool can_shift = zb.on && !core_frame.stereo && !core_frame.tracked;
+    const bool has_depth = core_frame.depth.image != VK_NULL_HANDLE;
+    constexpr float kStep = 1.0f / static_cast<float>(kZBufferEaseFrames);
+    if (!can_shift) {
+        zbuffer_ease = 0.0f;
+    } else if (has_depth) {
+        zbuffer_ease = std::min(1.0f, zbuffer_ease + kStep);
+    } else {
+        zbuffer_ease = depth_pass.CanReuseMap(core_frame) ? std::max(0.0f, zbuffer_ease - kStep)
+                                                          : 0.0f;
+    }
+    // Smoothstep: no sudden start or stop of the move.
+    zb.strength = zbuffer_ease * zbuffer_ease * (3.0f - 2.0f * zbuffer_ease);
     CoreFrame shifted;
-    const bool made = zb.on && !core_frame.stereo && !core_frame.tracked && core_frame.depth.image &&
+    const bool made = can_shift && zbuffer_ease > 0.0f &&
                       depth_pass.Make(core_frame, zb, holo.load(), max_shift.load(), &shifted);
     if (made) {
         // The eyes are the picture's own size: the console's grid stays (the Shader pass reads it).
@@ -1098,7 +1114,8 @@ void Runtime::CoreStopped() {
     WaitReleased();
     screen_live = false; // the last picture of this game goes with it
     presenter.Idle();    // lets go of the views of the core's images
-    depth_pass.Idle();
+    depth_pass.Forget(); // the next game's first depth frame eases in from flat
+    zbuffer_ease = 0.0f;
     post.Idle();         // PSXR shaders: the same
     if (diorama) {
         diorama->CoreStopped(); // PSXR diorama

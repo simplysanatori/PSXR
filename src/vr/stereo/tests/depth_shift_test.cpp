@@ -104,6 +104,13 @@ void Pushes() {
     const DepthShiftPush h = DepthShiftPushFor(r, false, false, false, s, 1, 0.0f, 1.0f);
     CHECK(Near(h.layer[2], 9.6f) && Near(h.shift[0], 7.04f));
     CHECK(Near(DepthShiftPushFor(r, false, false, false, s, 0, 0.0f, 1.0f).layer[2], -9.6f));
+    // Easing (strength): the scene's and the HUD's shift scale together; 0 is flat.
+    s.strength = 0.5f;
+    CHECK(Near(DepthShiftPushFor(r, false, false, false, s, 1, 0.0f, 1.0f).shift[0], 3.52f));
+    CHECK(Near(DepthShiftPushFor(r, false, false, false, s, 1, 0.0f, 1.0f).layer[2], 4.8f));
+    s.strength = 0.0f;
+    CHECK(DepthShiftPushFor(r, false, false, false, s, 1, 0.0f, 1.0f).shift[0] == 0.0f);
+    s.strength = 1.0f;
     s.hud_depth = 0;
     // Dominant Eye Left: the left eye unshifted, the right all of it.
     s.dominant = DS::DominantEye::Left;
