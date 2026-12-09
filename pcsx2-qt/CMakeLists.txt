@@ -404,6 +404,20 @@ if(WIN32)
 	)
 endif()
 
+# PSXR desktop: the VR page, the settings store in PCSX2's INI files and the VR host (pcsx2-qt/PSXR).
+# PSXR's headers use `slots` as a name: those files build without Qt's keywords.
+if(PSXR_VR)
+	target_sources(pcsx2-qt PRIVATE
+		PSXR/PsxrDesktop.cpp
+		PSXR/PsxrDesktop.h
+		PSXR/PsxrVrHost.cpp
+		PSXR/PsxrVrHost.h
+	)
+	set_source_files_properties(PSXR/PsxrDesktop.cpp PSXR/PsxrVrHost.cpp PROPERTIES COMPILE_DEFINITIONS QT_NO_KEYWORDS)
+	target_compile_definitions(pcsx2-qt PRIVATE PSXR_DESKTOP)
+	target_link_libraries(pcsx2-qt PRIVATE psxr_vr_qt psxr_vr_ini psxr_libretro psxr_vr_shell psxr_vr_stereo psxr_vr)
+endif()
+
 fixup_file_properties(pcsx2-qt)
 setup_main_executable(pcsx2-qt)
 

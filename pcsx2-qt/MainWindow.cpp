@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 
+#ifdef PSXR_DESKTOP
+#include "PSXR/PsxrDesktop.h"
+#endif
 #include "AboutDialog.h"
 #include "ArcadeLaunch.h"
 #include "ArcadeMenu.h"
@@ -217,6 +220,10 @@ QWidget* MainWindow::getContentParent()
 
 void MainWindow::setupAdditionalUi()
 {
+#ifdef PSXR_DESKTOP
+	PsxrDesktop::AddMenuActions(m_ui.menuView); // PSXR: VR or Flat
+#endif
+
 	makeIconsMasks(menuBar());
 	updateAdvancedSettingsVisibility();
 	setupStatusBarWidgets();

@@ -1,0 +1,319 @@
+// SPDX-FileCopyrightText: 2026 PSXR contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "PsxrDesktop.h"
+#include "PsxrVrHost.h"
+
+#include "QtHost.h"
+
+#include "pcsx2/GameList.h"
+#include "pcsx2/Host.h"
+#include "pcsx2/INISettingsInterface.h"
+#include "pcsx2/VMManager.h"
+
+#include "common/Console.h"
+#include "common/FileSystem.h"
+
+#include "vr/menu/menu_settings.h"
+#include "vr/pcsx2/ini_settings_store.h"
+#include "vr/qt/store_bridge.h"
+#include "vr/qt/vr_page.h"
+#include "vr/settings_keys.h"
+
+#include <QtCore/QCoreApplication>
+#include <QtCore/QMetaObject>
+#include <QtCore/QFile>
+#include <QtCore/QSignalBlocker>
+#include <QtCore/QTimer>
+#include <QtGui/QGuiApplication>
+#include <QtGui/QImage>
+#include <QtGui/QScreen>
+#include <QtWidgets/QApplication>
+#include <QtCore/QThread>
+#include <QtGui/QAction>
+#include <QtWidgets/QMenu>
+
+#include <atomic>
+#include <cstdlib>
+#include <map>
+#include <memory>
+#include <mutex>
+
+namespace PsxrDesktop
+{
+	PSXR::VR::SettingsStore* Store();
+}
+
+namespace
+{
+using PSXR::VR::Pcsx2::IniBackend;
+using PSXR::VR::Pcsx2::IniSettingsStore;
+
+std::mutex s_windows_mutex;
+std::map<SettingsInterface*, std::string> s_game_windows; // Qt thread writes; read under the mutex
+
+SettingsInterface* GameWindowSif(const std::string& serial)
+{
+	std::scoped_lock lock{s_windows_mutex};
+	for (const auto& [sif, s] : s_game_windows)
+	{
+		if (s == serial)
+			return sif;
+	}
+	return nullptr;
+}
+
+// The game's INI: its Properties window's file, else the running game's, else the game list's.
+std::string GameIniPath(const std::string& serial)
+{
+	if (SettingsInterface* sif = GameWindowSif(serial))
+		return static_cast<INISettingsInterface*>(sif)->GetFileName();
+	if (VMManager::HasValidVM() && VMManager::GetDiscSerial() == serial)
+		return VMManager::GetGameSettingsPath(serial, VMManager::GetDiscCRC());
+	auto lock = GameList::GetLock();
+	for (u32 i = 0; i < GameList::GetEntryCount(); i++)
+	{
+		const GameList::Entry* entry = GameList::GetEntryByIndex(i);
+		if (entry && entry->serial == serial)
+			return VMManager::GetGameSettingsPath(serial, entry->crc);
+	}
+	return {};
+}
+
+void OnQtThread(std::function<void()> job)
+{
+	// Queued even on the Qt thread, so writes keep the order the store made them in.
+	QMetaObject::invokeMethod(qApp, std::move(job), Qt::QueuedConnection);
+}
+
+// PCSX2.ini's base layer and the games' INIs (vr/pcsx2/ini_settings_store.h).
+class QtIniBackend final : public IniBackend
+{
+public:
+	void Read(const std::string& game, const std::function<void(const SettingsInterface&)>& read) override
+	{
+		if (game.empty())
+		{
+			auto lock = Host::GetSettingsLock();
+			if (const SettingsInterface* base = Host::Internal::GetBaseSettingsLayer())
+				read(*base);
+			return;
+		}
+		// From the file: a Properties window saves every change at once (SettingsWindow).
+		const std::string path = GameIniPath(game);
+		if (path.empty() || !FileSystem::FileExists(path.c_str()))
+			return;
+		INISettingsInterface ini(path);
+		if (ini.Load())
+			read(ini);
+	}
+
+	void Write(const std::string& game, std::function<void(SettingsInterface&)> write) override
+	{
+		OnQtThread([game, write = std::move(write)]() {
+			if (game.empty())
+			{
+				{
+					auto lock = Host::GetSettingsLock();
+					write(*Host::Internal::GetBaseSettingsLayer());
+				}
+				Host::CommitBaseSettingChanges();
+				return;
+			}
+			if (SettingsInterface* sif = GameWindowSif(game))
+			{
+				write(*sif);
+				QtHost::SaveGameSettings(sif, true);
+			}
+			else
+			{
+				const std::string path = GameIniPath(game);
+				if (path.empty())
+				{
+					Console.Warning("PSXR: no settings file for game %s; its VR values stay in memory", game.c_str());
+					return;
+				}
+				INISettingsInterface ini(path);
+				ini.Load();
+				write(ini);
+				QtHost::SaveGameSettings(&ini, true);
+			}
+			if (VMManager::HasValidVM() && VMManager::GetDiscSerial() == game)
+				g_emu_thread->reloadGameSettings();
+		});
+	}
+};
+
+// Test driver (PSXR_DESKTOP_SCRIPT=<file>): lines "SECONDS ACTION [ARG]" from the start, for the
+// desktop runs: flat 0|1, flat3d 0|1|2, swap 0|1, depth N (3D Depth, global), immersive (the
+// hotkey), grab PNG (the screen), quit. Nothing runs without the variable.
+void RunScript(const QString& path)
+{
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly))
+		return;
+	while (!file.atEnd())
+	{
+		const QString line = QString::fromUtf8(file.readLine()).trimmed();
+		if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
+			continue;
+		const QStringList parts = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+		const int ms = static_cast<int>(parts.value(0).toDouble() * 1000.0);
+		const QString action = parts.value(1);
+		const QString arg = parts.mid(2).join(QLatin1Char(' '));
+		QTimer::singleShot(ms, qApp, [action, arg]() {
+			Console.WriteLn("PSXR script: %s %s", action.toUtf8().constData(), arg.toUtf8().constData());
+			if (action == QLatin1String("flat"))
+				PsxrDesktop::SetFlat(arg.toInt() != 0);
+			else if (action == QLatin1String("flat3d"))
+				PsxrDesktop::Store()->Set(PSXR::VR::Keys::kFlat3D, static_cast<int64_t>(arg.toInt()));
+			else if (action == QLatin1String("swap"))
+				PsxrDesktop::Store()->Set(PSXR::VR::Keys::kFlatSwapEyes, arg.toInt() != 0);
+			else if (action == QLatin1String("depth"))
+				PSXR::VR::UI::WriteSetting(*PsxrDesktop::Store(), PSXR::VR::UI::SettingId::ThreeDDepth, arg.toDouble(),
+					PSXR::VR::UI::Scope::Global, {});
+			else if (action == QLatin1String("immersive"))
+				PsxrDesktop::ToggleImmersiveMode();
+			else if (action == QLatin1String("grab"))
+			{
+				const QImage image = QGuiApplication::primaryScreen()->grabWindow(0).toImage();
+				Console.WriteLn("PSXR script: grab %dx%d -> %s (%s)", image.width(), image.height(),
+					arg.toUtf8().constData(), image.save(arg) ? "saved" : "failed");
+			}
+			else if (action == QLatin1String("quit"))
+			{
+				for (QWidget* w : QApplication::topLevelWidgets())
+				{
+					if (w->inherits("MainWindow"))
+						QMetaObject::invokeMethod(w, "requestExit", Qt::QueuedConnection, Q_ARG(bool, false));
+				}
+			}
+		});
+	}
+}
+
+std::unique_ptr<QtIniBackend> s_backend;
+// Flat as the store has it, for readers that may hold PCSX2's settings lock (VMManager's settings
+// load: the store takes that lock when it first reads PCSX2.ini, so they never wait on the store).
+std::atomic<bool> s_flat{true};
+int s_flat_subscription = 0;
+std::unique_ptr<IniSettingsStore> s_store;
+std::unique_ptr<PSXR::VR::QtUi::StoreBridge> s_bridge;
+} // namespace
+
+namespace PsxrDesktop
+{
+	PSXR::VR::SettingsStore* Store()
+	{
+		return s_store.get();
+	}
+
+	void Initialize()
+	{
+		s_backend = std::make_unique<QtIniBackend>();
+		s_store = std::make_unique<IniSettingsStore>(*s_backend);
+		PSXR::VR::UI::SetDefaults(*s_store);
+		// The global VR values now, on this thread: later reads (the GS's, the XR thread's) never
+		// wait for PCSX2's settings lock.
+		s_flat = s_store->GetBool(PSXR::VR::Keys::kFlat, PSXR::VR::Keys::kFlatDefault);
+		(void)s_store->GetString(PSXR::VR::Keys::kGameFolders, {});
+		s_flat_subscription = s_store->Subscribe(PSXR::VR::Keys::kFlat, [](const std::string&, const PSXR::VR::SettingValue& v) {
+			const bool* b = std::get_if<bool>(&v);
+			s_flat = b && *b;
+		});
+		s_bridge = std::make_unique<PSXR::VR::QtUi::StoreBridge>(*s_store);
+		PsxrVrHost::Initialize(*s_store);
+		if (const char* script = std::getenv("PSXR_DESKTOP_SCRIPT"); script && *script)
+			RunScript(QString::fromUtf8(script));
+	}
+
+	void Shutdown()
+	{
+		PsxrVrHost::Shutdown();
+		if (s_store)
+			s_store->Unsubscribe(s_flat_subscription);
+		s_bridge.reset();
+		s_store.reset();
+		s_backend.reset();
+	}
+
+	QWidget* CreateVrPage(QWidget* parent, const std::string& serial)
+	{
+		auto* page = new PSXR::VR::QtUi::VrPage(s_bridge.get(), serial, parent);
+		page->SetContext(PsxrVrHost::MenuContext());
+		return page;
+	}
+
+	void GameWindowOpened(const std::string& serial, SettingsInterface* sif)
+	{
+		std::scoped_lock lock{s_windows_mutex};
+		s_game_windows[sif] = serial;
+	}
+
+	void GameWindowClosed(SettingsInterface* sif)
+	{
+		std::scoped_lock lock{s_windows_mutex};
+		s_game_windows.erase(sif);
+	}
+
+	void GameSettingsReloaded(const std::string& serial)
+	{
+		if (s_store && !serial.empty())
+			s_store->Reload(serial, "VR");
+	}
+
+	void GameListFoldersChanged()
+	{
+		if (s_store)
+			s_store->Reload({}, "GameList");
+	}
+
+	void AddMenuActions(QMenu* view_menu)
+	{
+		if (!s_bridge)
+			return;
+		view_menu->addSeparator();
+		QAction* flat = view_menu->addAction(QCoreApplication::translate("PsxrDesktop", "Flat"));
+		flat->setObjectName(QStringLiteral("actionPsxrFlat"));
+		flat->setCheckable(true);
+		flat->setChecked(IsFlat());
+		// The table's tooltip for the row (owner 2026-12-09).
+		const QString tip = QString::fromStdString(PSXR::VR::UI::GetSettingRow(PSXR::VR::UI::SettingId::Flat).tooltip);
+		flat->setToolTip(tip);
+		flat->setStatusTip(tip);
+		QObject::connect(flat, &QAction::toggled, [](bool on) { SetFlat(on); });
+		QObject::connect(s_bridge.get(), &PSXR::VR::QtUi::StoreBridge::changed, flat, [flat](const QString& key) {
+			if (key == QLatin1String(PSXR::VR::Keys::kFlat))
+			{
+				const QSignalBlocker block(flat);
+				flat->setChecked(IsFlat());
+			}
+		});
+	}
+
+	bool IsFlat()
+	{
+		return s_flat;
+	}
+
+	void SetFlat(bool flat)
+	{
+		if (s_store)
+			s_store->Set(PSXR::VR::Keys::kFlat, flat);
+	}
+
+	void ToggleImmersiveMode()
+	{
+		PsxrVrHost::ToggleImmersiveMode();
+	}
+
+	bool VrAvailable()
+	{
+		return PsxrVrHost::Available();
+	}
+
+	void GameChanged(const std::string& serial)
+	{
+		PsxrVrHost::GameChanged(serial);
+	}
+} // namespace PsxrDesktop

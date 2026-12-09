@@ -65,6 +65,10 @@
 #include <cmath>
 #include <csignal>
 
+#ifdef PSXR_DESKTOP
+#include "PSXR/PsxrDesktop.h"
+#endif
+
 static constexpr u32 SETTINGS_SAVE_DELAY = 1000;
 static constexpr const char* RUNTIME_RESOURCES_URL =
 	"https://github.com/PCSX2/pcsx2-windows-dependencies/releases/download/runtime-resources/";
@@ -925,6 +929,9 @@ void Host::OnVMStarted()
 
 void Host::OnVMDestroyed()
 {
+#ifdef PSXR_DESKTOP
+	PsxrDesktop::GameChanged({});
+#endif
 	emit g_emu_thread->onVMStopped();
 	g_emu_thread->startBackgroundControllerPollTimer();
 }
@@ -951,6 +958,9 @@ void Host::OnVMResumed()
 void Host::OnGameChanged(const std::string& title, const std::string& elf_override, const std::string& disc_path,
 	const std::string& disc_serial, u32 disc_crc, u32 current_crc)
 {
+#ifdef PSXR_DESKTOP
+	PsxrDesktop::GameChanged(disc_serial); // PSXR: the game's own VR values and 3D
+#endif
 	emit g_emu_thread->onGameChanged(QString::fromStdString(title), QString::fromStdString(elf_override),
 		QString::fromStdString(disc_path), QString::fromStdString(disc_serial), disc_crc, current_crc);
 }
@@ -2043,6 +2053,14 @@ std::unique_ptr<ProgressCallback> Host::CreateHostProgressCallback()
 //////////////////////////////////////////////////////////////////////////
 
 BEGIN_HOTKEY_LIST(g_host_hotkeys)
+#ifdef PSXR_DESKTOP
+// PSXR: the owner's name (2026-12-09); the headset's View then L3 does the same.
+DEFINE_HOTKEY("ToggleImmersiveMode", TRANSLATE_NOOP("Hotkeys", "Graphics"), TRANSLATE_NOOP("Hotkeys", "Toggle Immersive Mode"),
+	[](s32 pressed) {
+		if (!pressed)
+			PsxrDesktop::ToggleImmersiveMode();
+	})
+#endif
 END_HOTKEY_LIST()
 
 
@@ -2514,6 +2532,10 @@ int main(int argc, char* argv[])
 	// Start up the CPU thread.
 	QtHost::HookSignals();
 	EmuThread::start();
+#ifdef PSXR_DESKTOP
+	// PSXR: the settings store over PCSX2.ini, and VR before any game starts unless Flat is on.
+	PsxrDesktop::Initialize();
+#endif
 
 	// Optionally run setup wizard. When launching straight into Big Picture mode (controller-only
 	// / couch play), skip the mouse-and-keyboard Qt wizard and let the controller-navigable
@@ -2594,6 +2616,9 @@ int main(int argc, char* argv[])
 shutdown_and_exit:
 	// Shutting down.
 	EmuThread::stop();
+#ifdef PSXR_DESKTOP
+	PsxrDesktop::Shutdown(); // the GS is gone: the XR session and its device next
+#endif
 	if (g_main_window)
 	{
 		g_main_window->close();

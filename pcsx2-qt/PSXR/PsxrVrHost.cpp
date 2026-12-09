@@ -1,0 +1,626 @@
+// SPDX-FileCopyrightText: 2026 PSXR contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "PsxrVrHost.h"
+#include "PsxrDesktop.h"
+
+#include "QtHost.h"
+
+#include "pcsx2/Config.h"
+#include "pcsx2/GS/GS.h"
+#include "pcsx2/GS/Renderers/Vulkan/VKLibretro.h"
+#include "pcsx2/Host.h"
+#include "pcsx2/MTGS.h"
+#include "pcsx2/SIO/Pad/Pad.h"
+#include "pcsx2/SIO/Pad/PadDualshock2.h"
+#include "pcsx2/VMManager.h"
+#include "pcsx2/VR/PsxrHooks.h"
+
+#include "common/Console.h"
+
+#include "adapter_internal.h" // vr/libretro: the shared Vulkan device
+#include "vr/libretro/libretro_frontend.h"
+#include "vr/session.h"
+#include "vr/settings_keys.h"
+#include "vr/shell/vr_shell.h"
+#include "vr/stereo/stereo_screen.h"
+
+#include <QtCore/QCoreApplication>
+#include <QtCore/QMetaObject>
+#include <QtWidgets/QApplication>
+#include <QtWidgets/QWidget>
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdlib>
+#include <map>
+#include <memory>
+#include <mutex>
+
+namespace
+{
+namespace VR = PSXR::VR;
+namespace Keys = PSXR::VR::Keys;
+
+VR::SettingsStore* s_store = nullptr;
+std::unique_ptr<VR::VrShell> s_shell;
+std::unique_ptr<VR::Runtime> s_xr;
+std::atomic<VR::Runtime*> s_xr_frames{nullptr}; // the GS thread's view of s_xr while VR draws
+std::atomic<bool> s_available{true};
+std::atomic<bool> s_vr{false}; // VKLibretro is (or is about to be) the GS's way out
+std::atomic<bool> s_switching{false};
+int s_flat_subscription = 0;
+std::vector<int> s_apply_subscriptions;
+std::string s_game; // the running game's serial (Qt thread)
+
+void OnQtThread(std::function<void()> job)
+{
+	QMetaObject::invokeMethod(qApp, std::move(job), Qt::QueuedConnection);
+}
+
+// ---- PSXR's 3D for the GS: StereoScreen's ARMSX2 options, without a libretro core ----
+//
+// The libretro core reads these options into the GS's stereo settings (pcsx2-libretro/Main.cpp,
+// armsx2_stereo*); here AdjustConfig does the same on the settings PCSX2 just read.
+
+// Flat 3D and Swap Eyes as the store has them (AdjustConfig runs under PCSX2's settings lock).
+std::atomic<int> s_flat_3d{Keys::kFlat3DDefault};
+std::atomic<bool> s_swap_eyes{Keys::kFlatSwapEyesDefault};
+
+std::mutex s_options_mutex;
+std::map<std::string, std::string> s_options; // s_options_mutex
+std::unique_ptr<VR::StereoScreen> s_stereo;    // the running game's (Qt thread makes it)
+std::atomic<bool> s_apply_posted{false};
+
+const std::map<std::string, std::vector<std::string>>& OptionValues()
+{
+	static const std::map<std::string, std::vector<std::string>> values = [] {
+		std::map<std::string, std::vector<std::string>> v;
+		v["armsx2_stereo"] = {"disabled", "enabled"};
+		for (int i = 0; i <= 200; i += 10)
+			v["armsx2_stereo_separation"].push_back(std::to_string(i));
+		for (int i = -100; i <= 100; i += 10)
+			v["armsx2_stereo_convergence"].push_back(std::to_string(i));
+		v["armsx2_dominant_eye"] = {"both", "left", "right"};
+		return v;
+	}();
+	return values;
+}
+
+void PostApplySettings()
+{
+	// One reload for a burst of changes (StereoScreen sends its options one by one).
+	if (s_apply_posted.exchange(true))
+		return;
+	OnQtThread([] {
+		s_apply_posted = false;
+		if (VMManager::HasValidVM())
+			g_emu_thread->applySettings();
+	});
+}
+
+std::string Option(const char* key)
+{
+	std::scoped_lock lock{s_options_mutex};
+	const auto it = s_options.find(key);
+	return it == s_options.end() ? std::string() : it->second;
+}
+
+// VMManager::LoadCoreSettings, any thread that loads settings: the stereo rendering is PSXR's.
+void AdjustConfig(Pcsx2Config& config)
+{
+	Pcsx2Config::GSOptions& gs = config.GS;
+	const bool three_d = Option("armsx2_stereo") == "enabled";
+	const bool flat = PsxrDesktop::IsFlat();
+	const int flat_3d = s_flat_3d;
+	const bool swap = s_swap_eyes;
+	GSStereoMode mode = GSStereoMode::Off;
+	if (three_d && !flat)
+		mode = GSStereoMode::FullSideBySide; // the headset: each eye its own canvas
+	else if (three_d && flat && flat_3d == Keys::kFlat3DSideBySide)
+		mode = GSStereoMode::FullSideBySide;
+	else if (three_d && flat && flat_3d == Keys::kFlat3DHalfSideBySide)
+		mode = GSStereoMode::HalfSideBySide;
+	gs.StereoMode = mode;
+	// The headset's eyes are taken in order (VKLibretro's frame says which is which); Swap Eyes is
+	// the window's only.
+	gs.StereoSwapEyes = flat && swap;
+	if (mode == GSStereoMode::Off)
+		return;
+	// The same numbers as the libretro core (pcsx2-libretro/Main.cpp, PSXR Wave 2).
+	if (const std::string s = Option("armsx2_stereo_separation"); !s.empty())
+		gs.StereoSeparation = 20.0f * std::clamp(std::atoi(s.c_str()), 0, 200) / 100.0f;
+	if (const std::string c = Option("armsx2_stereo_convergence"); !c.empty())
+		gs.StereoConvergence = 20.0f * std::exp2(-static_cast<float>(std::clamp(std::atoi(c.c_str()), -100, 100)) / 100.0f);
+	if (const std::string e = Option("armsx2_dominant_eye"); !e.empty())
+		gs.StereoDominantEye = e == "left" ? GSStereoDominantEye::Left :
+		                       e == "right" ? GSStereoDominantEye::Right : GSStereoDominantEye::None;
+}
+
+VR::StereoScreen::CoreAccess NativeAccess()
+{
+	VR::StereoScreen::CoreAccess access;
+	access.set = [](const std::string& key, const std::string& value) {
+		if (!OptionValues().contains(key))
+			return false; // no Z-Buffer 3D or Immersive in the native GS yet
+		{
+			std::scoped_lock lock{s_options_mutex};
+			std::string& now = s_options[key];
+			if (now == value)
+				return true;
+			now = value;
+		}
+		Console.WriteLn("PSXR: %s = %s", key.c_str(), value.c_str());
+		PostApplySettings();
+		return true;
+	};
+	access.values = [](const std::string& key) {
+		const auto it = OptionValues().find(key);
+		return it == OptionValues().end() ? std::vector<std::string>{} : it->second;
+	};
+	access.read_back = [](const std::string& key) {
+		return key == "armsx2_immersive_ok" ? std::string("false") : std::string();
+	};
+	access.set_hmd = [](bool) {};
+	return access;
+}
+
+// ---- The game's pad from the headset's controllers (each vsync, the CPU thread) ----
+
+// libretro's RetroPad ids (the shell's pad) to the DualShock 2's.
+constexpr u32 kPadFromRetro[16] = {
+	PadDualshock2::PAD_CROSS, PadDualshock2::PAD_SQUARE, PadDualshock2::PAD_SELECT, PadDualshock2::PAD_START,
+	PadDualshock2::PAD_UP, PadDualshock2::PAD_DOWN, PadDualshock2::PAD_LEFT, PadDualshock2::PAD_RIGHT,
+	PadDualshock2::PAD_CIRCLE, PadDualshock2::PAD_TRIANGLE, PadDualshock2::PAD_L1, PadDualshock2::PAD_R1,
+	PadDualshock2::PAD_L2, PadDualshock2::PAD_R2, PadDualshock2::PAD_L3, PadDualshock2::PAD_R3};
+
+std::atomic<u64> s_frames{0};
+std::atomic<unsigned> s_analog_frames{0};
+std::atomic<bool> s_fast_forward{false};
+u32 s_sent_buttons = 0;
+float s_sent_axes[8] = {};
+
+void SendAxis(int i, u32 bind, float value)
+{
+	if (std::abs(s_sent_axes[i] - value) > 1e-4f)
+	{
+		s_sent_axes[i] = value;
+		Pad::SetControllerState(0, bind, value);
+	}
+}
+
+void VSync()
+{
+	s_frames++;
+	if (s_analog_frames > 0 && --s_analog_frames == 0)
+		Pad::SetControllerState(0, PadDualshock2::PAD_ANALOG, 0.0f);
+	if (!s_shell || !s_vr)
+		return;
+	if (s_stereo)
+		s_stereo->Poll();
+	// Only what changed, so a desktop pad bound in PCSX2 still works beside the controllers.
+	const VR::ShellPad pad = s_shell->Pad();
+	const u32 changed = (pad.joypad ^ s_sent_buttons) & 0xFFFFu;
+	for (u32 b = 0; b < 16; b++)
+	{
+		if (changed & (1u << b))
+			Pad::SetControllerState(0, kPadFromRetro[b], (pad.joypad & (1u << b)) ? 1.0f : 0.0f);
+	}
+	s_sent_buttons = pad.joypad & 0xFFFFu;
+	const auto axis = [](int16_t v, bool positive) {
+		const float f = static_cast<float>(v) / 32767.0f;
+		return std::clamp(positive ? f : -f, 0.0f, 1.0f);
+	};
+	SendAxis(0, PadDualshock2::PAD_L_RIGHT, axis(pad.analog[0][0], true));
+	SendAxis(1, PadDualshock2::PAD_L_LEFT, axis(pad.analog[0][0], false));
+	SendAxis(2, PadDualshock2::PAD_L_DOWN, axis(pad.analog[0][1], true));
+	SendAxis(3, PadDualshock2::PAD_L_UP, axis(pad.analog[0][1], false));
+	SendAxis(4, PadDualshock2::PAD_R_RIGHT, axis(pad.analog[1][0], true));
+	SendAxis(5, PadDualshock2::PAD_R_LEFT, axis(pad.analog[1][0], false));
+	SendAxis(6, PadDualshock2::PAD_R_DOWN, axis(pad.analog[1][1], true));
+	SendAxis(7, PadDualshock2::PAD_R_UP, axis(pad.analog[1][1], false));
+}
+
+// ---- What the VR menu asks of PCSX2 (vr/core_control.h) ----
+
+class PcsxCore final : public VR::CoreControl
+{
+public:
+	void Request(VR::CoreCommand command, const std::string& path, Done done) override
+	{
+		if (!VMManager::HasValidVM())
+		{
+			if (done)
+				done({command, false, "no game runs"});
+			return;
+		}
+		Host::RunOnCPUThread([command, path, done = std::move(done)]() {
+			VR::CoreCommandResult r{command, true, path};
+			switch (command)
+			{
+				case VR::CoreCommand::Pause:
+					VMManager::SetPaused(true);
+					break;
+				case VR::CoreCommand::Resume:
+					VMManager::SetPaused(false);
+					break;
+				case VR::CoreCommand::Reset:
+					VMManager::Reset();
+					break;
+				case VR::CoreCommand::SaveState:
+					VMManager::SaveState(path.c_str(), false, false, [](const std::string&) {});
+					break;
+				case VR::CoreCommand::LoadState:
+					r.ok = VMManager::LoadState(path.c_str());
+					break;
+				case VR::CoreCommand::Unload:
+					OnQtThread([] { g_emu_thread->shutdownVM(false); });
+					break;
+				case VR::CoreCommand::Screenshot:
+					r.ok = GSQueueSnapshot(path);
+					break;
+				case VR::CoreCommand::Analog:
+					Pad::SetControllerState(0, PadDualshock2::PAD_ANALOG, 1.0f);
+					s_analog_frames = 6;
+					break;
+			}
+			if (done)
+				done(r);
+		});
+	}
+	bool Running() const override { return VMManager::HasValidVM(); }
+	bool Paused() const override { return VMManager::GetState() == VMState::Paused; }
+	const char* Console() const override { return "PS2"; }
+	uint64_t Frames() const override { return s_frames; }
+	void SetFastForward(bool on) override
+	{
+		s_fast_forward = on;
+		Host::RunOnCPUThread([on] { VMManager::SetLimiterMode(on ? LimiterModeType::Turbo : LimiterModeType::Nominal); });
+	}
+	bool FastForward() const override { return s_fast_forward; }
+};
+PcsxCore s_core;
+
+// ---- The GS's frames to the headset (the GS thread) ----
+
+std::atomic<u64> s_picture{0};
+bool s_stopped = true; // GS thread
+
+void OnGsFrame(const VKLibretro::Frame& f, void*)
+{
+	VR::Runtime* xr = s_xr_frames.load();
+	if (!xr)
+		return;
+	if (f.image == VK_NULL_HANDLE)
+	{
+		// The device goes (Flat, or the game stops): the screen lets go of its images first.
+		if (!s_stopped)
+		{
+			xr->CoreStopped();
+			s_stopped = true;
+		}
+		return;
+	}
+	if (s_stopped)
+	{
+		xr->CoreStarting();
+		s_stopped = false;
+	}
+	if (!xr->WantsFrames())
+		return;
+	VR::CoreFrame c;
+	c.color.image = f.image;
+	c.color.view = f.view;
+	c.color.format = f.format;
+	c.color.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	c.color.width = f.width;
+	c.color.height = f.height;
+	if (f.stereo)
+	{
+		c.stereo = true;
+		for (int i = 0; i < 2; i++)
+			c.eye_rect[i] = {static_cast<int32_t>(f.eye[i][0]), static_cast<int32_t>(f.eye[i][1]), f.eye[i][2], f.eye[i][3]};
+	}
+	else
+	{
+		c.eye_rect[0] = {0, 0, f.width, f.height};
+	}
+	const VR::PixelRect& r = c.eye_rect[0];
+	c.aspect = r.height ? static_cast<float>(r.width) / static_cast<float>(r.height) : 4.0f / 3.0f;
+	c.picture = ++s_picture;
+	xr->SubmitFrame(c);
+}
+
+// ---- The XR session and the shared device ----
+
+struct QueueIface
+{
+	retro_hw_render_interface_vulkan iface{};
+} s_queue_iface;
+
+VkDevice SharedDeviceForGs(VkPhysicalDevice gpu, void*, const VkDeviceCreateInfo* ci)
+{
+	const unsigned mismatches = PSXR::Libretro::CheckRequest(gpu, ci);
+	Console.WriteLn("PSXR: the GS gets the headset's device (%u mismatches)", mismatches);
+	return PSXR::Libretro::s_vk.device;
+}
+
+void ShowToast(const std::string& text)
+{
+	// In the headset while VR runs, else PCSX2's OSD in the window.
+	if (s_vr && s_shell)
+		s_shell->ShowToast(text);
+	else
+		Host::AddKeyedOSDMessage("PSXRToast", text, Host::OSD_QUICK_DURATION);
+}
+
+// Makes the XR session and the device it wants (Qt thread). False: no runtime or no headset.
+bool StartXr()
+{
+	if (s_xr)
+		return true;
+	VR::ShellOptions so;
+	so.settings = s_store;
+	so.screenshots_dir = EmuFolders::Snapshots;
+	so.switch_to_flat = [] { OnQtThread([] { PsxrDesktop::SetFlat(true); }); };
+	s_shell = std::make_unique<VR::VrShell>(so);
+	VR::RuntimeOptions xo;
+	xo.app_name = "PSXR";
+	xo.settings = s_store;
+	xo.hooks = s_shell.get();
+	s_xr = std::make_unique<VR::Runtime>(xo);
+	PSXR::Libretro::FrontendOptions fo;
+	fo.system_dir = EmuFolders::Bios;
+	fo.save_dir = EmuFolders::Savestates;
+	fo.validate = std::getenv("PSXR_VK_VALIDATE") != nullptr;
+	fo.max_api = VK_API_VERSION_1_2;
+	const bool instance = s_xr->CreateInstance();
+	if (!instance || !PSXR::Libretro::StartVulkan(fo, s_xr.get()))
+	{
+		Console.Error("PSXR: no OpenXR runtime or headset; Flat");
+		if (instance)
+			PSXR::Libretro::StopVulkan(s_xr); // the bridge made what there is
+		s_xr.reset();
+		s_shell.reset();
+		s_available = false;
+		return false;
+	}
+	s_available = true;
+	s_xr->SetCoreFps(59.94);
+	// The GS takes the instance, the GPU and the device the runtime made (VKLibretro), and locks
+	// the shared queue as the XR thread does.
+	s_queue_iface.iface.handle = &PSXR::Libretro::s_vk;
+	s_queue_iface.iface.lock_queue = [](void*) { PSXR::Libretro::s_vk.queue_lock->Lock(); };
+	s_queue_iface.iface.unlock_queue = [](void*) { PSXR::Libretro::s_vk.queue_lock->Unlock(); };
+	return true;
+}
+
+void StopXr()
+{
+	if (!s_xr)
+		return;
+	s_shell->SetCore(nullptr, {});
+	s_xr->RequestExit();
+	s_xr->WaitEnded(5000);
+	PSXR::Libretro::StopVulkan(s_xr);
+	s_shell.reset();
+}
+
+// VKLibretro's say: the GS on the headset's device, or its own (the GS thread, between devices).
+void SetGsOnHeadset(bool on)
+{
+	if (on)
+	{
+		VKLibretro::Init = {};
+		VKLibretro::Init.instance = PSXR::Libretro::s_vk.instance;
+		VKLibretro::Init.gpu = PSXR::Libretro::s_vk.gpu;
+		VKLibretro::Init.create_device_wrapper = SharedDeviceForGs;
+		VKLibretro::SetHWRenderInterface(&s_queue_iface.iface);
+		VKLibretro::SetPacing(false);
+		VKLibretro::Active = true;
+		s_xr_frames = s_xr.get();
+	}
+	else
+	{
+		VKLibretro::Active = false;
+		VKLibretro::Init = {};
+		VKLibretro::SetHWRenderInterface(nullptr);
+	}
+}
+
+void AttachGame()
+{
+	// The running game's 3D and the menu's game (Qt thread).
+	if (s_stereo)
+		s_stereo->Attach(VR::StereoScreen::CoreAccess{});
+	s_stereo.reset();
+	if (!s_game.empty() && s_store)
+	{
+		s_stereo = std::make_unique<VR::StereoScreen>(*s_store, s_game, "PS2");
+		if (s_xr)
+			s_stereo->SetMaxShift([] { VR::Runtime* xr = s_xr_frames.load(); return xr ? xr->MaxShift() : 1.0f; });
+		s_stereo->Attach(NativeAccess());
+	}
+	if (s_shell)
+	{
+		s_shell->SetStereoToggle([] { PsxrVrHost::ToggleImmersiveMode(); });
+		s_shell->SetThreeDCaps([] { return s_stereo ? s_stereo->Caps() : VR::ThreeDCaps{}; });
+		VR::ShellGame g;
+		g.key = s_game;
+		g.title = s_game.empty() ? std::string() : VMManager::GetTitle(true);
+		g.states_dir = EmuFolders::Savestates;
+		s_shell->SetCore(s_game.empty() ? nullptr : &s_core, g);
+	}
+	if (s_xr)
+		s_xr->SetGame(s_game);
+}
+
+// VR or Flat as the store says (Qt thread).
+void Follow()
+{
+	const bool want_vr = !PsxrDesktop::IsFlat();
+	if (want_vr == s_vr || s_switching)
+		return;
+	if (want_vr && !StartXr())
+	{
+		Host::AddKeyedOSDMessage("PSXRFlat", "VR needs an OpenXR runtime and a headset: Flat.", Host::OSD_INFO_DURATION); // draft
+		PsxrDesktop::SetFlat(true);
+		return;
+	}
+	s_vr = want_vr;
+	// The other mode's dialogs close: the VR menu for Flat; for VR, the window's modal questions
+	// (the settings window stays: its Flat box may be what switched).
+	if (!want_vr && s_shell)
+		s_shell->CloseMenu();
+	if (want_vr)
+	{
+		while (QWidget* modal = QApplication::activeModalWidget())
+		{
+			Console.WriteLn("PSXR: VR closes %s", modal->metaObject()->className());
+			modal->close();
+			if (QApplication::activeModalWidget() == modal)
+				break;
+		}
+	}
+	AttachGame();
+	Console.WriteLn("PSXR: %s", want_vr ? "VR" : "Flat");
+	if (MTGS::IsOpen())
+	{
+		s_switching = true;
+		MTGS::RunOnGSThread([want_vr] {
+			// The old device goes first (its frames leave the headset: NotifyClosing), then the
+			// new one is made the other way.
+			const bool ok = GSSwitchDevice([want_vr] { SetGsOnHeadset(want_vr); });
+			Console.WriteLn("PSXR: GS on %s (%s)", want_vr ? "the headset's device" : "its own device",
+				ok ? "ok" : "failed");
+			if (!want_vr)
+				s_xr_frames = nullptr;
+			OnQtThread([] {
+				s_switching = false;
+				Follow(); // a change while switching
+			});
+		});
+		// The stereo rendering differs between the two (Flat 3D vs the headset's).
+		PostApplySettings();
+	}
+	else
+	{
+		SetGsOnHeadset(want_vr);
+		if (!want_vr)
+			s_xr_frames = nullptr;
+	}
+}
+} // namespace
+
+namespace PsxrVrHost
+{
+	void Initialize(PSXR::VR::SettingsStore& store)
+	{
+		s_store = &store;
+		PsxrHooks::AdjustConfig = AdjustConfig;
+		PsxrHooks::VSync = VSync;
+		VKLibretro::SetFrameSink(OnGsFrame, nullptr);
+		s_flat_subscription = store.Subscribe(Keys::kFlat, [](const std::string&, const PSXR::VR::SettingValue&) {
+			OnQtThread(Follow);
+		});
+		const auto read_flat_3d = [] {
+			s_flat_3d = static_cast<int>(s_store->GetInt(Keys::kFlat3D, Keys::kFlat3DDefault));
+			s_swap_eyes = s_store->GetBool(Keys::kFlatSwapEyes, Keys::kFlatSwapEyesDefault);
+		};
+		read_flat_3d();
+		for (const char* key : {Keys::kFlat3D, Keys::kFlatSwapEyes})
+		{
+			s_apply_subscriptions.push_back(store.Subscribe(key, [read_flat_3d](const std::string&, const PSXR::VR::SettingValue&) {
+				read_flat_3d();
+				PostApplySettings();
+			}));
+		}
+		Follow(); // before any game starts: the GS opens the right way the first time
+	}
+
+	void Shutdown()
+	{
+		if (!s_store)
+			return;
+		s_store->Unsubscribe(s_flat_subscription);
+		for (int id : s_apply_subscriptions)
+			s_store->Unsubscribe(id);
+		s_apply_subscriptions.clear();
+		if (s_stereo)
+			s_stereo->Attach(PSXR::VR::StereoScreen::CoreAccess{});
+		s_stereo.reset();
+		VKLibretro::SetFrameSink(nullptr, nullptr);
+		PsxrHooks::AdjustConfig = nullptr;
+		PsxrHooks::VSync = nullptr;
+		SetGsOnHeadset(false);
+		s_xr_frames = nullptr;
+		s_vr = false;
+		StopXr();
+		s_store = nullptr;
+	}
+
+	bool Available()
+	{
+		return s_available;
+	}
+
+	bool Active()
+	{
+		return s_vr;
+	}
+
+	PSXR::VR::UI::SettingState MenuContext()
+	{
+		PSXR::VR::UI::SettingState state;
+		state.console = PSXR::VR::UI::Console::PS2;
+		if (s_stereo)
+			state.three_d = s_stereo->Caps();
+		return state;
+	}
+
+	void ToggleImmersiveMode()
+	{
+		// The game's own value, as the headset's chord (StereoScreen::Toggle).
+		if (s_stereo)
+		{
+			switch (s_stereo->Toggle())
+			{
+				case PSXR::VR::StereoScreen::Result::On:
+					ShowToast("Immersive Mode: On");
+					return;
+				case PSXR::VR::StereoScreen::Result::Off:
+					ShowToast("Immersive Mode: Off");
+					return;
+				case PSXR::VR::StereoScreen::Result::NoStereo:
+					ShowToast(PSXR::VR::UI::ExplainLock(PSXR::VR::UI::Lock::NoImmersive));
+					return;
+				case PSXR::VR::StereoScreen::Result::NoCore:
+					break;
+			}
+		}
+		// No game: the global value.
+		std::string game;
+		if (VMManager::HasValidVM())
+			game = VMManager::GetDiscSerial();
+		if (!s_store)
+			return;
+		const PSXR::VR::UI::SettingValues v = PSXR::VR::UI::ReadSettings(*s_store, game);
+		const auto i = static_cast<std::size_t>(PSXR::VR::UI::SettingId::ImmersiveMode);
+		const bool on = (game.empty() ? v.global[i] : v.game[i]) == 0.0;
+		PSXR::VR::UI::WriteSetting(*s_store, PSXR::VR::UI::SettingId::ImmersiveMode, on ? 1.0 : 0.0,
+			game.empty() ? PSXR::VR::UI::Scope::Global : PSXR::VR::UI::Scope::PerGame, game);
+		ShowToast(on ? "Immersive Mode: On" : "Immersive Mode: Off");
+	}
+
+	void GameChanged(const std::string& serial)
+	{
+		OnQtThread([serial] {
+			if (serial == s_game)
+				return;
+			s_game = serial;
+			AttachGame();
+			PostApplySettings();
+		});
+	}
+} // namespace PsxrVrHost

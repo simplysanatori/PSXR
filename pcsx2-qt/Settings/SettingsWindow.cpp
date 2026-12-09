@@ -43,6 +43,10 @@
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QTextEdit>
 
+#ifdef PSXR_DESKTOP
+#include "PSXR/PsxrDesktop.h"
+#endif
+
 static QList<SettingsWindow*> s_open_game_properties_dialogs;
 
 SettingsWindow::SettingsWindow()
@@ -64,6 +68,10 @@ SettingsWindow::SettingsWindow(std::unique_ptr<INISettingsInterface> sif, const 
 	setupUi(game);
 
 	s_open_game_properties_dialogs.push_back(this);
+#ifdef PSXR_DESKTOP
+	// PSXR: the VR page's values for this game go through this window's INI while it is open.
+	PsxrDesktop::GameWindowOpened(m_serial, m_sif.get());
+#endif
 }
 
 SettingsInterface* SettingsWindow::getSettingsInterface() const
@@ -171,6 +179,13 @@ void SettingsWindow::setupUi(const GameList::Entry* game)
 	addWidget(m_graphics_settings = new GraphicsSettingsWidget(this, m_ui.settingsContainer), tr("Graphics"), QStringLiteral("image-fill"),
 		tr("<strong>Graphics Settings</strong><hr>These options determine the configuration of the graphical output.<br><br>Mouse over an "
 		   "option for additional information, and Shift+Wheel to scroll this panel."));
+#ifdef PSXR_DESKTOP
+	// PSXR: the VR menu's settings, the same rows and the same values (PLAN.md, "Menus: VR and Qt").
+	addWidget(PsxrDesktop::CreateVrPage(m_ui.settingsContainer, isPerGameSettings() ? m_serial : std::string()), tr("VR"),
+		QStringLiteral("controller-line"),
+		tr("<strong>VR Settings</strong><hr>The VR menu's settings. A change here shows in the headset at once, and a "
+		   "change in the headset shows here."));
+#endif
 	addWidget(new TexturePacksSettingsWidget(this, m_ui.settingsContainer), tr("Texture Packs"), QStringLiteral("brush-line"),
 		tr("<strong>Texture Packs</strong><hr>Download texture packs that replace a game's textures with higher resolution ones, and manage the ones you have."
 		   "<br><br>Mouse over an option for additional information, and Shift+Wheel to scroll this panel."));
@@ -256,7 +271,12 @@ void SettingsWindow::setupUi(const GameList::Entry* game)
 SettingsWindow::~SettingsWindow()
 {
 	if (isPerGameSettings())
+	{
 		s_open_game_properties_dialogs.removeOne(this);
+#ifdef PSXR_DESKTOP
+		PsxrDesktop::GameWindowClosed(m_sif.get());
+#endif
+	}
 }
 
 void SettingsWindow::changeEvent(QEvent* event)
@@ -710,6 +730,9 @@ void SettingsWindow::saveAndReloadGameSettings()
 	pxAssert(m_sif);
 	QtHost::SaveGameSettings(m_sif.get(), true);
 	g_emu_thread->reloadGameSettings();
+#ifdef PSXR_DESKTOP
+	PsxrDesktop::GameSettingsReloaded(m_serial); // Clear Settings, Copy Global Settings
+#endif
 }
 
 void SettingsWindow::openGamePropertiesDialog(const GameList::Entry* game, const std::string_view title, std::string serial, u32 disc_crc, bool is_elf, const char* category)
