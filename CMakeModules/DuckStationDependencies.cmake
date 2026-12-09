@@ -77,7 +77,7 @@ if(NOT ANDROID AND NOT WIN32 AND NOT BUILD_LIBRETRO_CORE)
     message(WARNING "FFmpeg not found, using bundled headers.")
   endif()
 endif()
-if(NOT ANDROID AND NOT FFMPEG_FOUND)
+if((NOT ANDROID OR BUILD_LIBRETRO_CORE) AND NOT FFMPEG_FOUND) # PSXR android: bundled headers
   set(FFMPEG_INCLUDE_DIRS "${CMAKE_SOURCE_DIR}/dep/ffmpeg/include")
 endif()
 

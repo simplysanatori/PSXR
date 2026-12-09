@@ -28,7 +28,7 @@ enum class InputSourceType : u32
   DInput,
   XInput,
 #endif
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) || defined(PSXR_LIBRETRO) // PSXR android: the libretro core builds these
   SDL,
   RawInput,
 #else

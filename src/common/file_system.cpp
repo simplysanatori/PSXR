@@ -45,7 +45,7 @@
 
 Log_SetChannel(FileSystem);
 
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) || defined(PSXR_LIBRETRO) // PSXR android: the POSIX side
 
 #ifdef _WIN32
 static std::time_t ConvertFileTimeToUnixTime(const FILETIME& ft)
@@ -2185,7 +2185,7 @@ bool FileSystem::SetPathCompression(const char* path, bool enable)
   return result;
 }
 
-#elif !defined(__ANDROID__)
+#elif !defined(__ANDROID__) || defined(PSXR_LIBRETRO) // PSXR android: the POSIX side
 
 static u32 TranslateStatAttributes(struct stat& st)
 {

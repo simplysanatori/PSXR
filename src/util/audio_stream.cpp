@@ -15,7 +15,7 @@
 #include "soundtouch/SoundTouch.h"
 #include "soundtouch/SoundTouchDLL.h"
 
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) || defined(PSXR_LIBRETRO) // PSXR android
 #include "freesurround_decoder.h"
 #endif
 
@@ -76,7 +76,7 @@ std::vector<std::pair<std::string, std::string>> AudioStream::GetDriverNames(Aud
   std::vector<std::pair<std::string, std::string>> ret;
   switch (backend)
   {
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) || defined(PSXR_LIBRETRO) // PSXR android
     case AudioBackend::Cubeb:
       ret = GetCubebDriverNames();
       break;
@@ -95,7 +95,7 @@ std::vector<AudioStream::DeviceInfo> AudioStream::GetOutputDevices(AudioBackend 
   std::vector<AudioStream::DeviceInfo> ret;
   switch (backend)
   {
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) || defined(PSXR_LIBRETRO) // PSXR android
     case AudioBackend::Cubeb:
       ret = GetCubebOutputDevices(driver, sample_rate);
       break;
@@ -114,7 +114,7 @@ std::unique_ptr<AudioStream> AudioStream::CreateStream(AudioBackend backend, u32
 {
   switch (backend)
   {
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) || defined(PSXR_LIBRETRO) // PSXR android
     case AudioBackend::Cubeb:
       return CreateCubebAudioStream(sample_rate, parameters, driver_name, device_name, error);
 
@@ -156,7 +156,7 @@ u32 AudioStream::GetMSForBufferSize(u32 sample_rate, u32 buffer_size)
 
 static constexpr const std::array s_backend_names = {
   "Null",
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) || defined(PSXR_LIBRETRO) // PSXR android
   "Cubeb",
   "SDL",
 #else
@@ -166,7 +166,7 @@ static constexpr const std::array s_backend_names = {
 };
 static constexpr const std::array s_backend_display_names = {
   TRANSLATE_NOOP("AudioStream", "Null (No Output)"),
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) || defined(PSXR_LIBRETRO) // PSXR android
   TRANSLATE_NOOP("AudioStream", "Cubeb"),
   TRANSLATE_NOOP("AudioStream", "SDL"),
 #else
@@ -516,7 +516,7 @@ void AudioStream::DestroyBuffer()
 
 void AudioStream::EmptyBuffer()
 {
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) || defined(PSXR_LIBRETRO) // PSXR android
   if (IsExpansionEnabled())
   {
     m_expander->Flush();
@@ -636,7 +636,7 @@ void AudioStream::ExpandAllocate()
   if (m_parameters.expansion_mode == AudioExpansionMode::Disabled)
     return;
 
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) || defined(PSXR_LIBRETRO) // PSXR android
   static constexpr std::array<std::pair<FreeSurroundDecoder::ChannelSetup, bool>,
                               static_cast<size_t>(AudioExpansionMode::Count)>
     channel_setup_mapping = {{
@@ -685,7 +685,7 @@ void AudioStream::EndWrite(u32 num_frames)
     return;
   }
 
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) || defined(PSXR_LIBRETRO) // PSXR android
   if (IsExpansionEnabled())
   {
     // StretchWriteBlock() overwrites the staging buffer on output, so we need to copy into the expand buffer first.
@@ -919,7 +919,7 @@ void AudioStreamParameters::Load(SettingsInterface& si, const char* section)
     AudioStream::ParseStretchMode(
       si.GetStringValue(section, "StretchMode", AudioStream::GetStretchModeName(DEFAULT_STRETCH_MODE)).c_str())
       .value_or(DEFAULT_STRETCH_MODE);
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) || defined(PSXR_LIBRETRO) // PSXR android
   expansion_mode =
     AudioStream::ParseExpansionMode(
       si.GetStringValue(section, "ExpansionMode", AudioStream::GetExpansionModeName(DEFAULT_EXPANSION_MODE)).c_str())

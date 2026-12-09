@@ -1307,7 +1307,7 @@ void System::SetDefaultSettings(SettingsInterface& si)
 
   temp.Save(si, false);
 
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) || defined(PSXR_LIBRETRO) // PSXR android
   si.SetStringValue("MediaCapture", "Backend", MediaCapture::GetBackendName(Settings::DEFAULT_MEDIA_CAPTURE_BACKEND));
   si.SetStringValue("MediaCapture", "Container", Settings::DEFAULT_MEDIA_CAPTURE_CONTAINER);
   si.SetBoolValue("MediaCapture", "VideoCapture", true);
@@ -4116,7 +4116,7 @@ bool System::CheckForSBIFile(CDImage* image, Error* error)
       return true;
     }
   }
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) || defined(PSXR_LIBRETRO) // PSXR android
   Error::SetStringFmt(
     error,
     TRANSLATE_FS("System", "You are attempting to run a libcrypt protected game without an SBI file:\n\n{0}: "

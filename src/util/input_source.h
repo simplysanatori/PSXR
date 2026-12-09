@@ -75,7 +75,7 @@ public:
   static std::unique_ptr<InputSource> CreateXInputSource();
   static std::unique_ptr<InputSource> CreateWin32RawInputSource();
 #endif
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) || defined(PSXR_LIBRETRO) // PSXR android: the libretro core builds these
   static std::unique_ptr<InputSource> CreateSDLSource();
 #else
   static std::unique_ptr<InputSource> CreateAndroidSource();

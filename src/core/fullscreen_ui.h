@@ -26,7 +26,7 @@ void OnSystemResumed();
 void OnSystemDestroyed();
 void OnRunningGameChanged();
 
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) || defined(PSXR_LIBRETRO) // PSXR android: the libretro core builds these
 void OpenPauseMenu();
 void OpenAchievementsWindow();
 bool IsAchievementsWindowOpen();

@@ -135,7 +135,7 @@ void DrawGameOverlays();
 /// Draws ImGui overlays when paused.
 void DrawPauseMenuOverlays();
 
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) || defined(PSXR_LIBRETRO) // PSXR android: the libretro core builds these
 
 /// Queries the achievement list, and if no achievements are available, returns false.
 bool PrepareAchievementsWindow();

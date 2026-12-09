@@ -78,6 +78,11 @@ target_include_directories(util PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_include_directories(util PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_link_libraries(util PUBLIC common simpleini imgui)
 target_link_libraries(util PRIVATE libchdr JPEG::JPEG PNG::PNG WebP::libwebp ZLIB::ZLIB xxhash Zstd::Zstd reshadefx)
+if(ANDROID AND BUILD_LIBRETRO_CORE)
+  # PSXR android: the static libwebp needs its sharpyuv.
+  find_library(SHARPYUV_LIBRARY sharpyuv REQUIRED)
+  target_link_libraries(util PRIVATE ${SHARPYUV_LIBRARY})
+endif()
 if(BUILD_LIBRETRO_CORE)
   # No time stretching in a libretro core (the frontend paces audio), so SoundTouch is a no-op shim.
   # spirv-cross is only needed for non-Vulkan APIs; just its C header for the declarations.
