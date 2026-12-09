@@ -2700,9 +2700,10 @@ RETRO_API bool retro_unserialize(const void* data, size_t size)
 	if (zip_size == 0 || zip_size > size - sizeof(u64))
 		return false;
 
-	// PSXR: not while the fast boot is still in the BIOS. A state loaded then (frames 3-9 after the start) was
-	// followed by the BIOS's own start-up of the game, and Dragon Quest VIII then took TLB misses at pc 0x121a38
-	// (EE timer reads) and went black, about 1 load in 3. The frontend tries again later (psxr-vrhost: each frame).
+	// PSXR: not while the fast boot is still in the BIOS. Dragon Quest VIII states loaded then (frames 3-9 after
+	// the start) took TLB misses at pc 0x121a38 (EE timer reads) and went black in 3 of 7 loads; loaded once the
+	// game ran, 24 of 24 were clean. Why the early load breaks I haven't traced. The frontend tries again later
+	// (psxr-vrhost: each frame).
 	if (VMManager::Internal::IsFastBootInProgress())
 	{
 		static bool s_said = false;
