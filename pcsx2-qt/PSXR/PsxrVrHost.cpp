@@ -35,6 +35,7 @@
 #define RETRO_VIDEO_VIEWS_STATUS_HMD (1 << 2)
 #endif
 #include "vr/libretro/libretro_frontend.h"
+#include "vr/flat/flat_presenter.h"
 #include "vr/post/post_shaders.h"
 #include "vr/session.h"
 #include "vr/settings_keys.h"
@@ -51,6 +52,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -67,6 +69,16 @@ std::unique_ptr<VR::Runtime> s_xr;
 std::atomic<VR::Runtime*> s_xr_frames{nullptr}; // the GS thread's view of s_xr while VR draws
 std::atomic<bool> s_available{true};
 std::atomic<bool> s_vr{false}; // VKLibretro is (or is about to be) the GS's way out
+
+// Where a PS2 game's picture goes (PSXR desktop): the GS's own swapchain in the window (plain
+// Flat), the Flat presenter in the window (Flat with Flat 3D or the passes: the GS draws
+// swapchain-less on a device of the presenter's, as in VR), or the headset.
+enum class Mode { FlatDirect, FlatPresented, Vr };
+Mode s_mode = Mode::FlatDirect;                    // Qt thread: where the GS is now
+std::atomic<Mode> s_gs_mode{Mode::FlatDirect};     // AdjustConfig's view (any thread)
+std::unique_ptr<VR::Flat::FlatPresenter> s_flat;   // Flat presented: on the shared device
+std::atomic<VR::Flat::FlatPresenter*> s_flat_frames{nullptr}; // the GS thread's view of s_flat
+bool s_flat_failed = false; // no presenter device could be made: plain Flat (once a session)
 std::atomic<bool> s_switching{false};
 int s_flat_subscription = 0;
 std::vector<int> s_apply_subscriptions;
@@ -211,16 +223,17 @@ void AdjustConfig(Pcsx2Config& config)
 	const int flat_3d = s_flat_3d;
 	const bool swap = s_swap_eyes;
 	GSStereoMode mode = GSStereoMode::Off;
-	if (three_d && !flat)
-		mode = GSStereoMode::FullSideBySide; // the headset: each eye its own canvas
+	const Mode gs_mode = s_gs_mode.load();
+	if (three_d && (gs_mode == Mode::Vr || (gs_mode == Mode::FlatPresented && flat_3d != Keys::kFlat3DOff)))
+		mode = GSStereoMode::FullSideBySide; // each eye its own canvas; the headset or the presenter lays them out
 	else if (three_d && flat && flat_3d == Keys::kFlat3DSideBySide)
-		mode = GSStereoMode::FullSideBySide;
+		mode = GSStereoMode::FullSideBySide; // no presenter: the GS's own side-by-side present
 	else if (three_d && flat && flat_3d == Keys::kFlat3DHalfSideBySide)
 		mode = GSStereoMode::HalfSideBySide;
 	gs.StereoMode = mode;
-	// The headset's eyes are taken in order (VKLibretro's frame says which is which); Swap Eyes is
-	// the window's only.
-	gs.StereoSwapEyes = flat && swap;
+	// The headset's and the presenter's eyes are taken in order (VKLibretro's frame says which is
+	// which, the presenter swaps them itself); Swap Eyes is the GS's only without a presenter.
+	gs.StereoSwapEyes = flat && swap && s_gs_mode.load() == Mode::FlatDirect;
 	if (mode == GSStereoMode::Off)
 		return;
 	// The same numbers as the libretro core (pcsx2-libretro/Main.cpp, PSXR Wave 2).
@@ -399,25 +412,32 @@ bool s_stopped = true; // GS thread
 void OnGsFrame(const VKLibretro::Frame& f, void*)
 {
 	VR::Runtime* xr = s_xr_frames.load();
-	if (!xr)
+	VR::Flat::FlatPresenter* flat = s_flat_frames.load();
+	if (!xr && !flat)
 		return;
 	if (f.image == VK_NULL_HANDLE)
 	{
-		// The device goes (Flat, or the game stops): the screen lets go of its images first.
+		// The device goes (another mode, or the game stops): the headset's screen or the
+		// presenter lets go of its images first.
 		if (!s_stopped)
 		{
-			xr->CoreStopped();
+			if (xr)
+				xr->CoreStopped();
+			if (flat)
+				flat->CoreStopped();
 			s_stopped = true;
 		}
 		return;
 	}
 	if (s_stopped)
 	{
-		xr->CoreStarting();
+		if (xr)
+			xr->CoreStarting();
 		s_stopped = false;
 	}
 	// What the PS2 tells a frontend about the frame (its views, Immersive's poses, its depth), then
-	// the headset's frame from it, the same way psxr-vrhost makes one for the libretro core.
+	// the frame from it, the same way psxr-vrhost makes one for the libretro core: for the headset,
+	// or for the Flat presenter (the same passes, into the window).
 	PsxrFrameCalls::Present(NativeEnvironment, f);
 	VR::CoreFrame c;
 	c.color.image = f.image;
@@ -433,11 +453,37 @@ void OnGsFrame(const VKLibretro::Frame& f, void*)
 		PSXR::Libretro::BuildVrFrame(s_side, f.width, f.height, c.aspect, xr, &c);
 	}
 	c.color.scale = c.right.scale = PSXR::VR::Post::NativeScale("PS2", c.eye_rect[0].width, c.eye_rect[0].height);
+	if (!xr)
+	{
+		flat->Present(c);
+		return;
+	}
 	if (s_core.FastForward() && xr->FrameInFlight())
 		return;
 	if (!xr->WantsFrames())
 		return;
 	xr->SubmitFrame(c);
+}
+
+// The window pcsx2-qt made for the game (the GS thread, VKLibretro::NoteHostWindow): the Flat
+// presenter draws into it.
+void OnHostWindow(const WindowInfo& wi)
+{
+	VR::Flat::FlatPresenter* flat = s_flat_frames.load();
+	if (!flat)
+		flat = s_flat.get();
+	if (!flat)
+		return;
+	VR::Flat::Window w;
+	if (wi.type == WindowInfo::Type::X11)
+		w.type = VR::Flat::Window::Type::Xlib;
+	else if (wi.type == WindowInfo::Type::Wayland)
+		w.type = VR::Flat::Window::Type::Wayland;
+	w.display = wi.display_connection;
+	w.window = wi.window_handle;
+	w.width = wi.surface_width;
+	w.height = wi.surface_height;
+	flat->SetWindow(w);
 }
 
 // ---- The XR session and the shared device ----
@@ -519,10 +565,60 @@ void StopXr()
 	Console.WriteLn("PSXR: validation errors %u, warnings %u", errors, warnings);
 }
 
-// VKLibretro's say: the GS on the headset's device, or its own (the GS thread, between devices).
-void SetGsOnHeadset(bool on)
+// Flat presented: a device of the presenter's (the window system's surface on its instance, no
+// headset), as pcsx2-qt's PS1/PSP slot makes one (PsxrCoreHost). The Qt thread.
+bool StartFlatDevice()
 {
-	if (on)
+	if (s_flat)
+		return true;
+	PSXR::Libretro::FrontendOptions fo;
+	PsxrVrHost::FillFrontendOptions(&fo);
+	for (const char* e : VR::Flat::InstanceExtensions())
+		fo.instance_extensions.push_back(e);
+	if (!PSXR::Libretro::StartVulkan(fo, nullptr))
+	{
+		std::unique_ptr<VR::Runtime> none;
+		PSXR::Libretro::StopVulkan(none);
+		return false;
+	}
+	const auto& vk = PSXR::Libretro::s_vk;
+	s_flat = std::make_unique<VR::Flat::FlatPresenter>();
+	if (!s_flat->Init(vk.GetInstanceProcAddr, vk.instance, vk.gpu, vk.device, vk.queue_family, vk.queue, vk.queue_lock,
+			s_store))
+	{
+		s_flat.reset();
+		std::unique_ptr<VR::Runtime> none;
+		PSXR::Libretro::StopVulkan(none);
+		return false;
+	}
+	s_flat->SetGame(s_game);
+	s_queue_iface.iface.handle = &PSXR::Libretro::s_vk;
+	s_queue_iface.iface.lock_queue = [](void*) { PSXR::Libretro::s_vk.queue_lock->Lock(); };
+	s_queue_iface.iface.unlock_queue = [](void*) { PSXR::Libretro::s_vk.queue_lock->Unlock(); };
+	Console.WriteLn("PSXR: Flat presenter on its own device");
+	return true;
+}
+
+void StopFlatDevice()
+{
+	if (!s_flat)
+		return;
+	s_flat_frames = nullptr;
+	s_flat->Shutdown();
+	s_flat.reset();
+	std::unique_ptr<VR::Runtime> none;
+	PSXR::Libretro::StopVulkan(none);
+	unsigned errors = 0;
+	for (const auto& [tag, n] : PSXR::Libretro::ValidationErrors())
+		errors += n;
+	Console.WriteLn("PSXR: Flat presenter's device gone (validation errors %u)", errors);
+}
+
+// VKLibretro's say: the GS on the headset's device, or its own (the GS thread, between devices).
+void SetGsOn(Mode m)
+{
+	s_gs_mode = m;
+	if (m != Mode::FlatDirect)
 	{
 		VKLibretro::Init = {};
 		VKLibretro::Init.instance = PSXR::Libretro::s_vk.instance;
@@ -531,10 +627,11 @@ void SetGsOnHeadset(bool on)
 		VKLibretro::SetHWRenderInterface(&s_queue_iface.iface);
 		VKLibretro::SetPacing(false);
 		VKLibretro::Active = true;
-		s_xr_frames = s_xr.get();
-		SetHmd(true);
+		s_xr_frames = m == Mode::Vr ? s_xr.get() : nullptr;
+		s_flat_frames = m == Mode::FlatPresented ? s_flat.get() : nullptr;
+		SetHmd(m == Mode::Vr);
 		// Foveated Rendering: asked before the GS makes its device, as the libretro core does at load.
-		GSFoveation::SetFrontendCan(PsxrFrameCalls::AskFoveation(NativeEnvironment));
+		GSFoveation::SetFrontendCan(m == Mode::Vr && PsxrFrameCalls::AskFoveation(NativeEnvironment));
 	}
 	else
 	{
@@ -543,6 +640,8 @@ void SetGsOnHeadset(bool on)
 		VKLibretro::Active = false;
 		VKLibretro::Init = {};
 		VKLibretro::SetHWRenderInterface(nullptr);
+		s_xr_frames = nullptr;
+		s_flat_frames = nullptr;
 	}
 }
 
@@ -560,6 +659,8 @@ void AttachGame()
 		stereo->SetZBufferSink([](const VR::ZBufferSettings& z) {
 			if (VR::Runtime* xr = s_xr_frames.load())
 				xr->SetZBuffer(z);
+			if (VR::Flat::FlatPresenter* flat = s_flat_frames.load())
+				flat->SetZBuffer(z);
 		});
 		stereo->Attach(NativeAccess());
 		SetStereo(std::move(stereo));
@@ -579,9 +680,66 @@ void AttachGame()
 	}
 	if (s_xr)
 		s_xr->SetGame(s_game);
+	if (s_flat)
+		s_flat->SetGame(s_game);
 }
 
-// VR or Flat as the store says (Qt thread).
+// Where the picture should go now: the headset, or Flat; Flat goes through the presenter while
+// Flat 3D is on or a pass runs (Super Resolution, a Shader: the game's own values or the global).
+Mode WantedMode()
+{
+	if (!PsxrDesktop::IsFlat())
+		return Mode::Vr;
+	if (s_flat_failed || !s_store)
+		return Mode::FlatDirect;
+	const PSXR::VR::UI::SettingValues v = PSXR::VR::UI::ReadSettings(*s_store, s_game);
+	const auto value = [&v](PSXR::VR::UI::SettingId id) {
+		const auto i = static_cast<std::size_t>(id);
+		return v.own.test(i) ? v.game[i] : v.global[i];
+	};
+	const bool passes = value(PSXR::VR::UI::SettingId::SuperResolution) != 0.0 ||
+	                    value(PSXR::VR::UI::SettingId::Shader) != 0.0;
+	return s_flat_3d != Keys::kFlat3DOff || passes ? Mode::FlatPresented : Mode::FlatDirect;
+}
+
+const char* ModeName(Mode m)
+{
+	return m == Mode::Vr ? "VR" : m == Mode::FlatPresented ? "Flat (presented)" : "Flat";
+}
+
+void Follow();
+
+// The GS to `m` (a new device for the running game, its state kept), then `then` (the Qt thread).
+void SwitchGs(Mode m, std::function<void()> then)
+{
+	s_vr = m == Mode::Vr;
+	if (MTGS::IsOpen())
+	{
+		s_switching = true;
+		s_gs_mode = m; // the stereo rendering the new device starts with
+		MTGS::RunOnGSThread([m, then = std::move(then)]() mutable {
+			// The old device goes first (its frames leave the headset or the presenter:
+			// NotifyClosing), then the new one is made the other way.
+			const bool ok = GSSwitchDevice([m] { SetGsOn(m); });
+			Console.WriteLn("PSXR: GS for %s (%s)", ModeName(m), ok ? "ok" : "failed");
+			OnQtThread([then = std::move(then)] {
+				s_switching = false;
+				then();
+				Follow(); // a change while switching
+			});
+		});
+		PostApplySettings();
+	}
+	else
+	{
+		SetGsOn(m);
+		then();
+		OnQtThread(Follow); // the next step, if any
+	}
+}
+
+// VR or Flat as the store says (Qt thread). From one shared device to another the GS goes by its
+// own device first (the headset's session or the presenter's device goes in between).
 void Follow()
 {
 	// PSXR qt-cores: a PS1 or PSP game moves over to the other device itself.
@@ -590,22 +748,37 @@ void Follow()
 		PsxrCoreHost::FollowFlat();
 		return;
 	}
-	const bool want_vr = !PsxrDesktop::IsFlat();
-	if (want_vr == s_vr || s_switching)
+	if (s_switching)
 		return;
-	if (want_vr && !StartXr())
+	const Mode want = WantedMode();
+	if (want == s_mode)
+		return;
+	if (s_mode != Mode::FlatDirect)
 	{
-		Host::AddKeyedOSDMessage("PSXRFlat", "VR needs an OpenXR runtime and a headset: Flat.", Host::OSD_INFO_DURATION); // draft
-		PsxrDesktop::FallBackToFlat(); // this session only: the next start tries VR again
+		const Mode old = s_mode;
+		if (old == Mode::Vr && s_shell)
+			s_shell->CloseMenu(); // the other mode's dialogs: the VR menu
+		Console.WriteLn("PSXR: leaving %s", ModeName(old));
+		SwitchGs(Mode::FlatDirect, [old] {
+			s_mode = Mode::FlatDirect;
+			if (old == Mode::Vr)
+				StopXr();
+			else
+				StopFlatDevice();
+			AttachGame();
+		});
 		return;
 	}
-	s_vr = want_vr;
-	// The other mode's dialogs close: the VR menu for Flat; for VR, the window's modal questions
-	// (the settings window stays: its Flat box may be what switched).
-	if (!want_vr && s_shell)
-		s_shell->CloseMenu();
-	if (want_vr)
+	if (want == Mode::Vr)
 	{
+		if (!StartXr())
+		{
+			Host::AddKeyedOSDMessage("PSXRFlat", "VR needs an OpenXR runtime and a headset: Flat.", Host::OSD_INFO_DURATION); // draft
+			PsxrDesktop::FallBackToFlat(); // this session only: the next start tries VR again
+			return;
+		}
+		// The other mode's dialogs: the window's modal questions (the settings window stays: its
+		// Flat box may be what switched).
 		while (QWidget* modal = QApplication::activeModalWidget())
 		{
 			Console.WriteLn("PSXR: VR closes %s", modal->metaObject()->className());
@@ -614,33 +787,16 @@ void Follow()
 				break;
 		}
 	}
-	AttachGame();
-	Console.WriteLn("PSXR: %s", want_vr ? "VR" : "Flat");
-	if (MTGS::IsOpen())
+	else if (want == Mode::FlatPresented && !StartFlatDevice())
 	{
-		s_switching = true;
-		MTGS::RunOnGSThread([want_vr] {
-			// The old device goes first (its frames leave the headset: NotifyClosing), then the
-			// new one is made the other way.
-			const bool ok = GSSwitchDevice([want_vr] { SetGsOnHeadset(want_vr); });
-			Console.WriteLn("PSXR: GS on %s (%s)", want_vr ? "the headset's device" : "its own device",
-				ok ? "ok" : "failed");
-			if (!want_vr)
-				s_xr_frames = nullptr;
-			OnQtThread([] {
-				s_switching = false;
-				Follow(); // a change while switching
-			});
-		});
-		// The stereo rendering differs between the two (Flat 3D vs the headset's).
+		Console.Error("PSXR: no Flat presenter: Flat 3D and the passes use the GS's own present");
+		s_flat_failed = true;
 		PostApplySettings();
+		return;
 	}
-	else
-	{
-		SetGsOnHeadset(want_vr);
-		if (!want_vr)
-			s_xr_frames = nullptr;
-	}
+	Console.WriteLn("PSXR: %s", ModeName(want));
+	AttachGame();
+	SwitchGs(want, [want] { s_mode = want; });
 }
 } // namespace
 
@@ -666,8 +822,19 @@ namespace PsxrVrHost
 			s_apply_subscriptions.push_back(store.Subscribe(key, [read_flat_3d](const std::string&, const PSXR::VR::SettingValue&) {
 				read_flat_3d();
 				PostApplySettings();
+				OnQtThread(Follow); // Flat 3D on or off: the presenter or the GS's own present
 			}));
 		}
+		// Super Resolution and Shader (global or a game's own): Flat needs the presenter for them.
+		s_apply_subscriptions.push_back(store.Subscribe({}, [](const std::string& key, const PSXR::VR::SettingValue&) {
+			const auto ends = [&key](const char* tail) {
+				const size_t n = std::strlen(tail);
+				return key.size() >= n && key.compare(key.size() - n, n, tail) == 0;
+			};
+			if (ends(Keys::kSuperResolution) || ends(Keys::kShader))
+				OnQtThread(Follow);
+		}));
+		VKLibretro::SetHostWindowSink(OnHostWindow);
 		Follow(); // before any game starts: the GS opens the right way the first time
 		if (!s_vr)
 			AttachGame(); // Flat from the start: the 3D for Flat 3D (Follow attached it for VR)
@@ -686,10 +853,13 @@ namespace PsxrVrHost
 		PsxrHooks::AdjustConfig = nullptr;
 		PsxrHooks::VSync = nullptr;
 		PsxrHooks::StateLoaded = nullptr;
-		SetGsOnHeadset(false);
+		VKLibretro::SetHostWindowSink(nullptr);
+		SetGsOn(Mode::FlatDirect);
 		s_xr_frames = nullptr;
 		s_vr = false;
+		s_mode = Mode::FlatDirect;
 		StopXr();
+		StopFlatDevice();
 		s_store = nullptr;
 	}
 
@@ -802,11 +972,21 @@ namespace PsxrVrHost
 
 	bool StartXrForCore()
 	{
+		// The PS2's Flat presenter device goes first: one Vulkan frontend in the process.
+		if (!MTGS::IsOpen() && s_mode == Mode::FlatPresented)
+		{
+			SetGsOn(Mode::FlatDirect);
+			StopFlatDevice();
+			s_mode = Mode::FlatDirect;
+		}
 		if (!StartXr())
 			return false;
 		// As Follow's VR: the GS takes the headset's device for a PS2 game after this one.
 		if (!MTGS::IsOpen())
-			SetGsOnHeadset(true);
+		{
+			SetGsOn(Mode::Vr);
+			s_mode = Mode::Vr;
+		}
 		s_vr = true;
 		return true;
 	}
@@ -814,10 +994,12 @@ namespace PsxrVrHost
 	void StopXrForCore()
 	{
 		if (!MTGS::IsOpen())
-			SetGsOnHeadset(false);
+			SetGsOn(Mode::FlatDirect);
+		s_mode = Mode::FlatDirect;
 		s_xr_frames = nullptr;
 		s_vr = false;
 		StopXr();
+		StopFlatDevice(); // the slot makes its own Flat device
 	}
 
 	PSXR::VR::Runtime* Xr()
@@ -849,6 +1031,7 @@ namespace PsxrVrHost
 			if (serial == s_game)
 				return;
 			s_game = serial;
+			OnQtThread(Follow); // the game's own Super Resolution or Shader may want the presenter
 			PSXRImmersive::Reset();
 			PsxrFrameCalls::Reset();
 			AttachGame();
