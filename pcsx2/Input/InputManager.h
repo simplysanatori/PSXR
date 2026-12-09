@@ -294,6 +294,11 @@ namespace InputManager
 	void ClearBindStateFromSource(InputBindingKey key);
 	void BeginOverlayCapture();
 
+	/// PSXR desktop: every controller button and stick ImGui did not take, as its generic binding
+	/// (a stick's direction 0..1), on the thread that polls the pads. pcsx2-qt's pad navigation of
+	/// its Qt windows reads them. Null: none.
+	void SetGenericPadCallback(std::function<void(GenericInputBinding binding, float value)> callback);
+
 	/// Sets a hook which can be used to intercept events before they're processed by the normal bindings.
 	/// This is typically used when binding new controls to detect what gets pressed.
 	void SetHook(InputInterceptHook::Callback callback);

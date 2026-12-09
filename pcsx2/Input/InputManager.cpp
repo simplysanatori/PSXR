@@ -207,6 +207,7 @@ static float s_pointer_inertia = 0.0f;
 using PointerMoveCallback = std::function<void(InputBindingKey key, float value)>;
 using KeyboardEventCallback = std::function<void(InputBindingKey key, float value)>;
 static std::vector<KeyboardEventCallback> s_keyboard_event_callbacks;
+static std::function<void(GenericInputBinding, float)> s_generic_pad_callback; // PSXR desktop
 static std::vector<std::pair<u32, PointerMoveCallback>> s_pointer_move_callbacks;
 
 // ------------------------------------------------------------------------
@@ -1419,6 +1420,8 @@ bool InputManager::PreprocessEvent(InputBindingKey key, float value, GenericInpu
 			const InputLayout layout = s_input_sources[static_cast<u32>(key.source_type)]->GetControllerLayout(key.source_index);
 			if (ImGuiManager::ProcessGenericInputEvent(resolved, layout, value, controller_id) && value != 0.0f)
 				return true;
+			if (s_generic_pad_callback)
+				s_generic_pad_callback(resolved, value);
 		}
 	}
 	else if (key.source_subtype == InputSubclass::ControllerAxis)
@@ -1442,6 +1445,13 @@ bool InputManager::PreprocessEvent(InputBindingKey key, float value, GenericInpu
 			const u32 controller_id = (static_cast<u32>(key.source_type) << 8) | key.source_index;
 			const InputLayout layout = s_input_sources[static_cast<u32>(key.source_type)]->GetControllerLayout(key.source_index);
 			ImGuiManager::ProcessGenericAxisEvent(neg, pos, layout, value, controller_id);
+			if (s_generic_pad_callback)
+			{
+				if (neg != GenericInputBinding::Unknown)
+					s_generic_pad_callback(neg, value < 0.0f ? -value : 0.0f);
+				if (pos != GenericInputBinding::Unknown)
+					s_generic_pad_callback(pos, value > 0.0f ? value : 0.0f);
+			}
 		}
 	}
 
@@ -1766,6 +1776,11 @@ void InputManager::UpdateContinuedVibration()
 // ------------------------------------------------------------------------
 // Hooks/Event Intercepting
 // ------------------------------------------------------------------------
+
+void InputManager::SetGenericPadCallback(std::function<void(GenericInputBinding, float)> callback)
+{
+	s_generic_pad_callback = std::move(callback);
+}
 
 void InputManager::SetHook(InputInterceptHook::Callback callback)
 {
