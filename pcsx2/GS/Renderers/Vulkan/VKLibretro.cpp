@@ -181,6 +181,7 @@ namespace VKLibretro
 	}
 
 	static HostWindowSink s_window_sink = nullptr;
+	static WindowInfo s_host_window; // s_frame_mutex
 
 	void SetHostWindowSink(HostWindowSink sink)
 	{
@@ -194,9 +195,23 @@ namespace VKLibretro
 		{
 			std::lock_guard<std::mutex> lock(s_frame_mutex);
 			sink = s_window_sink;
+			s_host_window = window;
 		}
 		if (sink)
 			sink(window);
+	}
+
+	void NoteHostWindowSize(u32 width, u32 height, float scale)
+	{
+		WindowInfo window;
+		{
+			std::lock_guard<std::mutex> lock(s_frame_mutex);
+			s_host_window.surface_width = width;
+			s_host_window.surface_height = height;
+			s_host_window.surface_scale = scale;
+			window = s_host_window;
+		}
+		NoteHostWindow(window);
 	}
 
 	bool ForPsxrHost()

@@ -1011,6 +1011,15 @@ void GSResizeDisplayWindow(u32 width, u32 height, float scale)
 {
 	DrainBackQueueBeforeDeviceMutation();
 
+#ifdef ENABLE_VULKAN
+	// PSXR desktop: the GS draws swapchain-less for the VR host at a canvas of its own size
+	// (GSRenderer sizes it per frame); the window's size is for the host's Flat presenter.
+	if (VKLibretro::ForPsxrHost())
+	{
+		VKLibretro::NoteHostWindowSize(width, height, scale);
+		return;
+	}
+#endif
 	g_gs_device->ResizeWindow(width, height, scale);
 	ImGuiManager::WindowResized();
 }

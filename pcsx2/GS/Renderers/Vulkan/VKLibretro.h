@@ -102,6 +102,9 @@ namespace VKLibretro
 	using HostWindowSink = void (*)(const WindowInfo& window);
 	void SetHostWindowSink(HostWindowSink sink);
 	void NoteHostWindow(const WindowInfo& window);
+	// The window's new size (GSResizeDisplayWindow: pcsx2-qt's display widget). The GS's own
+	// ResizeWindow is the canvas the frame is drawn at, not the window.
+	void NoteHostWindowSize(u32 width, u32 height, float scale);
 	// PSXR desktop: the device is about to go (GS thread): the sink gets an empty frame and lets go
 	// of the published images before they are freed.
 	void NotifyClosing();
