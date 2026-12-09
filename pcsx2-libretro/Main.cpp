@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <climits>
 #include <cmath>
 #include <chrono>
 #include <condition_variable>
@@ -35,6 +36,41 @@
 #include <vector>
 
 #include "libretro.h"
+
+// PSXR: the experimental view calls (95-96) as PPSSPP's libretro.h has them (and PSXR's host,
+// src/vr/libretro/psxr_libretro_vr.h); 3rdparty/libretro/libretro.h predates them. Stereo 3D tells
+// the frontend where each eye is in the frame; a frontend that doesn't know the call shows the
+// frame as it is (both eyes side by side).
+#ifndef RETRO_ENVIRONMENT_SET_VIDEO_VIEWS
+#define RETRO_ENVIRONMENT_SET_VIDEO_VIEWS (95 | RETRO_ENVIRONMENT_EXPERIMENTAL)
+#define RETRO_VIDEO_VIEW_EYE_LEFT 1
+#define RETRO_VIDEO_VIEW_EYE_RIGHT 2
+enum retro_vr_reference_space
+{
+	RETRO_VR_REFERENCE_SPACE_LOCAL = 0,
+	RETRO_VR_REFERENCE_SPACE_STAGE = 1,
+	RETRO_VR_REFERENCE_SPACE_DUMMY = INT_MAX
+};
+struct retro_video_view
+{
+	unsigned x;
+	unsigned y;
+	unsigned width;
+	unsigned height;
+	unsigned screen;
+	unsigned eye;
+	float aspect_ratio;
+};
+struct retro_video_views
+{
+	const struct retro_video_view* views;
+	unsigned num_views;
+	unsigned flags;
+	enum retro_vr_reference_space reference_space;
+	unsigned recommended_view_width;
+	unsigned recommended_view_height;
+};
+#endif
 
 // libretro_vulkan.h pulls in vulkan.h, which only declares a platform's surface
 // types when that platform's VK_USE_PLATFORM_* macro is already defined. The
@@ -1059,6 +1095,10 @@ static struct retro_core_option_v2_definition kOptionDefinitions[] = {
 	{"armsx2_fxaa", "FXAA", "FXAA",
 		"Cheap post-process anti-aliasing.", nullptr, "video",
 		{{"disabled", nullptr}, {"enabled", nullptr}, {nullptr, nullptr}}, "disabled"},
+	{"armsx2_stereo", "Stereo 3D", "Stereo 3D",
+		"Draws the game once for each eye, side by side in one frame.",
+		nullptr, "video",
+		{{"disabled", nullptr}, {"enabled", nullptr}, {nullptr, nullptr}}, "disabled"},
 	{"armsx2_texture_filtering", "Texture Filtering", "Texture Filtering",
 		"Bilinear (PS2) filters as the game requests. Forced filters everything, which smooths textures "
 		"but can blur 2D elements; the sprite-excluding variant protects UI sprites.",
@@ -1127,6 +1167,10 @@ static struct retro_core_option_v2_definition kOptionDefinitions[] = {
 	{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, {{nullptr, nullptr}}, nullptr},
 };
 
+// PSXR: the eyes last sent with SET_VIDEO_VIEWS (retro_run); a new game starts flat.
+static bool s_views_stereo = false;
+static u32 s_views_eye[2][4] = {};
+
 static struct retro_core_options_v2 kOptionsV2 = {kOptionCategories, kOptionDefinitions};
 
 // Legacy fallback: first value doubles as the default. Non-const so the
@@ -1151,6 +1195,7 @@ static struct retro_variable kCoreVariables[] = {
 	{"armsx2_trilinear_filtering", "Trilinear filtering; Automatic|Off|Trilinear (PS2)|Trilinear (Forced)"},
 	{"armsx2_mipmapping", "Hardware mipmapping; enabled|disabled"},
 	{"armsx2_fxaa", "FXAA; disabled|enabled"},
+	{"armsx2_stereo", "Stereo 3D; disabled|enabled"},
 	{"armsx2_texture_filtering", "Texture filtering; Bilinear (PS2)|Nearest|Bilinear (Forced)|Bilinear (Forced excluding sprites)"},
 	{"armsx2_anisotropic_filtering", "Anisotropic filtering; 0|2|4|8|16"},
 	{"armsx2_sw_threads", "Software renderer threads; 2|0|1|3|4"},
@@ -1351,6 +1396,13 @@ static void ApplyCoreOptions(bool startup)
 		var = {"armsx2_fxaa", nullptr};
 		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
 			s_base_settings->SetBoolValue("EmuCore/GS", "fxaa", !std::strcmp(var.value, "enabled"));
+
+		// PSXR: stereo 3D is this option's alone, written on every apply, so an INI from a build
+		// that defaulted to Half SBS can't turn it on. Full SBS: each eye at the canvas's full size.
+		var = {"armsx2_stereo", nullptr};
+		const bool stereo = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && !std::strcmp(var.value, "enabled");
+		s_base_settings->SetStringValue("EmuCore/GS", "StereoMode",
+			Pcsx2Config::GSOptions::StereoModeNames[static_cast<int>(stereo ? GSStereoMode::FullSideBySide : GSStereoMode::Off)]);
 
 		var = {"armsx2_ee_cycle_rate", nullptr};
 		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
@@ -2221,6 +2273,8 @@ RETRO_API void retro_unload_game(void)
 #ifdef ENABLE_OPENGL
 	GLLibretro::AbortPacing(); // same, for the GL handoff
 #endif
+	s_views_stereo = false; // the next game's first frame says again
+	std::memset(s_views_eye, 0, sizeof(s_views_eye));
 	s_shutdown_requested.store(true, std::memory_order_release);
 	if (VMManager::HasValidVM())
 		VMManager::SetState(VMState::Stopping);
@@ -2343,11 +2397,30 @@ RETRO_API void retro_run(void)
 				retro_game_geometry geometry = {};
 				geometry.base_width = frame.width;
 				geometry.base_height = frame.height;
-				geometry.max_width = VKLibretro::kMaxCanvasWidth;
+				geometry.max_width = frame.stereo ? VKLibretro::kMaxStereoCanvasWidth : VKLibretro::kMaxCanvasWidth;
 				geometry.max_height = VKLibretro::kMaxCanvasHeight;
 				// The canvas is already aspect-corrected; display it 1:1.
 				geometry.aspect_ratio = static_cast<float>(frame.width) / static_cast<float>(frame.height);
 				environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &geometry);
+			}
+			// PSXR: each eye's part of the frame, sent when it changes (none: a flat frame again).
+			if (frame.stereo != s_views_stereo || (frame.stereo && std::memcmp(frame.eye, s_views_eye, sizeof(s_views_eye)) != 0))
+			{
+				s_views_stereo = frame.stereo;
+				std::memcpy(s_views_eye, frame.eye, sizeof(s_views_eye));
+				static retro_video_view views[2];
+				for (unsigned i = 0; i < 2; i++)
+				{
+					views[i] = {frame.eye[i][0], frame.eye[i][1], frame.eye[i][2], frame.eye[i][3], 0,
+						i == 0 ? static_cast<unsigned>(RETRO_VIDEO_VIEW_EYE_LEFT) : static_cast<unsigned>(RETRO_VIDEO_VIEW_EYE_RIGHT),
+						frame.eye[i][3] ? static_cast<float>(frame.eye[i][2]) / static_cast<float>(frame.eye[i][3]) : 0.0f};
+				}
+				static retro_video_views info;
+				info = {};
+				info.views = frame.stereo ? views : nullptr;
+				info.num_views = frame.stereo ? 2 : 0;
+				info.reference_space = RETRO_VR_REFERENCE_SPACE_LOCAL;
+				environ_cb(RETRO_ENVIRONMENT_SET_VIDEO_VIEWS, &info);
 			}
 			static retro_vulkan_image vkimage;
 			vkimage = {};

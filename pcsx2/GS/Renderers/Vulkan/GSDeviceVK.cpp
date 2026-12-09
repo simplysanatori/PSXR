@@ -17,6 +17,7 @@
 #include "GS/Renderers/Vulkan/VKShaderCache.h"
 #include "GS/Renderers/Vulkan/VKSwapChain.h"
 #include "GS/Renderers/Vulkan/VKLibretro.h"
+#include "GS/Renderers/Common/GSStereoPresentation.h"
 #include "GS/Renderers/Common/GSHeadlessPresent.h"
 
 // Libretro presentation backbuffers: the frontend samples the published
@@ -3971,6 +3972,24 @@ void GSDeviceVK::EndPresent()
 		frame.format = bb->GetVkFormat();
 		frame.width = static_cast<u32>(bb->GetWidth());
 		frame.height = static_cast<u32>(bb->GetHeight());
+		// PSXR: where PresentFrameTexture just put each eye (its stereo branch, the same mode),
+		// so the frontend can show each eye its own part. Blank frames too: the frontend's
+		// screen stays stereo while the game is.
+		if (const GSStereoMode mode = GSIsHardwareRenderer() ? GSConfig.GetStereoRenderMode() : GSStereoMode::Off;
+			mode != GSStereoMode::Off)
+		{
+			const auto eyes = GSStereoPresentation::GetEyes(mode, static_cast<int>(frame.width),
+				static_cast<int>(frame.height), UsesLowerLeftOrigin());
+			for (unsigned i = 0; i < 2; i++)
+			{
+				const auto& e = eyes[GSConfig.StereoSwapEyes ? 1 - i : i];
+				frame.eye[i][0] = static_cast<u32>(e.offset_x);
+				frame.eye[i][1] = static_cast<u32>(e.offset_y);
+				frame.eye[i][2] = static_cast<u32>(static_cast<float>(e.width) * e.scale_x);
+				frame.eye[i][3] = static_cast<u32>(static_cast<float>(e.height) * e.scale_y);
+			}
+			frame.stereo = true;
+		}
 		s_libretro_bb_idx = (s_libretro_bb_idx + 1) % kLibretroBackbuffers;
 		VKLibretro::PublishFrame(frame);
 		return;

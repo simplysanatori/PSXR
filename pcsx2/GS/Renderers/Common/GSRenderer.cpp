@@ -1324,8 +1324,13 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 			// below is computed so the whole frame stays consistent.
 			if (VKLibretro::Active)
 			{
+				// PSXR: in stereo 3D the frame is the packed atlas, both eyes side by side
+				// (PresentFrameTexture takes half its width per eye): the canvas is sized for one
+				// eye, then doubled across (Full SBS) or down (Full TAB), so each eye keeps the
+				// picture's aspect and its whole resolution.
+				const GSStereoMode stereo_mode = GSIsHardwareRenderer() ? GSConfig.GetStereoRenderMode() : GSStereoMode::Off;
 				const float aspect = GetCurrentAspectRatioFloat(GetVideoMode() == GSVideoMode::SDTV_480P);
-				float fwidth = static_cast<float>(current->GetWidth());
+				float fwidth = static_cast<float>(stereo_mode != GSStereoMode::Off ? current->GetWidth() / 2 : current->GetWidth());
 				float fheight = static_cast<float>(current->GetHeight());
 				if (fwidth / fheight >= aspect)
 					fheight = fwidth / aspect;
@@ -1334,8 +1339,12 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 				const float clamp_scale = std::min({1.0f,
 					static_cast<float>(VKLibretro::kMaxCanvasWidth) / fwidth,
 					static_cast<float>(VKLibretro::kMaxCanvasHeight) / fheight});
-				const u32 canvas_width = std::max(1, static_cast<int>(std::lround(fwidth * clamp_scale)));
-				const u32 canvas_height = std::max(1, static_cast<int>(std::lround(fheight * clamp_scale)));
+				u32 canvas_width = std::max(1, static_cast<int>(std::lround(fwidth * clamp_scale)));
+				u32 canvas_height = std::max(1, static_cast<int>(std::lround(fheight * clamp_scale)));
+				if (stereo_mode == GSStereoMode::FullSideBySide)
+					canvas_width *= 2;
+				else if (stereo_mode == GSStereoMode::FullTopAndBottom)
+					canvas_height *= 2;
 				if (canvas_width != static_cast<u32>(g_gs_device->GetWindowWidth()) ||
 					canvas_height != static_cast<u32>(g_gs_device->GetWindowHeight()))
 				{
