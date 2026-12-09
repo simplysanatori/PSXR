@@ -59,6 +59,7 @@ struct FrameInput {
     std::string profile;     ///< the interaction profile's path, empty for none
     int64_t now_ns = 0;      ///< steady clock
     uint64_t frame = 0;      ///< XR frames since the session began
+    bool passthrough_ok = false; ///< Background Passthrough can show (PSXR android: Meta's, HTC's)
 };
 
 class FrameHooks {

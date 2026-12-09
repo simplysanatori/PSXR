@@ -239,6 +239,7 @@ struct VrShell::State {
     ShellGame game;
     UI::Profile profile = UI::Profile::Frame;
     std::string profile_path;
+    bool passthrough_ok = false; // PSXR android: the session's FrameInput
     std::string console;
     bool had_input = false;
 
@@ -529,6 +530,7 @@ struct VrShell::State {
         ctx.console = GameConsole();
         ctx.profile = profile;
         ctx.can_curve = true;
+        ctx.passthrough_ok = passthrough_ok; // PSXR android
         if (owner->three_d_caps) {
             ctx.three_d = owner->three_d_caps();
         }
@@ -884,6 +886,7 @@ ShellPad VrShell::Pad() const {
 void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     std::scoped_lock lock{core_mutex};
     State& st = *s;
+    st.passthrough_ok = in.passthrough_ok; // PSXR android
     {
         std::deque<CoreCommandResult> results;
         {

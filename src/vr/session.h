@@ -260,6 +260,17 @@ private:
     std::vector<std::string> enabled_extensions;
     std::string runtime_name, system_name;
     uint32_t max_layers = 16;
+    // PSXR android: Background Passthrough through the runtime's own extension (Azahar VR's): Meta's
+    // XR_FB_passthrough, HTC's XR_HTC_passthrough. Not on the Frame (no extension asked for there).
+    bool SyncPassthrough(bool want); // the XR thread, each frame: true while it shows
+    void DestroyPassthrough();
+    bool fb_passthrough_supported = false;
+    bool htc_passthrough_supported = false;
+    XrPassthroughFB fb_passthrough = XR_NULL_HANDLE;
+    XrPassthroughLayerFB fb_passthrough_layer = XR_NULL_HANDLE;
+    bool fb_passthrough_running = false;
+    XrPassthroughHTC htc_passthrough = XR_NULL_HANDLE;
+    uint32_t htc_wanted_frames = 0;
     uint32_t max_width = 4096, max_height = 4096;
     VkFormat swapchain_format = VK_FORMAT_UNDEFINED;
     VkQueue queue = VK_NULL_HANDLE;

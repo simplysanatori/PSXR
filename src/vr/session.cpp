@@ -198,6 +198,11 @@ bool Runtime::CreateInstance() {
     if (options.hooks && offers(XrActions::kFocus3ControllerExtension)) {
         enabled_extensions.emplace_back(XrActions::kFocus3ControllerExtension);
     }
+    for (const char* name : {XR_FB_PASSTHROUGH_EXTENSION_NAME, XR_HTC_PASSTHROUGH_EXTENSION_NAME}) {
+        if (options.hooks && offers(name)) {
+            enabled_extensions.emplace_back(name);
+        }
+    }
 #endif
     // PSXR foveation: the eye gaze where the runtime offers it (only this one: SteamVR on the
     // Frame refused the instance with META/FB foveation's). Never a reason to fail: dropped
@@ -279,7 +284,22 @@ bool Runtime::CreateInstance() {
         return false;
     }
     XrSystemProperties sys{XR_TYPE_SYSTEM_PROPERTIES};
+    XrSystemPassthroughPropertiesFB fb_pt_props{XR_TYPE_SYSTEM_PASSTHROUGH_PROPERTIES_FB};
+    if (HasExtension(XR_FB_PASSTHROUGH_EXTENSION_NAME)) {
+        sys.next = &fb_pt_props;
+    }
     xr.xrGetSystemProperties(instance, system, &sys);
+    // PSXR android: passthrough as Azahar VR finds it.
+    fb_passthrough_supported = HasExtension(XR_FB_PASSTHROUGH_EXTENSION_NAME) &&
+                               fb_pt_props.supportsPassthrough == XR_TRUE && xr.xrCreatePassthroughFB &&
+                               xr.xrCreatePassthroughLayerFB && xr.xrPassthroughStartFB &&
+                               xr.xrPassthroughLayerResumeFB;
+    htc_passthrough_supported = HasExtension(XR_HTC_PASSTHROUGH_EXTENSION_NAME) &&
+                                xr.xrCreatePassthroughHTC && xr.xrDestroyPassthroughHTC;
+    if (fb_passthrough_supported || htc_passthrough_supported) {
+        VR_LOG_INFO("xr: passthrough available (%s)",
+                    fb_passthrough_supported ? "XR_FB_passthrough" : "XR_HTC_passthrough");
+    }
     system_name = sys.systemName;
     max_layers = std::max<uint32_t>(1, LayerLimitFor(system_name, sys.graphicsProperties.maxLayerCount));
     max_width = std::max<uint32_t>(256, sys.graphicsProperties.maxSwapchainImageWidth);
@@ -474,6 +494,14 @@ void Runtime::OnState(XrSessionState new_state) {
     }
     case XR_SESSION_STATE_STOPPING: {
         running = false;
+        // PSXR android: VIVE's XR_HTC_passthrough handle goes stale across sleep and wake (Azahar
+        // VR's xrept): gone before the session ends, made again when it runs.
+        if (htc_passthrough && xr.xrDestroyPassthroughHTC) {
+            queue_lock.With([&] { return xr.xrDestroyPassthroughHTC(htc_passthrough); });
+            htc_passthrough = XR_NULL_HANDLE;
+            VR_LOG_INFO("xr: XR_HTC_passthrough stopped (session stopping)");
+        }
+        htc_wanted_frames = 0;
         // No acquire is started from here on (WantsFrames); the frame being drawn finishes and
         // is released first, so the runtime has the last picture when the session ends.
         {
@@ -912,6 +940,7 @@ void Runtime::FrameLoop() {
                             Clock::now().time_since_epoch())
                             .count();
             in.frame = xr_frame;
+            in.passthrough_ok = fb_passthrough_supported || htc_passthrough_supported; // PSXR android
             const auto hooks_start = Clock::now();
             options.hooks->OnFrame(in, &overlay);
             overlays.Poll(); // copies that finished are released, queued ones start
@@ -1128,8 +1157,34 @@ void Runtime::FrameLoop() {
             Vis::AssembleLayers<const XrCompositionLayerBaseHeader*>(
                 layers, nullptr, projection_layer, 0, screen_layers.size(),
                 [&](std::size_t i) { return screen_layers[i].Header(); });
-            if (layers.size() > max_layers) {
-                layers.resize(max_layers);
+            // PSXR android: Background Passthrough, under every other layer (Azahar VR's).
+            const bool pt_wanted =
+                (fb_passthrough_supported || htc_passthrough_supported) && options.settings &&
+                options.settings->GetInt(Keys::kBackground, Keys::kBackgroundBlack) ==
+                    Keys::kBackgroundPassthrough;
+            const bool pt_on = SyncPassthrough(pt_wanted);
+            XrCompositionLayerPassthroughFB fb_pt_layer{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
+            XrCompositionLayerPassthroughHTC htc_pt_layer{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_HTC};
+            if (pt_on && fb_passthrough_layer) {
+                fb_pt_layer.flags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+                fb_pt_layer.layerHandle = fb_passthrough_layer;
+                layers.insert(layers.begin(),
+                              reinterpret_cast<const XrCompositionLayerBaseHeader*>(&fb_pt_layer));
+            } else if (pt_on && htc_passthrough) {
+                // No flags: with the alpha bit the XR Elite's GPU stopped (Azahar VR issue 7).
+                htc_pt_layer.layerFlags = 0;
+                htc_pt_layer.passthrough = htc_passthrough;
+                htc_pt_layer.color = {XR_TYPE_PASSTHROUGH_COLOR_HTC, nullptr, 1.0f};
+                layers.insert(layers.begin(),
+                              reinterpret_cast<const XrCompositionLayerBaseHeader*>(&htc_pt_layer));
+            }
+            // VIVE WAVE's compositor runs cleanly up to 8 layers with HTC passthrough (Azahar VR).
+            const uint32_t frame_limit =
+                pt_on && htc_passthrough && runtime_name.find("VIVE WAVE") != std::string::npos
+                    ? std::min<uint32_t>(max_layers, 8)
+                    : max_layers;
+            if (layers.size() > frame_limit) {
+                layers.resize(frame_limit);
             }
             XrFrameEndInfo fei{XR_TYPE_FRAME_END_INFO};
             fei.displayTime = fs.predictedDisplayTime;
@@ -1412,6 +1467,7 @@ void Runtime::DestroySession() {
         diorama->DestroySwapchain(); // PSXR diorama
     }
     actions.DetachSession();
+    DestroyPassthrough(); // PSXR android
     Foveation::XrSessionEnding(); // PSXR foveation
     if (view_space) {
         xr.xrDestroySpace(view_space);
@@ -1425,6 +1481,104 @@ void Runtime::DestroySession() {
         queue_lock.With([&] { return xr.xrDestroySession(session); });
         session = XR_NULL_HANDLE;
     }
+}
+
+bool Runtime::SyncPassthrough(bool want) {
+    auto& xr = Xr();
+    if (fb_passthrough_supported) {
+        if (want) {
+            if (!fb_passthrough) {
+                XrPassthroughCreateInfoFB ci{XR_TYPE_PASSTHROUGH_CREATE_INFO_FB};
+                XrResult r = xr.xrCreatePassthroughFB(session, &ci, &fb_passthrough);
+                if (XR_FAILED(r)) {
+                    VR_LOG_ERROR("xr: xrCreatePassthroughFB: %s", ResultName(r));
+                    fb_passthrough_supported = false;
+                    return false;
+                }
+                XrPassthroughLayerCreateInfoFB lci{XR_TYPE_PASSTHROUGH_LAYER_CREATE_INFO_FB};
+                lci.passthrough = fb_passthrough;
+                lci.purpose = XR_PASSTHROUGH_LAYER_PURPOSE_RECONSTRUCTION_FB;
+                r = xr.xrCreatePassthroughLayerFB(session, &lci, &fb_passthrough_layer);
+                if (XR_FAILED(r)) {
+                    VR_LOG_ERROR("xr: xrCreatePassthroughLayerFB: %s", ResultName(r));
+                    DestroyPassthrough();
+                    fb_passthrough_supported = false;
+                    return false;
+                }
+            }
+            if (!fb_passthrough_running) {
+                const XrResult sr = xr.xrPassthroughStartFB(fb_passthrough);
+                const XrResult rr = xr.xrPassthroughLayerResumeFB(fb_passthrough_layer);
+                if (XR_FAILED(sr) || XR_FAILED(rr)) {
+                    VR_LOG_ERROR("xr: starting FB passthrough: %s / %s", ResultName(sr), ResultName(rr));
+                    return false;
+                }
+                fb_passthrough_running = true;
+                VR_LOG_INFO("xr: XR_FB_passthrough started");
+            }
+            return true;
+        }
+        if (fb_passthrough_running) {
+            if (xr.xrPassthroughLayerPauseFB) {
+                xr.xrPassthroughLayerPauseFB(fb_passthrough_layer);
+            }
+            if (xr.xrPassthroughPauseFB) {
+                xr.xrPassthroughPauseFB(fb_passthrough);
+            }
+            fb_passthrough_running = false;
+            VR_LOG_INFO("xr: XR_FB_passthrough paused");
+        }
+        return false;
+    }
+    if (htc_passthrough_supported) {
+        if (want) {
+            if (!htc_passthrough) {
+                // Made once the session ran about a second with it wanted, with the queue held:
+                // made in the first frames, the XR Elite's queue stopped (Azahar VR issue 9).
+                constexpr uint32_t kSettleFrames = 90;
+                if (++htc_wanted_frames < kSettleFrames) {
+                    return false;
+                }
+                XrPassthroughCreateInfoHTC ci{XR_TYPE_PASSTHROUGH_CREATE_INFO_HTC};
+                ci.form = XR_PASSTHROUGH_FORM_PLANAR_HTC;
+                const XrResult r =
+                    queue_lock.With([&] { return xr.xrCreatePassthroughHTC(session, &ci, &htc_passthrough); });
+                if (XR_FAILED(r)) {
+                    VR_LOG_ERROR("xr: xrCreatePassthroughHTC: %s", ResultName(r));
+                    htc_passthrough = XR_NULL_HANDLE;
+                    htc_passthrough_supported = false;
+                    return false;
+                }
+                VR_LOG_INFO("xr: XR_HTC_passthrough started");
+            }
+            return true;
+        }
+        htc_wanted_frames = 0;
+        if (htc_passthrough) {
+            queue_lock.With([&] { return xr.xrDestroyPassthroughHTC(htc_passthrough); });
+            htc_passthrough = XR_NULL_HANDLE;
+            VR_LOG_INFO("xr: XR_HTC_passthrough stopped");
+        }
+    }
+    return false;
+}
+
+void Runtime::DestroyPassthrough() {
+    auto& xr = Xr();
+    if (fb_passthrough_layer && xr.xrDestroyPassthroughLayerFB) {
+        xr.xrDestroyPassthroughLayerFB(fb_passthrough_layer);
+    }
+    fb_passthrough_layer = XR_NULL_HANDLE;
+    if (fb_passthrough && xr.xrDestroyPassthroughFB) {
+        xr.xrDestroyPassthroughFB(fb_passthrough);
+    }
+    fb_passthrough = XR_NULL_HANDLE;
+    fb_passthrough_running = false;
+    if (htc_passthrough && xr.xrDestroyPassthroughHTC) {
+        queue_lock.With([&] { return xr.xrDestroyPassthroughHTC(htc_passthrough); });
+    }
+    htc_passthrough = XR_NULL_HANDLE;
+    htc_wanted_frames = 0;
 }
 
 void Runtime::Shutdown() {
