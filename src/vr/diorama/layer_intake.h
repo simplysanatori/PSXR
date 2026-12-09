@@ -68,6 +68,10 @@ public:
     /// Per second: GPU time of the passes (ms, average and max) and their count; resets.
     void TakeStats(double* gpu_avg_ms, double* gpu_max_ms, double* cpu_avg_ms, uint32_t* passes);
 
+    /// Tests: the newest submitted slot's array image (8 layers, R8G8B8A8, SHADER_READ_ONLY after
+    /// its pass; it can be copied from) and its alpha copy (Acquire's stack); null: none.
+    VkImage NewestImage() const;
+
     /// FillHidden on (the default; PSXR_DIORAMA_FILL=0 turns it off, for the slit count).
     void SetFill(bool on) {
         fill = on;
@@ -121,6 +125,7 @@ private:
     std::array<Slot, kSlots> slots{};
     int drawn = -1;  ///< the XR thread's
     int latest = -1; ///< the newest submitted
+    int newest = -1; ///< the same, kept over CoreStopped (NewestImage)
     uint64_t serial = 0;
     uint64_t serial_at_stop = 0; ///< the stopped core's last serial
     std::map<std::tuple<VkImage, VkFormat, uint32_t, uint32_t>, VkImageView> core_views;

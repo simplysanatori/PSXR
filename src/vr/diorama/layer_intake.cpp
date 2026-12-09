@@ -201,7 +201,8 @@ bool LayerIntake::MakeSlot(Slot& s, uint32_t width, uint32_t height) {
     ici.arrayLayers = CoreLayers::kMaxLayers;
     ici.samples = VK_SAMPLE_COUNT_1_BIT;
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ici.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    ici.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                VK_IMAGE_USAGE_TRANSFER_SRC_BIT; // the GPU test reads it back
     ici.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (vk->vkCreateImage(d, &ici, nullptr, &s.image) != VK_SUCCESS) {
@@ -489,7 +490,7 @@ bool LayerIntake::Submit(const CoreLayers& in) {
             s.meta[i] = in.layers[i];
         }
         s.aspect = in.aspect;
-        latest = static_cast<int>(index);
+        latest = newest = static_cast<int>(index);
         cpu_sum_ms += cpu_ms;
         cpu_count++;
     }
@@ -509,6 +510,11 @@ void LayerIntake::CoreStopped() {
     std::scoped_lock lock{mutex};
     latest = -1; // the XR thread keeps its slot reserved but shows nothing until new layers come
     serial_at_stop = serial;
+}
+
+VkImage LayerIntake::NewestImage() const {
+    std::scoped_lock lock{mutex};
+    return newest >= 0 ? slots[static_cast<std::size_t>(newest)].image : VK_NULL_HANDLE;
 }
 
 uint64_t LayerIntake::LastSerial() const {
