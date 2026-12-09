@@ -9,6 +9,7 @@
 
 #include "adapter_internal.h"
 
+#include "vr/audio/audio_output.h" // PSXR audio
 #include "vr/core_frame.h"
 #include "vr/foveation/foveation_state.h" // PSXR foveation
 #include "vr/post/post_shaders.h"
@@ -142,6 +143,12 @@ struct Session
 };
 Session* s_session = nullptr;
 LibretroCore* s_core = nullptr; // the one running
+VR::Audio::Output* s_audio = nullptr; // PSXR audio
+
+void SetAudioOutput(VR::Audio::Output* output)
+{
+  s_audio = output;
+}
 // The headset's picture numbers go on from one core to the next, so the pacing never takes a new
 // game's first picture for the one before again.
 std::atomic<uint64_t> s_pictures{0};
@@ -592,6 +599,8 @@ bool Environment(unsigned cmd, void* data)
       s.aspect = aspect;
       if (cmd == RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO && s_xr)
         s_xr->SetCoreFps(static_cast<const retro_system_av_info*>(data)->timing.fps);
+      if (cmd == RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO && s_audio) // PSXR audio
+        s_audio->SetSourceRate(static_cast<const retro_system_av_info*>(data)->timing.sample_rate);
       return true;
     }
 
@@ -999,14 +1008,21 @@ void VideoRefresh(const void* data, unsigned width, unsigned height, size_t pitc
   }
 }
 
-void AudioSample(int16_t, int16_t)
+void AudioSample(int16_t left, int16_t right)
 {
   s_session->audio_frames++;
+  if (s_audio)
+  {
+    const int16_t frame[2] = {left, right};
+    s_audio->Push(frame, 1);
+  }
 }
 
-size_t AudioSampleBatch(const int16_t*, size_t frames)
+size_t AudioSampleBatch(const int16_t* data, size_t frames)
 {
   s_session->audio_frames += frames;
+  if (s_audio && data)
+    s_audio->Push(data, frames);
   return frames;
 }
 
@@ -1202,6 +1218,8 @@ bool LoadState(const std::string& path, bool log = true)
       state.clear();
   }
   const bool ok = !state.empty() && s_session->core.retro_unserialize(state.data(), state.size());
+  if (ok && s_audio)
+    s_audio->Reset(); // PSXR audio: the sound before the load is not the game's any more
   if (log)
     Log("load state %s: %s", path.c_str(), ok ? "ok" : "FAILED");
   return ok;
@@ -1347,6 +1365,8 @@ bool LibretroCore::RunCommands()
         r.ok = true;
         r.detail = paused ? "already paused" : "";
         paused = true;
+        if (s_audio)
+          s_audio->SetPaused(true); // PSXR audio
         break;
       case VR::CoreCommand::Resume:
         r.ok = true;
@@ -1354,6 +1374,8 @@ bool LibretroCore::RunCommands()
         if (paused)
           resumed = true;
         paused = false;
+        if (s_audio)
+          s_audio->SetPaused(false);
         break;
       case VR::CoreCommand::Reset:
         Reset();
@@ -1425,6 +1447,8 @@ void LibretroCore::SetFastForward(bool on)
 {
   if (fast_forward.exchange(on) == on)
     return;
+  if (s_audio)
+    s_audio->SetFastForward(on); // PSXR audio
   const auto now = std::chrono::steady_clock::now();
   if (on)
   {
@@ -1651,6 +1675,13 @@ bool LibretroCore::Run()
     session.fps = static_cast<float>(av.timing.fps);
     if (s_xr)
       s_xr->SetCoreFps(av.timing.fps);
+    if (s_audio) // PSXR audio: this game's rate, from an empty queue
+    {
+      s_audio->SetSourceRate(av.timing.sample_rate);
+      s_audio->Reset();
+      s_audio->SetPaused(false);
+      s_audio->SetFastForward(fast_forward);
+    }
 
     bool state_ok = true;
     if (!spec.load_state.empty())
@@ -1677,6 +1708,9 @@ bool LibretroCore::Run()
     const auto frame_time = std::chrono::duration<double>(1.0 / (pace_fps > 1.0 ? pace_fps : 60.0));
     auto next = std::chrono::steady_clock::now();
     const auto run_start = next;
+    // PSXR audio: the windows of the speed log start here too (after a state load's tries).
+    VR::Audio::Stats audio_window = s_audio ? s_audio->GetStats() : VR::Audio::Stats{};
+    size_t audio_window_frames = session.audio_frames;
     const unsigned presented_start = session.frames_presented;
     auto window_start = run_start;
     unsigned window_presented = presented_start;
@@ -1723,6 +1757,24 @@ bool LibretroCore::Run()
         {
           Log("speed: t=%.0fs presented %.2f/s over the last %.1fs", elapsed(),
               (session.frames_presented - window_presented) / w, w);
+          // PSXR audio: the core's samples a second against its rate, what the device took, underruns.
+          const double core_sps = (session.audio_frames - audio_window_frames) / w;
+          if (s_audio)
+          {
+            const VR::Audio::Stats a = s_audio->GetStats();
+            Log("audio: t=%.0fs core %.0f samples/s (%.1f%% of %.0f Hz), peak %.3f, device %.0f/s at %u Hz, "
+                "queued %.1f ms, underruns %llu (+%llu), dropped +%llu",
+                elapsed(), core_sps, 100.0 * core_sps / av.timing.sample_rate, av.timing.sample_rate, a.peak_in,
+                (a.frames_out - audio_window.frames_out) / w, a.device_rate, a.queued_ms,
+                static_cast<unsigned long long>(a.underruns),
+                static_cast<unsigned long long>(a.underruns - audio_window.underruns),
+                static_cast<unsigned long long>(a.frames_dropped - audio_window.frames_dropped));
+            audio_window = a;
+          }
+          else
+            Log("audio: t=%.0fs core %.0f samples/s (%.1f%% of %.0f Hz), no output", elapsed(), core_sps,
+                100.0 * core_sps / av.timing.sample_rate, av.timing.sample_rate);
+          audio_window_frames = session.audio_frames;
           window_start = now;
           window_presented = session.frames_presented;
         }
@@ -1738,6 +1790,14 @@ bool LibretroCore::Run()
       i++;
     }
 
+    if (s_audio) // PSXR audio: nothing of this game plays on
+    {
+      const VR::Audio::Stats a = s_audio->GetStats();
+      Log("audio: in %llu frames, out %llu at %u Hz, dropped %llu, underruns %llu",
+          static_cast<unsigned long long>(a.frames_in), static_cast<unsigned long long>(a.frames_out), a.device_rate,
+          static_cast<unsigned long long>(a.frames_dropped), static_cast<unsigned long long>(a.underruns));
+      s_audio->Reset();
+    }
     // The screen lets go of the core's images.
     if (s_xr)
       s_xr->CoreStopped();

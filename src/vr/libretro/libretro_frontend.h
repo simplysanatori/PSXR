@@ -52,7 +52,15 @@
 #include <thread>
 #include <vector>
 
+namespace PSXR::VR::Audio {
+class Output;
+}
+
 namespace PSXR::Libretro {
+
+/// PSXR audio: where the cores' sound goes (vr/audio); null (the default) drops it. Set before the
+/// first core runs; the frontend sets its rate, pauses it with the core and resets it per game.
+void SetAudioOutput(VR::Audio::Output* output);
 
 /// "[host:<tag>] ..." on stderr; the tag is the running core's file name, "host" between cores.
 void Log(const char* fmt, ...);

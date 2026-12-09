@@ -379,6 +379,11 @@ void DriveControl(LibretroCore& core, const RunSpec& spec, CtlCheck& check)
       std::this_thread::sleep_for(std::chrono::milliseconds(std::strtoul(step.arg.c_str(), nullptr, 10)));
       continue;
     }
+    if (step.command == "ff") // PSXR audio tests: ctl=F:ff:on|off, Fast Forward as the menu's shortcut sets it
+    {
+      core.SetFastForward(step.arg == "on");
+      continue;
+    }
     auto it = commands.find(step.command);
     if (it == commands.end())
     {

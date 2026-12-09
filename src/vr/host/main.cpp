@@ -15,7 +15,7 @@
 //             state_at=N state=PATH (save a state at frame N) | load_state=PATH (load before frame 0)
 //             seconds=S (run for S s of wall time; frames= still caps it) idle_us=N (sleep after a duped frame)
 //             pace=1 (real time at the core's fps) pace_fps=HZ (pace at HZ: 50 for PAL timing) shots=N (PNG every N frames)
-//             ctl=FRAME:pause|resume|reset|save:PATH|load:PATH|unload|sleep:MS (repeatable, in order): CoreControl
+//             ctl=FRAME:pause|resume|reset|save:PATH|load:PATH|unload|sleep:MS|ff:on|off (repeatable, in order): CoreControl
 //               from the main thread once the core ran FRAME frames (sleep: the main thread waits). After save and
 //               load the first new picture goes to <png>-ctl-after-save/-after-load.png (and -before-load.png),
 //               and "ctl check" lines compare them and the frames across a pause.
@@ -36,10 +36,12 @@
 //   --play-frames N: frames= of a game the menu starts (default: until it is closed)
 //   --play-png PREFIX: its last picture as PREFIX-<n>.png
 //   --idle S: after the last game, wait S seconds for the menu to start another (default 0)
+//   --no-audio: no sound (PSXR audio: an --xr run plays the cores' sound through vr/audio)
 // Screenshots go to <save dir>/screenshots.
 
 #include "host_run.h"
 
+#include "vr/audio/audio_output.h" // PSXR audio
 #include "vr/framegen/dll_files.h" // PSXR frame gen
 #include "vr/post/shader_files.h"
 #include "vr/session.h"
@@ -75,6 +77,8 @@ using PSXR::Libretro::Log;
 
 PSXR::Libretro::FrontendOptions s_opt;
 bool s_xr_wanted = false; // --xr: the OpenXR runtime makes the instance and device; frames go to the headset
+bool s_audio_wanted = true; // PSXR audio: --no-audio keeps an --xr run silent
+std::unique_ptr<PSXR::VR::Audio::Output> s_audio;
 
 // --xr: the VR module's runtime and settings.
 std::unique_ptr<PSXR::VR::Runtime> s_xr;
@@ -297,6 +301,8 @@ int main(int argc, char* argv[])
         s_opt.restore_signals = false;
       else if (a == "--xr")
         s_xr_wanted = true;
+      else if (a == "--no-audio")
+        s_audio_wanted = false;
       else if (a == "--games" && i + 1 < argc)
       {
         std::string folders = s_vr_settings.GetString(PSXR::VR::Keys::kGameFoldersRecursive, "");
@@ -405,6 +411,21 @@ int main(int argc, char* argv[])
   if (!PSXR::Libretro::StartVulkan(s_opt, s_xr.get()))
     return 1;
 
+  // PSXR audio: the headset run plays the cores' sound (SDL3 or AAudio; SDL_AUDIO_DRIVER picks SDL's driver).
+  if (s_xr_wanted && s_audio_wanted)
+  {
+    std::string backend;
+    s_audio = PSXR::VR::Audio::Output::Open(&backend);
+    if (s_audio)
+    {
+      s_audio->BindSettings(&s_vr_settings);
+      PSXR::Libretro::SetAudioOutput(s_audio.get());
+      Log("audio: %s, %u Hz", backend.c_str(), s_audio->GetStats().device_rate);
+    }
+    else
+      Log("audio: no output device, the run is silent");
+  }
+
   // The Games tab's list, scanned off this thread (and again when the folders change).
   std::unique_ptr<PSXR::VR::Games::GameLibrary> library;
   if (s_shell)
@@ -467,6 +488,8 @@ int main(int argc, char* argv[])
     results.push_back(std::string(ok ? "PASS " : "FAIL ") + next->run.core + " " + next->run.game);
   }
   library.reset();
+  PSXR::Libretro::SetAudioOutput(nullptr); // PSXR audio
+  s_audio.reset();
   PSXR::Host::EndSession(s_xr.get());
 
   // The session, then the device and the instance, then the XR instance (libretro_frontend.h).
