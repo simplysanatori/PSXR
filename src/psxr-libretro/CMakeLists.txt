@@ -1,11 +1,8 @@
 # PSXR PS1 libretro core: DuckStation's core/util/common behind a libretro frontend of our own.
 
-# LayerBuckets (the 2D layer split's draw buckets): standalone, shared with Boto VR, with its unit tests.
-add_library(psxr-layer-buckets STATIC layer_buckets.cpp layer_buckets.h)
-set_target_properties(psxr-layer-buckets PROPERTIES POSITION_INDEPENDENT_CODE ON)
-target_include_directories(psxr-layer-buckets PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-add_executable(psxr_layer_buckets_test layer_buckets_test.cpp)
-target_link_libraries(psxr_layer_buckets_test PRIVATE psxr-layer-buckets)
+# LayerBuckets' unit tests (the 2D layer split's draw buckets: standalone, shared with Boto VR; core builds
+# layer_buckets.cpp for GPU_HW).
+add_executable(psxr_layer_buckets_test layer_buckets_test.cpp layer_buckets.cpp)
 set_target_properties(psxr_layer_buckets_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME psxr_layer_buckets_test COMMAND psxr_layer_buckets_test)
 
@@ -14,6 +11,9 @@ add_library(psxr-libretro SHARED
   libretro_core.cpp
   immersive.cpp
   immersive.h
+  layers.cpp
+  layers.h
+  psxr_libretro_layers.h
 )
 
 # Libretro cores are <name>_libretro.so with no "lib" prefix.

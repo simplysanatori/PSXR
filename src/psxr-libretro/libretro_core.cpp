@@ -44,6 +44,7 @@
 #include "test_host/psxr_libretro_vr.h"
 
 #include "immersive.h" // PSXR Immersive (ps1-immersive lane)
+#include "layers.h"    // PSXR layers (ps1-layers lane)
 
 #include <array>
 #include <cstdarg>
@@ -355,6 +356,7 @@ static void DestroyVulkanDevice()
     System::ShutdownSystem(false);
   s_core.output_texture.reset();
   s_core.depth_texture.reset();
+  PSXRLayers::DestroyDeviceObjects(); // PSXR layers (ps1-layers lane)
   Host::ReleaseGPUDevice();
   VulkanDevice::SetExternalContext(nullptr);
   s_core.booted = false;
@@ -647,6 +649,9 @@ static void PresentFrame()
   }
 
   s_core.video_refresh(RETRO_HW_FRAME_BUFFER_VALID, out_width, static_cast<unsigned>(height), 0);
+
+  // PSXR layers (ps1-layers lane): after video_refresh, a flat frame only.
+  PSXRLayers::AfterPresent(s_core.environment, sbs ? nullptr : s_core.output_texture.get());
 }
 
 static void OutputAudio()
@@ -685,6 +690,7 @@ RETRO_EXPORT void retro_set_environment(retro_environment_t cb)
   static std::vector<retro_variable> variables;
   variables.assign(std::begin(s_core_variables), std::end(s_core_variables) - 1);
   PSXRImmersive::AppendVariables(variables);
+  PSXRLayers::AppendVariables(variables); // PSXR layers (ps1-layers lane)
   variables.push_back({nullptr, nullptr});
   cb(RETRO_ENVIRONMENT_SET_VARIABLES, variables.data());
 }
@@ -796,6 +802,7 @@ RETRO_EXPORT void retro_run(void)
     if (ApplyCoreOptions())
       System::ApplySettings(false);
     PSXRImmersive::ApplyOptions(s_core.environment); // PSXR Immersive
+    PSXRLayers::ApplyOptions(s_core.environment);    // PSXR layers (ps1-layers lane)
   }
 
   if (!System::IsValid())
@@ -869,6 +876,7 @@ RETRO_EXPORT bool retro_load_game(const retro_game_info* game)
     System::ApplySettings(false);
   PSXRImmersive::Reset(s_core.environment);                            // PSXR Immersive
   PSXRImmersive::ApplyOptions(s_core.environment);
+  PSXRLayers::ApplyOptions(s_core.environment); // PSXR layers (ps1-layers lane)
 
   // Vulkan only, and only through negotiation v2 (the frontend makes the device for both).
   retro_hw_render_context_negotiation_interface support = {RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN, 0};
@@ -916,6 +924,7 @@ RETRO_EXPORT void retro_unload_game(void)
   s_core.has_3d_sent = -1;
   PSXRStereo::GetStatus() = {};
   PSXRImmersive::Reset(s_core.environment); // PSXR Immersive
+  PSXRLayers::Reset();                      // PSXR layers (ps1-layers lane)
 }
 
 RETRO_EXPORT unsigned retro_get_region(void)
