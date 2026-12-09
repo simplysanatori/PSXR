@@ -801,6 +801,7 @@ struct RunSpec
   std::map<std::string, std::string> options;
   std::vector<Press> presses;
   unsigned vr_status = 0;
+  unsigned shots = 0; // PNG every N frames: <png without .png>-<frame>.png
   bool pace = false; // real time at the core's fps (ARMSX2 boots on its own thread while retro_run dupes)
 };
 
@@ -1785,6 +1786,12 @@ bool VRTest(const std::string& prefix)
     if (!s.core.retro_unserialize(state.data(), state.size()))
       Log("vrtest: unserialize failed before %s", v.name);
     RunFrames(8);
+    // With a headset, PPSSPP only applies the head pose (to its canvas) on frames it marks TRACKED, and in a 30 fps
+    // game that flag flips every other frame: grab the first tracked one.
+    for (int extra = 0; extra < 4 && (v.status & RETRO_VIDEO_VIEWS_STATUS_HMD) &&
+                        !(s.views_flags & RETRO_VIDEO_VIEWS_FLAG_TRACKED);
+         extra++)
+      RunFrames(1);
     Picture& pic = pics[v.name];
     if (!Grab(&pic, prefix + "-" + v.name + ".png"))
       return false;
@@ -1824,6 +1831,10 @@ bool VRTest(const std::string& prefix)
     s.pose = {};
     s.core.retro_unserialize(state.data(), state.size());
     RunFrames(8);
+    for (int extra = 0; extra < 4 && (base & RETRO_VIDEO_VIEWS_STATUS_HMD) &&
+                        !(s.views_flags & RETRO_VIDEO_VIEWS_FLAG_TRACKED);
+         extra++)
+      RunFrames(1);
     Picture again;
     Grab(&again, prefix + "-base-again.png");
     if (again.w == pics["base"].w && again.h == pics["base"].h)
@@ -1911,6 +1922,11 @@ bool RunCore(const RunSpec& spec)
       session.frame++;
       if (!spec.state.empty() && session.frame == spec.state_at)
         SaveState(spec.state);
+      if (spec.shots && session.frame % spec.shots == 0 && !spec.png.empty())
+      {
+        Picture shot;
+        Grab(&shot, spec.png.substr(0, spec.png.size() - 4) + "-" + std::to_string(session.frame) + ".png");
+      }
       if (i == 0)
       {
         SignalSnapshot now;
@@ -2073,6 +2089,8 @@ bool ParseRunArg(RunSpec& spec, const std::string& arg)
     spec.load_state = value;
   else if (key == "pace")
     spec.pace = value == "1";
+  else if (key == "shots")
+    spec.shots = static_cast<unsigned>(std::strtoul(value.c_str(), nullptr, 10));
   else if (key == "opt")
   {
     const size_t eq2 = value.find('=');
