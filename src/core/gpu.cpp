@@ -2151,6 +2151,19 @@ bool GPU::RenderDisplay(GPUTexture* target, const GSVector4i display_rect, const
     return true;
 }
 
+bool GPU::RenderDisplayToTexture(GPUTexture* target, bool apply_aspect_ratio)
+{
+  FlushRender();
+
+  GSVector4i display_rect, draw_rect;
+  CalculateDrawRect(target->GetWidth(), target->GetHeight(), !g_settings.debugging.show_vram, apply_aspect_ratio,
+                    &display_rect, &draw_rect);
+
+  // Not cleared by RenderDisplay().
+  g_gpu_device->ClearRenderTarget(target, GPUDevice::DEFAULT_CLEAR_COLOR);
+  return RenderDisplay(target, display_rect, draw_rect, false);
+}
+
 bool GPU::SendDisplayToMediaCapture(MediaCapture* cap)
 {
   GPUTexture* target = cap->GetRenderTexture();

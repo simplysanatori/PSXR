@@ -2015,6 +2015,74 @@ void System::Execute()
   }
 }
 
+void System::ExecuteFrame()
+{
+  if (s_state != State::Running)
+    return;
+
+  s_system_executing = true;
+  g_gpu->RestoreDeviceContext();
+  TimingEvents::CommitLeftoverTicks();
+
+  if (s_rewind_load_counter >= 0)
+    DoRewind();
+  else
+    CPU::Execute();
+
+  s_system_executing = false;
+
+  if (s_state == State::Stopping)
+    DestroySystem();
+}
+
+size_t System::GetMaxRawStateSize()
+{
+  return GetMaxSaveStateSize();
+}
+
+bool System::SaveRawState(std::span<u8> dst, size_t* written, Error* error)
+{
+  if (!IsValid())
+  {
+    Error::SetStringView(error, "System is invalid.");
+    return false;
+  }
+
+  g_gpu->RestoreDeviceContext();
+  StateWrapper sw(dst, StateWrapper::Mode::Write, SAVE_STATE_VERSION);
+  if (!DoState(sw, nullptr, false, false) || sw.HasError())
+  {
+    Error::SetStringView(error, "DoState() failed");
+    return false;
+  }
+
+  *written = sw.GetPosition();
+  return true;
+}
+
+bool System::LoadRawState(std::span<const u8> src, Error* error)
+{
+  if (!IsValid())
+  {
+    Error::SetStringView(error, "System is invalid.");
+    return false;
+  }
+
+  ClearMemorySaveStates();
+
+  StateWrapper sw(src, StateWrapper::Mode::Read, SAVE_STATE_VERSION);
+  if (!DoState(sw, nullptr, true, false) || sw.HasError())
+  {
+    Error::SetStringView(error, "Save state stream is corrupted.");
+    return false;
+  }
+
+  InterruptExecution();
+  ResetPerformanceCounters();
+  ResetThrottler();
+  return true;
+}
+
 void System::FrameDone()
 {
   s_frame_number++;

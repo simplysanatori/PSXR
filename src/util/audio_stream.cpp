@@ -272,6 +272,27 @@ u32 AudioStream::GetBufferedFramesRelaxed() const
   return (wpos + m_buffer_size - rpos) % m_buffer_size;
 }
 
+u32 AudioStream::ReadBufferedFrames(SampleType* samples, u32 max_frames)
+{
+  const u32 frames = std::min(GetBufferedFramesRelaxed(), max_frames);
+  if (frames == 0)
+    return 0;
+
+  u32 rpos = m_rpos.load(std::memory_order_acquire);
+  const u32 end = std::min(m_buffer_size - rpos, frames);
+  m_sample_reader(samples, &m_buffer[rpos * m_internal_channels], end);
+  rpos += end;
+  rpos = (rpos == m_buffer_size) ? 0 : rpos;
+  if (frames > end)
+  {
+    m_sample_reader(&samples[end * m_output_channels], &m_buffer[0], frames - end);
+    rpos = frames - end;
+  }
+
+  m_rpos.store(rpos, std::memory_order_release);
+  return frames;
+}
+
 void AudioStream::ReadFrames(SampleType* samples, u32 num_frames)
 {
   const u32 available_frames = GetBufferedFramesRelaxed();

@@ -10,6 +10,7 @@
 
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 
 class ByteStream;
@@ -261,6 +262,17 @@ bool SaveResumeState(Error* error);
 
 /// Runs the VM until the CPU execution is canceled.
 void Execute();
+
+/// Runs the VM until execution is next interrupted, then returns. A host that drives frames itself
+/// (libretro) calls InterruptExecution() from Host::PumpMessagesOnCPUThread() to get one frame per call.
+void ExecuteFrame();
+
+/// Upper bound for SaveRawState().
+size_t GetMaxRawStateSize();
+
+/// Machine state only: no header, media path or screenshot. For in-session states (libretro serialize).
+bool SaveRawState(std::span<u8> dst, size_t* written, Error* error);
+bool LoadRawState(std::span<const u8> src, Error* error);
 
 void SingleStepCPU();
 

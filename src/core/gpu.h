@@ -237,6 +237,14 @@ public:
   /// Sends the current frame to media capture.
   bool SendDisplayToMediaCapture(MediaCapture* cap);
 
+  /// Draws the current display texture into target (cleared first, no post-processing), letterboxed when
+  /// apply_aspect_ratio is set. For hosts that hand finished frames to someone else (libretro).
+  bool RenderDisplayToTexture(GPUTexture* target, bool apply_aspect_ratio);
+
+  /// Size of the current display texture view, i.e. the frame at internal resolution. 0x0 with no display.
+  ALWAYS_INLINE s32 GetDisplayTextureViewWidth() const { return m_display_texture ? m_display_texture_view_width : 0; }
+  ALWAYS_INLINE s32 GetDisplayTextureViewHeight() const { return m_display_texture ? m_display_texture_view_height : 0; }
+
   /// Reads the CLUT from the specified coordinates, accounting for wrap-around.
   static void ReadCLUT(u16* dest, GPUTexturePaletteReg reg, bool clut_is_8bit);
 
