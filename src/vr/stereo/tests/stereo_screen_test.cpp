@@ -367,7 +367,7 @@ void CapsAndRows() {
     CHECK(lock(UI::SettingId::DominantEye) == UI::Lock::Not3DMode);
     CHECK(lock(UI::SettingId::WindowParallax) == UI::Lock::Not3DMode);
     CHECK(!UI::ExplainLock(UI::Lock::No3D).empty());
-    // One kind only (PSP and PS2 today): no 3D Conversion row, 3D Depth is the switch.
+    // One kind only (PSP today, PS2 without psxr_depth): no 3D Conversion row, 3D Depth is the switch.
     const auto has_conversion = [&] {
         for (const UI::SettingRow* r : UI::GetRows(UI::MenuSection::Display, st)) {
             if (r->id == UI::SettingId::ThreeDConversion) {
