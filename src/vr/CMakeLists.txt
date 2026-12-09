@@ -43,6 +43,7 @@ target_include_directories(psxr_vr_log PUBLIC "${PSXR_ROOT}/src")
 add_library(psxr_vr STATIC
 	overlay_images.cpp
 	pacing.cpp
+	frame_passes.cpp
 	screen_present.cpp
 	session.cpp
 	stereo/depth_shift_pass.cpp
