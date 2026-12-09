@@ -35,11 +35,13 @@ VrPage::VrPage(StoreBridge* bridge, const std::string& game, QWidget* parent) : 
   if (game.empty())
   {
     auto* flat = new SettingsPage(bridge, {MenuSection::Desktop}, this);
+    flat->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
     m_pages.push_back(flat);
     layout->addWidget(flat);
   }
   auto* immersive = new SettingsPage(bridge, {MenuSection::Immersive}, this,
                                      [](const SettingRow& row) { return row.id == SettingId::ImmersiveMode; });
+  immersive->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Maximum);
   m_pages.push_back(immersive);
   layout->addWidget(immersive);
 

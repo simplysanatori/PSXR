@@ -73,6 +73,12 @@ void SettingsPage::Build()
   auto* outer = new QVBoxLayout(this);
   for (const MenuSection section : m_sections)
   {
+    // A section with no rows here (Immersive Mode on the VR page's top) gets no heading either.
+    const bool any = std::ranges::any_of(GetSettingRows(), [&](const SettingRow& r) {
+      return r.section == section && r.kind != RowKind::Header && (!m_filter || m_filter(r));
+    });
+    if (!any)
+      continue;
     if (m_sections.size() > 1)
     {
       auto* heading = new QLabel(QString::fromUtf8(SectionName(section)), this);
