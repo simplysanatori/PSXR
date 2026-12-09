@@ -2523,6 +2523,8 @@ RETRO_API void retro_run(void)
 				info.reference_space = RETRO_VR_REFERENCE_SPACE_LOCAL;
 				environ_cb(RETRO_ENVIRONMENT_SET_VIDEO_VIEWS, &info);
 			}
+			if (tracked)
+				PSXRImmersive::ShownFrame(environ_cb, frame.take); // PSXR Immersive: the poses it was drawn for
 			static retro_vulkan_image vkimage;
 			vkimage = {};
 			vkimage.image_view = frame.view;
@@ -2751,6 +2753,19 @@ RETRO_API bool retro_unserialize(const void* data, size_t size)
 	std::memcpy(&zip_size, data, sizeof(u64));
 	if (zip_size == 0 || zip_size > size - sizeof(u64))
 		return false;
+
+	// PSXR: not while the fast boot is still in the BIOS. Dragon Quest VIII states loaded then (frames 3-9 after
+	// the start) took TLB misses at pc 0x121a38 (EE timer reads) and went black in 3 of 7 loads; loaded once the
+	// game ran, 24 of 24 were clean. Why the early load breaks I haven't traced. The frontend tries again later
+	// (psxr-vrhost: each frame).
+	if (VMManager::Internal::IsFastBootInProgress())
+	{
+		static bool s_said = false;
+		if (!s_said)
+			Console.WriteLn("(PSXR) retro_unserialize: the game is still booting; try again once it runs.");
+		s_said = true;
+		return false;
+	}
 
 #ifdef ENABLE_VULKAN
 	VKLibretro::SetPacing(false);

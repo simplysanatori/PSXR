@@ -553,6 +553,32 @@ namespace
 		}
 	}
 
+	// PSXR: camera.lens (see CameraLens).
+	void parseLens(const std::string_view serial, const ryml::ConstNodeRef& n, VR::ProfileDB::CameraProfile& cam)
+	{
+		using namespace VR::ProfileDB;
+		CameraLens lens;
+		const auto address = [&](const char* key, u32& dst) {
+			if (!n.has_child(ryml::to_csubstr(key)))
+				return;
+			const std::optional<u32> a = parseAddress(nodeVal(n[ryml::to_csubstr(key)]));
+			if (a.has_value() && inMainRam(a.value(), 4) && (a.value() & 3) == 0)
+				dst = a.value();
+			else
+				Console.WarningFmt("(VR) ProfileDB: Serial '{}' camera.lens {} is not a word in main RAM; ignoring it.", serial, key);
+		};
+		address("fovAddress", lens.fov_address);
+		address("aspectAddress", lens.aspect_address);
+		readOptionalFloat(serial, n, "fov", "camera.lens fov", lens.fov_deg);
+		readOptionalFloat(serial, n, "aspect", "camera.lens aspect", lens.aspect);
+		if (!lens.fov_address && !(lens.fov_deg > 1.0f && lens.fov_deg < 179.0f))
+		{
+			Console.WarningFmt("(VR) ProfileDB: Serial '{}' camera.lens has no fovAddress or fov; ignoring it.", serial);
+			return;
+		}
+		cam.lens = lens;
+	}
+
 	bool parseBase(const std::string_view serial, const ryml::ConstNodeRef& bnode, VR::ProfileDB::CameraBase& base)
 	{
 		bool base_ok = false;
@@ -658,6 +684,8 @@ namespace
 			parseMatrixWrites(serial, cnode, cam);
 		if (cnode.has_child("headBasis") && cnode["headBasis"].is_seq())
 			parseHeadBasis(serial, cnode, cam);
+		if (cnode.has_child("lens") && cnode["lens"].is_map())
+			parseLens(serial, cnode["lens"], cam);
 
 		if (cnode.has_child("base") && cnode["base"].is_map())
 		{

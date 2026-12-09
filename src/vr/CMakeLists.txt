@@ -60,6 +60,11 @@ endif()
 
 enable_testing()
 
+# PSXR imm-polish: how far ahead the core's eyes are located (pose_lead.h).
+add_executable(pose_lead_test tests/pose_lead_test.cpp)
+target_link_libraries(pose_lead_test PRIVATE psxr_vr_headers)
+add_test(NAME pose_lead COMMAND pose_lead_test)
+
 # PSXR shaders: the post-process pass (in psxr_vr) and its CPU half (the menu's Shader rows).
 add_subdirectory(post)
 # PSXR frame gen: Lossless Scaling Frame Generation from the player's own Lossless.dll.

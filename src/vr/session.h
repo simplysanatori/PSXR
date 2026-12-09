@@ -26,6 +26,7 @@
 
 #include "vr/core_frame.h"
 #include "vr/pacing.h"
+#include "vr/pose_lead.h"
 #include "vr/post/post_process.h"
 #include "vr/post/super_res_pass.h" // PSXR super resolution
 #include "vr/framegen/frame_gen.h"   // PSXR frame gen
@@ -201,6 +202,10 @@ private:
     float zbuffer_ease = 0.0f; ///< 0..1, the core's thread
     bool zbuffer_was_on = false, zbuffer_ease_out_logged = false; ///< the log lines, the core's thread
     ViewMailbox views;         ///< host3d: XR thread -> GET_VR_FRAME_STATE
+    /// imm-polish: how far ahead the core's eyes are located, from the tracked pictures' first
+    /// displays (the XR thread).
+    PoseLead pose_lead;
+    std::atomic<bool> pose_lead_reset{false}; ///< a core starts: the XR thread resets pose_lead
     std::atomic<uint32_t> recentres{0};
     uint32_t recentres_told = 0; ///< the core's thread (LatestViews)
     std::atomic<float> holo{0.0f};      ///< Window Parallax's move, the XR thread's

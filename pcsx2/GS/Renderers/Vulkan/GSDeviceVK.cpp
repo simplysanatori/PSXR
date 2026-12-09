@@ -17,6 +17,7 @@
 #include "GS/Renderers/Vulkan/VKShaderCache.h"
 #include "GS/Renderers/Vulkan/VKSwapChain.h"
 #include "GS/Renderers/Vulkan/VKLibretro.h"
+#include "VR/CameraDriver.h" // PSXR Immersive
 #include "GS/Renderers/Common/GSStereoPresentation.h"
 #include "GS/Renderers/Common/GSHeadlessPresent.h"
 
@@ -4006,6 +4007,7 @@ void GSDeviceVK::EndPresent()
 			frame.depth_format = d->GetVkFormat();
 		}
 		m_psxr_depth_drawn = false;
+		frame.take = VR::CameraDriver::GsTag(); // PSXR Immersive
 		s_libretro_bb_idx = (s_libretro_bb_idx + 1) % kLibretroBackbuffers;
 		VKLibretro::PublishFrame(frame);
 		return;

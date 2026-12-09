@@ -73,7 +73,8 @@
 // ends): acquire / wait / release order per swapchain; frame call order; a
 // layer that submits a swapchain with no image released; with
 // MOCK_XR_BUSY_MS, that the app's GPU work had finished at each release; that
-// both eyes of a projection layer come from one xrLocateViews.
+// both eyes of a projection layer come from one xrLocateViews. PSXR imm-polish: each tracked
+// picture's age at its first display (a pose set new to the projection layer), in the summary.
 #define _GNU_SOURCE
 #include <math.h>
 #include <pthread.h>
@@ -1452,6 +1453,18 @@ static double gBusyMaxMs = 0.0;
 static int gWaitHist[5];
 static int gPoseAge[6];  // display time minus locate time in refreshes: <0, 0, 1, 2, 3, more
 static int gPoseSets = 0, gPoseSameTime = 0, gPoseEarlier = 0, gPoseLater = 0, gPoseSplit = 0, gPoseUnknown = 0;
+// PSXR imm-polish: each tracked picture once, at its first display (the first endFrame whose
+// projection layer carries a pose set the one before did not): display time minus the time its
+// eyes were located for, in refreshes, -4 or less .. 8 or more. With a host that locates the
+// core's eyes for the display time it predicts, this is the actual first display against the
+// predicted one (negative: shown before the time it was drawn for).
+#define FIRST_LO (-4)
+#define FIRST_HI 8
+static int gFirstAge[FIRST_HI - FIRST_LO + 1];
+static int gFirstSets = 0, gFirstUnknown = 0, gPoseCentre = 0;
+static double gFirstSum = 0.0;
+static XrPosef gLastProjPose[2];
+static int gLastProjSet = 0;
 static void checkPoses(const XrCompositionLayerProjection* p, XrTime displayTime);
 
 static XrResult XRAPI_CALL mAcquire(XrSwapchain sc, const XrSwapchainImageAcquireInfo* ai, uint32_t* idx) {
@@ -1599,6 +1612,30 @@ static XrResult XRAPI_CALL mEndSession(XrSession s) {
     if (gPoseSets)
         fprintf(stderr, "xrmock: projection layers by refreshes from the locate to the display time: later %d, 0: %d, 1: %d, 2: %d, 3: %d, more %d\n",
                 gPoseAge[0], gPoseAge[1], gPoseAge[2], gPoseAge[3], gPoseAge[4], gPoseAge[5]);
+    if (gFirstSets) {
+        char hist[512] = "";
+        for (int k = FIRST_LO; k <= FIRST_HI; k++) {
+            const int n = gFirstAge[k - FIRST_LO];
+            if (!n) continue;
+            char t[48];
+            snprintf(t, sizeof(t), "%s%s%d: %d", hist[0] ? ", " : "", k == FIRST_LO ? "<=" : k == FIRST_HI ? ">=" : "", k, n);
+            strcat(hist, t);
+        }
+        const int known = gFirstSets - gFirstUnknown;
+        int median = 0, below = 0;
+        for (int k = FIRST_LO; k <= FIRST_HI; k++) {
+            below += gFirstAge[k - FIRST_LO];
+            if (2 * below >= known) {
+                median = k;
+                break;
+            }
+        }
+        fprintf(stderr,
+                "xrmock: tracked pictures at their first display, refreshes from the time their eyes were located for (actual minus "
+                "predicted): %s; median %d, mean %.2f; %d pictures, %d with poses not from a locate (%d projection layers with both eyes "
+                "at the centre eye)\n",
+                hist, known ? median : 0, known ? gFirstSum / known : 0.0, gFirstSets, gFirstUnknown, gPoseCentre);
+    }
     if (gReleases) {
         fprintf(stderr, "xrmock: queue drain time at the releases: <0.5 ms %d, 0.5-1 %d, 1-2 %d, 2-4 %d, >4 %d\n", gWaitHist[0], gWaitHist[1], gWaitHist[2],
                 gWaitHist[3], gWaitHist[4]);
@@ -1772,6 +1809,12 @@ static XrResult XRAPI_CALL mEndFrame(XrSession s, const XrFrameEndInfo* ei) {
                 snprintf(t, sizeof(t), " sc%d:%dx%d%s", chainId(pv->subImage.swapchain), pv->subImage.imageRect.extent.width,
                          pv->subImage.imageRect.extent.height, warp ? "+warp" : "");
                 strcat(buf, t);
+                // PSXR imm-polish: MOCK_XR_TRACE_POSE: each view's field of view (tangents left, right, up, down).
+                if (getenv("MOCK_XR_TRACE_POSE")) {
+                    snprintf(t, sizeof(t), " fov=%.3f,%.3f,%.3f,%.3f", tan(-pv->fov.angleLeft), tan(pv->fov.angleRight), tan(pv->fov.angleUp),
+                             tan(-pv->fov.angleDown));
+                    strcat(buf, t);
+                }
             }
             strcat(buf, "]");
         } else if (l->type == XR_TYPE_COMPOSITION_LAYER_QUAD) {
@@ -1948,12 +1991,14 @@ static XrResult XRAPI_CALL mEndFrame(XrSession s, const XrFrameEndInfo* ei) {
 
 // The head turns slowly from side to side, so views located for different
 // times differ.  The last locates are kept for the pose check in mEndFrame.
-#define LOCATES 32
+#define LOCATES 256
 static struct {
     XrTime time;
     XrPosef pose[2];
+    long seq; // PSXR imm-polish: the newest of several locates with the same poses wins
 } gLocates[LOCATES];
 static int gLocateNext = 0;
+static long gLocateSeq = 0;
 static XrResult XRAPI_CALL mLocateViews(XrSession s, const XrViewLocateInfo* li, XrViewState* vs, uint32_t cap, uint32_t* count, XrView* v) {
     (void)s;
     vs->viewStateFlags = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_TRACKED_BIT |
@@ -1994,6 +2039,7 @@ static XrResult XRAPI_CALL mLocateViews(XrSession s, const XrViewLocateInfo* li,
         gLocates[gLocateNext].pose[e] = v[e].pose;
     }
     gLocates[gLocateNext].time = li->displayTime;
+    gLocates[gLocateNext].seq = ++gLocateSeq;
     gLocateNext = (gLocateNext + 1) % LOCATES;
     UNLOCK();
     return XR_SUCCESS;
@@ -2005,13 +2051,32 @@ static int samePose(const XrPosef* a, const XrPosef* b) { return !memcmp(a, b, s
 static void checkPoses(const XrCompositionLayerProjection* p, XrTime displayTime) {
     if (p->viewCount != 2) return;
     gPoseSets++;
+    // A pose set the endFrame before did not carry: a new picture's first display.
+    const int first = !gLastProjSet || !samePose(&gLastProjPose[0], &p->views[0].pose) || !samePose(&gLastProjPose[1], &p->views[1].pose);
+    gLastProjPose[0] = p->views[0].pose;
+    gLastProjPose[1] = p->views[1].pose;
+    gLastProjSet = 1;
+    if (first) gFirstSets++;
     int left = -1, both = -1;
     for (int i = 0; i < LOCATES; i++) {
         if (!gLocates[i].time) continue;
         if (samePose(&gLocates[i].pose[0], &p->views[0].pose)) {
-            left = i;
-            if (samePose(&gLocates[i].pose[1], &p->views[1].pose)) both = i;
+            if (left < 0 || gLocates[i].seq > gLocates[left].seq) left = i;
+            if (samePose(&gLocates[i].pose[1], &p->views[1].pose) && (both < 0 || gLocates[i].seq > gLocates[both].seq)) both = i;
         }
+    }
+    // PSXR imm-polish: one picture both eyes share (PS1's mono Immersive) is sent with both eyes at the
+    // point between the located eyes, the left eye's orientation.
+    if (both < 0 && left < 0) {
+        for (int i = 0; i < LOCATES; i++) {
+            if (!gLocates[i].time || (both >= 0 && gLocates[i].seq < gLocates[both].seq)) continue;
+            const XrVector3f a = gLocates[i].pose[0].position, b = gLocates[i].pose[1].position;
+            const XrVector3f mid = {0.5f * (a.x + b.x), 0.5f * (a.y + b.y), 0.5f * (a.z + b.z)};
+            int ok = !memcmp(&gLocates[i].pose[0].orientation, &p->views[0].pose.orientation, sizeof(XrQuaternionf));
+            for (int e = 0; e < 2 && ok; e++) ok = !memcmp(&mid, &p->views[e].pose.position, sizeof(mid));
+            if (ok) both = i;
+        }
+        if (both >= 0) gPoseCentre++;
     }
     if (both < 0) {
         if (left >= 0) {
@@ -2019,10 +2084,26 @@ static void checkPoses(const XrCompositionLayerProjection* p, XrTime displayTime
             mock_error("projection layer eyes from different locates");
         } else {
             gPoseUnknown++;
+            if (gPoseUnknown <= 3) {
+                const XrPosef* a = &p->views[0].pose;
+                const XrPosef* b = &gLocates[(gLocateNext + LOCATES - 1) % LOCATES].pose[0];
+                trace("projection pose not from a locate: left eye q %.6f %.6f %.6f %.6f p %.4f %.4f %.4f; newest locate q %.6f %.6f %.6f %.6f p "
+                      "%.4f %.4f %.4f",
+                      a->orientation.x, a->orientation.y, a->orientation.z, a->orientation.w, a->position.x, a->position.y, a->position.z,
+                      b->orientation.x, b->orientation.y, b->orientation.z, b->orientation.w, b->position.x, b->position.y, b->position.z);
+            }
         }
+        if (first) gFirstUnknown++;
         return;
     }
     XrTime t = gLocates[both].time;
+    if (first) {
+        const long f = lround((double)(displayTime - t) / (double)gPeriod);
+        gFirstAge[(f < FIRST_LO ? FIRST_LO : f > FIRST_HI ? FIRST_HI : f) - FIRST_LO]++;
+        gFirstSum += (double)(displayTime - t) / (double)gPeriod;
+        if (f >= FIRST_HI || f <= FIRST_LO)
+            trace("first display %ld refreshes from the locate (locate %ld of %ld)", f, gLocates[both].seq, gLocateSeq);
+    }
     if (t == displayTime) gPoseSameTime++;
     else if (t < displayTime) gPoseEarlier++;
     else gPoseLater++;

@@ -85,6 +85,8 @@ namespace VKLibretro
 		VkImage depth_image = VK_NULL_HANDLE;
 		VkImageView depth_view = VK_NULL_HANDLE;
 		VkFormat depth_format = VK_FORMAT_UNDEFINED;
+		// PSXR Immersive: the camera take of the vsync this frame was presented at (VR::CameraDriver::GsTag).
+		u32 take = 0;
 	};
 	void PublishFrame(const Frame& frame);
 	bool ConsumeFrame(Frame* out_frame); // true if a new frame arrived since the last consume

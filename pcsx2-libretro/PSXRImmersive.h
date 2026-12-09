@@ -21,6 +21,10 @@ namespace PSXRImmersive
 	/// The camera driver wrote the head into the game's camera at the last vsync: the frame is tracked.
 	bool Tracked();
 
+	/// A tracked frame is about to be presented: the eyes and lens it was drawn with
+	/// (RETRO_ENVIRONMENT_PSXR_SET_VIEW_POSES). `take`: VKLibretro::Frame::take.
+	void ShownFrame(retro_environment_t env, unsigned take);
+
 	/// End of retro_run: the armsx2_immersive_ok read-back (RETRO_ENVIRONMENT_SET_VARIABLE) when it changes.
 	void AfterFrame(retro_environment_t env);
 

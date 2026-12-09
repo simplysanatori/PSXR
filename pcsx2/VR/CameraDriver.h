@@ -20,6 +20,16 @@ namespace VR::CameraDriver
 		float orientation[4] = {0.0f, 0.0f, 0.0f, 1.0f}; ///< x, y, z, w
 		float position[3] = {};
 		bool valid = false;
+		u32 serial = 0; ///< PSXR: the frontend's pose this came from (the core's own count; 0: none)
+	};
+
+	/// PSXR: a pose the game's camera took (its headBasis cave ran with it), and the lens it drew with.
+	struct Take
+	{
+		u32 id = 0;           ///< counts takes, from 1
+		u32 serial = 0;       ///< HeadSnapshot::serial of the head the camera took
+		float fov_tan_v = 0;  ///< tan of half the vertical field of view (0: the profile has no lens)
+		float fov_tan_h = 0;  ///< the same, horizontal
 	};
 
 	/// PSXR: what the driver knows about the running game, for the core's read-back and log.
@@ -42,6 +52,14 @@ namespace VR::CameraDriver
 
 	/// The EE thread, every vsync (VMManager::Internal::VSyncOnCPUThread).
 	void Apply();
+
+	/// PSXR, the EE thread at a vsync (after Apply, as the vsync goes to the GS): the latest take's id (0: none).
+	u32 FrameTag();
+	/// PSXR, the GS thread: the tag of the vsync it is presenting (MTGS hands it over with the vsync).
+	void SetGsTag(u32 tag);
+	u32 GsTag();
+	/// PSXR, any thread: the take `back` takes before the one tagged `tag`. False: not kept any more, or none.
+	bool TakeBefore(u32 tag, u32 back, Take* out);
 
 	/// A save state was loaded: everything the driver remembered about guest memory is stale.
 	void OnStateLoaded();
