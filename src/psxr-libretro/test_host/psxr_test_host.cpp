@@ -863,6 +863,7 @@ struct Session
 
   // PSXR private calls
   unsigned poses_calls = 0;
+  unsigned pose_age[8] = {}; // PSXR_SET_VIEW_POSES by age of the pose (runs), 7: 7 or more
   bool have_poses = false;
   retro_vr_frame_state poses = {}; // last PSXR_SET_VIEW_POSES
   unsigned poses_frame = 0;
@@ -1349,6 +1350,24 @@ void GrabDepth(const std::string& png, unsigned w, unsigned h)
   }
   Log("depth %ux%u (flags %u, %u calls): %.1f%% drawn, min %.5f max %.5f mean %.5f", w, h, s.depth_flags,
       s.depth_calls, 100.0 * drawn / n, drawn ? lo : 0.0f, drawn ? hi : 0.0f, drawn ? sum / drawn : 0.0);
+  {
+    // HUD pixels are written at exactly 0 (PS1 core: 2D over the frame's 3D); in the hud= rectangle and outside.
+    size_t zero = 0, zero_in = 0, in = 0;
+    const unsigned* r = s.spec->hud;
+    for (unsigned y = 0; y < h; y++)
+      for (unsigned x = 0; x < w; x++)
+      {
+        const bool inside = r[2] && x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3];
+        in += inside;
+        if (d[static_cast<size_t>(y) * w + x] == 0.0f)
+        {
+          zero++;
+          zero_in += inside;
+        }
+      }
+    Log("depth at 0 (HUD): %zu pixels (%.2f%%)%s", zero, 100.0 * zero / n,
+        r[2] ? (", " + std::to_string(zero_in) + " of " + std::to_string(in) + " in the hud= rectangle").c_str() : "");
+  }
   if (png.empty() || !drawn)
     return;
   std::vector<uint8_t> grey(n * 4);
@@ -1357,6 +1376,8 @@ void GrabDepth(const std::string& png, unsigned w, unsigned h)
   {
     const uint8_t v = d[i] >= 1.0f ? 0 : static_cast<uint8_t>(255.0f - 215.0f * (d[i] - lo) / range);
     grey[i * 4] = grey[i * 4 + 1] = grey[i * 4 + 2] = v;
+    if (d[i] == 0.0f)
+      grey[i * 4 + 1] = grey[i * 4 + 2] = 0; // HUD: red
     grey[i * 4 + 3] = 255;
   }
   const std::string out = png.substr(0, png.size() - 4) + "-depth.png";
@@ -1449,6 +1470,8 @@ void FillFrameState(retro_vr_frame_state* fs)
     for (float& t : e.fov_tan)
       t = 1.0f;
   }
+  // Test only: the run's frame number above the defined flags, so PSXR_SET_VIEW_POSES tells how old a pose is.
+  fs->flags = s_session->frame << 8;
 }
 
 bool Environment(unsigned cmd, void* data)
@@ -1631,6 +1654,11 @@ bool Environment(unsigned cmd, void* data)
       s.poses = *fs;
       s.have_poses = true;
       s.poses_frame = s.frame;
+      {
+        // Age of the shown pose in retro_run calls (0: asked for in this run).
+        const unsigned age = s.frame - (fs->flags >> 8);
+        s.pose_age[std::min(age, 7u)]++;
+      }
       return true;
     }
 
@@ -2658,9 +2686,13 @@ bool RunCore(const RunSpec& spec)
   DestroyHWContext();
   c.retro_deinit();
   if (session.vr_status_calls || session.views_calls)
+  {
     Log("VR calls: status %u, set_views %u, frame_state %u, head_pose %u, view_poses %u%s", session.vr_status_calls,
         session.views_calls, session.vr_frame_state_calls, session.vr_head_pose_calls, session.poses_calls,
         spec.refuse_poses ? " (refused)" : "");
+    const unsigned* a = session.pose_age;
+    Log("shown pose age in runs: 0:%u 1:%u 2:%u 3:%u 4:%u 5:%u 6:%u 7+:%u", a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+  }
 
   SignalSnapshot sig_after;
   sig_after.Take();
