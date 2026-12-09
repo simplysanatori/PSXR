@@ -1908,8 +1908,16 @@ bool RunCore(const RunSpec& spec)
 
     if (!spec.load_state.empty())
     {
-      RunFrames(2); // let the core settle before unserialize
-      LoadState(spec.load_state);
+      // ARMSX2 boots on its own thread: retro_serialize_size() stays 0 until the VM is up, and unserialize fails
+      // before that. Run frames until it is (up to ~20 s of host frames), then load.
+      RunFrames(2);
+      for (unsigned tries = 0; tries < 2000 && c.retro_serialize_size() == 0; tries++)
+      {
+        RunFrames(1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+      if (!LoadState(spec.load_state))
+        ok = false;
     }
 
     const auto frame_time = std::chrono::duration<double>(1.0 / (av.timing.fps > 1.0 ? av.timing.fps : 60.0));
