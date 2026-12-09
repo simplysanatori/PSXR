@@ -642,10 +642,13 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     st.Sweep(in);
     if (st.open && in.have_input) {
         st.Pointer(input, out);
-        st.Pad(input);
+        if (st.open) {
+            st.Pad(input);
+        }
         st.prev = input;
     }
     if (!st.open) {
+        out->quads = {}; // a click that closed it: no beams either
         return;
     }
     const UI::MenuState& state = st.menu.State();
