@@ -3492,6 +3492,8 @@ void GSDeviceVK::Destroy()
 
 bool GSDeviceVK::UpdateWindow()
 {
+	if (VKLibretro::Active) // PSXR desktop: the headset shows the game, the window has no surface
+		return true;
 	DestroySurface();
 
 	if (!AcquireWindow(false))
@@ -4174,6 +4176,10 @@ bool GSDeviceVK::CreateDeviceAndSwapChain()
 
 	if (!AcquireWindow(true))
 		return false;
+	// PSXR desktop: pcsx2-qt still has its window while the headset shows the game; the GS draws
+	// for VKLibretro with no surface (the headset's instance has no window system extensions).
+	if (VKLibretro::Active)
+		m_window_info.type = m_window_info.pending_type = WindowInfo::Type::Surfaceless;
 	m_window_system = GetWindowSystemExtensions(m_window_info);
 
 	// Libretro context sharing: the VkInstance comes from the frontend's

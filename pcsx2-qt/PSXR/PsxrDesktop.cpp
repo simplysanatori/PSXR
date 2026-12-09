@@ -28,6 +28,7 @@
 #include <QtGui/QGuiApplication>
 #include <QtGui/QImage>
 #include <QtGui/QScreen>
+#include <QtGui/QWindow>
 #include <QtWidgets/QApplication>
 #include <QtCore/QThread>
 #include <QtGui/QAction>
@@ -179,6 +180,18 @@ void RunScript(const QString& path)
 				const QImage image = QGuiApplication::primaryScreen()->grabWindow(0).toImage();
 				Console.WriteLn("PSXR script: grab %dx%d -> %s (%s)", image.width(), image.height(),
 					arg.toUtf8().constData(), image.save(arg) ? "saved" : "failed");
+				// The game's own window (its Vulkan surface) as well: <name>-game.png.
+				for (QWindow* w : QGuiApplication::allWindows())
+				{
+					if (w->surfaceType() != QSurface::VulkanSurface || !w->isExposed())
+						continue;
+					const QImage game = QGuiApplication::primaryScreen()->grabWindow(w->winId()).toImage();
+					QString path = arg;
+					path.replace(QStringLiteral(".png"), QStringLiteral("-game.png"));
+					Console.WriteLn("PSXR script: game window %dx%d -> %s (%s)", game.width(), game.height(),
+						path.toUtf8().constData(), game.save(path) ? "saved" : "failed");
+					break;
+				}
 			}
 			else if (action == QLatin1String("quit"))
 			{
