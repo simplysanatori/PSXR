@@ -111,6 +111,27 @@ struct CoreFrame {
     }
 };
 
+/// PSXR diorama: a 2D game's layers (RETRO_ENVIRONMENT_PSXR_SET_LAYERS), back to front, for the
+/// Diorama (vr/diorama). One 2D array image on the shared device, RGBA8 sRGB, alpha 0 where empty,
+/// the shown frame's size; read on the GPU in queue order, never held past the call.
+struct CoreLayers {
+    static constexpr uint32_t kMaxLayers = 8;
+    struct Layer {
+        uint32_t id = 0;         ///< stable across frames, 0..7
+        float depth_norm = 0.0f; ///< as the core gives it: 0 back .. 1 front
+        bool backdrop = false, hud = false, sprite = false;
+    };
+    VkImage image = VK_NULL_HANDLE;
+    VkFormat format = VK_FORMAT_UNDEFINED;
+    VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    uint32_t base_layer = 0; ///< the first array layer of the stack
+    uint32_t width = 0, height = 0;
+    uint32_t count = 0;
+    Layer layers[kMaxLayers];
+    uint64_t serial = 0;
+    float aspect = 4.0f / 3.0f; ///< the screen's shape (CoreFrame::aspect)
+};
+
 /// Where a core hands its frames: the VR module's screen (vr/session.h Runtime), or a test sink.
 /// Called on the core's own thread, once per frame the core presents, right after the core
 /// submitted its GPU work for it (a duped frame is not handed over). The image may be drawn into
@@ -122,6 +143,11 @@ public:
     /// True while the headset shows the screen (a session runs); false: frames are dropped.
     virtual bool WantsFrames() const = 0;
     virtual void SubmitFrame(const CoreFrame& frame) = 0;
+    /// PSXR diorama: the frame's layers (the core's thread, once per presented frame). False: the
+    /// sink takes none (the core stops sending them).
+    virtual bool SubmitLayers(const CoreLayers&) {
+        return false;
+    }
     /// The core stops (unload): the sink lets go of everything it holds of the core's images
     /// (waits for the GPU) before this returns.
     virtual void CoreStopped() = 0;

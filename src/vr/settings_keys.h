@@ -78,4 +78,26 @@ inline constexpr int kKeyColorGreen = 0;
 inline constexpr int kKeyColorBlue = 1;
 inline constexpr int kKeyColorMagenta = 2;
 
+// PSXR diorama: 2D games' layers (Azahar VR's rows and values; vr/diorama). Per game.
+/// Layer Separation: 0 Off, 1..6 (Common::LayerDepth::kMaxLevel).
+inline constexpr const char* kLayerSeparation = "VR/layer_separation";
+inline constexpr int kLayerSeparationDefault = 0;
+/// 3D Style: Stereo Screen or Diorama.
+inline constexpr const char* kStereoStyle = "VR/stereo_style";
+inline constexpr int kStereoStyleScreen = 0;
+inline constexpr int kStereoStyleDiorama = 1;
+inline constexpr int kStereoStyleDefault = kStereoStyleScreen;
+/// Layer Thickness: Flat, Slices, Bas-Relief, Extruded (Common::Diorama::VolumeMode).
+inline constexpr const char* kLayerThickness = "VR/layer_thickness";
+inline constexpr int kLayerThicknessDefault = 3;
+/// Shadows: Off, Soft, Strong.
+inline constexpr const char* kDioramaShadows = "VR/diorama_shadows";
+inline constexpr int kDioramaShadowsDefault = 0;
+/// Auto Depth: Off, By Role.
+inline constexpr const char* kAutoDepth = "VR/auto_depth";
+inline constexpr int kAutoDepthDefault = 0;
+/// Invert Depth.
+inline constexpr const char* kInvertDepth = "VR/invert_depth";
+inline constexpr bool kInvertDepthDefault = false;
+
 } // namespace PSXR::VR::Keys

@@ -38,6 +38,10 @@
 
 namespace PSXR::VR {
 
+namespace Diorama {
+class DioramaHost; // PSXR diorama (vr/diorama/diorama_host.h)
+}
+
 struct RuntimeOptions {
     std::string app_name = "PSXR";
     /// Values the screen reads (settings_keys.h). Null: the defaults.
@@ -96,6 +100,7 @@ public:
     // CoreFrameSink (the core's thread).
     bool WantsFrames() const override;
     void SubmitFrame(const CoreFrame& frame) override;
+    bool SubmitLayers(const CoreLayers& layers) override; ///< PSXR diorama
     void CoreStopped() override;
 
 private:
@@ -136,6 +141,7 @@ private:
     std::unique_ptr<VulkanBridge> vulkan;
     QueueLock queue_lock;
     ScreenPresenter presenter;
+    std::unique_ptr<Diorama::DioramaHost> diorama; ///< PSXR diorama: 2D games' layers
     XrActions actions;    ///< the XR thread, after CreateInstance
     bool actions_ok = false;
     std::string profile;  ///< the XR thread

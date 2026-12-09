@@ -5,6 +5,7 @@
 
 #include "host_run.h"
 
+#include "vr/diorama/diorama_settings.h"
 #include "vr/session.h"
 #include "vr/stereo/stereo_screen.h"
 
@@ -457,7 +458,30 @@ bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std
     stereo = std::make_unique<VR::StereoScreen>(*xr->Settings(), key);
     stereo->AddStartOptions(&run.options);
   }
+  // PSXR diorama: psxr_layers from the settings and the core's `<prefix>_has_3d` (read again every
+  // 60 frames: a core may declare its options again once it knows the game).
+  std::unique_ptr<VR::Diorama::DioramaOptions> diorama;
+  if (xr && xr->Settings())
+    diorama = std::make_unique<VR::Diorama::DioramaOptions>(*xr->Settings(), key);
+  if (diorama)
+  {
+    const auto after = hooks.after_frame;
+    hooks.after_frame = [after, d = diorama.get()](LibretroCore& core) {
+      if (after)
+        after(core);
+      if (core.Frames() % 60 == 1)
+        d->Poll();
+    };
+  }
   LibretroCore core(run, hooks);
+  if (diorama)
+    diorama->Attach([&core](const std::string& k, const std::string& v) { return core.SetOption(k, v); },
+                    [&core] {
+                      std::vector<VR::Diorama::CoreOptionInfo> out;
+                      for (const Libretro::CoreOption& o : core.Options())
+                        out.push_back({o.key, o.default_value});
+                      return out;
+                    });
   if (stereo)
   {
     stereo->Attach([&core](const std::string& k, const std::string& v) { return core.SetOption(k, v); });
@@ -477,6 +501,8 @@ bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std
     shell->SetStereoToggle({});
   if (stereo)
     stereo->Attach({});
+  if (diorama)
+    diorama->Attach({}, {});
   if (xr)
     xr->SetGame({});
   return ok;

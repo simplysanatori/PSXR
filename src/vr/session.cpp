@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "vr/diorama/diorama_host.h"
 #include "vr/layer_plan.h"
 #include "vr/log.h"
 #include "vr/platform.h"
@@ -232,6 +233,13 @@ bool Runtime::Start(VkQueue queue_) {
                         vulkan->PhysicalDevice(), vulkan->Device(), vulkan->QueueFamily(), queue,
                         &queue_lock)) {
         return false;
+    }
+    // PSXR diorama: 2D games' layers, drawn as Azahar's Diorama instead of the screen's quad.
+    diorama = std::make_unique<Diorama::DioramaHost>();
+    if (!diorama->Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
+                       vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock,
+                       options.settings)) {
+        diorama.reset();
     }
     if (options.hooks &&
         !overlays.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
@@ -659,6 +667,7 @@ void Runtime::FrameLoop() {
     auto second_start = Clock::now();
     std::vector<ScreenLayer> screen_layers;
     std::vector<const XrCompositionLayerBaseHeader*> layers;
+    const XrCompositionLayerBaseHeader* diorama_layer = nullptr; // PSXR diorama
     SettingsStore* settings = options.settings;
     FrameXr::Input::InputFrame input_frame;
     std::string game;
@@ -766,12 +775,23 @@ void Runtime::FrameLoop() {
             // The newest chain with a picture; the one before while the new one has none.
             const Chain* c = chain.has_image ? &chain : (old_chain.has_image ? &old_chain : nullptr);
             screen_layers.clear();
+            diorama_layer = nullptr;
             if (c && fs.shouldRender) {
+                // PSXR diorama: while it shows, its projection layer is the screen (the layers'
+                // own shape), drawn at the screen's place and size.
+                float shape = c->aspect;
+                const bool diorama_on = diorama && diorama->Active(game, &shape);
                 const Screen::Placement place =
-                    Screen::PlaceScreen(distance, offset_y, height, c->aspect);
+                    Screen::PlaceScreen(distance, offset_y, height, shape);
                 const float radius = cylinder_ok ? Screen::CurveRadius(place.size.width, curve_deg)
                                                  : 0.0f;
-                const int eyes = c->stereo ? 2 : 1;
+                if (diorama_on) {
+                    diorama_layer = diorama->Frame(
+                        session, system, instance, local_space, fs.predictedDisplayTime,
+                        swapchain_format, {place.pose, place.size, radius}, game,
+                        state.load() == XR_SESSION_STATE_FOCUSED);
+                }
+                const int eyes = diorama_layer ? 0 : c->stereo ? 2 : 1;
                 for (int e = 0; e < eyes; e++) {
                     Quad q;
                     q.swapchain = c->handle;
@@ -811,9 +831,10 @@ void Runtime::FrameLoop() {
                 q.flags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT; // premultiplied
                 screen_layers.emplace_back(MakeQuad(local_space, q));
             }
-            // layer_plan.h: no passthrough and no models' layer yet; one projection layer at most.
+            // layer_plan.h: no passthrough and no models' layer yet; one projection layer at most
+            // (the Diorama's, in the models' place: under the menu's quads).
             Vis::AssembleLayers<const XrCompositionLayerBaseHeader*>(
-                layers, nullptr, nullptr, 0, screen_layers.size(),
+                layers, nullptr, diorama_layer, 0, screen_layers.size(),
                 [&](std::size_t i) { return screen_layers[i].Header(); });
             if (layers.size() > max_layers) {
                 layers.resize(max_layers);
@@ -871,6 +892,9 @@ void Runtime::LogSummary(double seconds) {
                 queue_lock.TakeMaxWaitUs() / 1000.0);
     VR_LOG_INFO("xr: XR thread %.1fs: %s", seconds, frame_times.TakeLine().c_str());
     pacing.Second(seconds);
+    if (diorama) {
+        diorama->LogSecond(seconds); // PSXR diorama
+    }
 }
 
 void Runtime::SetGame(const std::string& key) {
@@ -882,6 +906,14 @@ void Runtime::CoreStopped() {
     core_stopped = true;
     WaitReleased();
     presenter.Idle(); // lets go of the views of the core's images
+    if (diorama) {
+        diorama->CoreStopped(); // PSXR diorama
+    }
+}
+
+bool Runtime::SubmitLayers(const CoreLayers& layers) {
+    // PSXR diorama: the core's thread; the XR thread draws them (FrameLoop).
+    return diorama && WantsFrames() && diorama->SubmitLayers(layers);
 }
 
 void Runtime::RequestExit() {
@@ -916,6 +948,9 @@ void Runtime::DestroySession() {
         DestroyChain(chain);
     }
     overlays.DestroySwapchains();
+    if (diorama) {
+        diorama->DestroySwapchain(); // PSXR diorama
+    }
     actions.DetachSession();
     if (view_space) {
         xr.xrDestroySpace(view_space);
@@ -947,6 +982,7 @@ void Runtime::Shutdown() {
         DestroySession();
     }
     presenter.Shutdown();
+    diorama.reset(); // PSXR diorama
     overlays.Shutdown();
     if (vulkan) {
         vulkan->Destroy(); // after the session, before the XR instance

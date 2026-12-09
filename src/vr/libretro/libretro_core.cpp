@@ -119,6 +119,7 @@ struct Session
   unsigned vr_status_calls = 0, vr_frame_state_calls = 0, vr_head_pose_calls = 0, views_calls = 0;
   std::vector<retro_video_view> views;
   unsigned views_flags = 0;
+  unsigned layers_calls = 0, layers_shown = 0; // PSXR diorama: PSXR_SET_LAYERS
 };
 Session* s_session = nullptr;
 LibretroCore* s_core = nullptr; // the one running
@@ -341,7 +342,9 @@ bool ReadbackLastImage(std::vector<uint8_t>* rgba, unsigned* out_w, unsigned* ou
   const unsigned h = s.frame_height;
   const VkImage image = s.last_image.create_info.image;
   const VkFormat format = s.last_image.create_info.format;
-  if (format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_B8G8R8A8_UNORM)
+  // The bytes as they are (an sRGB image's bytes are its sRGB values: PSXR diorama's test core).
+  if (format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_B8G8R8A8_UNORM && format != VK_FORMAT_R8G8B8A8_SRGB &&
+      format != VK_FORMAT_B8G8R8A8_SRGB)
   {
     Log("unexpected image format %d", static_cast<int>(format));
     return false;
@@ -429,7 +432,7 @@ bool ReadbackLastImage(std::vector<uint8_t>* rgba, unsigned* out_w, unsigned* ou
   rgba->resize(size);
   std::memcpy(rgba->data(), map, size);
   vk.UnmapMemory(vk.device, memory);
-  if (format == VK_FORMAT_B8G8R8A8_UNORM)
+  if (format == VK_FORMAT_B8G8R8A8_UNORM || format == VK_FORMAT_B8G8R8A8_SRGB)
   {
     for (size_t i = 0; i < rgba->size(); i += 4)
       std::swap((*rgba)[i], (*rgba)[i + 2]);
@@ -657,6 +660,40 @@ bool Environment(unsigned cmd, void* data)
         return false;
       FillFrameState(static_cast<retro_vr_frame_state*>(data));
       return true;
+
+    case RETRO_ENVIRONMENT_PSXR_SET_LAYERS:
+    {
+      // PSXR diorama: the frame's layers for the Diorama (vr/diorama), read on the GPU in queue order.
+      if (!s_xr)
+        return false; // no headset: don't send them again
+      const auto* in = static_cast<const retro_psxr_layers*>(data);
+      if (s.layers_calls++ == 0)
+        Log("frame %u: PSXR_SET_LAYERS v%u, %u layers", s.frame, in ? in->version : 0, in ? in->count : 0);
+      if (!in || in->version != 1 || !in->image || !in->layers || in->count == 0 || !s.frame_width || !s.frame_height)
+        return true;
+      PSXR::VR::CoreLayers l;
+      l.image = in->image->create_info.image;
+      l.format = in->image->create_info.format;
+      l.layout = in->image->image_layout;
+      l.base_layer = in->image->create_info.subresourceRange.baseArrayLayer;
+      l.width = s.frame_width; // the shown frame's size (the image may be bigger: its top left)
+      l.height = s.frame_height;
+      l.count = std::min<unsigned>(in->count, PSXR::VR::CoreLayers::kMaxLayers);
+      for (unsigned i = 0; i < l.count; i++)
+      {
+        const retro_psxr_layer& src = in->layers[i];
+        l.layers[i].id = src.id;
+        l.layers[i].depth_norm = src.depth_norm;
+        l.layers[i].backdrop = (src.flags & RETRO_PSXR_LAYER_BACKDROP) != 0;
+        l.layers[i].hud = (src.flags & RETRO_PSXR_LAYER_HUD) != 0;
+        l.layers[i].sprite = (src.flags & RETRO_PSXR_LAYER_SPRITE) != 0;
+      }
+      l.serial = in->serial;
+      l.aspect = s.aspect;
+      if (s_xr->SubmitLayers(l))
+        s.layers_shown++;
+      return true;
+    }
 
     case RETRO_ENVIRONMENT_GET_VR_HEAD_POSE:
       // libretro.h defines no payload type for 98; log that a core asked and answer nothing.
@@ -1418,6 +1455,8 @@ bool LibretroCore::Run()
   if (session.vr_status_calls || session.views_calls)
     Log("VR calls: status %u, set_views %u, frame_state %u, head_pose %u", session.vr_status_calls,
         session.views_calls, session.vr_frame_state_calls, session.vr_head_pose_calls);
+  if (session.layers_calls)
+    Log("PSXR_SET_LAYERS: %u calls, %u taken by the Diorama", session.layers_calls, session.layers_shown);
 
   SignalSnapshot sig_after;
   sig_after.Take();
