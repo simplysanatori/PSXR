@@ -146,6 +146,9 @@ enum : u32
 	VERTEX_BUFFER_MIN_START_SIZE = 64 * 1024,
 };
 
+// PSXR desktop: pcsx2-qt's window while the GS draws swapchain-less for the VR host (VKLibretro::NoteHostWindow).
+static WindowInfo s_psxr_host_window;
+
 static constexpr u32 CountDoublings(u32 from, u32 to)
 {
 	u32 n = 0;
@@ -3614,6 +3617,13 @@ void GSDeviceVK::ResizeWindow(u32 new_window_width, u32 new_window_height, float
 		m_window_info.surface_width = new_window_width;
 		m_window_info.surface_height = new_window_height;
 		m_window_info.surface_scale = new_window_scale;
+		if (VKLibretro::ForPsxrHost()) // PSXR desktop: the host's Flat presenter follows the window
+		{
+			s_psxr_host_window.surface_width = new_window_width;
+			s_psxr_host_window.surface_height = new_window_height;
+			s_psxr_host_window.surface_scale = new_window_scale;
+			VKLibretro::NoteHostWindow(s_psxr_host_window);
+		}
 		return;
 	}
 
@@ -4236,7 +4246,11 @@ bool GSDeviceVK::CreateDeviceAndSwapChain()
 	// PSXR desktop: pcsx2-qt still has its window while the headset shows the game; the GS draws
 	// for VKLibretro with no surface (the headset's instance has no window system extensions).
 	if (VKLibretro::ForPsxrHost())
+	{
+		s_psxr_host_window = m_window_info;
+		VKLibretro::NoteHostWindow(m_window_info); // the host's Flat presenter draws into it
 		m_window_info.type = m_window_info.pending_type = WindowInfo::Type::Surfaceless;
+	}
 	m_window_system = GetWindowSystemExtensions(m_window_info);
 
 	// Libretro context sharing: the VkInstance comes from the frontend's

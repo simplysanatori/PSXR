@@ -21,6 +21,7 @@
 #include "VKLoader.h"
 
 #include "common/Pcsx2Types.h"
+#include "common/WindowInfo.h"
 
 namespace VKLibretro
 {
@@ -96,6 +97,11 @@ namespace VKLibretro
 	// PSXR desktop: VKLibretro is on for pcsx2-qt's VR host (a sink is set), not for a libretro
 	// frontend; only then does GSDeviceVK do the host's parts (wraps, no surface, no window updates).
 	bool ForPsxrHost();
+	// PSXR desktop: the window pcsx2-qt made for the game while the GS draws swapchain-less for the
+	// VR host (its Flat presenter draws into it), and each new size. GS thread. Null: none wanted.
+	using HostWindowSink = void (*)(const WindowInfo& window);
+	void SetHostWindowSink(HostWindowSink sink);
+	void NoteHostWindow(const WindowInfo& window);
 	// PSXR desktop: the device is about to go (GS thread): the sink gets an empty frame and lets go
 	// of the published images before they are freed.
 	void NotifyClosing();

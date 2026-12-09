@@ -180,6 +180,25 @@ namespace VKLibretro
 		s_sink_opaque = opaque;
 	}
 
+	static HostWindowSink s_window_sink = nullptr;
+
+	void SetHostWindowSink(HostWindowSink sink)
+	{
+		std::lock_guard<std::mutex> lock(s_frame_mutex);
+		s_window_sink = sink;
+	}
+
+	void NoteHostWindow(const WindowInfo& window)
+	{
+		HostWindowSink sink;
+		{
+			std::lock_guard<std::mutex> lock(s_frame_mutex);
+			sink = s_window_sink;
+		}
+		if (sink)
+			sink(window);
+	}
+
 	bool ForPsxrHost()
 	{
 		std::lock_guard<std::mutex> lock(s_frame_mutex);
