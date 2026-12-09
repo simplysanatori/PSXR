@@ -7,7 +7,9 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <set>
 #include <string_view>
+#include <unordered_map>
 
 namespace PSXR::VR::Mods {
 
@@ -33,29 +35,106 @@ std::string OtherVersionHeader(int count, int on) {
     return s + ")";
 }
 
-std::vector<CheatRow> CheatRows(const CheatsModel& m, bool other_open) {
+// RC3 (release/v1.6.0-rc3 c00087c07, cheats_tab.cpp): the cht file's headings as categories.
+std::string CategoryHeader(const std::string& category, int count, int on) {
+    std::string s = category + " (" + std::to_string(count);
+    if (on > 0) {
+        s += " \u00b7 " + std::to_string(on) + " On";
+    }
+    return s + ")";
+}
+
+std::vector<std::string> CheatCategories(const CheatsModel& m) {
+    std::vector<std::string> cats;
+    std::set<std::string> seen;
+    for (const CheatItem& ch : m.cheats) {
+        if (!CheatForOtherVersion(ch) && !ch.category.empty() && seen.insert(ch.category).second) {
+            cats.push_back(ch.category);
+        }
+    }
+    return cats;
+}
+
+std::vector<CheatRow> CheatRows(const CheatsModel& m, bool other_open,
+                                const std::set<std::string>& toggled_groups) {
     std::vector<CheatRow> rows;
     std::vector<int> other;
+    const std::vector<std::string> cats = CheatCategories(m);
+    std::unordered_map<std::string_view, std::size_t> cat_index;
+    cat_index.reserve(cats.size());
+    for (std::size_t g = 0; g < cats.size(); ++g) {
+        cat_index.emplace(cats[g], g);
+    }
+    std::vector<std::vector<int>> cat_items(cats.size());
+    std::vector<int> cat_on(cats.size(), 0);
+
     for (int i = 0; i < static_cast<int>(m.cheats.size()); i++) {
-        if (CheatForOtherVersion(m.cheats[static_cast<std::size_t>(i)])) {
+        const CheatItem& ch = m.cheats[static_cast<std::size_t>(i)];
+        if (CheatForOtherVersion(ch)) {
             other.push_back(i);
+        } else if (ch.category.empty()) {
+            CheatRow r;
+            r.kind = CheatRow::Kind::Cheat;
+            r.index = i;
+            rows.push_back(r);
         } else {
-            rows.push_back({CheatRow::Kind::Cheat, i});
+            const auto it = cat_index.find(ch.category);
+            if (it != cat_index.end()) {
+                const std::size_t g = it->second;
+                cat_items[g].push_back(i);
+                cat_on[g] += ch.enabled ? 1 : 0;
+            }
+        }
+    }
+    // Small lists (<= 3 groups) start expanded; large multi-folder lists (like DQ IX) start
+    // collapsed so players see the clean folder list right away.
+    const bool default_open = cats.size() <= 3;
+    for (std::size_t g = 0; g < cats.size(); ++g) {
+        const bool toggled = toggled_groups.count(cats[g]) > 0;
+        const bool is_open = toggled ? !default_open : default_open;
+        CheatRow hdr;
+        hdr.kind = CheatRow::Kind::GroupHeader;
+        hdr.index = static_cast<int>(g);
+        hdr.count = static_cast<int>(cat_items[g].size());
+        hdr.on = cat_on[g];
+        hdr.open = is_open;
+        hdr.label = cats[g];
+        rows.push_back(std::move(hdr));
+        if (is_open) {
+            for (const int i : cat_items[g]) {
+                CheatRow r;
+                r.kind = CheatRow::Kind::Cheat;
+                r.index = i;
+                r.indented = true;
+                rows.push_back(r);
+            }
         }
     }
     if (other.empty()) {
         return rows;
     }
     if (rows.empty()) {
-        rows.push_back({CheatRow::Kind::Note});
+        CheatRow r;
+        r.kind = CheatRow::Kind::Note;
+        rows.push_back(r);
     }
-    rows.push_back({CheatRow::Kind::Header});
+    CheatRow h;
+    h.kind = CheatRow::Kind::Header;
+    rows.push_back(h);
     if (other_open) {
         for (const int i : other) {
-            rows.push_back({CheatRow::Kind::Cheat, i});
+            CheatRow r;
+            r.kind = CheatRow::Kind::Cheat;
+            r.index = i;
+            rows.push_back(r);
         }
     }
     return rows;
+}
+
+std::vector<CheatRow> CheatRows(const CheatsModel& m, bool other_open) {
+    static const std::set<std::string> kEmpty;
+    return CheatRows(m, other_open, kEmpty);
 }
 
 std::string CheatMismatchBody(const std::string& note) {

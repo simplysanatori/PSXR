@@ -26,6 +26,7 @@ enum class Id : uint8_t {
     DownloadCheats,
     Cheat, ///< index: CheatsModel::cheats
     CheatsOtherVersion,
+    CheatGroup, ///< index: CheatCategories (RC3)
     InstallMods,
     ModsBack,
     Mod,       ///< index: ModsListModel::loaded

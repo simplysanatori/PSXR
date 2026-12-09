@@ -631,7 +631,8 @@ void Painter::DrawCheats(const Rect& area) {
     }
 
     const Rect list{area.x0, top, area.x1, area.y1 - 8.0f};
-    const std::vector<CheatRow> rows = CheatRows(m, view.cheats_other_open);
+    const std::vector<CheatRow> rows =
+        CheatRows(m, view.cheats_other_open, view.cheats_toggled_groups);
     const float content_h = kItemH * static_cast<float>(rows.size());
     const float max_scroll = std::max(0.0f, std::ceil((content_h - list.H()) / kItemH) * kItemH);
     layout.max_scroll = max_scroll;
@@ -650,6 +651,22 @@ void Painter::DrawCheats(const Rect& area) {
                           Tok::kOnSurfaceVariant, kAllOtherVersionNote);
             continue;
         }
+        if (rows[n].kind == CheatRow::Kind::GroupHeader) { // RC3: a category of the cht file
+            if (n > 0) {
+                kit.Line(c.x0, y, c.x1, y, 1.0f, Tok::kOutlineVariant);
+            }
+            const Target t{Id::CheatGroup, rows[n].index};
+            kit.StateLayer(row, 12.0f, Tok::kOnSurface, StateOf(t));
+            AddHit(row, t, list);
+            kit.TextMid(
+                c.x0, cy, Type::Label, Tok::kPrimary,
+                kit.Fit(Type::Label, CategoryHeader(rows[n].label, rows[n].count, rows[n].on),
+                        c.W() - 48.0f));
+            const float vx = c.x1 - kSwitchW * 0.5f, d = rows[n].open ? -1.0f : 1.0f;
+            kit.Line(vx - 6.0f, cy - 3.0f * d, vx, cy + 3.0f * d, 2.0f, Tok::kOnSurfaceVariant);
+            kit.Line(vx, cy + 3.0f * d, vx + 6.0f, cy - 3.0f * d, 2.0f, Tok::kOnSurfaceVariant);
+            continue;
+        }
         if (rows[n].kind == CheatRow::Kind::Header) {
             int count = 0, on = 0;
             for (const CheatItem& ch : m.cheats) {
@@ -658,7 +675,8 @@ void Painter::DrawCheats(const Rect& area) {
                     on += ch.enabled ? 1 : 0;
                 }
             }
-            if (n > 0 && rows[n - 1].kind == CheatRow::Kind::Cheat) {
+            if (n > 0 && (rows[n - 1].kind == CheatRow::Kind::Cheat ||
+                          rows[n - 1].kind == CheatRow::Kind::GroupHeader)) {
                 kit.Line(c.x0, y, c.x1, y, 1.0f, Tok::kOutlineVariant);
             }
             const Target t{Id::CheatsOtherVersion};
@@ -691,7 +709,8 @@ void Painter::DrawCheats(const Rect& area) {
         }
         // Azahar: the developer's own have the Verified chip; PSXR: a catalogue cheat marked
         // verified (tested here) has it.
-        kit.Name(c.x0, right, cy, cheat.name, ChipFor(cheat.verified), 1.0f);
+        const float left_x = rows[n].indented ? c.x0 + 16.0f : c.x0; // RC3
+        kit.Name(left_x, right, cy, cheat.name, ChipFor(cheat.verified), 1.0f);
     }
     kit.ClearClip();
     DrawScrollbar(list, area.x1, content_h, max_scroll, scroll);
@@ -1239,6 +1258,8 @@ std::string LabelFor(Id id) {
         return "Update";
     case Id::CheatsOtherVersion:
         return "For Another Version";
+    case Id::CheatGroup:
+        return "Cheat Category";
     default:
         return {};
     }

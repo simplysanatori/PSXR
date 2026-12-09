@@ -115,6 +115,16 @@ std::vector<MenuEvent> Activate(MenuState* state, const MenuWidget& widget) {
     case Id::CheatsOtherVersion:
         v.cheats_other_open = !v.cheats_other_open;
         break;
+    case Id::CheatGroup: { // RC3 (menu_panel.cpp): a category opens or closes
+        const std::vector<std::string> cats = CheatCategories(m.cheats);
+        if (t.index >= 0 && t.index < static_cast<int>(cats.size())) {
+            const std::string& cat = cats[static_cast<std::size_t>(t.index)];
+            if (!v.cheats_toggled_groups.erase(cat)) {
+                v.cheats_toggled_groups.insert(cat);
+            }
+        }
+        break;
+    }
     case Id::InstallMods:
         v.mods_page = ModsPage::Install;
         v.scroll = 0.0f;

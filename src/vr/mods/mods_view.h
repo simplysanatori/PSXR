@@ -18,6 +18,7 @@
 #pragma once
 
 #include <cstdint>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -37,6 +38,7 @@ struct CheatItem {
     /// "" unless the cheat names another version ("for v1.0, this game is v1.1"); the chip shows
     /// its version. PlayStation cheats name none yet: kept for the port's rows.
     std::string version_note;
+    std::string category; ///< RC3: the cht file's heading above it ("" none)
     bool operator==(const CheatItem&) const = default;
 };
 
@@ -53,8 +55,13 @@ struct CheatsModel {
 };
 
 struct CheatRow {
-    enum class Kind : uint8_t { Cheat, Note, Header } kind = Kind::Cheat;
-    int index = -1;
+    enum class Kind : uint8_t { Cheat, Note, Header, GroupHeader } kind = Kind::Cheat;
+    int index = -1; ///< Cheat: index in CheatsModel::cheats; GroupHeader: index in CheatCategories
+    int count = 0;  ///< GroupHeader: total cheats in this category
+    int on = 0;     ///< GroupHeader: enabled cheats in this category
+    bool open = false; ///< GroupHeader: whether expanded
+    bool indented = false; ///< Cheat: in a category
+    std::string label; ///< GroupHeader: category name
     bool operator==(const CheatRow&) const = default;
 };
 
@@ -189,6 +196,7 @@ struct ModsViewState {
     float max_scroll = 0.0f; ///< the list's, as last laid out (the stick's and drag's limit)
     float scroll_step = 48.0f;
     bool cheats_other_open = false;
+    std::set<std::string> cheats_toggled_groups; ///< RC3: categories opened or closed by hand
     /// "This May Not Work" before a cheat for another version turns on: its index and name.
     int confirm_cheat = -1;
     std::string confirm_key;
@@ -208,6 +216,10 @@ bool CheatForOtherVersion(const CheatItem& cheat);
 std::string OtherVersionHeader(int count, int on);
 constexpr const char* kAllOtherVersionNote = "All Cheats Are for Another Version";
 std::vector<CheatRow> CheatRows(const CheatsModel& m, bool other_open);
+std::vector<CheatRow> CheatRows(const CheatsModel& m, bool other_open,
+                                const std::set<std::string>& toggled_groups);
+std::string CategoryHeader(const std::string& category, int count, int on);
+std::vector<std::string> CheatCategories(const CheatsModel& m);
 std::string CheatMismatchBody(const std::string& version_note);
 std::string FailureReason(const std::string& error);
 
