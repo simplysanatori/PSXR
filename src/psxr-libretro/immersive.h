@@ -28,7 +28,7 @@ void AfterFrame(retro_environment_t env, unsigned width, unsigned height);
 /// A state was loaded: the boot grace (BIOS logo) is over.
 void OnStateLoaded();
 
-/// Game unloaded: back to no Immersive, nothing learnt about the next game.
-void Reset();
+/// Game loaded, unloaded or reset: back to no Immersive, nothing learnt, the boot grace again (BIOS logo).
+void Reset(retro_environment_t env);
 
 } // namespace PSXRImmersive

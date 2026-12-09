@@ -67,6 +67,8 @@ struct State
   bool active = false;  // camera on (enabled, ok, headset pose)
   bool views_sent = false;
   float fov_tan[4] = {}; // left, right, up, down the frame was drawn for (log)
+  bool have_shape = false;
+  float shape[2] = {1.0f, 1.0f}; // the game's camera space: x and y units over z units (GTE::TakeCameraShape)
   u32 frames = 0;
 };
 State s;
@@ -218,14 +220,17 @@ void BeforeFrame(retro_environment_t env)
   GTE::ImmersiveView view;
   view.camera = true;
   // Head in game camera space: rotation Rps = S rel S, position tps. A vertex v goes to Rps^T (v - tps).
+  // The game's camera space is stretched by A = diag(shape x, shape y, 1) (pre-scaled for the display's pixel
+  // shape), so the head moves in the square space: M = A Rps^T A^-1, translation A tps.
+  const double A[3] = {s.shape[0], s.shape[1], 1.0};
   for (int i = 0; i < 3; i++)
   {
     for (int j = 0; j < 3; j++)
     {
       const double rps_ji = S[j] * S[i] * rel[j][i]; // (Rps^T)[i][j]
-      view.rot[i * 3 + j] = static_cast<s32>(std::lround(rps_ji * 65536.0));
+      view.rot[i * 3 + j] = static_cast<s32>(std::lround(A[i] * rps_ji / A[j] * 65536.0));
     }
-    view.trans[i] = static_cast<s64>(std::llround(S[i] * t[i] * units_per_metre * 4096.0));
+    view.trans[i] = static_cast<s64>(std::llround(A[i] * S[i] * t[i] * units_per_metre * 4096.0));
   }
 
   if (s.fov_headset && g_gpu)
@@ -241,13 +246,14 @@ void BeforeFrame(retro_environment_t env)
     const float half_x = 0.5f * (tan[0] + tan[1]), half_y = 0.5f * (tan[2] + tan[3]);
     if (w > 0.0f && hpx > 0.0f && half_x > 0.05f && half_y > 0.05f)
     {
+      // Pixels per unit of x/z in the square space; the GTE gets camera-space x and y, so divide by the shape.
       const float hx = (0.5f * w) / half_x, hy = (0.5f * hpx) / half_y;
       const float cx = 0.5f * (tan[1] - tan[0]), cy_ = 0.5f * (tan[3] - tan[2]); // +x right, +y down
       view.fov = true;
-      view.fov_h[0] = static_cast<u16>(std::clamp(std::lround(hx), 1l, 65535l));
-      view.fov_h[1] = static_cast<u16>(std::clamp(std::lround(hy), 1l, 65535l));
-      view.fov_hf[0] = hx;
-      view.fov_hf[1] = hy;
+      view.fov_hf[0] = hx / s.shape[0];
+      view.fov_hf[1] = hy / s.shape[1];
+      view.fov_h[0] = static_cast<u16>(std::clamp(std::lround(view.fov_hf[0]), 1l, 65535l));
+      view.fov_h[1] = static_cast<u16>(std::clamp(std::lround(view.fov_hf[1]), 1l, 65535l));
       view.fov_offset_f[0] = -cx * hx;
       view.fov_offset_f[1] = -cy_ * hy;
       view.fov_offset[0] = static_cast<s32>(std::lround(view.fov_offset_f[0] * 65536.0f));
@@ -259,8 +265,8 @@ void BeforeFrame(retro_environment_t env)
 
   if (!s.active)
   {
-    INFO_LOG("Immersive camera on: {:.0f} units per metre (H {}), field of view {}", units_per_metre, h,
-             view.fov ? "headset" : "game");
+    INFO_LOG("Immersive camera on: {:.0f} units per metre (H {}), camera shape x {:.3f} y {:.3f}, field of view {}",
+             units_per_metre, h, s.shape[0], s.shape[1], view.fov ? "headset" : "game");
     GTE::SetImmersiveView(view); // first frame: at once
   }
   else
@@ -272,6 +278,25 @@ void BeforeFrame(retro_environment_t env)
 
 void AfterFrame(retro_environment_t env, unsigned width, unsigned height)
 {
+  // The game's camera shape this frame, for the next pose (smoothed: objects with their own scale move it a bit).
+  float shape_x, shape_y;
+  if (GTE::TakeCameraShape(&shape_x, &shape_y))
+  {
+    shape_x = std::clamp(shape_x, 0.25f, 4.0f);
+    shape_y = std::clamp(shape_y, 0.25f, 4.0f);
+    if (!s.have_shape)
+    {
+      s.shape[0] = shape_x;
+      s.shape[1] = shape_y;
+      s.have_shape = true;
+    }
+    else
+    {
+      s.shape[0] += 0.1f * (shape_x - s.shape[0]);
+      s.shape[1] += 0.1f * (shape_y - s.shape[1]);
+    }
+  }
+
   // 3D or 2D: vertices the GTE projected this frame.
   s.window_vertices += GTE::TakeRTPSCount();
   if (s.grace > 0)
@@ -336,11 +361,14 @@ void OnStateLoaded()
   s.window_frames = 0;
   s.window_vertices = 0;
   GTE::TakeRTPSCount();
+  s.have_shape = false;
+  float x, y;
+  GTE::TakeCameraShape(&x, &y);
 }
 
-void Reset()
+void Reset(retro_environment_t env)
 {
-  Deactivate(nullptr);
+  Deactivate(env);
   const bool enabled = s.enabled, fov = s.fov_headset, cull = s.cull_fix;
   const float scale = s.scale;
   s = State{};

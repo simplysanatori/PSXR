@@ -596,6 +596,7 @@ RETRO_EXPORT void retro_reset(void)
 {
   if (System::IsValid())
     System::ResetSystem();
+  PSXRImmersive::Reset(s_core.environment); // PSXR Immersive: the BIOS logo again
 }
 
 RETRO_EXPORT void retro_run(void)
@@ -678,7 +679,7 @@ RETRO_EXPORT bool retro_load_game(const retro_game_info* game)
 
   if (ApplyCoreOptions())
     System::ApplySettings(false);
-  PSXRImmersive::Reset();                            // PSXR Immersive
+  PSXRImmersive::Reset(s_core.environment);                            // PSXR Immersive
   PSXRImmersive::ApplyOptions(s_core.environment);
 
   // Vulkan only, and only through negotiation v2 (the frontend makes the device for both).
@@ -718,7 +719,7 @@ RETRO_EXPORT void retro_unload_game(void)
     System::ShutdownSystem(false);
   s_core.booted = false;
   s_core.game_path.clear();
-  PSXRImmersive::Reset(); // PSXR Immersive
+  PSXRImmersive::Reset(s_core.environment); // PSXR Immersive
 }
 
 RETRO_EXPORT unsigned retro_get_region(void)
