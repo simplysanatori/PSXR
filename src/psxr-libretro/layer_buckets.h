@@ -22,13 +22,17 @@
 //       interleave is one plane), and anything else that isn't a sprite; far to near by draw order (or by depth
 //       when the console gives one, or by scroll speed when every plane has one: slower is farther), in three
 //       tiers;
-//     sprites: textured pieces that aren't tiled across the screen; they stand on the last plane drawn before
-//       them and get its depth plus kSpriteLift; a piece inside a sprite drawn before it is part of it;
-//     HUD: held to an edge (in the band along it, not reaching far in) and holding still: semi-transparent or
-//       untextured boxes, pieces drawn in small bits (glyphs, icons; still scenery at an edge is drawn in big
-//       ones), anything inside a HUD box, and the window a HUD piece sits in. And only what comes after the whole
-//       scene: a candidate with an opaque piece of the middle of the scene drawn after it is the scene. Wide
-//       planes are never HUD: Azahar's By Role mistake (it marked wide static planes as HUD).
+//     sprites: textured pieces that aren't tiled across the screen, and a picture in tiles that covers less than
+//       a plane (a portrait in 16x16 tiles); they stand on the last plane drawn before them and get its depth
+//       plus kSpriteLift; a piece inside a sprite drawn before it is part of it;
+//     HUD: held to an edge (in the band along it, not reaching far in): untextured boxes holding still, anything
+//       inside a box (its frame and text), the window a HUD piece sits in, and standalone rows of small draws
+//       (glyphs, digits, icons) that hold still and were never seen walking about (a character standing at the
+//       edge isn't one); a textured picture at an edge is scenery. And only what comes after the whole scene:
+//       a candidate with an opaque piece of the middle of the scene drawn after it is the scene. Wide planes are
+//       never HUD: Azahar's By Role mistake (it marked wide static planes as HUD).
+//   Once settled, a piece of a picture keeps being a plane or a sprite, and planes and sprites keep their tier
+//   while the frame allows: panning changes where things are, not what a texture is.
 // - Semi-transparent draws over most of the screen (fades, glows, fog) make no claim (kNoClaim): their pixels
 //   keep the group below them, or one fade would flatten the whole picture into one layer. A fade drawn in
 //   pieces makes no claim from its second frame on.
