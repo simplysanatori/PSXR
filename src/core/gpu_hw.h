@@ -140,7 +140,8 @@ private:
     float u_camera_zoom;       // 3D Field of View, 1: off
     float u_eye_view_rect[4];  // the picture in VRAM NDC, pre-flip (left, bottom, right, top), inset a pixel
     float u_eye_view_center[2];
-    float u_eye_pad[2];
+    float u_eye_parallax;      // Immersive: 3D vertices move by this / w, NDC of VRAM, signed by eye
+    float u_eye_pad;
   };
 
   struct RendererStats

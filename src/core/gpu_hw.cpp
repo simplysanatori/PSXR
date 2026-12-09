@@ -9,6 +9,7 @@
 #include "cpu_pgxp.h"
 #include "gpu_hw_shadergen.h"
 #include "gpu_sw_backend.h"
+#include "gte.h"
 #include "host.h"
 #include "settings.h"
 #include "system.h"
@@ -2500,8 +2501,10 @@ void GPU_HW::LoadVertices()
         // vertex) nearer than the near limit would put it. It stays at the screen like a 2D piece.
         const float w0 = vertices[0].w;
         bool flat = (vertices[1].w == w0 && vertices[2].w == w0 && (num_vertices < 4 || vertices[3].w == w0));
+        // Immersive has no screen plane (parallel eyes): the piece is at its own depth like the rest.
         const float conv = m_convergence.value;
-        SetBatchPSXRFlatNear(flat && conv > 0.0f && w0 * (1.0f + PSXRStereo::kNearLimit) < conv);
+        SetBatchPSXRFlatNear(flat && conv > 0.0f && w0 * (1.0f + PSXRStereo::kNearLimit) < conv &&
+                             !GTE::GetImmersiveView().camera);
       }
 
       if (m_resolution_scale > 1 && !is_3d && rc.quad_polygon)
@@ -4343,11 +4346,16 @@ void GPU_HW::PSXRProbeConvergence(const BatchVertex* vertices, u32 num_vertices)
 
 void GPU_HW::PSXRSetEyeUniforms(int eye)
 {
+  // Immersive (the head camera in the GTE): each eye is that camera moved sideways by half the IPD, so a 3D
+  // vertex moves by eye_parallax / w (convergence at infinity), and the screen-mode 3D Depth, convergence and 3D
+  // Field of View don't apply. 2D stays where the game put it (or moves by HUD Depth) in both modes.
+  const GTE::ImmersiveView& immersive = GTE::GetImmersiveView();
   const bool is_3d = (eye != 0 && m_batch.use_depth_buffer && !m_batch.psxr_flat_near);
   const float eye_f = static_cast<float>(eye);
-  const float shift = is_3d ? eye_f * m_eye_shift_ndc : 0.0f;
+  const float shift = (is_3d && !immersive.camera) ? eye_f * m_eye_shift_ndc : 0.0f;
+  const float parallax = (is_3d && immersive.camera) ? -eye_f * immersive.eye_parallax : 0.0f;
   const float hud = (eye != 0 && !is_3d) ? eye_f * m_hud_shift_ndc : 0.0f;
-  const float zoom = is_3d ? m_camera_zoom : 1.0f;
+  const float zoom = (is_3d && !immersive.camera) ? m_camera_zoom : 1.0f;
   const float conv = m_convergence.value;
 
   // The batch's drawing area, in the shader's pre-flip VRAM NDC, inset a native pixel: HUD Depth leaves vertices
@@ -4361,6 +4369,7 @@ void GPU_HW::PSXRSetEyeUniforms(int eye)
 
   BatchUBOData& u = m_batch_ubo_data;
   if (u.u_eye_shift != shift || u.u_eye_conv != conv || u.u_hud_shift != hud || u.u_camera_zoom != zoom ||
+      u.u_eye_parallax != parallax ||
       std::memcmp(u.u_eye_view_rect, rect, sizeof(rect)) != 0 ||
       std::memcmp(u.u_eye_view_center, center, sizeof(center)) != 0)
   {
@@ -4368,6 +4377,7 @@ void GPU_HW::PSXRSetEyeUniforms(int eye)
     u.u_eye_conv = conv;
     u.u_hud_shift = hud;
     u.u_camera_zoom = zoom;
+    u.u_eye_parallax = parallax;
     std::memcpy(u.u_eye_view_rect, rect, sizeof(rect));
     std::memcpy(u.u_eye_view_center, center, sizeof(center));
     m_batch_ubo_dirty = true;
@@ -4477,8 +4487,10 @@ bool GPU_HW::PSXRRenderEyes(GPUTexture* color, GPUTexture* depth, bool sbs)
 
   // 3D Convergence: each eye's picture moves sideways (Azahar's ConvergenceOffset), clipped to its half.
   const bool right_valid = m_right_display_valid && m_stereo_active;
+  PSXRStereo::GetStatus().right_shown = sbs && right_valid;
+  // Immersive: no convergence offset (the eyes' pictures are drawn for where the eyes are).
   const s32 conv_px =
-    (sbs && right_valid) ? static_cast<s32>(std::lround(PSXRStereo::ConvergenceShare(PSXRStereo::GetConfig().convergence) *
+    (sbs && right_valid && !GTE::GetImmersiveView().camera) ? static_cast<s32>(std::lround(PSXRStereo::ConvergenceShare(PSXRStereo::GetConfig().convergence) *
                                        static_cast<float>(draw_rect.width()))) :
           0;
 

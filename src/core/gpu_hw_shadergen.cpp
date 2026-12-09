@@ -59,7 +59,7 @@ void GPU_HW_ShaderGen::WriteBatchUniformBuffer(std::stringstream& ss)
                         "float u_dst_alpha_factor", "uint u_interlaced_displayed_field",
                         "bool u_set_mask_while_drawing", "float u_eye_shift", "float u_eye_conv",
                         "float u_hud_shift", "float u_camera_zoom", "float4 u_eye_view_rect",
-                        "float2 u_eye_view_center", "float2 u_eye_pad"},
+                        "float2 u_eye_view_center", "float u_eye_parallax", "float u_eye_pad"},
                        false);
 }
 
@@ -152,6 +152,10 @@ std::string GPU_HW_ShaderGen::GenerateBatchVertexShader(bool textured, bool pale
       float eye_f = (pos_w <= 1e-5) ? 0.0 : ((u_eye_conv > 0.0) ? clamp(1.0 - u_eye_conv / pos_w, -1.5, 1.0) : 1.0);
       pos_x += u_eye_shift * eye_f;
     }
+    // Immersive: an eye half the IPD from the head camera (u_eye_shift is 0 then). The same move for every vertex
+    // in clip space (x * w), so a triangle stays exact; 0 at infinity, no near limit (PGXP keeps w >= H / 2).
+    if (u_eye_parallax != 0.0 && pos_w > 1e-5)
+      pos_x += u_eye_parallax / pos_w;
   }
 
   // NDC space Y flip in Vulkan.

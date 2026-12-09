@@ -33,6 +33,11 @@
 // - While a game has no 3D (has_3d false: fewer than kHas3DDraws PGXP polygons a frame), the right eye is not
 //   drawn at all and the left eye's picture is shown in both halves: a 2D game looks and costs as in mono. When
 //   it turns 3D, the right VRAM is copied from the left at the frame's end and both are drawn from then on.
+// - With Immersive (src/psxr-libretro/immersive.cpp: the head pose moves the game's camera in the GTE, once per
+//   vertex) each eye is that camera moved sideways by half the headset's IPD: 3D vertices move by
+//   GTE::ImmersiveView::eye_parallax / w (constant in clip space, so exact; 0 at infinity, no screen plane). The
+//   3D Depth percentage, the convergence probe and offset, 3D Field of View and the flat-near HUD rule don't apply
+//   then; 2D stays where the game put it (or moves by HUD Depth), as in Immersive without Geometry 3D.
 //
 // Not done here: Dominant Eye, Window Parallax, interlaced (480i) and 24-bit display in stereo (both halves then
 // show the left eye), downsampling, texture replacements (only the left eye gets them).
@@ -158,6 +163,7 @@ struct Status
 {
   bool has_3d = false;
   bool stereo_drawn = false;   // the right eye was drawn this frame
+  bool right_shown = false;    // the last PSXRRenderEyes showed a right eye of its own (else the left in both)
   u32 draws_3d = 0;            // last frame's PGXP polygons
   u32 draws = 0;               // last frame's draws
   float convergence_w = 0.0f;  // eased convergence depth
