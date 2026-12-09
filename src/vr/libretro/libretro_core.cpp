@@ -1657,11 +1657,12 @@ bool LibretroCore::Run()
     {
       // Let the core settle before unserialize: ARMSX2 boots its VM on its own thread and refuses a state
       // until the VM is up, so a slow disc start fails a load after a fixed 2 frames. A retry each frame
-      // (paced, its dupes come back at once) for up to 10 s.
+      // (paced, its dupes come back at once) for up to 30 s: ARMSX2 refuses loads until its fast boot is out of
+      // the BIOS (about 95 frames), which took more than 10 s on a loaded desktop (integ, 2026-12-09).
       RunFrames(2);
       int tries = 1;
       state_ok = Libretro::LoadState(spec.load_state, false);
-      const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(30);
       for (; !state_ok && std::chrono::steady_clock::now() < give_up; tries++)
       {
         std::this_thread::sleep_for(std::chrono::milliseconds(16));

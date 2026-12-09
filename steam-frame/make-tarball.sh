@@ -3,11 +3,13 @@
 # install.sh at its top level (frame-dev). Nothing is copied to the Frame.
 #   steam-frame/make-tarball.sh OUTDIR
 # The builds (environment, defaults under ~/Documents/Projects/PSXR/builds):
-#   PSXR_HOST_BUILD   the src/vr build (host/psxr-vrhost)                  default vr-stereo-aarch64
-#   PSXR_PS2_BUILD    ARMSX2 with ENABLE_LIBRETRO (bin/armsx2_libretro.so)  default vr-stereo-aarch64-libretro
-#   PSXR_PS1_BUILD    DuckStation's psxr branch (bin/psxr_ps1_libretro.so, bin/resources)
-#   PSXR_PSP_BUILD    PPSSPP with LIBRETRO (lib/ppsspp_libretro.so)
-#   PSXR_PPSSPP_SRC   PPSSPP's tree, for its assets/                         default worktrees/ppsspp
+#   PSXR_HOST_BUILD   the src/vr build (host/psxr-vrhost)                  default rc-aarch64-host
+#   PSXR_PS2_BUILD    ARMSX2 with ENABLE_LIBRETRO (bin/armsx2_libretro.so)  default rc-aarch64-ps2
+#   PSXR_PS1_BUILD    DuckStation psxr-wave2 (bin/psxr_ps1_libretro.so, bin/resources)  default rc-aarch64-ps1
+#   PSXR_PSP_BUILD    PPSSPP psxr/psp-layers (lib/ppsspp_libretro.so)        default rc-aarch64-psp
+#   PSXR_PPSSPP_SRC   PPSSPP's tree the PSP build is from, for its assets/ (compatvr.ini)
+#                     default worktrees/ppsspp/.claude/worktrees/psp-layers
+# The rc-* builds are the release candidate's: psxr/phase1, DuckStation psxr-wave2, PPSSPP psxr/psp-layers.
 #   PSXR_ART          the library art (portrait, wide, hero, logo, icon)    default assets/art/final
 #   PSXR_SYSROOT      the Frame sysroot, for the libraries the cores need   default ~/frame-build/sysroot
 #   PSXR_VERSION      default: git describe of this tree
@@ -18,11 +20,11 @@ OUT=${1:?usage: make-tarball.sh OUTDIR}
 TREE=$(cd "$(dirname "$0")/.." && pwd)
 P=$HOME/Documents/Projects/PSXR
 B=$P/builds
-HOST=${PSXR_HOST_BUILD:-$B/vr-stereo-aarch64}
-PS2=${PSXR_PS2_BUILD:-$B/vr-stereo-aarch64-libretro}
-PS1=${PSXR_PS1_BUILD:-$B/vr-stereo-ps1-aarch64}
-PSP=${PSXR_PSP_BUILD:-$B/vr-stereo-psp-aarch64}
-PPSSPP_SRC=${PSXR_PPSSPP_SRC:-$P/worktrees/ppsspp}
+HOST=${PSXR_HOST_BUILD:-$B/rc-aarch64-host}
+PS2=${PSXR_PS2_BUILD:-$B/rc-aarch64-ps2}
+PS1=${PSXR_PS1_BUILD:-$B/rc-aarch64-ps1}
+PSP=${PSXR_PSP_BUILD:-$B/rc-aarch64-psp}
+PPSSPP_SRC=${PSXR_PPSSPP_SRC:-$P/worktrees/ppsspp/.claude/worktrees/psp-layers}
 ART=${PSXR_ART:-$P/assets/art/final}
 SYSROOT=${PSXR_SYSROOT:-$HOME/frame-build/sysroot}
 FONT=${PSXR_FONT:-/usr/share/fonts/noto/NotoSans-Bold.ttf}
@@ -36,7 +38,8 @@ mkdir -p "$STAGE/bin" "$STAGE/lib" "$STAGE/art" "$STAGE/licenses"
 need() { [ -e "$1" ] || { echo "make-tarball: missing $1" >&2; exit 1; }; }
 for f in "$HOST/host/psxr-vrhost" "$PS2/bin/armsx2_libretro.so" "$PS1/bin/psxr_ps1_libretro.so" "$PS1/bin/resources" \
          "$PSP/lib/ppsspp_libretro.so" "$PPSSPP_SRC/assets" "$TREE/bin/resources" \
-         "$HOST/host/shaders/LICENSES.txt"; do need "$f"; done
+         "$HOST/host/shaders/LICENSES.txt" "$PPSSPP_SRC/assets/compatvr.ini" \
+         "$TREE/bin/resources/vr-profiles/LICENSE.md"; do need "$f"; done
 file -L "$HOST/host/psxr-vrhost" | grep -q aarch64 || { echo "make-tarball: $HOST/host/psxr-vrhost is not aarch64" >&2; exit 1; }
 
 # The program, stripped (llvm-strip reads any architecture).
@@ -89,6 +92,14 @@ for f in "$STAGE/bin/psxr-vrhost" "$STAGE"/lib/*.so*; do
   done < <(llvm-readelf -d "$f" 2> /dev/null | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p')
 done
 [ "$missing" = 0 ] || exit 1
+
+# The cores export only libretro's entry points (retro_*): nothing of their own leaks into the host.
+for so in "$STAGE"/lib/armsx2_libretro.so "$STAGE"/lib/psxr_ps1_libretro.so "$STAGE"/lib/ppsspp_libretro.so; do
+  extra=$(llvm-nm -D --defined-only "$so" | awk '{print $NF}' | grep -v '^retro_' || true)
+  [ -z "$extra" ] || { echo "make-tarball: $(basename "$so") exports more than retro_*: $(echo $extra | head -c 300)" >&2; exit 1; }
+done
+# Never the player's Lossless.dll (Frame Generation reads their own copy).
+if find "$STAGE" -iname 'lossless*.dll' | grep -q .; then echo "make-tarball: a Lossless.dll in the stage" >&2; exit 1; fi
 
 tar -C "$STAGE" -czf "$OUT/$NAME.tar.gz" .
 echo "$OUT/$NAME.tar.gz ($(du -h "$OUT/$NAME.tar.gz" | cut -f1))"
