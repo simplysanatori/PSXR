@@ -1934,6 +1934,19 @@ endif()
 
 target_sources(PCSX2 PRIVATE ${pcsx2USBSources} ${pcsx2USBHeaders})
 
+# PSXR Immersive (ps2-immersive lane): per-game VR camera profiles, ported from PenguinScreen2 (GPL-3.0,
+# Patrick Carey); the profiles themselves are CC-BY-NC-4.0 data in bin/resources/vr-profiles.
+target_sources(PCSX2 PRIVATE
+	VR/CameraDriver.cpp
+	VR/CameraDriver.h
+	VR/GuestPatch.cpp
+	VR/GuestPatch.h
+	VR/GuestRam.cpp
+	VR/GuestRam.h
+	VR/VRProfileDB.cpp
+	VR/VRProfileDB.h
+)
+
 if(APPLE OR BSD)
 	# Disc sources use IOKit, which exists on neither iOS nor tvOS.
 	if(ARMSX2_IOS)
