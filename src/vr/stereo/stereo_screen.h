@@ -105,6 +105,7 @@ private:
     std::string Snap(const std::string& key, int value) const;
     bool CoreHas(const std::string& key, const std::string& value) const;
     bool HasGeometry() const;
+    bool HasZBuffer() const;
     ZBufferSettings ZBufferFor(Mode mode, bool immersive) const;
 
     SettingsStore& settings;

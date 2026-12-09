@@ -140,7 +140,7 @@ StereoScreen::Mode StereoScreen::Chosen() const {
     std::scoped_lock lock{mutex};
     if (core.values) {
         const bool geometry = HasGeometry();
-        const bool zbuffer = CoreHas(kDepthOption, kOn);
+        const bool zbuffer = HasZBuffer();
         // One kind only: 3D Depth is its switch.
         if (geometry != zbuffer) {
             return geometry ? Mode::Geometry : Mode::ZBuffer;
@@ -159,6 +159,12 @@ bool StereoScreen::ImmersiveActive() const {
     }
     std::scoped_lock lock{mutex};
     return core.read_back && core.read_back(prefix + "_immersive_ok") == "true";
+}
+
+bool StereoScreen::HasZBuffer() const {
+    // PPSSPP lists psxr_depth but sends no depth yet (psxr/psp-vr): no Z-Buffer 3D on PSP until it
+    // does.
+    return console != "PSP" && CoreHas(kDepthOption, kOn);
 }
 
 bool StereoScreen::HasGeometry() const {
@@ -342,7 +348,7 @@ ThreeDCaps StereoScreen::Caps() const {
     }
     c.known = true;
     c.geometry = HasGeometry();
-    c.zbuffer = CoreHas(kDepthOption, kOn);
+    c.zbuffer = HasZBuffer();
     c.immersive = console == "PS1"   ? CoreHas(kPs1Immersive, kOn)
                   : console == "PSP" ? CoreHas(kPspOption, "immersive")
                                      : false;

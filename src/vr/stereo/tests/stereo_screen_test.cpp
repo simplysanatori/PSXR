@@ -227,12 +227,13 @@ void ConsolesOptions() {
         s.Attach(StereoScreen::CoreAccess{});
     }
     {
-        // PSP: Geometry 3D only (no depth yet): 3D Depth is the switch.
+        // PSP: Geometry 3D only (its core lists psxr_depth but sends no depth yet): 3D Depth is
+        // the switch.
         FakeCore core = FakeCore::Psp();
-        core.options.erase("psxr_depth");
         StereoScreen s(store, "NPUH10125", "PSP");
         s.Attach(core.Access());
         CHECK(core.values["psxr_psp_vr"] == "disabled");
+        CHECK(s.Caps().geometry && !s.Caps().zbuffer);
         UI::WriteSetting(store, UI::SettingId::ThreeDConversion, Keys::kThreeDOff,
                          UI::Scope::PerGame, "NPUH10125");
         UI::WriteSetting(store, UI::SettingId::ThreeDDepth, 50, UI::Scope::PerGame, "NPUH10125");

@@ -6,7 +6,8 @@
 // plane, read as 0 and never spread), taken from a nearer neighbour within shift.x source pixels
 // when that one is nearer by more than kEdgeJump (an edge): the game's outline and the edge's mixed
 // pixels lie just outside the depth silhouette with the background's depth, and moved with the
-// background they showed as a copy of the outline beside the object. g: 1 for a layer.
+// background they showed as a copy of the outline beside the object. g: 1 for a layer HUD Depth
+// moves.
 // Left out for PSXR: the 3DS's 2x vertical AA depth pairing and the layer test against the scene
 // before its 2D layers (no such picture: a layer is what sits at the near plane, or, with layer.y,
 // where the core left the clear depth).
@@ -128,5 +129,8 @@ void main() {
         }
         f = best;
     }
-    color = vec4(f, f > 1.5 ? 1.0 : 0.0, 0.0, 1.0);
+    // g: a layer HUD Depth moves (at the near plane). PSXR: the core's clear depth taken as 2D
+    // (layer.y) stays at the screen but isn't moved: it is also every 2D backdrop (PS1).
+    bool sentinel = layer.y > 0.5 && Clear(FetchDepth(p));
+    color = vec4(f, f > 1.5 && !sentinel ? 1.0 : 0.0, 0.0, 1.0);
 }

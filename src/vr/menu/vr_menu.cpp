@@ -42,7 +42,7 @@ constexpr Rect PANE{RAIL_W, MARGIN, VrMenu::WIDTH - MARGIN, VrMenu::HEIGHT - MAR
 constexpr float LEFT = RAIL_W + 24.0f;
 constexpr float RIGHT = VrMenu::WIDTH - MARGIN - 24.0f;
 constexpr float TOP = PANE.y0 + 16.0f;
-constexpr float SECTIONS_W = 256.0f; // two sections (Boto: three in 384)
+constexpr float SECTIONS_W = 384.0f; // three sections, as Boto (host3d: Immersive)
 constexpr float SCOPE_W = 252.0f;
 constexpr float MORE_W = 32.0f;
 // The dots are over the list's bar.
