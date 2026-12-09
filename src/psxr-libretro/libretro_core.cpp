@@ -26,6 +26,7 @@
 #include "util/imgui_manager.h"
 #include "util/input_manager.h"
 #include "util/platform_misc.h"
+#include "util/psxr_foveation.h"
 #include "util/vulkan_device.h"
 #include "util/vulkan_loader.h"
 #include "util/vulkan_texture.h"
@@ -41,13 +42,16 @@
 #include "libretro.h"
 #include "libretro_vulkan.h"
 #include "psxr_libretro_depth.h"
+#include "psxr_libretro_foveation.h"
 #include "test_host/psxr_libretro_vr.h"
 
 #include "immersive.h" // PSXR Immersive (ps1-immersive lane)
 #include "layers.h"    // PSXR layers (ps1-layers lane)
 
+#include <algorithm>
 #include <array>
 #include <cstdarg>
+#include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
 
@@ -654,6 +658,67 @@ static void PresentFrame()
   PSXRLayers::AfterPresent(s_core.environment, sbs ? nullptr : s_core.output_texture.get());
 }
 
+// PSXR foveation (util/psxr_foveation.h): the host's answer. False: it can't foveate (or doesn't know the call).
+static bool AskFoveation()
+{
+  retro_psxr_foveation f = {};
+  f.version = 1;
+  if (!s_core.environment(RETRO_ENVIRONMENT_PSXR_GET_FOVEATION, &f) || f.version < 1)
+    return false;
+  PSXRFoveation::Frame frame;
+  frame.level = std::min(f.level, 3u);
+  frame.inner = f.inner_radius;
+  frame.middle = std::max(f.inner_radius, f.middle_radius);
+  frame.middle_rate = static_cast<u8>(f.middle_rate);
+  frame.outer_rate = static_cast<u8>(f.outer_rate);
+  for (int e = 0; e < 2; e++)
+  {
+    frame.u[e] = f.eye[e].u;
+    frame.v[e] = f.eye[e].v;
+  }
+  frame.gaze = (f.flags & RETRO_PSXR_FOVEATION_GAZE) != 0;
+  frame.serial = f.serial;
+  const PSXRFoveation::Frame& old = PSXRFoveation::GetFrame();
+  if (frame.level != old.level)
+  {
+    INFO_LOG("Foveation: level {}, rings {:.2f}/{:.2f}, rates {}/{}, centres {:.2f},{:.2f} {:.2f},{:.2f}{}", frame.level,
+             frame.inner, frame.middle, frame.middle_rate, frame.outer_rate, frame.u[0], frame.v[0], frame.u[1],
+             frame.v[1], frame.gaze ? " (gaze)" : "");
+  }
+  PSXRFoveation::SetFrame(frame);
+  return true;
+}
+
+// A test: PSXR_PERF_SECONDS=N logs the GPU time a frame (the core's command buffers, timestamp queries) every N
+// seconds of frames at 60 a second.
+static void PerfTick()
+{
+  static int s_seconds = -1;
+  static u32 s_frames = 0;
+  static double s_total_ms = 0.0;
+  static u32 s_total_frames = 0;
+  if (s_seconds < 0)
+  {
+    const char* env = std::getenv("PSXR_PERF_SECONDS");
+    s_seconds = env ? std::max(StringUtil::FromChars<int>(env).value_or(0), 0) : 0;
+    if (s_seconds > 0 && g_gpu_device && !g_gpu_device->SetGPUTimingEnabled(true))
+    {
+      WARNING_LOG("PSXR_PERF_SECONDS: no GPU timing on this device");
+      s_seconds = 0;
+    }
+  }
+  if (s_seconds == 0 || !g_gpu_device)
+    return;
+  if (++s_frames < static_cast<u32>(s_seconds) * 60u)
+    return;
+  const float ms = g_gpu_device->GetAndResetAccumulatedGPUTime();
+  s_total_ms += ms;
+  s_total_frames += s_frames;
+  INFO_LOG("[psxr-perf] GPU {:.3f} ms a frame over {} frames (all so far {:.3f})", ms / static_cast<float>(s_frames),
+           s_frames, s_total_ms / static_cast<double>(s_total_frames));
+  s_frames = 0;
+}
+
 static void OutputAudio()
 {
   AudioStream* stream = SPU::GetOutputStream();
@@ -814,11 +879,14 @@ RETRO_EXPORT void retro_run(void)
 
   s_core.input_poll();
   UpdateInput();
+  if (PSXRFoveation::FrontendCan())
+    AskFoveation(); // PSXR foveation: this frame's rings and centres
 
   PSXRImmersive::BeforeFrame(s_core.environment); // PSXR Immersive: head pose for this frame
   System::ExecuteFrame();
 
   PresentFrame();
+  PerfTick();
   // PSXR Immersive: psxr_ps1_immersive_ok, the camera shape (the views went with the frame)
   PSXRImmersive::AfterFrame(s_core.environment);
   OutputAudio();
@@ -880,6 +948,13 @@ RETRO_EXPORT bool retro_load_game(const retro_game_info* game)
   PSXRStereo::GetStatus().boot_grace = PSXRStereo::kHas3DBootGrace;    // has_3d: not during the BIOS logo
   PSXRImmersive::ApplyOptions(s_core.environment);
   PSXRLayers::ApplyOptions(s_core.environment); // PSXR layers (ps1-layers lane)
+
+  // PSXR foveation: asked once before the device is made (the frontend makes it after this). No: nothing is set up
+  // and it isn't asked again.
+  PSXRFoveation::SetFrame({});
+  PSXRFoveation::ForgetPictures();
+  PSXRFoveation::SetFrontendCan(AskFoveation());
+  INFO_LOG("Foveation: the host {}", PSXRFoveation::FrontendCan() ? "can foveate" : "can't foveate (off)");
 
   // Vulkan only, and only through negotiation v2 (the frontend makes the device for both).
   retro_hw_render_context_negotiation_interface support = {RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN, 0};
