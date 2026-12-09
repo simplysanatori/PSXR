@@ -584,7 +584,7 @@ void PadNav::Accept(QWidget* window, QWidget* focus) {
         if (cur.isValid() && (cur.flags() & Qt::ItemIsUserCheckable)) {
             Key(window, Qt::Key_Space);
         } else if (qobject_cast<QListWidget*>(focus) &&
-                   focus->objectName() == QStringLiteral("selectorList")) {
+                   focus->objectName() == QStringLiteral("settingsCategory")) {
             Key(window, Qt::Key_Tab); // Configure's page list: into the page
             ShowFocus(window);
         } else {
@@ -655,8 +655,8 @@ void PadNav::ChangeTab(QWidget* window, QWidget* focus, int step) {
             }
         }
     }
-    // Configure: past its last tab, the next page in its list
-    auto* pages = window->findChild<QListWidget*>(QStringLiteral("selectorList"));
+    // pcsx2-qt's settings window (Azahar: Configure's selectorList): past its last tab, the next page in its list
+    auto* pages = window->findChild<QListWidget*>(QStringLiteral("settingsCategory"));
     if (!pages || !pages->isVisible()) {
         return;
     }
