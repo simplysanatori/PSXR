@@ -16,6 +16,10 @@
 #include <tuple>
 #include <utility>
 
+namespace LayerBuckets {
+class Buckets;
+}
+
 class Error;
 
 class GPU_SW_Backend;
@@ -74,6 +78,8 @@ public:
 
   // PSXR Geometry 3D and depth hand-over.
   bool PSXRRenderEyes(GPUTexture* color, GPUTexture* depth, bool sbs) override;
+  // PSXR layers (core/psxr_stereo.h).
+  bool PSXRRenderLayers(GPUTexture* shown, GPUTexture* layers, PSXRStereo::LayerStack* out) override;
 
 private:
   enum : u32
@@ -266,6 +272,25 @@ private:
   template<typename F>
   void ForEachEye(const F& f);
 
+  // PSXR layers (core/psxr_stereo.h).
+  enum class PSXRLayerKind : u8
+  {
+    Polygon,
+    Sprite,
+    Line,
+    Fill,
+    Upload,
+  };
+  void PSXRLayersUpdate();
+  void PSXRLayersDestroy();
+  bool PSXRLayersEnsure();
+  u32 PSXRLayerDraw(PSXRLayerKind kind, bool textured, bool semi_transparent, bool perspective, GSVector4i rect);
+  void PSXRLayerWrite(PSXRLayerKind kind, GSVector4i vram_rect);
+  void PSXRLayerCopy(u32 src_x, u32 src_y, u32 dst_x, u32 dst_y, u32 width, u32 height);
+  void PSXRTagBatch(u32 index_count, u32 base_index, u32 base_vertex);
+  void PSXRLayersEndFrame();
+  GPUPipeline* PSXRTagPipeline(u8 texture_mode, bool interlacing, bool check_mask, bool depth_test);
+
   void DownsampleFramebuffer();
   void DownsampleFramebufferAdaptive(GPUTexture* source, u32 left, u32 top, u32 width, u32 height);
   void DownsampleFramebufferBoxFilter(GPUTexture* source, u32 left, u32 top, u32 width, u32 height);
@@ -404,4 +429,17 @@ private:
   GPUTexture* m_right_display_depth = nullptr;
   s32 m_right_display_view[4] = {};
   GPUTexture* m_left_display_depth = nullptr;
+
+  // PSXR layers (core/psxr_stereo.h): the id image (each VRAM pixel's LayerBuckets group / 255), its pipelines,
+  // made the first time the layers are on, and the buckets.
+  std::unique_ptr<GPUTexture> m_psxr_tag_texture;
+  std::unique_ptr<GPUTexture> m_psxr_layer_scratch;
+  DimensionalArray<std::unique_ptr<GPUPipeline>, 2, 2, 2, NUM_TEXTURE_MODES> m_psxr_tag_pipelines{};
+  std::unique_ptr<GPUPipeline> m_psxr_tag_fill_pipeline;
+  std::unique_ptr<GPUPipeline> m_psxr_split_pipeline;
+  std::unique_ptr<LayerBuckets::Buckets> m_psxr_buckets;
+  bool m_psxr_layers_on = false;     // tagging this frame
+  u32 m_psxr_layer_draws = 0;        // draws handed to the buckets this frame
+  u32 m_psxr_vblanks_since_swap = 0; // a game that never flips: a frame a v-blank
+  PSXRStereo::LayerStack m_psxr_layer_stats;
 };

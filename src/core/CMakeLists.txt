@@ -63,6 +63,8 @@ add_library(core
   gte.cpp
   gte.h
   psxr_frame_latch.h
+  ../psxr-libretro/layer_buckets.cpp
+  ../psxr-libretro/layer_buckets.h
   gte_types.h
   host.cpp
   host.h

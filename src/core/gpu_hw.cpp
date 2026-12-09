@@ -14,6 +14,8 @@
 #include "settings.h"
 #include "system.h"
 
+#include "psxr-libretro/layer_buckets.h" // PSXR layers
+
 #include "util/imgui_manager.h"
 #include "util/postprocessing.h"
 #include "util/state_wrapper.h"
@@ -32,6 +34,7 @@
 #include "imgui.h"
 
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <sstream>
 #include <tuple>
@@ -219,6 +222,8 @@ GPU_HW::GPU_HW() : GPU()
 
 GPU_HW::~GPU_HW()
 {
+  if (m_psxr_tag_texture || m_psxr_layer_scratch)
+    PSXRLayersDestroy();
   if (m_sw_renderer)
   {
     m_sw_renderer->Shutdown();
@@ -330,6 +335,11 @@ void GPU_HW::Reset(bool clear_vram)
 
   if (clear_vram)
     ClearFramebuffer();
+  if (m_psxr_tag_texture) // PSXR layers
+  {
+    g_gpu_device->ClearRenderTarget(m_psxr_tag_texture.get(), 0);
+    m_psxr_buckets->Reset();
+  }
 }
 
 bool GPU_HW::DoState(StateWrapper& sw, GPUTexture** host_texture, bool update_display)
@@ -407,6 +417,12 @@ bool GPU_HW::DoState(StateWrapper& sw, GPUTexture** host_texture, bool update_di
     m_right_eye_stale = true;
     if (m_stereo_active)
       SyncRightEyeFromLeft();
+    // PSXR layers: the ids are of another time.
+    if (m_psxr_tag_texture)
+    {
+      g_gpu_device->ClearRenderTarget(m_psxr_tag_texture.get(), 0);
+      m_psxr_buckets->Reset();
+    }
   }
 
   return true;
@@ -981,6 +997,7 @@ void GPU_HW::DestroyBuffers()
   g_gpu_device->RecycleTexture(std::move(m_vram_depth_texture));
   g_gpu_device->RecycleTexture(std::move(m_vram_texture));
   g_gpu_device->RecycleTexture(std::move(m_vram_readback_texture));
+  g_gpu_device->RecycleTexture(std::move(m_psxr_tag_texture)); // PSXR layers: made again at the VRAM's new size
 }
 
 bool GPU_HW::CompilePipelines(Error* error)
@@ -1699,6 +1716,11 @@ void GPU_HW::DestroyPipelines()
   m_downsample_composite_sampler.reset();
 
   m_copy_depth_pipeline.reset();
+
+  // PSXR layers: made again (lazily) for the new settings.
+  m_psxr_tag_pipelines.enumerate(destroy);
+  destroy(m_psxr_tag_fill_pipeline);
+  destroy(m_psxr_split_pipeline);
 }
 
 GPU_HW::BatchRenderMode GPU_HW::BatchConfig::GetRenderMode() const
@@ -2522,6 +2544,24 @@ void GPU_HW::LoadVertices()
       // PSXR: one draw for has_3d and the layer split; 3D ones probe the convergence depth.
       // Flat pieces (one w at every vertex: sprites and text a 2D game sends through the GTE) don't make a game 3D.
       PSXRTagDraw(1, textured, rc.transparency_enable, pgxp && valid_w && is_3d);
+      // PSXR layers: the draw's group goes in its vertices' colour alpha (set below, after the SW renderer's copy).
+      u32 psxr_alpha = 0;
+      if (m_psxr_layers_on)
+      {
+        GSVector4i r(native_vertex_positions[0].x, native_vertex_positions[0].y, native_vertex_positions[0].x,
+                     native_vertex_positions[0].y);
+        for (u32 i = 1; i < num_vertices; i++)
+        {
+          r.left = std::min(r.left, native_vertex_positions[i].x);
+          r.top = std::min(r.top, native_vertex_positions[i].y);
+          r.right = std::max(r.right, native_vertex_positions[i].x);
+          r.bottom = std::max(r.bottom, native_vertex_positions[i].y);
+        }
+        const bool sprite_like = !(pgxp && valid_w && is_3d) && IsPossibleSpritePolygon(vertices.data());
+        psxr_alpha = PSXRLayerDraw(sprite_like ? PSXRLayerKind::Sprite : PSXRLayerKind::Polygon, textured,
+                                   rc.transparency_enable, pgxp && valid_w && is_3d,
+                                   r); // a quad's vertices are its pixel edges: 16x16 is 16 wide
+      }
       if (pgxp && valid_w && m_stereo_wanted)
         PSXRProbeConvergence(vertices.data(), num_vertices);
       if (pgxp && valid_w && m_stereo_active)
@@ -2644,6 +2684,9 @@ void GPU_HW::LoadVertices()
         }
       }
 
+      for (u32 i = 0; i < num_vertices; i++) // PSXR layers (0 when off)
+        vertices[i].color |= psxr_alpha;
+
       if (num_vertices == 4)
       {
         DebugAssert(m_batch_vertex_space >= 4);
@@ -2710,6 +2753,11 @@ void GPU_HW::LoadVertices()
       // we can split the rectangle up into potentially 8 quads
       SetBatchPSXR2D();
       PSXRTagDraw(3, rc.texture_enable, rc.transparency_enable, false);
+      // PSXR layers: the draw's group in the colour alpha of its vertices.
+      const u32 psxr_color =
+        color | (m_psxr_layers_on ? PSXRLayerDraw(PSXRLayerKind::Sprite, rc.texture_enable, rc.transparency_enable,
+                                                  false, rect) :
+                                    0u);
       SetBatchSpriteMode(m_allow_sprite_mode);
       DebugAssert(m_batch_vertex_space >= MAX_VERTICES_FOR_RECTANGLE &&
                   m_batch_index_space >= MAX_VERTICES_FOR_RECTANGLE);
@@ -2740,16 +2788,16 @@ void GPU_HW::LoadVertices()
 
           const u32 base_vertex = m_batch_vertex_count;
           (m_batch_vertex_ptr++)
-            ->Set(quad_start_x, quad_start_y, depth, 1.0f, color, texpage, Truncate16(tex_left), Truncate16(tex_top),
+            ->Set(quad_start_x, quad_start_y, depth, 1.0f, psxr_color, texpage, Truncate16(tex_left), Truncate16(tex_top),
                   uv_limits);
           (m_batch_vertex_ptr++)
-            ->Set(quad_end_x, quad_start_y, depth, 1.0f, color, texpage, Truncate16(tex_right), Truncate16(tex_top),
+            ->Set(quad_end_x, quad_start_y, depth, 1.0f, psxr_color, texpage, Truncate16(tex_right), Truncate16(tex_top),
                   uv_limits);
           (m_batch_vertex_ptr++)
-            ->Set(quad_start_x, quad_end_y, depth, 1.0f, color, texpage, Truncate16(tex_left), Truncate16(tex_bottom),
+            ->Set(quad_start_x, quad_end_y, depth, 1.0f, psxr_color, texpage, Truncate16(tex_left), Truncate16(tex_bottom),
                   uv_limits);
           (m_batch_vertex_ptr++)
-            ->Set(quad_end_x, quad_end_y, depth, 1.0f, color, texpage, Truncate16(tex_right), Truncate16(tex_bottom),
+            ->Set(quad_end_x, quad_end_y, depth, 1.0f, psxr_color, texpage, Truncate16(tex_right), Truncate16(tex_bottom),
                   uv_limits);
           m_batch_vertex_count += 4;
           m_batch_vertex_space -= 4;
@@ -2793,6 +2841,10 @@ void GPU_HW::LoadVertices()
     {
       SetBatchPSXR2D();
       PSXRTagDraw(2, rc.texture_enable, rc.transparency_enable, false);
+      // PSXR layers: lines are one draw each (a polyline too); the group goes in their colour alpha.
+      const auto psxr_line = [this, &rc](const GSVector4i& line_rect) -> u32 {
+        return m_psxr_layers_on ? PSXRLayerDraw(PSXRLayerKind::Line, false, rc.transparency_enable, false, line_rect) : 0u;
+      };
 
       if (!rc.polyline)
       {
@@ -2831,7 +2883,8 @@ void GPU_HW::LoadVertices()
         AddDrawLineTicks(clamped_rect, rc.shading_enable);
 
         // TODO: Should we do a PGXP lookup here? Most lines are 2D.
-        DrawLine(GSVector4(bounds), start_color, end_color, depth);
+        const u32 psxr_alpha = psxr_line(rect);
+        DrawLine(GSVector4(bounds), start_color | psxr_alpha, end_color | psxr_alpha, depth);
 
         if (m_sw_renderer)
         {
@@ -2889,7 +2942,8 @@ void GPU_HW::LoadVertices()
             AddDrawLineTicks(clamped_rect, rc.shading_enable);
 
             // TODO: Should we do a PGXP lookup here? Most lines are 2D.
-            DrawLine(GSVector4(bounds), start_color, end_color, depth);
+            const u32 psxr_alpha = psxr_line(rect);
+            DrawLine(GSVector4(bounds), start_color | psxr_alpha, end_color | psxr_alpha, depth);
           }
 
           start_pos = end_pos;
@@ -3228,6 +3282,9 @@ void GPU_HW::FillVRAM(u32 x, u32 y, u32 width, u32 height, u32 color)
     g_gpu_device->Draw(3, 0);
   });
 
+  if (m_psxr_layers_on) // PSXR layers: a fill of its own
+    PSXRLayerWrite(PSXRLayerKind::Fill, GSVector4i(x, y, x + width, y + height));
+
   RestoreDeviceContext();
 }
 
@@ -3313,6 +3370,9 @@ void GPU_HW::UpdateVRAM(u32 x, u32 y, u32 width, u32 height, const void* data, b
   const GSVector4i bounds = GetVRAMTransferBounds(x, y, width, height);
   DebugAssert(bounds.right <= static_cast<s32>(VRAM_WIDTH) && bounds.bottom <= static_cast<s32>(VRAM_HEIGHT));
   AddWrittenRectangle(bounds);
+
+  if (m_psxr_layers_on) // PSXR layers: an upload of its own
+    PSXRLayerWrite(PSXRLayerKind::Upload, GSVector4i(x, y, x + width, y + height));
 
   if (check_mask)
   {
@@ -3416,6 +3476,9 @@ void GPU_HW::CopyVRAM(u32 src_x, u32 src_y, u32 dst_x, u32 dst_y, u32 width, u32
     cmd->height = static_cast<u16>(height);
     m_sw_renderer->PushCommand(cmd);
   }
+
+  if (m_psxr_layers_on) // PSXR layers: the ids go along
+    PSXRLayerCopy(src_x, src_y, dst_x, dst_y, width, height);
 
   // masking enabled, oversized, or overlapping
   const bool use_shader =
@@ -3751,6 +3814,10 @@ void GPU_HW::FlushRender()
     }
   };
   ForEachEye(draw_batch);
+
+  // PSXR layers: the same draws into the id image (a 2D game only, so never in stereo).
+  if (m_psxr_layers_on && !m_stereo_active && m_wireframe_mode != GPUWireframeMode::OnlyWireframe)
+    PSXRTagBatch(index_count, base_index, base_vertex);
 }
 
 void GPU_HW::UpdateDisplay()
@@ -3974,6 +4041,10 @@ void GPU_HW::OnBufferSwapped()
 {
   GL_INS("OnBufferSwapped()");
   m_depth_was_copied = false;
+
+  // PSXR layers: the game flipped, its frame is done.
+  m_psxr_vblanks_since_swap = 0;
+  PSXRLayersEndFrame();
 }
 
 void GPU_HW::DownsampleFramebuffer()
@@ -4534,6 +4605,8 @@ void GPU_HW::PSXRBeginFrame()
   m_frame_draws = 0;
   m_frame_draws_3d = 0;
   m_frame_flushes = 0;
+
+  PSXRLayersUpdate(); // PSXR layers
 }
 
 bool GPU_HW::PSXRRenderEyes(GPUTexture* color, GPUTexture* depth, bool sbs)
@@ -4608,4 +4681,428 @@ bool GPU_HW::PSXRRenderEyes(GPUTexture* color, GPUTexture* depth, bool sbs)
     SetDisplayTexture(left_texture, left_depth, left_view[0], left_view[1], left_view[2], left_view[3]);
   RestoreDeviceContext();
   return ok;
+}
+
+//////////////////////////////////////////////////////////////////////////
+// PSXR layers (core/psxr_stereo.h "PSXR layers")
+//////////////////////////////////////////////////////////////////////////
+
+static constexpr GPUTexture::Format PSXR_TAG_FORMAT = GPUTexture::Format::R8;
+static constexpr u32 PSXR_LAYER_RECENT_FRAMES = 120; // a layer whose groups weren't drawn for this long isn't sent
+
+void GPU_HW::PSXRLayersDestroy()
+{
+  m_psxr_layers_on = false;
+  g_gpu_device->RecycleTexture(std::move(m_psxr_tag_texture));
+  g_gpu_device->RecycleTexture(std::move(m_psxr_layer_scratch));
+  m_psxr_tag_pipelines.enumerate([](std::unique_ptr<GPUPipeline>& p) { p.reset(); });
+  m_psxr_tag_fill_pipeline.reset();
+  m_psxr_split_pipeline.reset();
+  m_psxr_buckets.reset();
+}
+
+bool GPU_HW::PSXRLayersEnsure()
+{
+  if (!m_psxr_buckets)
+    m_psxr_buckets = std::make_unique<LayerBuckets::Buckets>();
+
+  const u32 width = m_vram_texture->GetWidth(), height = m_vram_texture->GetHeight();
+  if (!m_psxr_tag_texture || m_psxr_tag_texture->GetWidth() != width || m_psxr_tag_texture->GetHeight() != height)
+  {
+    g_gpu_device->RecycleTexture(std::move(m_psxr_tag_texture));
+    if (!(m_psxr_tag_texture =
+            g_gpu_device->FetchTexture(width, height, 1, 1, 1, GPUTexture::Type::RenderTarget, PSXR_TAG_FORMAT)))
+    {
+      ERROR_LOG("PSXR layers: no memory for the id image");
+      return false;
+    }
+    GL_OBJECT_NAME(m_psxr_tag_texture, "PSXR Layer Id Texture");
+    g_gpu_device->ClearRenderTarget(m_psxr_tag_texture.get(), 0);
+    m_psxr_buckets->Reset();
+    INFO_LOG("PSXR layers: id image {}x{}", width, height);
+  }
+
+  if (m_psxr_tag_fill_pipeline && m_psxr_split_pipeline)
+    return true;
+
+  GPU_HW_ShaderGen shadergen(g_gpu_device->GetRenderAPI(), m_resolution_scale, m_multisamples, false, m_true_color,
+                             false, m_write_mask_as_depth, ShouldDisableColorPerspective(),
+                             m_supports_dual_source_blend, m_supports_framebuffer_fetch, false);
+  Error error;
+  std::unique_ptr<GPUShader> vs = g_gpu_device->CreateShader(GPUShaderStage::Vertex, shadergen.GetLanguage(),
+                                                             shadergen.GenerateScreenQuadVertexShader(), &error);
+  std::unique_ptr<GPUShader> fill_fs = g_gpu_device->CreateShader(
+    GPUShaderStage::Fragment, shadergen.GetLanguage(), shadergen.GeneratePSXRTagFillFragmentShader(), &error);
+  std::unique_ptr<GPUShader> split_fs = g_gpu_device->CreateShader(
+    GPUShaderStage::Fragment, shadergen.GetLanguage(), shadergen.GeneratePSXRLayerSplitFragmentShader(), &error);
+  if (!vs || !fill_fs || !split_fs)
+  {
+    ERROR_LOG("PSXR layers: shaders failed: {}", error.GetDescription());
+    return false;
+  }
+
+  GPUPipeline::GraphicsConfig plconfig = {};
+  plconfig.input_layout.vertex_stride = 0;
+  plconfig.primitive = GPUPipeline::Primitive::Triangles;
+  plconfig.rasterization = GPUPipeline::RasterizationState::GetNoCullState();
+  plconfig.depth = GPUPipeline::DepthState::GetNoTestsState();
+  plconfig.blend = GPUPipeline::BlendState::GetNoBlendingState();
+  plconfig.samples = 1;
+  plconfig.per_sample_shading = false;
+  plconfig.geometry_shader = nullptr;
+  plconfig.vertex_shader = vs.get();
+  plconfig.render_pass_flags = GPUPipeline::NoRenderPassFlags;
+
+  plconfig.layout = GPUPipeline::Layout::SingleTextureAndPushConstants;
+  plconfig.fragment_shader = fill_fs.get();
+  plconfig.SetTargetFormats(PSXR_TAG_FORMAT);
+  plconfig.layout = GPUPipeline::Layout::SingleTextureAndPushConstants;
+  if (!(m_psxr_tag_fill_pipeline = g_gpu_device->CreatePipeline(plconfig, &error)))
+  {
+    ERROR_LOG("PSXR layers: fill pipeline failed: {}", error.GetDescription());
+    return false;
+  }
+
+  plconfig.layout = GPUPipeline::Layout::MultiTextureAndPushConstants;
+  plconfig.fragment_shader = split_fs.get();
+  plconfig.SetTargetFormats(GPUTexture::Format::RGBA8);
+  if (!(m_psxr_split_pipeline = g_gpu_device->CreatePipeline(plconfig, &error)))
+  {
+    ERROR_LOG("PSXR layers: split pipeline failed: {}", error.GetDescription());
+    return false;
+  }
+
+  return true;
+}
+
+GPUPipeline* GPU_HW::PSXRTagPipeline(u8 texture_mode, bool interlacing, bool check_mask, bool depth_test)
+{
+  std::unique_ptr<GPUPipeline>& pl =
+    m_psxr_tag_pipelines[BoolToUInt8(depth_test)][BoolToUInt8(interlacing)][BoolToUInt8(check_mask)][texture_mode];
+  if (pl)
+    return pl.get();
+
+  // The batch shaders as CompilePipelines makes them, the fragment one in its tag variant.
+  const bool force_round_texcoords = (m_resolution_scale > 1 && m_texture_filtering == GPUTextureFilter::Nearest &&
+                                      g_settings.gpu_force_round_texcoords);
+  const bool sprite = (static_cast<BatchTextureMode>(texture_mode) >= BatchTextureMode::SpriteStart);
+  const BatchTextureMode shader_texmode =
+    static_cast<BatchTextureMode>(texture_mode - (sprite ? static_cast<u8>(BatchTextureMode::SpriteStart) : 0));
+  const bool textured = (shader_texmode != BatchTextureMode::Disabled);
+  const bool palette =
+    (shader_texmode == BatchTextureMode::Palette4Bit || shader_texmode == BatchTextureMode::Palette8Bit);
+  const GPUTextureFilter filter = sprite ? m_sprite_texture_filtering : m_texture_filtering;
+  const bool uv_limits = ShouldClampUVs(filter);
+
+  GPU_HW_ShaderGen shadergen(g_gpu_device->GetRenderAPI(), m_resolution_scale, 1, false, m_true_color, false,
+                             m_write_mask_as_depth, ShouldDisableColorPerspective(), m_supports_dual_source_blend,
+                             m_supports_framebuffer_fetch, false);
+  Error error;
+  std::unique_ptr<GPUShader> vs = g_gpu_device->CreateShader(
+    GPUShaderStage::Vertex, shadergen.GetLanguage(),
+    shadergen.GenerateBatchVertexShader(textured, palette, uv_limits, !sprite && force_round_texcoords,
+                                        m_pgxp_depth_buffer),
+    &error);
+  std::unique_ptr<GPUShader> fs = g_gpu_device->CreateShader(
+    GPUShaderStage::Fragment, shadergen.GetLanguage(),
+    shadergen.GenerateBatchFragmentShader(BatchRenderMode::TransparencyDisabled, GPUTransparencyMode::Disabled,
+                                          shader_texmode, filter, uv_limits, !sprite && force_round_texcoords, false,
+                                          interlacing, false, false, false, false, true),
+    &error);
+  if (!vs || !fs)
+  {
+    ERROR_LOG("PSXR layers: tag shaders failed: {}", error.GetDescription());
+    return nullptr;
+  }
+
+  static constexpr GPUPipeline::VertexAttribute vertex_attributes[] = {
+    GPUPipeline::VertexAttribute::Make(0, GPUPipeline::VertexAttribute::Semantic::Position, 0,
+                                       GPUPipeline::VertexAttribute::Type::Float, 4, OFFSETOF(BatchVertex, x)),
+    GPUPipeline::VertexAttribute::Make(1, GPUPipeline::VertexAttribute::Semantic::Color, 0,
+                                       GPUPipeline::VertexAttribute::Type::UNorm8, 4, OFFSETOF(BatchVertex, color)),
+    GPUPipeline::VertexAttribute::Make(2, GPUPipeline::VertexAttribute::Semantic::TexCoord, 0,
+                                       GPUPipeline::VertexAttribute::Type::UInt32, 1, OFFSETOF(BatchVertex, u)),
+    GPUPipeline::VertexAttribute::Make(3, GPUPipeline::VertexAttribute::Semantic::TexCoord, 1,
+                                       GPUPipeline::VertexAttribute::Type::UInt32, 1, OFFSETOF(BatchVertex, texpage)),
+    GPUPipeline::VertexAttribute::Make(4, GPUPipeline::VertexAttribute::Semantic::TexCoord, 2,
+                                       GPUPipeline::VertexAttribute::Type::UNorm8, 4, OFFSETOF(BatchVertex, uv_limits)),
+  };
+
+  GPUPipeline::GraphicsConfig plconfig = {};
+  plconfig.layout = GPUPipeline::Layout::SingleTextureAndUBO;
+  plconfig.input_layout.vertex_stride = sizeof(BatchVertex);
+  plconfig.input_layout.vertex_attributes =
+    std::span<const GPUPipeline::VertexAttribute>(vertex_attributes, textured ? (uv_limits ? 5 : 4) : 2);
+  plconfig.rasterization = GPUPipeline::RasterizationState::GetNoCullState();
+  plconfig.primitive = GPUPipeline::Primitive::Triangles;
+  plconfig.geometry_shader = nullptr;
+  plconfig.samples = 1;
+  plconfig.per_sample_shading = false;
+  plconfig.vertex_shader = vs.get();
+  plconfig.fragment_shader = fs.get();
+  plconfig.blend = GPUPipeline::BlendState::GetNoBlendingState();
+  plconfig.render_pass_flags = GPUPipeline::NoRenderPassFlags;
+  // The colour pass's own depth test, read only: the PGXP depth test, or the mask bit kept as depth. Run after the
+  // colour pass, the same fragments pass it (they wrote the depth they test against).
+  plconfig.depth = GPUPipeline::DepthState::GetNoTestsState();
+  if (depth_test)
+  {
+    plconfig.depth.depth_test =
+      m_pgxp_depth_buffer ? GPUPipeline::DepthFunc::LessEqual : GPUPipeline::DepthFunc::GreaterEqual;
+    plconfig.depth.depth_write = false;
+  }
+  plconfig.SetTargetFormats(PSXR_TAG_FORMAT, depth_test ? GetDepthBufferFormat() : GPUTexture::Format::Unknown);
+
+  if (!(pl = g_gpu_device->CreatePipeline(plconfig, &error)))
+  {
+    ERROR_LOG("PSXR layers: tag pipeline failed: {}", error.GetDescription());
+    return nullptr;
+  }
+  return pl.get();
+}
+
+void GPU_HW::PSXRLayersUpdate()
+{
+  // At v-blank: on or off for the next frame, and a frame for a game that never flips.
+  const PSXRStereo::Config& cfg = PSXRStereo::GetConfig();
+  const bool want = cfg.layers && !PSXRStereo::GetStatus().has_3d && !m_stereo_active && m_multisamples == 1 &&
+                    !g_settings.debugging.show_vram;
+  if (want && !m_psxr_layers_on)
+  {
+    FlushRender();
+    DeactivateROV();
+    m_psxr_layers_on = PSXRLayersEnsure();
+    if (m_psxr_layers_on)
+    {
+      m_psxr_buckets->BeginFrame(std::max<s32>(m_crtc_state.display_vram_width, 1),
+                                 std::max<s32>(m_crtc_state.display_vram_height, 1));
+      m_psxr_layer_draws = 0;
+      m_psxr_layer_stats = {};
+      INFO_LOG("PSXR layers on");
+    }
+    RestoreDeviceContext();
+  }
+  else if (!want && m_psxr_layers_on)
+  {
+    FlushRender();
+    PSXRLayersDestroy();
+    INFO_LOG("PSXR layers off");
+  }
+
+  if (m_psxr_layers_on && ++m_psxr_vblanks_since_swap >= 3)
+    PSXRLayersEndFrame();
+}
+
+void GPU_HW::PSXRLayersEndFrame()
+{
+  if (!m_psxr_layers_on)
+    return;
+
+  // PSXR_LAYERS_EXPLAIN=N: every N game frames, the buckets' view of each group in the log (tuning).
+  static const u32 explain_every = [] {
+    const char* e = std::getenv("PSXR_LAYERS_EXPLAIN");
+    return e ? static_cast<u32>(std::strtoul(e, nullptr, 10)) : 0u;
+  }();
+  const bool explain = explain_every && ((m_psxr_buckets->GetStats().frames + 1) % explain_every) == 0;
+  m_psxr_buckets->SetExplain(explain);
+  m_psxr_buckets->EndFrame();
+  if (explain)
+    INFO_LOG("PSXR layers, groups:\n{}", m_psxr_buckets->Explain());
+  const LayerBuckets::Stats& st = m_psxr_buckets->GetStats();
+  m_psxr_layer_stats.frames = st.frames;
+  m_psxr_layer_stats.bucket_changes = st.bucket_changes;
+  m_psxr_layer_stats.settle_changes = st.settle_changes;
+  m_psxr_layer_stats.groups_live = st.groups_live;
+  m_psxr_layer_stats.draws = st.draws;
+  m_psxr_layer_stats.no_claim = st.no_claim_draws;
+  m_psxr_buckets->BeginFrame(std::max<s32>(m_crtc_state.display_vram_width, 1),
+                             std::max<s32>(m_crtc_state.display_vram_height, 1));
+  m_psxr_layer_draws = 0;
+}
+
+u32 GPU_HW::PSXRLayerDraw(PSXRLayerKind kind, bool textured, bool semi_transparent, bool perspective, GSVector4i rect)
+{
+  // One draw for the buckets: its rectangle in the drawing area (fills and uploads: their own), whether that area
+  // is shown at all, and its texture page and CLUT. Returns the group in the colour's alpha byte.
+  LayerBuckets::Draw d;
+  d.index = m_psxr_layer_draws++;
+  d.kind = static_cast<LayerBuckets::Kind>(kind);
+  d.projection = perspective ? LayerBuckets::Projection::Perspective : LayerBuckets::Projection::Ortho;
+  d.semi_transparent = semi_transparent;
+  if (textured)
+  {
+    const u16 mode = m_draw_mode.mode_reg.bits;
+    const u64 page = (mode & GPUDrawModeReg::TEXTURE_PAGE_MASK) | (((mode >> 7) & 3u) << 5);
+    const u64 clut = m_draw_mode.mode_reg.IsUsingPalette() ? (u64{m_draw_mode.palette_reg.bits} + 1) : 0;
+    d.texture_key = 1 + page + (clut << 8);
+  }
+  if (kind == PSXRLayerKind::Fill || kind == PSXRLayerKind::Upload)
+  {
+    d.rect = {0, 0, rect.width(), rect.height()};
+  }
+  else
+  {
+    const GSVector4i area = m_clamped_drawing_area;
+    const s32 disp_w = std::max<s32>(m_crtc_state.display_vram_width, 1);
+    const s32 disp_h = std::max<s32>(m_crtc_state.display_vram_height, 1);
+    d.offscreen = (area.width() * 2 < disp_w || area.height() * 2 < disp_h);
+    // Not clipped here: the buckets clip to the screen, and see a tile's whole size.
+    d.rect = {rect.left - area.left, rect.top - area.top, rect.right - area.left, rect.bottom - area.top};
+  }
+  return static_cast<u32>(m_psxr_buckets->AddDraw(d)) << 24;
+}
+
+void GPU_HW::PSXRLayerWrite(PSXRLayerKind kind, GSVector4i vram_rect)
+{
+  // A fill or upload: its group over its rectangle (wrapping ones only up to VRAM's edge).
+  if ((!m_psxr_tag_texture || !m_psxr_tag_fill_pipeline) && !PSXRLayersEnsure()) // made again (settings)
+    return;
+  const u32 g = PSXRLayerDraw(kind, false, false, false, vram_rect) >> 24;
+  if (g == LayerBuckets::kNoClaim)
+    return;
+  const GSVector4i r =
+    vram_rect.rintersect(GSVector4i(0, 0, VRAM_WIDTH, VRAM_HEIGHT)).mul32l(GSVector4i(m_resolution_scale));
+  if (r.rempty())
+    return;
+  DeactivateROV();
+  const float value[4] = {static_cast<float>(g) / 255.0f, 0.0f, 0.0f, 0.0f};
+  g_gpu_device->SetRenderTarget(m_psxr_tag_texture.get());
+  g_gpu_device->SetPipeline(m_psxr_tag_fill_pipeline.get());
+  g_gpu_device->SetViewportAndScissor(r);
+  g_gpu_device->PushUniformBuffer(value, sizeof(value));
+  g_gpu_device->Draw(3, 0);
+  RestoreDeviceContext();
+}
+
+void GPU_HW::PSXRLayerCopy(u32 src_x, u32 src_y, u32 dst_x, u32 dst_y, u32 width, u32 height)
+{
+  // The ids go along with a VRAM copy; one that wraps or overlaps itself takes an upload's group instead.
+  if ((!m_psxr_tag_texture || !m_psxr_tag_fill_pipeline) && !PSXRLayersEnsure())
+    return;
+  const GSVector4i src = GSVector4i(src_x, src_y, src_x + width, src_y + height);
+  const GSVector4i dst = GSVector4i(dst_x, dst_y, dst_x + width, dst_y + height);
+  const GSVector4i vram = GSVector4i(0, 0, VRAM_WIDTH, VRAM_HEIGHT);
+  if (!src.rintersect(vram).eq(src) || !dst.rintersect(vram).eq(dst) || src.rintersects(dst))
+  {
+    PSXRLayerWrite(PSXRLayerKind::Upload, dst);
+    return;
+  }
+  const u32 s = m_resolution_scale;
+  g_gpu_device->CopyTextureRegion(m_psxr_tag_texture.get(), dst_x * s, dst_y * s, 0, 0, m_psxr_tag_texture.get(),
+                                  src_x * s, src_y * s, 0, 0, width * s, height * s);
+}
+
+void GPU_HW::PSXRTagBatch(u32 index_count, u32 base_index, u32 base_vertex)
+{
+  if ((!m_psxr_tag_texture || !m_psxr_tag_fill_pipeline) && !PSXRLayersEnsure())
+    return;
+  const u8 texture_mode = static_cast<u8>(m_batch.texture_mode) +
+                          ((m_batch.texture_mode != BatchTextureMode::Disabled && m_batch.sprite_mode) ?
+                             static_cast<u8>(BatchTextureMode::SpriteStart) :
+                             0);
+  // The colour pass's depth test, where there is a real depth buffer to test against.
+  const bool real_depth = (m_vram_depth_texture && !m_use_rov_for_shader_blend);
+  const bool depth_test =
+    real_depth && (m_pgxp_depth_buffer ? m_batch.use_depth_buffer : (m_write_mask_as_depth && m_batch.check_mask_before_draw));
+  GPUPipeline* pl = PSXRTagPipeline(texture_mode, m_batch.interlacing, m_batch.check_mask_before_draw, depth_test);
+  if (!pl)
+    return;
+
+  DeactivateROV();
+  g_gpu_device->SetRenderTarget(m_psxr_tag_texture.get(), depth_test ? m_vram_depth_texture.get() : nullptr);
+  g_gpu_device->SetViewport(m_vram_texture->GetRect());
+  SetScissor();
+  g_gpu_device->SetPipeline(pl);
+  g_gpu_device->DrawIndexed(index_count, base_index, base_vertex);
+  SetVRAMRenderTarget();
+}
+
+bool GPU_HW::PSXRRenderLayers(GPUTexture* shown, GPUTexture* layers, PSXRStereo::LayerStack* out)
+{
+  if (!m_psxr_layers_on || !shown || !layers || layers->GetLayers() < 1 ||
+      ((!m_psxr_tag_texture || !m_psxr_split_pipeline) && !PSXRLayersEnsure()))
+    return false;
+
+  FlushRender();
+  DeactivateROV();
+
+  const u32 w = shown->GetWidth(), h = shown->GetHeight();
+  if (layers->GetWidth() < w || layers->GetHeight() < h)
+    return false;
+  if (!m_psxr_layer_scratch || m_psxr_layer_scratch->GetWidth() != w || m_psxr_layer_scratch->GetHeight() != h)
+  {
+    g_gpu_device->RecycleTexture(std::move(m_psxr_layer_scratch));
+    if (!(m_psxr_layer_scratch =
+            g_gpu_device->FetchTexture(w, h, 1, 1, 1, GPUTexture::Type::RenderTarget, GPUTexture::Format::RGBA8)))
+    {
+      return false;
+    }
+  }
+
+  // Where the picture is in `shown` (as RenderDisplayToTexture put it), and where it came from in VRAM.
+  GSVector4i display_rect, draw_rect;
+  CalculateDrawRect(static_cast<s32>(w), static_cast<s32>(h), !g_settings.debugging.show_vram, false, &display_rect,
+                    &draw_rect);
+  const float tag_w = static_cast<float>(m_psxr_tag_texture->GetWidth());
+  const float tag_h = static_cast<float>(m_psxr_tag_texture->GetHeight());
+  const float scale = static_cast<float>(m_resolution_scale);
+
+  // Each layer's groups. A 24-bit picture (an FMV) is all backdrop: the ids don't follow 24-bit pixels.
+  const u8* table = m_psxr_buckets->GroupTable();
+  const bool all_backdrop = m_GPUSTAT.display_area_color_depth_24;
+  const u32 used = all_backdrop ? 1u : m_psxr_buckets->UsedLayers(PSXR_LAYER_RECENT_FRAMES);
+
+  struct Uniforms
+  {
+    u32 mask[8];
+    float tag_rect[4];
+    float draw_rect[4];
+  };
+  static_assert(sizeof(Uniforms) == 64);
+  Uniforms u = {};
+  u.tag_rect[0] = static_cast<float>(m_crtc_state.display_vram_left) * scale / tag_w;
+  u.tag_rect[1] = static_cast<float>(m_crtc_state.display_vram_top) * scale / tag_h;
+  u.tag_rect[2] = static_cast<float>(m_crtc_state.display_vram_width) * scale / tag_w;
+  u.tag_rect[3] = static_cast<float>(m_crtc_state.display_vram_height) * scale / tag_h;
+  u.draw_rect[0] = static_cast<float>(draw_rect.left);
+  u.draw_rect[1] = static_cast<float>(draw_rect.top);
+  u.draw_rect[2] = 1.0f / static_cast<float>(std::max(draw_rect.width(), 1));
+  u.draw_rect[3] = 1.0f / static_cast<float>(std::max(draw_rect.height(), 1));
+
+  shown->MakeReadyForSampling();
+  m_psxr_tag_texture->MakeReadyForSampling();
+
+  *out = m_psxr_layer_stats;
+  u32 count = 0;
+  for (u32 id = 0; id < LayerBuckets::kMaxLayers && count < layers->GetLayers(); id++)
+  {
+    if (!(used & (1u << id)))
+      continue;
+    std::memset(u.mask, 0, sizeof(u.mask));
+    for (u32 g = 0; g < 256; g++)
+    {
+      if (all_backdrop ? (id == LayerBuckets::kBackdrop) : (table[g] == id))
+        u.mask[g >> 5] |= 1u << (g & 31);
+    }
+    // The shader reads the mask as two uint4: words 0-3, then 4-7.
+    g_gpu_device->SetRenderTarget(m_psxr_layer_scratch.get());
+    g_gpu_device->SetPipeline(m_psxr_split_pipeline.get());
+    g_gpu_device->SetViewportAndScissor(0, 0, static_cast<s32>(w), static_cast<s32>(h));
+    g_gpu_device->SetTextureSampler(0, shown, g_gpu_device->GetNearestSampler());
+    g_gpu_device->SetTextureSampler(1, m_psxr_tag_texture.get(), g_gpu_device->GetNearestSampler());
+    g_gpu_device->PushUniformBuffer(&u, sizeof(u));
+    g_gpu_device->Draw(3, 0);
+    g_gpu_device->CopyTextureRegion(layers, 0, 0, count, 0, m_psxr_layer_scratch.get(), 0, 0, 0, 0, w, h);
+
+    const LayerBuckets::LayerInfo info = LayerBuckets::DescribeLayer(static_cast<int>(id));
+    out->id[count] = info.id;
+    out->depth[count] = info.depth_norm;
+    out->flags[count] = info.flags;
+    count++;
+  }
+  g_gpu_device->SetTextureSampler(1, nullptr, nullptr);
+  RestoreDeviceContext();
+
+  out->count = count;
+  return count > 0;
 }

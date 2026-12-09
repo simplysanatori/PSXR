@@ -66,6 +66,7 @@ struct Config
   s32 hud_depth = 0;         // psxr_ps1_hud_depth, -50..50: 2D pieces moved as a whole (-50 out, +50 deeper)
   u32 fov_pct = 100;         // psxr_ps1_3d_fov, 100..160: 3D drawn smaller by this much (3D Field of View)
   bool depth = false;        // psxr_depth or zbuffer: keep the shown frame's depth for the host
+  bool layers = false;       // psxr_layers: split a 2D game's frame into Diorama layers (PSXR layers below)
 };
 
 Config& GetConfig();
@@ -176,5 +177,32 @@ struct Status
 };
 
 Status& GetStatus();
+
+// PSXR layers (Diorama, WAVE2-CONTRACT.md "Layers"): a 2D game's frame in up to eight layers, back to front.
+//
+// How it is drawn (gpu_hw.cpp, "PSXR layers"):
+// - Every draw goes through LayerBuckets (src/psxr-libretro/layer_buckets.h) as the GPU takes it: sprite or
+//   polygon, texture page and CLUT as the texture key, semi-transparency, its rectangle in the drawing area and
+//   its place in the frame's draw order (the ordering table isn't visible to the GPU). It gets a group, which
+//   goes in the alpha byte of its vertex colour (the shaders never read it).
+// - An id image the size of VRAM (R8) holds each pixel's group: after each batch the same vertices are drawn
+//   again into it with a variant of the batch shader that keeps its discards (transparent texels, interlacing,
+//   the mask test through the same depth test) and writes the group. Fills and CPU uploads take a group of their
+//   own; VRAM copies carry the ids along. So the ids follow whatever VRAM holds, double buffering and all.
+// - At the shown frame, one pass per layer takes the shown picture where the pixel's group (looked up at the
+//   same place in VRAM as the picture) is in that layer, alpha 0 elsewhere: every pixel is in exactly one layer
+//   and semi-transparent pixels are opaque in theirs. The layers are copied into one array texture.
+// - Only while psxr_layers is on and the game has no 3D: otherwise nothing of this runs.
+//
+// Not done: MSAA, 24-bit display (all backdrop), the software renderer, texture replacements' own draws.
+struct LayerStack
+{
+  u32 count = 0;          // array layers filled, back to front
+  u8 id[8] = {};          // layer id of each (stable, LayerBuckets::Layer)
+  float depth[8] = {};    // 0 back .. 1 front
+  u32 flags[8] = {};      // RETRO_PSXR_LAYER_* bits
+  // Stats since the layers were turned on.
+  u32 frames = 0, bucket_changes = 0, settle_changes = 0, groups_live = 0, draws = 0, no_claim = 0;
+};
 
 } // namespace PSXRStereo

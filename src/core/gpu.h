@@ -32,6 +32,10 @@ class MediaCapture;
 
 struct Settings;
 
+namespace PSXRStereo {
+struct LayerStack;
+}
+
 namespace Threading {
 class Thread;
 }
@@ -215,6 +219,9 @@ public:
   /// eye in the left half, the right eye in the right half; a game without 3D shows the same picture in both) and
   /// its PGXP depth (linear w, 1 = far) into `depth` (R32F, same size; may be null). False if the renderer can't.
   virtual bool PSXRRenderEyes(GPUTexture* color, GPUTexture* depth, bool sbs) { return false; }
+  /// PSXR layers (core/psxr_stereo.h): splits `shown` (the presented frame, as RenderDisplayToTexture drew it) into
+  /// `layers` (an RGBA8 array texture at least as big, 8 layers), back to front. False: nothing to send.
+  virtual bool PSXRRenderLayers(GPUTexture* shown, GPUTexture* layers, PSXRStereo::LayerStack* out) { return false; }
 
   /// Helper function for computing the draw rectangle in a larger window.
   void CalculateDrawRect(s32 window_width, s32 window_height, bool apply_rotation, bool apply_aspect_ratio,

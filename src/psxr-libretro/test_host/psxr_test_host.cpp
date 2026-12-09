@@ -23,6 +23,8 @@
 //             hud=X:Y:W:H (immtest: a 2D rectangle of the frame that must not change; combotest: in each eye)
 //             combotest=PREFIX (PS1 Geometry 3D + Immersive together: every combination, PNGs PREFIX-*.png)
 //             poses=refuse (answer false to PSXR_SET_VIEW_POSES)  hud2d=1 (combotest: hud= must not move)
+//             layers=refuse (answer false to PSXR_SET_LAYERS)  layercheck=N (every N frames: the layers put back
+//             together must be the shown frame, each pixel opaque in exactly one layer; PNG dumps: <png>-layer*.png)
 //             state_at=N state=PATH (save a state at frame N) | load_state=PATH (load before frame 0)
 //             seconds=S (run for S s of wall time; frames= still caps it) idle_us=N (sleep after a duped frame)
 //   psxr_test_host <core.so> <game> <system dir> <save dir> <frames> <out.png> [--no-serialize]   (old form)
@@ -36,6 +38,7 @@
 
 #include "libretro_vulkan.h"
 #include "psxr_libretro_vr.h"
+#include "../psxr_libretro_layers.h"
 #include "../psxr_libretro_depth.h"
 
 #include <zlib.h>
@@ -807,6 +810,8 @@ struct RunSpec
 {
   std::string core, game, png, vrtest, immtest, combotest, state, load_state;
   bool refuse_poses = false; // PSXR_SET_VIEW_POSES answered false
+  bool refuse_layers = false; // PSXR_SET_LAYERS answered false
+  unsigned layer_check = 0;   // check the layers every N frames
   bool hud_2d = false;       // combotest: the hud= rectangle is a 2D piece (must not move); else only logged
   unsigned hud[4] = {}; // immtest: x, y, w, h of a rectangle that must stay the same
   unsigned frames = 300;
@@ -873,6 +878,19 @@ struct Session
   bool depth_fresh = false;      // ... with the last presented frame (only that one matches its size)
   unsigned depth_calls = 0;
   unsigned depth_flags = 0;
+  // PSXR_SET_LAYERS
+  unsigned layers_calls = 0;
+  bool have_layers = false;
+  retro_vulkan_image layers_image = {};
+  unsigned layers_count = 0;
+  retro_psxr_layer layers[8] = {};
+  unsigned long long layers_serial = 0;
+  unsigned layers_frame = 0;
+  unsigned layers_w = 0, layers_h = 0; // the shown frame's size when they came
+  unsigned present_frame = 0;          // host frame of the last presented picture
+  std::map<unsigned, unsigned> layers_count_hist; // layer count -> frames
+  unsigned checks = 0, checks_bad = 0;
+  size_t check_overlap = 0, check_uncovered = 0, check_mismatch = 0;
 };
 Session* s_session = nullptr;
 
@@ -1136,7 +1154,8 @@ void DestroyHWContext()
 // Readback + PNG
 //////////////////////////////////////////////////////////////////////////
 
-bool ReadbackImage(const retro_vulkan_image& img, unsigned w, unsigned h, std::vector<uint8_t>* rgba);
+bool ReadbackImage(const retro_vulkan_image& img, unsigned w, unsigned h, std::vector<uint8_t>* rgba,
+                   unsigned layer = 0);
 
 bool ReadbackLastImage(std::vector<uint8_t>* rgba, unsigned* out_w, unsigned* out_h)
 {
@@ -1162,7 +1181,7 @@ bool ReadbackLastImage(std::vector<uint8_t>* rgba, unsigned* out_w, unsigned* ou
 }
 
 // Raw texels (4 bytes each: RGBA8 or R32F) of the top-left w x h of an image the core handed over.
-bool ReadbackImage(const retro_vulkan_image& img, unsigned w, unsigned h, std::vector<uint8_t>* rgba)
+bool ReadbackImage(const retro_vulkan_image& img, unsigned w, unsigned h, std::vector<uint8_t>* rgba, unsigned layer)
 {
   Session& s = *s_session;
   Vk& vk = s_vk;
@@ -1220,12 +1239,12 @@ bool ReadbackImage(const retro_vulkan_image& img, unsigned w, unsigned h, std::v
   barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   barrier.image = image;
-  barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, layer, 1};
   vk.CmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
                         nullptr, 1, &barrier);
 
   VkBufferImageCopy region = {};
-  region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1};
   region.imageExtent = {w, h, 1};
   vk.CmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &region);
 
@@ -1384,6 +1403,97 @@ void GrabDepth(const std::string& png, unsigned w, unsigned h)
   Log(WritePNG(out, grey, w, h) ? "wrote %s" : "failed to write %s", out.c_str());
 }
 
+// PSXR_SET_LAYERS: reads the last layers back and checks them against the shown frame `pic`: put back together
+// (each pixel from the one layer it is opaque in) they must be the frame, and no pixel may be opaque in two
+// layers or none. With `png`: each layer as <png>-layer<i>-id<id>.png and a map of which layer each pixel is in.
+void CheckLayers(const Picture& pic, const std::string& png)
+{
+  Session& s = *s_session;
+  if (!s.have_layers || pic.w == 0)
+    return;
+  if (s.layers_frame != s.present_frame || s.layers_w != pic.w || s.layers_h != pic.h)
+  {
+    Log("layers at frame %u are of frame %u (%ux%u), the picture of frame %u (%ux%u): not checked", s.frame,
+        s.layers_frame, s.layers_w, s.layers_h, s.present_frame, pic.w, pic.h);
+    return;
+  }
+  const unsigned w = pic.w, h = pic.h, n = s.layers_count;
+  std::vector<std::vector<uint8_t>> layer(n);
+  for (unsigned i = 0; i < n; i++)
+  {
+    if (!ReadbackImage(s.layers_image, w, h, &layer[i], i))
+    {
+      Log("layers: readback of layer %u failed", i);
+      return;
+    }
+  }
+  static const uint8_t kMapColour[8][3] = {{40, 40, 120},  {40, 120, 40}, {120, 200, 120}, {160, 120, 40},
+                                           {240, 200, 80}, {200, 60, 60}, {255, 140, 140}, {255, 255, 255}};
+  std::vector<uint8_t> map(static_cast<size_t>(w) * h * 4, 0);
+  std::vector<size_t> opaque(n, 0);
+  size_t overlap = 0, uncovered = 0, mismatch = 0;
+  for (size_t p = 0; p < static_cast<size_t>(w) * h; p++)
+  {
+    int top = -1, count = 0;
+    for (unsigned i = 0; i < n; i++)
+    {
+      if (layer[i][p * 4 + 3] >= 128)
+      {
+        top = static_cast<int>(i);
+        count++;
+        opaque[i]++;
+      }
+    }
+    if (count > 1)
+      overlap++;
+    if (count == 0)
+    {
+      uncovered++;
+      continue;
+    }
+    const uint8_t* c = &layer[static_cast<size_t>(top)][p * 4];
+    const uint8_t* f = &pic.rgba[p * 4];
+    if (c[0] != f[0] || c[1] != f[1] || c[2] != f[2])
+      mismatch++;
+    const unsigned id = s.layers[top].id & 7u;
+    map[p * 4 + 0] = kMapColour[id][0];
+    map[p * 4 + 1] = kMapColour[id][1];
+    map[p * 4 + 2] = kMapColour[id][2];
+    map[p * 4 + 3] = 255;
+  }
+  s.checks++;
+  if (overlap || uncovered || mismatch)
+    s.checks_bad++;
+  s.check_overlap += overlap;
+  s.check_uncovered += uncovered;
+  s.check_mismatch += mismatch;
+
+  std::string line;
+  for (unsigned i = 0; i < n; i++)
+  {
+    char part[96];
+    const unsigned f = s.layers[i].flags;
+    std::snprintf(part, sizeof(part), " [%u: id %u d%.2f%s%s%s %.1f%%]", i, s.layers[i].id, s.layers[i].depth_norm,
+                  (f & RETRO_PSXR_LAYER_BACKDROP) ? " backdrop" : "", (f & RETRO_PSXR_LAYER_HUD) ? " HUD" : "",
+                  (f & RETRO_PSXR_LAYER_SPRITE) ? " sprite" : "", 100.0 * opaque[i] / (static_cast<double>(w) * h));
+    line += part;
+  }
+  Log("layers at frame %u (serial %llu, sent at frame %u): %u layers%s; %zu pixels in two layers, %zu in none, %zu "
+      "not the frame's colour",
+      s.frame, s.layers_serial, s.layers_frame, n, line.c_str(), overlap, uncovered, mismatch);
+  if (png.empty())
+    return;
+  const std::string base = png.substr(0, png.size() - 4);
+  for (unsigned i = 0; i < n; i++)
+  {
+    const std::string out = base + "-layer" + std::to_string(i) + "-id" + std::to_string(s.layers[i].id) + ".png";
+    if (!WritePNG(out, layer[i], w, h))
+      Log("failed to write %s", out.c_str());
+  }
+  WritePNG(base + "-layermap.png", map, w, h);
+  Log("wrote %u layer PNGs and %s-layermap.png", n, base.c_str());
+}
+
 bool Grab(Picture* pic, const std::string& png)
 {
   if (!ReadbackLastImage(&pic->rgba, &pic->w, &pic->h))
@@ -1406,6 +1516,7 @@ bool Grab(Picture* pic, const std::string& png)
   if (!png.empty())
     Log(WritePNG(png, pic->rgba, pic->w, pic->h) ? "wrote %s" : "failed to write %s", png.c_str());
   GrabDepth(png, pic->w, pic->h);
+  CheckLayers(*pic, png);
   return true;
 }
 
@@ -1677,6 +1788,33 @@ bool Environment(unsigned cmd, void* data)
       return true;
     }
 
+    case RETRO_ENVIRONMENT_PSXR_SET_LAYERS:
+    {
+      const auto* in = static_cast<const retro_psxr_layers*>(data);
+      if (s.layers_calls++ == 0)
+        Log("frame %u: first PSXR_SET_LAYERS v%u, %u layers%s", s.frame, in ? in->version : 0, in ? in->count : 0,
+            s.spec->refuse_layers ? " (refused)" : "");
+      if (s.spec->refuse_layers)
+        return false;
+      if (!in || in->version != 1 || !in->image || !in->layers || in->count == 0 || in->count > 8)
+      {
+        Log("frame %u: bad PSXR_SET_LAYERS", s.frame);
+        return true;
+      }
+      if (in->image->create_info.format != VK_FORMAT_R8G8B8A8_SRGB)
+        Log("frame %u: layers in format %d, not RGBA8 sRGB", s.frame, static_cast<int>(in->image->create_info.format));
+      s.layers_image = *in->image;
+      s.layers_count = in->count;
+      std::memcpy(s.layers, in->layers, sizeof(retro_psxr_layer) * in->count);
+      s.layers_serial = in->serial;
+      s.layers_frame = s.frame;
+      s.layers_w = s.frame_width;
+      s.layers_h = s.frame_height;
+      s.have_layers = true;
+      s.layers_count_hist[in->count]++;
+      return true;
+    }
+
     case RETRO_ENVIRONMENT_GET_VR_HEAD_POSE:
       // libretro.h defines no payload type for 98; log that a core asked and answer nothing.
       s.vr_head_pose_calls++;
@@ -1697,6 +1835,7 @@ void VideoRefresh(const void* data, unsigned width, unsigned height, size_t pitc
     s.frames_presented++;
     s.depth_fresh = s.depth_this_frame;
     s.depth_this_frame = false;
+    s.present_frame = s.frame;
   }
   else
   {
@@ -2642,6 +2781,13 @@ bool RunCore(const RunSpec& spec)
         Picture shot;
         Grab(&shot, spec.png.substr(0, spec.png.size() - 4) + "-" + std::to_string(session.frame) + ".png");
       }
+      else if (spec.layer_check && session.frame % spec.layer_check == 0 && session.have_layers &&
+               session.layers_frame + 1 == session.frame)
+      {
+        Picture shot;
+        if (ReadbackLastImage(&shot.rgba, &shot.w, &shot.h))
+          CheckLayers(shot, std::string());
+      }
       if (i == 0)
       {
         SignalSnapshot now;
@@ -2679,6 +2825,16 @@ bool RunCore(const RunSpec& spec)
       image_ok &= ImmersiveTest(spec.immtest);
     if (!spec.combotest.empty())
       image_ok &= ComboTest(spec.combotest);
+    if (session.layers_calls)
+    {
+      std::string hist;
+      for (const auto& [count, frames] : session.layers_count_hist)
+        hist += " " + std::to_string(count) + " layers: " + std::to_string(frames);
+      Log("LAYERS SUMMARY: %u calls,%s; %u checks, %u with errors (%zu pixels in two layers, %zu in none, %zu not "
+          "the frame's colour)",
+          session.layers_calls, hist.c_str(), session.checks, session.checks_bad, session.check_overlap,
+          session.check_uncovered, session.check_mismatch);
+    }
   }
 
   ContextDestroy();
@@ -2823,6 +2979,10 @@ bool ParseRunArg(RunSpec& spec, const std::string& arg)
     spec.hud_2d = (value == "1");
   else if (key == "poses")
     spec.refuse_poses = (value == "refuse");
+  else if (key == "layers")
+    spec.refuse_layers = (value == "refuse");
+  else if (key == "layercheck")
+    spec.layer_check = static_cast<unsigned>(std::strtoul(value.c_str(), nullptr, 10));
   else if (key == "hud")
   {
     const auto f = Split(value, ':');
