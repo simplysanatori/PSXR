@@ -138,6 +138,11 @@ StereoScreen::Mode StereoScreen::Chosen() const {
     }
     const int stored = std::clamp(Number(Keys::kThreeDConversion, Keys::kThreeDConversionDefault), 0, 2);
     std::scoped_lock lock{mutex};
+    // A 2D game (the core's <prefix>_has_3d read-back "false"): no 3D to convert; its layers have
+    // the Diorama instead (the menu offers only Off for it too).
+    if (core.read_back && core.read_back(prefix + "_has_3d") == "false") {
+        return Mode::Off;
+    }
     if (core.values) {
         const bool geometry = HasGeometry();
         const bool zbuffer = HasZBuffer();

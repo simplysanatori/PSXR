@@ -329,6 +329,14 @@ void CapsAndRows() {
     CHECK(c.geometry_hud_depth && c.geometry_fov && !c.geometry_dominant_eye);
     core.read_back["psxr_ps1_has_3d"] = "false";
     CHECK(!s.Caps().has_3d);
+    // A 2D game gets no core 3D at 3D Depth 50 (the default): its layers have the Diorama.
+    CHECK(s.Chosen() == StereoScreen::Mode::Off);
+    s.Poll();
+    CHECK(core.values["psxr_ps1_stereo"] == "disabled" && core.values["psxr_depth"] == "disabled");
+    core.read_back["psxr_ps1_has_3d"] = "true";
+    CHECK(s.Chosen() != StereoScreen::Mode::Off);
+    s.Poll();
+    core.read_back["psxr_ps1_has_3d"] = "false";
 
     UI::SettingState st;
     st.has_game = true;
