@@ -33,24 +33,45 @@ ThreadedFileReader::~ThreadedFileReader()
 			free(buffer.ptr);
 }
 
-size_t ThreadedFileReader::CopyBlocks(void* dst, const void* src, size_t size) const
+size_t ThreadedFileReader::CopyBlocks(void* dst, const void* src, size_t size, u64 offset) const
 {
-	char* cdst = static_cast<char*>(dst);
-	const char* csrc = static_cast<const char*>(src);
-	const char* cend = csrc + size;
-	if (m_internalBlockSize)
-	{
-		for (; csrc < cend; csrc += m_internalBlockSize, cdst += m_blocksize)
-		{
-			memcpy(cdst, csrc, m_blocksize);
-		}
-		return cdst - static_cast<char*>(dst);
-	}
-	else
+	if (!m_internalBlockSize)
 	{
 		memcpy(dst, src, size);
 		return size;
 	}
+	// PSXR: src is `size` bytes of the image from `offset`, which need not start or end on one of
+	// its blocks (a data offset that isn't a whole number of blocks, a block split over two
+	// chunks: a CHD with one block per hunk). Each block gives its first m_blocksize bytes, a
+	// block's part only those of them it has, so a sector comes out as m_blocksize bytes however
+	// many pieces it is read in. It copied m_blocksize bytes for every piece before: a sector in
+	// two pieces wrote twice its size (a Dreamcast CHD in the game list scan smashed
+	// tryIsoType's stack). A block smaller than m_blocksize is filled up with zeros.
+	char* cdst = static_cast<char*>(dst);
+	const char* csrc = static_cast<const char*>(src);
+	const u32 ibs = static_cast<u32>(m_internalBlockSize);
+	u64 pos = offset >= m_dataoffset ? offset - m_dataoffset : 0;
+	size_t left = size;
+	while (left > 0)
+	{
+		const u32 in = static_cast<u32>(pos % ibs);
+		const u32 piece = static_cast<u32>(std::min<u64>(left, ibs - in));
+		if (in < m_blocksize)
+		{
+			const u32 n = std::min(piece, m_blocksize - in);
+			memcpy(cdst, csrc, n);
+			cdst += n;
+		}
+		if (in + piece == ibs && m_blocksize > ibs)
+		{
+			memset(cdst, 0, m_blocksize - ibs);
+			cdst += m_blocksize - ibs;
+		}
+		csrc += piece;
+		pos += piece;
+		left -= piece;
+	}
+	return cdst - static_cast<char*>(dst);
 }
 
 void ThreadedFileReader::Loop()
@@ -202,7 +223,7 @@ bool ThreadedFileReader::Decompress(void* target, u64 begin, u32 size)
 			if (bufsize <= bufoff)
 				return false;
 			u32 len = std::min(bufsize - bufoff, remaining);
-			write += CopyBlocks(write, static_cast<char*>(buf->ptr) + bufoff, len);
+			write += CopyBlocks(write, static_cast<char*>(buf->ptr) + bufoff, len, off);
 			remaining -= len;
 			off += len;
 		}
@@ -236,7 +257,7 @@ bool ThreadedFileReader::TryCachedRead(void*& buffer, u64& offset, u32& size, co
 		{
 			u32 off = offset - buf.offset;
 			u32 cpysize = std::min(size, bufsize - off);
-			size_t read = CopyBlocks(buffer, static_cast<char*>(buf.ptr) + off, cpysize);
+			size_t read = CopyBlocks(buffer, static_cast<char*>(buf.ptr) + off, cpysize, offset);
 			m_amtRead += read;
 			size -= cpysize;
 			offset += cpysize;

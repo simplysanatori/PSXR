@@ -107,7 +107,8 @@ private:
 	/// memcpy from internal to external blocks
 	/// `size` is in internal block bytes
 	/// Returns the number of external block bytes copied
-	size_t CopyBlocks(void* dst, const void* src, size_t size) const;
+	/// PSXR: `offset`: where src starts in the image.
+	size_t CopyBlocks(void* dst, const void* src, size_t size, u64 offset) const;
 
 	/// Main loop of read thread
 	void Loop();
