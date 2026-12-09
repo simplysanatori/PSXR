@@ -20,7 +20,9 @@
 //             press=FRAME:LEN:btn+btn (repeatable)  mash=FROM:TO:PERIOD:btn+btn (repeatable)
 //             vr=off|stereo|hmd  vrtest=PREFIX (pose/stereo experiment at the end, PNGs PREFIX-*.png)
 //             immtest=PREFIX (PS1 Immersive: head pose against the game's picture, PNGs PREFIX-*.png)
-//             hud=X:Y:W:H (immtest: a 2D rectangle of the frame that must not change)
+//             hud=X:Y:W:H (immtest: a 2D rectangle of the frame that must not change; combotest: in each eye)
+//             combotest=PREFIX (PS1 Geometry 3D + Immersive together: every combination, PNGs PREFIX-*.png)
+//             poses=refuse (answer false to PSXR_SET_VIEW_POSES)  hud2d=1 (combotest: hud= must not move)
 //             state_at=N state=PATH (save a state at frame N) | load_state=PATH (load before frame 0)
 //             seconds=S (run for S s of wall time; frames= still caps it) idle_us=N (sleep after a duped frame)
 //   psxr_test_host <core.so> <game> <system dir> <save dir> <frames> <out.png> [--no-serialize]   (old form)
@@ -803,7 +805,9 @@ struct Press
 
 struct RunSpec
 {
-  std::string core, game, png, vrtest, immtest, state, load_state;
+  std::string core, game, png, vrtest, immtest, combotest, state, load_state;
+  bool refuse_poses = false; // PSXR_SET_VIEW_POSES answered false
+  bool hud_2d = false;       // combotest: the hud= rectangle is a 2D piece (must not move); else only logged
   unsigned hud[4] = {}; // immtest: x, y, w, h of a rectangle that must stay the same
   unsigned frames = 300;
   unsigned state_at = 0;
@@ -858,6 +862,10 @@ struct Session
   unsigned views_flags = 0;
 
   // PSXR private calls
+  unsigned poses_calls = 0;
+  bool have_poses = false;
+  retro_vr_frame_state poses = {}; // last PSXR_SET_VIEW_POSES
+  unsigned poses_frame = 0;
   retro_vulkan_image depth_image = {};
   bool have_depth = false;
   unsigned depth_calls = 0;
@@ -1608,6 +1616,22 @@ bool Environment(unsigned cmd, void* data)
       FillFrameState(static_cast<retro_vr_frame_state*>(data));
       return true;
 
+    case RETRO_ENVIRONMENT_PSXR_SET_VIEW_POSES:
+    {
+      s.poses_calls++;
+      if (s.spec->refuse_poses || !data)
+        return false;
+      const auto* fs = static_cast<const retro_vr_frame_state*>(data);
+      if (!s.have_poses)
+        Log("frame %u: first PSXR_SET_VIEW_POSES (eyes %.4f / %.4f m, fov tan %.3f %.3f %.3f %.3f)", s.frame,
+            fs->eyes[0].position[0], fs->eyes[1].position[0], fs->eyes[0].fov_tan[0], fs->eyes[0].fov_tan[1],
+            fs->eyes[0].fov_tan[2], fs->eyes[0].fov_tan[3]);
+      s.poses = *fs;
+      s.have_poses = true;
+      s.poses_frame = s.frame;
+      return true;
+    }
+
     case RETRO_ENVIRONMENT_PSXR_SET_DEPTH_IMAGE:
     {
       const auto* d = static_cast<const retro_psxr_depth_image*>(data);
@@ -2220,6 +2244,253 @@ bool ImmersiveTest(const std::string& prefix)
   return ok;
 }
 
+// PS1 Geometry 3D and Immersive together (integration): the same game frame (state reloaded) in every combination.
+//  mono         stereo off, Immersive off: the reference picture
+//  stereo       Geometry 3D only (screen mode: 3D Depth, convergence probe)
+//  imm*         Immersive only (game field of view): pose 0, yaw 20, the head half an IPD left/right (IPD 0)
+//  both*        both: IPD 0 (must be mono in both eyes), 64 mm, yaw 20, and with the headset's field of view
+//  off-again    both off again: must be mono
+// Each eye of a side-by-side picture is compared on its own. The hud= rectangle (2D) must be the same in every eye of
+// every variant. Fails on: pose 0 / IPD 0 not the mono picture, off-again not mono, a 2D game (no immersive_ok)
+// changing at all, eyes the same where they should differ, missing tracked flag or poses.
+Picture EyeOf(const Picture& p, unsigned eye, unsigned eye_w)
+{
+  Picture out;
+  out.w = eye_w;
+  out.h = p.h;
+  out.rgba.resize(static_cast<size_t>(eye_w) * p.h * 4);
+  for (unsigned y = 0; y < p.h; y++)
+    std::memcpy(&out.rgba[static_cast<size_t>(y) * eye_w * 4], &p.rgba[(static_cast<size_t>(y) * p.w + eye * eye_w) * 4],
+                static_cast<size_t>(eye_w) * 4);
+  return out;
+}
+
+bool ComboTest(const std::string& prefix)
+{
+  Session& s = *s_session;
+  std::vector<uint8_t> state(s.core.retro_serialize_size());
+  if (state.empty() || !s.core.retro_serialize(state.data(), state.size()))
+  {
+    Log("combotest: serialize failed");
+    return false;
+  }
+  s.vr_status = RETRO_VIDEO_VIEWS_STATUS_PRESENTS | RETRO_VIDEO_VIEWS_STATUS_STEREO | RETRO_VIDEO_VIEWS_STATUS_HMD;
+  const bool game_3d = s.readback["psxr_ps1_immersive_ok"] == "true";
+  Log("combotest: psxr_ps1_immersive_ok = %s, psxr_ps1_has_3d = %s", s.readback["psxr_ps1_immersive_ok"].c_str(),
+      s.readback["psxr_ps1_has_3d"].c_str());
+
+  struct Variant
+  {
+    const char* name;
+    const char* stereo;
+    const char* immersive;
+    const char* fov;
+    Pose pose;
+    const char* separation = "100";
+  };
+  Pose p0;
+  Pose ipd0;
+  ipd0.ipd = 0.0f;
+  Pose yaw20;
+  yaw20.yaw_deg = 20.0f;
+  Pose left = ipd0, right = ipd0;
+  left.x_m = -0.032f;
+  right.x_m = 0.032f;
+  // Order matters: the core takes its origin from the head when Immersive is switched on (here: pose 0).
+  const Variant variants[] = {
+    {"mono", "disabled", "disabled", "game", p0},
+    {"stereo", "geometry", "disabled", "game", p0},
+    {"stereo-sep0", "geometry", "disabled", "game", p0, "0"},
+    {"imm", "disabled", "enabled", "game", p0},
+    {"imm-yaw20", "disabled", "enabled", "game", yaw20},
+    {"imm-left", "disabled", "enabled", "game", left},
+    {"imm-right", "disabled", "enabled", "game", right},
+    {"both-ipd0", "geometry", "enabled", "game", ipd0},
+    {"both", "geometry", "enabled", "game", p0},
+    {"both-yaw20", "geometry", "enabled", "game", yaw20},
+    {"imm-hs", "disabled", "enabled", "headset", p0},
+    {"imm-hs-left", "disabled", "enabled", "headset", left},
+    {"imm-hs-right", "disabled", "enabled", "headset", right},
+    {"both-hs", "geometry", "enabled", "headset", p0},
+    {"both-hs-yaw20", "geometry", "enabled", "headset", yaw20},
+    {"off-again", "disabled", "disabled", "game", p0},
+  };
+  struct Result
+  {
+    Picture pic;
+    bool sbs = false;
+    unsigned views = 0, flags = 0;
+    bool poses = false;
+    retro_vr_frame_state fs = {};
+  };
+  std::map<std::string, Result> res;
+  for (const Variant& v : variants)
+  {
+    const std::pair<const char*, const char*> opts[] = {
+      {"psxr_ps1_stereo", v.stereo}, {"psxr_ps1_immersive", v.immersive}, {"psxr_ps1_immersive_fov", v.fov},
+      {"psxr_ps1_stereo_separation", v.separation}};
+    for (const auto& [k, val] : opts)
+    {
+      if (s.options[k] != val)
+      {
+        s.options[k] = val;
+        s.options_changed = true;
+      }
+    }
+    s.pose = v.pose;
+    s.have_poses = false;
+    if (!s.core.retro_unserialize(state.data(), state.size()))
+      Log("combotest: unserialize failed before %s", v.name);
+    RunFrames(12);
+    Result& r = res[v.name];
+    if (!Grab(&r.pic, prefix + "-" + v.name + ".png"))
+      return false;
+    r.views = static_cast<unsigned>(s.views.size());
+    r.flags = s.views_flags;
+    r.sbs = (s.views.size() == 2 && s.views[1].x != 0);
+    r.poses = s.have_poses && s.poses_frame + 1 >= s.frame;
+    r.fs = s.poses;
+    std::string vdesc;
+    for (const auto& vw : s.views)
+    {
+      char buf[64];
+      std::snprintf(buf, sizeof(buf), " [eye %u %u,%u %ux%u]", vw.eye, vw.x, vw.y, vw.width, vw.height);
+      vdesc += buf;
+    }
+    Log("combotest %s: frame %ux%u, %u views%s, flags %u (tracked %s), poses %s", v.name, r.pic.w, r.pic.h, r.views,
+        vdesc.c_str(), r.flags, (r.flags & RETRO_VIDEO_VIEWS_FLAG_TRACKED) ? "yes" : "no", r.poses ? "sent" : "none");
+    if (r.poses)
+      Log("combotest %s: poses eyes x %.4f %.4f m, fov tan %.3f %.3f %.3f %.3f", v.name, r.fs.eyes[0].position[0],
+          r.fs.eyes[1].position[0], r.fs.eyes[0].fov_tan[0], r.fs.eyes[0].fov_tan[1], r.fs.eyes[0].fov_tan[2],
+          r.fs.eyes[0].fov_tan[3]);
+  }
+
+  const Picture& mono = res["mono"].pic;
+  const unsigned W = mono.w, H = mono.h;
+  bool ok = true;
+  auto fail = [&](const char* what, const char* name) {
+    Log("combotest FAIL: %s (%s)", what, name);
+    ok = false;
+  };
+  // Eye `e` of a variant (the whole picture for a flat one).
+  auto eye = [&](const char* name, unsigned e) -> Picture {
+    const Result& r = res[name];
+    if (r.pic.w == 2 * W)
+      return EyeOf(r.pic, e, W);
+    return r.pic;
+  };
+  auto exact = [&](const Picture& a, const Picture& b) {
+    return (a.w == b.w && a.h == b.h) ? ExactDiffPixels(a, b, 0, 0, a.w, a.h) : static_cast<size_t>(a.w) * a.h;
+  };
+  auto describe = [&](const char* what, const Picture& a, const Picture& b) {
+    if (a.w != b.w || a.h != b.h)
+    {
+      Log("combotest %s: sizes differ", what);
+      return;
+    }
+    const size_t n = exact(a, b);
+    const Diff d = Compare(a, 0, 0, b, 0, 0, a.w, a.h);
+    double e_top, e_bottom, c_x;
+    const int sh_top = BestShift(a, b, a.h / 8, a.h * 3 / 8, 48, &e_top);
+    const int sh_bottom = BestShift(a, b, a.h * 5 / 8, a.h * 7 / 8, 48, &e_bottom);
+    const int pr_x = ProfileShift(a, b, false, static_cast<int>(a.w * 3 / 4), &c_x);
+    Log("combotest %s: %zu pixels differ (%.2f%%), mean abs diff %.2f, %.1f%% by >8; shift top band %+d px (err %.1f), "
+        "bottom band %+d px (err %.1f); edge profile x %+d px (corr %.2f)",
+        what, n, 100.0 * n / (double(a.w) * a.h), d.mad, d.changed_percent, sh_top, e_top, sh_bottom, e_bottom, pr_x,
+        c_x);
+  };
+  auto hud = [&](const char* name, const Picture& p) -> size_t {
+    if (!s.spec->hud[2] || !s.spec->hud[3] || p.w != W)
+      return 0;
+    return ExactDiffPixels(mono, p, s.spec->hud[0], s.spec->hud[1], s.spec->hud[2], s.spec->hud[3]);
+  };
+
+  for (const Variant& v : variants)
+  {
+    const Result& r = res[v.name];
+    if (r.pic.h != H || (r.pic.w != W && r.pic.w != 2 * W))
+    {
+      fail("unexpected frame size", v.name);
+      continue;
+    }
+    for (unsigned e = 0; e < (r.pic.w == 2 * W ? 2u : 1u); e++)
+    {
+      char what[96];
+      std::snprintf(what, sizeof(what), "mono vs %s%s", v.name, r.pic.w == W ? "" : (e ? " right" : " left"));
+      const Picture p = eye(v.name, e);
+      describe(what, mono, p);
+      if (s.spec->hud[2])
+      {
+        const size_t h = hud(v.name, p);
+        Log("combotest %s: HUD %u,%u %ux%u: %zu pixels differ from mono", what, s.spec->hud[0], s.spec->hud[1],
+            s.spec->hud[2], s.spec->hud[3], h);
+        // Only a real 2D piece has to stay (Crash's titles and icons go through the GTE: 3D, they move).
+        if (h && s.spec->hud_2d)
+          fail("2D (hud=) moved", what);
+      }
+      if (!game_3d && exact(mono, p) != 0)
+        fail("a 2D game's picture changed", what);
+    }
+    const bool tracked = (r.flags & RETRO_VIDEO_VIEWS_FLAG_TRACKED) != 0;
+    const bool want_tracked = game_3d && std::strcmp(v.immersive, "enabled") == 0;
+    if (tracked != want_tracked)
+      fail(want_tracked ? "not tracked" : "tracked", v.name);
+    if (tracked && !s.spec->refuse_poses && !r.poses)
+      fail("tracked frame without poses", v.name);
+    const bool want_views = want_tracked || (std::strcmp(v.stereo, "geometry") == 0);
+    if ((r.views == 2) != want_views || (r.sbs != (std::strcmp(v.stereo, "geometry") == 0) && r.views == 2))
+      fail("views", v.name);
+  }
+
+  // Stereo pairs: the eyes against each other.
+  for (const char* name : {"stereo", "both-ipd0", "both", "both-yaw20", "both-hs", "both-hs-yaw20"})
+  {
+    char what[64];
+    std::snprintf(what, sizeof(what), "%s left vs right", name);
+    describe(what, eye(name, 0), eye(name, 1));
+  }
+  if (exact(mono, res["off-again"].pic) != 0)
+    fail("off again isn't mono", "off-again");
+  if (game_3d)
+  {
+    // Pose 0 and IPD 0 with both on: the mono picture in each eye.
+    if (exact(mono, res["imm"].pic) != 0)
+      fail("Immersive pose 0 isn't mono", "imm");
+    // Geometry 3D's own floor: separation 0 in screen mode against mono (drawing both eyes isn't bit-exact
+    // with drawing one; logged above). Both on, pose 0, IPD 0 must be exactly that picture in each eye.
+    if (exact(eye("stereo-sep0", 0), eye("both-ipd0", 0)) != 0 || exact(eye("stereo-sep0", 1), eye("both-ipd0", 1)) != 0)
+      fail("both, pose 0, IPD 0 isn't the separation 0 stereo picture in each eye", "both-ipd0");
+    if (exact(eye("both-ipd0", 0), eye("both-ipd0", 1)) != 0)
+      fail("both, pose 0, IPD 0: the eyes differ", "both-ipd0");
+    if (exact(eye("both", 0), eye("both", 1)) == 0)
+      fail("both: the eyes are the same", "both");
+    // Each eye of the pair against the head camera moved there (the GTE's own maths): the mapping.
+    describe("both left vs imm-left", eye("both", 0), res["imm-left"].pic);
+    describe("both right vs imm-right", eye("both", 1), res["imm-right"].pic);
+    describe("both left vs imm (centre)", eye("both", 0), res["imm"].pic);
+    describe("both-hs left vs imm-hs-left", eye("both-hs", 0), res["imm-hs-left"].pic);
+    describe("both-hs right vs imm-hs-right", eye("both-hs", 1), res["imm-hs-right"].pic);
+    describe("both-hs left vs imm-hs (centre)", eye("both-hs", 0), res["imm-hs"].pic);
+    // The head turned: the scene turns in both eyes, like Immersive alone.
+    describe("both left vs both-yaw20 left", eye("both", 0), eye("both-yaw20", 0));
+    describe("both right vs both-yaw20 right", eye("both", 1), eye("both-yaw20", 1));
+    describe("imm vs imm-yaw20", res["imm"].pic, res["imm-yaw20"].pic);
+    describe("both-hs left vs both-hs-yaw20 left", eye("both-hs", 0), eye("both-hs-yaw20", 0));
+    // Poses: stereo pictures carry each eye's position, IPD apart.
+    const Result& b = res["both"];
+    if (b.poses && std::abs((b.fs.eyes[1].position[0] - b.fs.eyes[0].position[0]) - 0.064f) > 1e-4f)
+      fail("both: poses aren't the eyes'", "both");
+    const Result& m = res["imm"];
+    if (m.poses && std::abs(m.fs.eyes[1].position[0] - m.fs.eyes[0].position[0]) > 1e-6f)
+      fail("imm: one picture, the poses should be the head's centre", "imm");
+  }
+  Log("combotest: %s (view poses calls %u)", ok ? "all checks passed" : "FAILED", s.poses_calls);
+  s.options["psxr_ps1_immersive"] = "disabled";
+  s.options["psxr_ps1_stereo"] = "disabled";
+  s.options_changed = true;
+  return ok;
+}
+
 bool RunCore(const RunSpec& spec)
 {
   Session session;
@@ -2367,6 +2638,8 @@ bool RunCore(const RunSpec& spec)
       image_ok &= VRTest(spec.vrtest);
     if (!spec.immtest.empty())
       image_ok &= ImmersiveTest(spec.immtest);
+    if (!spec.combotest.empty())
+      image_ok &= ComboTest(spec.combotest);
   }
 
   ContextDestroy();
@@ -2374,8 +2647,9 @@ bool RunCore(const RunSpec& spec)
   DestroyHWContext();
   c.retro_deinit();
   if (session.vr_status_calls || session.views_calls)
-    Log("VR calls: status %u, set_views %u, frame_state %u, head_pose %u", session.vr_status_calls,
-        session.views_calls, session.vr_frame_state_calls, session.vr_head_pose_calls);
+    Log("VR calls: status %u, set_views %u, frame_state %u, head_pose %u, view_poses %u%s", session.vr_status_calls,
+        session.views_calls, session.vr_frame_state_calls, session.vr_head_pose_calls, session.poses_calls,
+        spec.refuse_poses ? " (refused)" : "");
 
   SignalSnapshot sig_after;
   sig_after.Take();
@@ -2500,6 +2774,12 @@ bool ParseRunArg(RunSpec& spec, const std::string& arg)
     spec.vrtest = value;
   else if (key == "immtest")
     spec.immtest = value;
+  else if (key == "combotest")
+    spec.combotest = value;
+  else if (key == "hud2d")
+    spec.hud_2d = (value == "1");
+  else if (key == "poses")
+    spec.refuse_poses = (value == "refuse");
   else if (key == "hud")
   {
     const auto f = Split(value, ':');
