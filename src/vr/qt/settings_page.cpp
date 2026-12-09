@@ -51,8 +51,9 @@ const std::vector<PageInfo>& GetPages()
   return pages;
 }
 
-SettingsPage::SettingsPage(StoreBridge* bridge, std::vector<MenuSection> sections, QWidget* parent)
-    : QWidget(parent), m_bridge(bridge), m_sections(std::move(sections))
+SettingsPage::SettingsPage(StoreBridge* bridge, std::vector<MenuSection> sections, QWidget* parent,
+                           RowFilter filter)
+    : QWidget(parent), m_bridge(bridge), m_sections(std::move(sections)), m_filter(std::move(filter))
 {
   Build();
   Read();
@@ -86,7 +87,8 @@ void SettingsPage::Build()
     int line = 0;
     for (const SettingRow& setting : GetSettingRows())
     {
-      if (setting.section != section || setting.kind == RowKind::Header)
+      if (setting.section != section || setting.kind == RowKind::Header ||
+          (m_filter && !m_filter(setting)))
         continue;
       Row row;
       row.row = &setting;

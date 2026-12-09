@@ -18,10 +18,13 @@ add_library(psxr_vr_qt STATIC
 	settings_page.cpp
 	settings_page.h
 	store_bridge.cpp
-	store_bridge.h)
+	store_bridge.h
+	vr_page.cpp
+	vr_page.h)
 set_target_properties(psxr_vr_qt PROPERTIES AUTOMOC ON)
 # The menu's headers have a member named `slots`: Q_SIGNALS and Q_EMIT here, not the keywords.
-target_compile_definitions(psxr_vr_qt PUBLIC QT_NO_KEYWORDS)
+# PRIVATE: pcsx2-qt links this and keeps its keywords (its PSXR files turn them off themselves).
+target_compile_definitions(psxr_vr_qt PRIVATE QT_NO_KEYWORDS)
 target_link_libraries(psxr_vr_qt PUBLIC Qt6::Widgets psxr_vr_menu psxr_vr_input psxr_vr_padart)
 if(NOT MSVC)
 	target_compile_options(psxr_vr_qt PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
@@ -29,5 +32,6 @@ endif()
 
 add_executable(qt_pages_test tests/qt_pages_test.cpp)
 target_link_libraries(qt_pages_test PRIVATE psxr_vr_qt psxr_vr_controls)
+target_compile_definitions(qt_pages_test PRIVATE QT_NO_KEYWORDS)
 add_test(NAME qt_pages COMMAND qt_pages_test)
 set_tests_properties(qt_pages PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
