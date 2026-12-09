@@ -1495,6 +1495,17 @@ static bool CreateVulkanDevice(retro_vulkan_context* context, VkInstance instanc
 	context->presentation_queue_family_index = context->queue_family_index;
 	return true;
 }
+
+// Negotiation v2: same as above, but the device comes from the frontend's wrapper, so a
+// frontend that runs several cores can give every one of them the device it already has.
+static bool CreateVulkanDevice2(retro_vulkan_context* context, VkInstance instance, VkPhysicalDevice gpu,
+	VkSurfaceKHR surface, PFN_vkGetInstanceProcAddr get_instance_proc_addr,
+	retro_vulkan_create_device_wrapper_t create_device_wrapper, void* opaque)
+{
+	VKLibretro::Init.create_device_wrapper = create_device_wrapper;
+	VKLibretro::Init.create_device_wrapper_opaque = opaque;
+	return CreateVulkanDevice(context, instance, gpu, surface, get_instance_proc_addr, nullptr, 0, nullptr, 0, nullptr);
+}
 #endif
 
 // The GL half of the same story, and it is not the same story at all, because
@@ -2067,6 +2078,8 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
 			GetVulkanApplicationInfo,
 			CreateVulkanDevice,
 			nullptr, // destroy_device
+			nullptr, // create_instance
+			CreateVulkanDevice2,
 		};
 		environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE, (void*)&neg_iface);
 

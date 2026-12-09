@@ -74,6 +74,18 @@ namespace VKLibretro
 		if (info.pEnabledFeatures || Init.required_features)
 			info.pEnabledFeatures = &features;
 
+		if (Init.create_device_wrapper)
+		{
+			// v2: the frontend creates the device (or returns its own shared one) and keeps
+			// ownership; GSDeviceVK already skips destroying Init.device.
+			const VkDevice device = Init.create_device_wrapper(physicalDevice, Init.create_device_wrapper_opaque, &info);
+			if (device == VK_NULL_HANDLE)
+				return VK_ERROR_INITIALIZATION_FAILED;
+			*pDevice = device;
+			Init.device = device;
+			return VK_SUCCESS;
+		}
+
 		const VkResult res = s_vkCreateDevice_org(physicalDevice, &info, pAllocator, pDevice);
 		if (res == VK_SUCCESS)
 			Init.device = *pDevice;

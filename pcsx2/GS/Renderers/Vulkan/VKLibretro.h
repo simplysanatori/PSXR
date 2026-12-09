@@ -46,6 +46,11 @@ namespace VKLibretro
 		const char** required_device_layers = nullptr;
 		unsigned num_required_device_layers = 0;
 		const VkPhysicalDeviceFeatures* required_features = nullptr;
+
+		// Negotiation v2: the frontend makes the device from our create info
+		// (and may hand back one it already owns). Null under v1.
+		VkDevice (*create_device_wrapper)(VkPhysicalDevice gpu, void* opaque, const VkDeviceCreateInfo* create_info) = nullptr;
+		void* create_device_wrapper_opaque = nullptr;
 	};
 	extern InitInfo Init;
 
