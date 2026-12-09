@@ -108,6 +108,6 @@ if [ -z "$SKIP_STEAM" ]; then
 fi
 
 echo
-[ -f "$DATA/launch.conf" ] || echo "Next: put the BIOS in $DATA/system/pcsx2/bios and write $DATA/launch.conf (CONSOLE=ps2, GAME=/path/to/game)."
+[ -f "$DATA/launch.conf" ] || echo "Next: put the PS2 BIOS in $DATA/system/pcsx2/bios, the PS1 BIOS in $DATA/system, and write $DATA/launch.conf (CONSOLE=ps2, GAME=/path/to/game)."
 [ -z "$SKIP_STEAM" ] && echo "Steam library entry \"$NAME\" (appid $APPID) runs $DEST/psxr.sh."
 echo "PSXR $VERSION (Dev) is installed."
