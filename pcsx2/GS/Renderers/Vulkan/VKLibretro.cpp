@@ -26,6 +26,8 @@ namespace VKLibretro
 	static PFN_vkGetDeviceProcAddr s_vkGetDeviceProcAddr_org;
 	static PFN_vkCreateDevice s_vkCreateDevice_org;
 	static PFN_vkQueueSubmit s_vkQueueSubmit_org;
+	static PFN_vkQueueWaitIdle s_vkQueueWaitIdle_org;
+	static PFN_vkDeviceWaitIdle s_vkDeviceWaitIdle_org;
 
 	static void AddNameUnique(std::vector<const char*>& list, const char* value)
 	{
@@ -105,6 +107,28 @@ namespace VKLibretro
 		return res;
 	}
 
+	// The waits use the queue too (vkDeviceWaitIdle every queue of the device): under the same lock,
+	// so a present on the frontend's thread (pcsx2-qt's Flat presenter) never overlaps them.
+	static VKAPI_ATTR VkResult VKAPI_CALL vkQueueWaitIdle_libretro(VkQueue queue)
+	{
+		if (s_hw_render)
+			s_hw_render->lock_queue(s_hw_render->handle);
+		const VkResult res = s_vkQueueWaitIdle_org(queue);
+		if (s_hw_render)
+			s_hw_render->unlock_queue(s_hw_render->handle);
+		return res;
+	}
+
+	static VKAPI_ATTR VkResult VKAPI_CALL vkDeviceWaitIdle_libretro(VkDevice device)
+	{
+		if (s_hw_render)
+			s_hw_render->lock_queue(s_hw_render->handle);
+		const VkResult res = s_vkDeviceWaitIdle_org(device);
+		if (s_hw_render)
+			s_hw_render->unlock_queue(s_hw_render->handle);
+		return res;
+	}
+
 	static VKAPI_ATTR PFN_vkVoidFunction Intercept(PFN_vkVoidFunction fptr, const char* pName);
 
 	static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr_libretro(VkDevice device, const char* pName)
@@ -140,6 +164,16 @@ namespace VKLibretro
 		{
 			s_vkQueueSubmit_org = reinterpret_cast<PFN_vkQueueSubmit>(fptr);
 			return reinterpret_cast<PFN_vkVoidFunction>(vkQueueSubmit_libretro);
+		}
+		if (!std::strcmp(pName, "vkQueueWaitIdle"))
+		{
+			s_vkQueueWaitIdle_org = reinterpret_cast<PFN_vkQueueWaitIdle>(fptr);
+			return reinterpret_cast<PFN_vkVoidFunction>(vkQueueWaitIdle_libretro);
+		}
+		if (!std::strcmp(pName, "vkDeviceWaitIdle"))
+		{
+			s_vkDeviceWaitIdle_org = reinterpret_cast<PFN_vkDeviceWaitIdle>(fptr);
+			return reinterpret_cast<PFN_vkVoidFunction>(vkDeviceWaitIdle_libretro);
 		}
 		return fptr;
 	}
