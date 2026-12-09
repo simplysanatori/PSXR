@@ -12,6 +12,7 @@
 
 #include "vr/post/post_shaders.h"
 #include "vr/post/shader_files.h"
+#include "vr/post/super_res.h"
 #include "vr/settings_keys.h"
 
 namespace PSXR::VR::UI {
@@ -150,6 +151,29 @@ std::vector<SettingRow> MakeRows() {
     // tooltips and order: Shader, then Custom Shader or Shader Strength and CRT Curvature). It goes
     // right below the 3D block. ----
     {
+        // PSXR super resolution: Azahar's Super Resolution and Sharpness, first in the Picture
+        // block (Azahar's Graphics order: before Frame Generation and Shader). Drafts as Azahar's;
+        // SGSR 2's tooltip says PlayStation cores where Azahar's says 3DS games.
+        using Post::SuperResMode;
+        rows.push_back(Choice(
+            SuperResolution, Keys::kSuperResolution, MenuSection::Display, RowKind::Segmented,
+            "Super Resolution", "Sharpens or upscales the game's picture.",
+            Keys::kSuperResolutionDefault, Scope::PerGame,
+            {{Post::SuperResLabel(SuperResMode::Off), 0, {}},
+             {Post::SuperResLabel(SuperResMode::AmdCas), 1, "Sharpens the picture."},
+             {Post::SuperResLabel(SuperResMode::Sgsr1), 2, "Upscales from the current frame."},
+             {Post::SuperResLabel(SuperResMode::Sgsr2), 3,
+              "Blends earlier frames to upscale, like SGSR 2, but guesses motion from the picture "
+              "since PlayStation games give no motion data."}}));
+        SettingRow sharpness = Slider(SuperResolutionSharpness, Keys::kSuperResolutionSharpness,
+                                      MenuSection::Display, "Sharpness",
+                                      "How strongly edges are sharpened.",
+                                      Keys::kSuperResolutionSharpnessDefault, Scope::PerGame, 0,
+                                      100, 5, "%", 0);
+        sharpness.shown_if = [](const SettingState& state) {
+            return state.Get(SuperResolution) > 0.0;
+        };
+        rows.push_back(std::move(sharpness));
         std::vector<SettingOption> choices;
         for (const Post::PostShaderId id : Post::ShadersFor("")) {
             choices.push_back({Post::ShaderLabel(id), static_cast<double>(id), {}});
@@ -418,7 +442,9 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
     // PSXR shaders: Immersive has no screen; the shader runs on the screen modes only (3D Depth
     // Off, plain 2D, included). ImmersiveOn is the one place that knows how Immersive is chosen.
     if ((row.id == SettingId::Shader || row.id == SettingId::CustomShader ||
-         row.id == SettingId::ShaderStrength || row.id == SettingId::CrtCurvature) &&
+         row.id == SettingId::ShaderStrength || row.id == SettingId::CrtCurvature ||
+         row.id == SettingId::SuperResolution || // PSXR super resolution
+         row.id == SettingId::SuperResolutionSharpness) &&
         ImmersiveOn(state)) {
         return Lock::NoScreen;
     }
@@ -435,8 +461,8 @@ std::string ExplainLock(Lock lock) {
         return "This headset's runtime can't curve the screen.";
     case Lock::NoImmersive:
         return "This game has no Immersive yet.";
-    case Lock::NoScreen: // PSXR shaders, draft
-        return "Immersive has no screen to put a shader on.";
+    case Lock::NoScreen: // PSXR shaders: the approved hint for a row Immersive locks (2026-12-09)
+        return "Turn off Immersive Mode to change it.";
     case Lock::None:
         break;
     }

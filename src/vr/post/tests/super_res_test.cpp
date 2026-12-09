@@ -9,7 +9,12 @@
 #include <cstdio>
 #include <utility>
 
+#include <algorithm>
+#include <string>
+
+#include "vr/menu/menu_settings.h"
 #include "vr/post/glsl_compile.h"
+#include "vr/settings_keys.h"
 #include "vr/post/super_res.h"
 
 namespace {
@@ -82,9 +87,52 @@ void Compiles() {
     CHECK(std::string(SuperResLabel(SuperResMode::Sgsr2)) == "SGSR 2");
 }
 
+// PSXR: the rows (Azahar's names and choices), shown, locked, stored.
+void MenuRows() {
+    using namespace PSXR::VR;
+    using namespace PSXR::VR::UI;
+    g_name = "menu rows";
+    SettingState state;
+    const auto shown = [&](SettingId id) {
+        const auto rows = GetRows(MenuSection::Display, state);
+        return std::any_of(rows.begin(), rows.end(),
+                           [&](const SettingRow* r) { return r->id == id; });
+    };
+    const auto index = [&](SettingId id) {
+        const auto rows = GetRows(MenuSection::Display, state);
+        return std::find_if(rows.begin(), rows.end(),
+                            [&](const SettingRow* r) { return r->id == id; }) - rows.begin();
+    };
+    const SettingRow& row = GetSettingRow(SettingId::SuperResolution);
+    CHECK(row.label == "Super Resolution" && row.scope == Scope::PerGame);
+    CHECK(row.options.size() == 4 && row.options[1].label == "AMD CAS" &&
+          row.options[3].label == "SGSR 2");
+    // Off by default, Sharpness hidden; before Shader (Azahar's order).
+    CHECK(state.Get(SettingId::SuperResolution) == 0.0);
+    CHECK(shown(SettingId::SuperResolution) && !shown(SettingId::SuperResolutionSharpness));
+    CHECK(index(SettingId::SuperResolution) < index(SettingId::Shader));
+    state.Set(SettingId::SuperResolution, 2);
+    CHECK(shown(SettingId::SuperResolutionSharpness));
+    CHECK(index(SettingId::SuperResolutionSharpness) == index(SettingId::SuperResolution) + 1);
+    CHECK(FormatValue(GetSettingRow(SettingId::SuperResolutionSharpness), 75) == "75%");
+    // Locked in Immersive, with the approved hint.
+    CHECK(GetLock(row, state) == Lock::None);
+    state.Set(SettingId::Display, Keys::kDisplayImmersive);
+    CHECK(GetLock(row, state) == Lock::NoScreen);
+    CHECK(GetLock(GetSettingRow(SettingId::SuperResolutionSharpness), state) == Lock::NoScreen);
+    CHECK(ExplainLock(Lock::NoScreen) == "Turn off Immersive Mode to change it.");
+    // Stored under Azahar's values.
+    MemorySettingsStore store;
+    WriteSetting(store, SettingId::SuperResolution, 3, Scope::Global, "");
+    CHECK(store.GetInt(Keys::kSuperResolution, -1) == 3);
+    SetDefaults(store);
+    CHECK(store.GetDouble(Keys::kSuperResolutionSharpness, 0) == 75.0);
+}
+
 } // namespace
 
 int main() {
+    MenuRows();
     Scale();
     OutputSize();
     Compiles();

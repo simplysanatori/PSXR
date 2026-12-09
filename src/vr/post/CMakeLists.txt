@@ -46,5 +46,5 @@ add_test(NAME post_shaders COMMAND post_shaders_test)
 
 # PSXR super resolution: Azahar's Super Resolution tests.
 add_executable(super_res_test tests/super_res_test.cpp)
-target_link_libraries(super_res_test PRIVATE psxr_vr)
+target_link_libraries(super_res_test PRIVATE psxr_vr psxr_vr_menu)
 add_test(NAME super_res COMMAND super_res_test)
