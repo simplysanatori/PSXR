@@ -36,6 +36,7 @@
 #include <QtWidgets/QApplication>
 #include <QtCore/QThread>
 #include <QtGui/QAction>
+#include <QtWidgets/QAbstractButton>
 #include <QtWidgets/QMenu>
 
 #include <atomic>
@@ -150,101 +151,6 @@ public:
 	}
 };
 
-#ifdef PSXR_DESKTOP_TEST_DRIVER // CMake PSXR_DESKTOP_TEST_DRIVER, off in release builds
-// Test driver (PSXR_DESKTOP_SCRIPT=<file>): lines "SECONDS ACTION [ARG]" from the start, for the
-// desktop runs: flat 0|1, flat3d 0|1|2, swap 0|1, depth N (3D Depth, global), immersive (the
-// hotkey), grab PNG (the screen), pad BUTTON (a DualShock press), sweep (the settings window's
-// pages: opens, fits 1280x800, the pad reaches every control), quit. Nothing runs without the
-// variable.
-void RunScript(const QString& path)
-{
-	QFile file(path);
-	if (!file.open(QIODevice::ReadOnly))
-		return;
-	while (!file.atEnd())
-	{
-		const QString line = QString::fromUtf8(file.readLine()).trimmed();
-		if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
-			continue;
-		const QStringList parts = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
-		const int ms = static_cast<int>(parts.value(0).toDouble() * 1000.0);
-		const QString action = parts.value(1);
-		const QString arg = parts.mid(2).join(QLatin1Char(' '));
-		QTimer::singleShot(ms, qApp, [action, arg]() {
-			Console.WriteLn("PSXR script: %s %s", action.toUtf8().constData(), arg.toUtf8().constData());
-			if (action == QLatin1String("flat"))
-				PsxrDesktop::SetFlat(arg.toInt() != 0);
-			else if (action == QLatin1String("flat3d"))
-				PsxrDesktop::Store()->Set(PSXR::VR::Keys::kFlat3D, static_cast<int64_t>(arg.toInt()));
-			else if (action == QLatin1String("swap"))
-				PsxrDesktop::Store()->Set(PSXR::VR::Keys::kFlatSwapEyes, arg.toInt() != 0);
-			else if (action == QLatin1String("depth"))
-				PSXR::VR::UI::WriteSetting(*PsxrDesktop::Store(), PSXR::VR::UI::SettingId::ThreeDDepth, arg.toDouble(),
-					PSXR::VR::UI::Scope::Global, {});
-			else if (action == QLatin1String("immersive"))
-				PsxrDesktop::ToggleImmersiveMode();
-			else if (action == QLatin1String("grab"))
-			{
-				const QImage image = QGuiApplication::primaryScreen()->grabWindow(0).toImage();
-				Console.WriteLn("PSXR script: grab %dx%d -> %s (%s)", image.width(), image.height(),
-					arg.toUtf8().constData(), image.save(arg) ? "saved" : "failed");
-				// The game's own window (its Vulkan surface) as well: <name>-game.png.
-				for (QWindow* w : QGuiApplication::allWindows())
-				{
-					if (w->surfaceType() != QSurface::VulkanSurface || !w->isExposed())
-						continue;
-					const QImage game = QGuiApplication::primaryScreen()->grabWindow(w->winId()).toImage();
-					QString path = arg;
-					path.replace(QStringLiteral(".png"), QStringLiteral("-game.png"));
-					Console.WriteLn("PSXR script: game window %dx%d -> %s (%s)", game.width(), game.height(),
-						path.toUtf8().constData(), game.save(path) ? "saved" : "failed");
-					break;
-				}
-			}
-			else if (action == QLatin1String("pad"))
-				Console.WriteLn("PSXR script: pad %s %s", arg.toUtf8().constData(),
-					PsxrVrHost::TestPress(arg.toStdString()) ? "pressed" : "not pressed");
-			else if (action == QLatin1String("sweep"))
-			{
-				for (QWidget* w : QApplication::topLevelWidgets())
-				{
-					if (!w->inherits("MainWindow"))
-						continue;
-					if (auto* settings = w->findChild<QAction*>(QStringLiteral("actionSettings")))
-						settings->trigger();
-				}
-				QTimer::singleShot(1500, qApp, [] {
-					for (QWidget* w : QApplication::topLevelWidgets())
-					{
-						if (!w->inherits("SettingsWindow") || !w->isVisible())
-							continue;
-						int passed = 0, pages = 0;
-						for (const PSXR::VR::QtUi::SweepPage& p :
-							PSXR::VR::QtUi::SweepPages(w, QStringLiteral("Settings"), QStringLiteral("settingsCategory"), QRect(0, 0, 1280, 800)))
-						{
-							Console.WriteLn("PSXR %s", p.Describe().toUtf8().constData());
-							passed += p.Passed() ? 1 : 0;
-							pages++;
-						}
-						Console.WriteLn("PSXR sweep: %d of %d pages pass", passed, pages);
-						w->close();
-					}
-				});
-			}
-			else if (action == QLatin1String("quit"))
-			{
-				for (QWidget* w : QApplication::topLevelWidgets())
-				{
-					if (w->inherits("MainWindow"))
-						QMetaObject::invokeMethod(w, "requestExit", Qt::QueuedConnection, Q_ARG(bool, false));
-				}
-			}
-		});
-	}
-}
-
-#endif
-
 // ---- Any gamepad works the Qt windows (PLAN.md "Menus: VR and Qt"; Azahar's FramePadNav) ----
 //
 // PCSX2's InputManager hands over every button ImGui did not take (InputManager::
@@ -311,6 +217,130 @@ void OnPad(GenericInputBinding binding, float value)
 			s_pad_nav->Apply(a);
 	}, Qt::QueuedConnection);
 }
+
+#ifdef PSXR_DESKTOP_TEST_DRIVER // CMake PSXR_DESKTOP_TEST_DRIVER, off in release builds
+// Test driver (PSXR_DESKTOP_SCRIPT=<file>): lines "SECONDS ACTION [ARG]" from the start, for the
+// desktop runs: flat 0|1, flat3d 0|1|2, swap 0|1, depth N (3D Depth, global), immersive (the
+// hotkey), grab PNG (the screen), pad BUTTON (a DualShock press), sweep (the settings window's
+// pages: opens, fits 1280x800, the pad reaches every control), quit. Nothing runs without the
+// variable.
+void RunScript(const QString& path)
+{
+	QFile file(path);
+	if (!file.open(QIODevice::ReadOnly))
+		return;
+	while (!file.atEnd())
+	{
+		const QString line = QString::fromUtf8(file.readLine()).trimmed();
+		if (line.isEmpty() || line.startsWith(QLatin1Char('#')))
+			continue;
+		const QStringList parts = line.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+		const int ms = static_cast<int>(parts.value(0).toDouble() * 1000.0);
+		const QString action = parts.value(1);
+		const QString arg = parts.mid(2).join(QLatin1Char(' '));
+		QTimer::singleShot(ms, qApp, [action, arg]() {
+			Console.WriteLn("PSXR script: %s %s", action.toUtf8().constData(), arg.toUtf8().constData());
+			if (action == QLatin1String("flat"))
+				PsxrDesktop::SetFlat(arg.toInt() != 0);
+			else if (action == QLatin1String("flat3d"))
+				PsxrDesktop::Store()->Set(PSXR::VR::Keys::kFlat3D, static_cast<int64_t>(arg.toInt()));
+			else if (action == QLatin1String("swap"))
+				PsxrDesktop::Store()->Set(PSXR::VR::Keys::kFlatSwapEyes, arg.toInt() != 0);
+			else if (action == QLatin1String("depth"))
+				PSXR::VR::UI::WriteSetting(*PsxrDesktop::Store(), PSXR::VR::UI::SettingId::ThreeDDepth, arg.toDouble(),
+					PSXR::VR::UI::Scope::Global, {});
+			else if (action == QLatin1String("immersive"))
+				PsxrDesktop::ToggleImmersiveMode();
+			else if (action == QLatin1String("grab"))
+			{
+				const QImage image = QGuiApplication::primaryScreen()->grabWindow(0).toImage();
+				Console.WriteLn("PSXR script: grab %dx%d -> %s (%s)", image.width(), image.height(),
+					arg.toUtf8().constData(), image.save(arg) ? "saved" : "failed");
+				// The game's own window (its Vulkan surface) as well: <name>-game.png.
+				for (QWindow* w : QGuiApplication::allWindows())
+				{
+					if (w->surfaceType() != QSurface::VulkanSurface || !w->isExposed())
+						continue;
+					const QImage game = QGuiApplication::primaryScreen()->grabWindow(w->winId()).toImage();
+					QString path = arg;
+					path.replace(QStringLiteral(".png"), QStringLiteral("-game.png"));
+					Console.WriteLn("PSXR script: game window %dx%d -> %s (%s)", game.width(), game.height(),
+						path.toUtf8().constData(), game.save(path) ? "saved" : "failed");
+					break;
+				}
+			}
+			else if (action == QLatin1String("pad"))
+				Console.WriteLn("PSXR script: pad %s %s", arg.toUtf8().constData(),
+					PsxrVrHost::TestPress(arg.toStdString()) ? "pressed" : "not pressed");
+			else if (action == QLatin1String("navpad"))
+			{
+				// PCSX2's generic pad events as InputManager hands them over (press, then let go).
+				static const std::map<QString, GenericInputBinding> names = {{QStringLiteral("up"), GenericInputBinding::DPadUp},
+					{QStringLiteral("down"), GenericInputBinding::DPadDown}, {QStringLiteral("left"), GenericInputBinding::DPadLeft},
+					{QStringLiteral("right"), GenericInputBinding::DPadRight}, {QStringLiteral("cross"), GenericInputBinding::Cross},
+					{QStringLiteral("circle"), GenericInputBinding::Circle}, {QStringLiteral("l1"), GenericInputBinding::L1},
+					{QStringLiteral("r1"), GenericInputBinding::R1}};
+				if (const auto it = names.find(arg); it != names.end())
+				{
+					OnPad(it->second, 1.0f);
+					OnPad(it->second, 0.0f);
+				}
+				QTimer::singleShot(200, qApp, [] {
+					QWidget* f = QApplication::focusWidget();
+					QString text;
+					if (auto* b = qobject_cast<QAbstractButton*>(f))
+						text = b->text();
+					Console.WriteLn("PSXR script: focus %s \"%s\" in %s", f ? f->metaObject()->className() : "none",
+						text.toUtf8().constData(), f && f->window() ? f->window()->metaObject()->className() : "none");
+				});
+			}
+			else if (action == QLatin1String("settings"))
+			{
+				for (QWidget* w : QApplication::topLevelWidgets())
+					if (w->inherits("MainWindow"))
+						if (auto* settings = w->findChild<QAction*>(QStringLiteral("actionSettings")))
+							settings->trigger();
+			}
+			else if (action == QLatin1String("sweep"))
+			{
+				for (QWidget* w : QApplication::topLevelWidgets())
+				{
+					if (!w->inherits("MainWindow"))
+						continue;
+					if (auto* settings = w->findChild<QAction*>(QStringLiteral("actionSettings")))
+						settings->trigger();
+				}
+				QTimer::singleShot(1500, qApp, [] {
+					for (QWidget* w : QApplication::topLevelWidgets())
+					{
+						if (!w->inherits("SettingsWindow") || !w->isVisible())
+							continue;
+						int passed = 0, pages = 0;
+						for (const PSXR::VR::QtUi::SweepPage& p :
+							PSXR::VR::QtUi::SweepPages(w, QStringLiteral("Settings"), QStringLiteral("settingsCategory"), QRect(0, 0, 1280, 800)))
+						{
+							Console.WriteLn("PSXR %s", p.Describe().toUtf8().constData());
+							passed += p.Passed() ? 1 : 0;
+							pages++;
+						}
+						Console.WriteLn("PSXR sweep: %d of %d pages pass", passed, pages);
+						w->close();
+					}
+				});
+			}
+			else if (action == QLatin1String("quit"))
+			{
+				for (QWidget* w : QApplication::topLevelWidgets())
+				{
+					if (w->inherits("MainWindow"))
+						QMetaObject::invokeMethod(w, "requestExit", Qt::QueuedConnection, Q_ARG(bool, false));
+				}
+			}
+		});
+	}
+}
+
+#endif
 
 std::unique_ptr<QtIniBackend> s_backend;
 // Flat as the store has it, for readers that may hold PCSX2's settings lock (VMManager's settings
