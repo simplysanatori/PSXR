@@ -72,9 +72,12 @@ void OutputSizes() {
 
     g_name = "whole pixels";
     CHECK(PostOutputSizeWhole(320, 240, 640, 480, CrtPi) == Size(1280, 960));
-    CHECK(PostOutputSizeWhole(640, 448, 1280, 896, CrtGeom) == Size(1280, 896));
+    CHECK(PostOutputSizeWhole(640, 448, 1280, 896, Lcd3x) == Size(1280, 896));
     CHECK(PostOutputSizeWhole(480, 272, 960, 544, Lcd3x) == Size(1440, 816));
-    CHECK(PostOutputSizeWhole(640, 448, 640, 448, ZfastCrt) == Size(1280, 896));
+    // The CRTs: 3 pixels a line at least, past the cap (PS2).
+    CHECK(PostOutputSizeWhole(640, 448, 1280, 896, CrtGeom) == Size(1920, 1344));
+    CHECK(PostOutputSizeWhole(640, 448, 640, 448, ZfastCrt) == Size(1920, 1344));
+    CHECK(PostOutputSizeWhole(480, 272, 960, 544, CrtPi) == Size(1440, 816));
     // Custom and Off keep Azahar's size.
     CHECK(PostOutputSizeWhole(480, 272, 960, 544, Custom) == Size(1600, 907));
     CHECK(PostOutputSizeWhole(480, 272, 960, 544, Off) == Size(960, 544));

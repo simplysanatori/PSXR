@@ -2,7 +2,7 @@
 // Licensed under GPLv3 or any later version
 // Refer to the license.txt file included.
 
-// Curated handheld/CRT shaders (ported from libretro/slang-shaders; see THIRD_PARTY_NOTICES.md)
+// Curated handheld/CRT shaders (ported from libretro/slang-shaders; credits in slang/LICENSES.txt)
 // plus the CPU half of the runtime RetroArch .slang / .slangp loader.
 //
 // PSXR: from Azahar VR's vk_post_process.cpp (fix/super-res-stabilise db2951904). The shader
@@ -628,7 +628,13 @@ std::pair<u32, u32> PostOutputSizeWhole(u32 base_w, u32 base_h, u32 src_w, u32 s
         base_h == 0) {
         return {w, h};
     }
-    const u32 k = std::max(1u, std::min(w / base_w, h / base_h));
+    u32 k = std::max(1u, std::min(w / base_w, h / base_h));
+    // The CRTs weigh each line by its distance from the line's middle: at 2 pixels a line both
+    // rows weigh the same and the scanlines vanish (PS2's 448 lines under the cap). 3 at least,
+    // while that stays within 2048x1536 (a picture whose console size isn't known stays as is).
+    if (UsesCurvature(shader) && k < 3 && base_w * 3 <= 2048u && base_h * 3 <= 1536u) {
+        k = std::max(k, 3u);
+    }
     return {base_w * k, base_h * k};
 }
 

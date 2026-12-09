@@ -30,7 +30,7 @@ target_include_directories(psxr_vr PRIVATE "${PSXR_GLSLANG_INCLUDE}")
 target_link_libraries(psxr_vr PUBLIC psxr_vr_post_cpu ${PSXR_GLSLANG_LIB} ${PSXR_GLSLANG_LIMITS_LIB})
 
 # The shader files next to the host (bin/shaders), as a release ships them.
-file(GLOB PSXR_SLANG_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/slang/*")
+file(GLOB PSXR_SLANG_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/slang/*.slang*" "${CMAKE_CURRENT_SOURCE_DIR}/slang/LICENSES.txt")
 file(COPY ${PSXR_SLANG_FILES} DESTINATION "${CMAKE_BINARY_DIR}/host/shaders")
 
 enable_testing()

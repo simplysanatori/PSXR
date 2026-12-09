@@ -84,7 +84,8 @@ std::pair<uint32_t, uint32_t> PostProcessOutputSize(uint32_t base_w, uint32_t ba
 /// PSXR: PostProcessOutputSize, then down to a whole number of output pixels per console pixel
 /// (never below 1x), so a scanline or a grid cell is the same number of pixels everywhere: after
 /// Azahar's 1600x1200 cap a PS2 picture (640x448) would be 2.5 pixels a line and a PSP picture
-/// (480x272) 3.33, which beats. Custom shaders keep Azahar's size.
+/// (480x272) 3.33, which beats. The CRTs get 3 pixels a line at least (at 2 their scanlines
+/// vanish), past the cap if need be: PS2 1920x1344. Custom shaders keep Azahar's size.
 std::pair<uint32_t, uint32_t> PostOutputSizeWhole(uint32_t base_w, uint32_t base_h, uint32_t src_w,
                                                   uint32_t src_h, PostShaderId shader);
 
