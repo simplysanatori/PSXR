@@ -117,6 +117,7 @@ struct RunOptions
   unsigned frames = UINT_MAX;                   ///< retro_run calls of the loop at most
   double seconds = 0.0;  ///< if set: run until this much wall time has passed (frames still caps it)
   bool pace = false;     ///< real time at the core's fps (ARMSX2 boots on its own thread while retro_run dupes)
+  double pace_fps = 0.0; ///< PSXR frame gen, tests: pace at this rate instead (50: a PAL game's timing)
   unsigned idle_us = 0;  ///< sleep after a duped frame (unpaced runs: keeps the host from spinning a core)
   std::string load_state; ///< loaded after two settling frames, before the loop
 };
