@@ -12,6 +12,7 @@
 #include "pcsx2/GameList.h"
 #include "pcsx2/Input/InputManager.h"
 #include "pcsx2/Host.h"
+#include "pcsx2/PerformanceMetrics.h"
 #include "pcsx2/INISettingsInterface.h"
 #include "pcsx2/VMManager.h"
 
@@ -307,6 +308,9 @@ void RunScript(const QString& path)
 						text.toUtf8().constData(), f && f->window() ? f->window()->metaObject()->className() : "none");
 				});
 			}
+			else if (action == QLatin1String("perf"))
+				Console.WriteLn("PSXR script: perf: speed %.1f%%, %.1f fps", PerformanceMetrics::GetSpeed(),
+					PerformanceMetrics::GetFPS());
 			else if (action == QLatin1String("savestate"))
 				QMetaObject::invokeMethod(g_emu_thread, "saveState", Qt::QueuedConnection, Q_ARG(QString, arg));
 			else if (action == QLatin1String("loadstate"))
