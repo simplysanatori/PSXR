@@ -21,10 +21,12 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "vr/core_frame.h"
@@ -110,6 +112,11 @@ private:
     std::array<VkShaderModule, 9> builtin_frags{};
     std::array<VkPipeline, 9> builtin_pipelines{};
     std::array<bool, 9> builtin_failed{};
+    /// The curated shaders' SPIR-V, compiled on spv_thread (Init); read once spv_ready.
+    std::thread spv_thread;
+    std::atomic<bool> spv_ready{false};
+    std::vector<uint32_t> spv_vert;
+    std::array<std::vector<uint32_t>, 9> spv_frags{};
     VkCommandPool command_pool = VK_NULL_HANDLE;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;

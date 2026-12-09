@@ -293,6 +293,18 @@ bool PostProcess::Init(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, VkPh
             timestamps = VK_NULL_HANDLE;
         }
     }
+    spv_thread = std::thread([this] {
+        const auto start = std::chrono::steady_clock::now();
+        spv_vert = CompileGLSL(BuiltinVertSource(), ShaderStage::Vertex);
+        using enum PostShaderId;
+        for (PostShaderId id : {Off, DotMatrix, Lcd3x, ZfastLcd, CrtPi, ZfastCrt, CrtGeom}) {
+            spv_frags[Idx(id)] = CompileGLSL(BuiltinFragSource(id), ShaderStage::Fragment);
+        }
+        spv_ready.store(true, std::memory_order_release);
+        VR_LOG_INFO("post: curated shaders compiled (%.0f ms, own thread)",
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+                        .count());
+    });
     for (int e = 0; e < 2; e++) {
         eyes[e] = std::make_unique<Image>();
         copies[e] = std::make_unique<Image>();
@@ -305,6 +317,9 @@ bool PostProcess::Init(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, VkPh
 }
 
 void PostProcess::Shutdown() {
+    if (spv_thread.joinable()) {
+        spv_thread.join();
+    }
     if (!vk) {
         return;
     }
@@ -537,11 +552,17 @@ VkPipeline PostProcess::BuiltinPipeline(PostShaderId shader) {
     if (builtin_pipelines[index]) {
         return builtin_pipelines[index];
     }
+    // PSXR: the GLSL is compiled on its own thread from Init (glslang takes ~30-130 ms a shader on
+    // the desktop, which the core's thread must not wait for); until then the picture is shown
+    // as it is.
+    if (!spv_ready.load(std::memory_order_acquire)) {
+        return VK_NULL_HANDLE;
+    }
     const auto start = std::chrono::steady_clock::now();
     if (!builtin_vert) {
-        builtin_vert = Module(CompileGLSL(BuiltinVertSource(), ShaderStage::Vertex));
+        builtin_vert = Module(spv_vert);
     }
-    builtin_frags[index] = Module(CompileGLSL(BuiltinFragSource(shader), ShaderStage::Fragment));
+    builtin_frags[index] = Module(spv_frags[index]);
     if (builtin_vert && builtin_frags[index]) {
         builtin_pipelines[index] = MakePipeline(builtin_vert, builtin_frags[index], layout, false);
     }
@@ -550,7 +571,7 @@ VkPipeline PostProcess::BuiltinPipeline(PostShaderId shader) {
         builtin_failed[index] = true;
         return VK_NULL_HANDLE;
     }
-    VR_LOG_INFO("post: %s ready (%.1f ms to compile)", ShaderLabel(shader),
+    VR_LOG_INFO("post: %s ready (%.1f ms for the pipeline)", ShaderLabel(shader),
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
                     .count());
     return builtin_pipelines[index];
