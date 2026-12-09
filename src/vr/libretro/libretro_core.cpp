@@ -10,6 +10,7 @@
 #include "adapter_internal.h"
 
 #include "vr/core_frame.h"
+#include "vr/foveation/foveation_state.h" // PSXR foveation
 #include "vr/post/post_shaders.h"
 #include "vr/ui/png_write.h"
 
@@ -137,6 +138,7 @@ struct Session
   // Values the core set for its own options with SET_VARIABLE (has_3d, immersive_ok), under options_mutex.
   std::map<std::string, std::string> readback;
   unsigned layers_calls = 0, layers_shown = 0; // PSXR diorama: PSXR_SET_LAYERS
+  unsigned foveation_calls = 0; // PSXR foveation: PSXR_GET_FOVEATION
 };
 Session* s_session = nullptr;
 LibretroCore* s_core = nullptr; // the one running
@@ -652,6 +654,46 @@ bool Environment(unsigned cmd, void* data)
       if (old != var->value)
         Log("frame %u: the core sets %s = %s", s.frame, var->key, var->value);
       old = var->value;
+      return true;
+    }
+
+    case RETRO_ENVIRONMENT_PSXR_GET_FOVEATION:
+    {
+      // PSXR foveation: false only where the shared device has no shading rate attachment (the core sets nothing up).
+      auto* out = static_cast<retro_psxr_foveation*>(data);
+      if (!PSXR::VR::Foveation::DeviceCanFoveate())
+        return false;
+      if (!out || out->version < 1)
+        return true;
+      PSXR::VR::Foveation::Answer a = PSXR::VR::Foveation::Latest();
+      if (a.serial == 0) // no headset frame yet (or no headset): the test switch, fixed in the middle
+      {
+        a.params = PSXR::VR::Foveation::EffectiveParams(0, true, 40, 70, 2, 4);
+        // A test: PSXR_FOVEATION_CENTRE=U,V puts both eyes' centre there (a gaze without a headset).
+        if (const char* c = std::getenv("PSXR_FOVEATION_CENTRE"); c && std::sscanf(c, "%f,%f", &a.u[0], &a.v[0]) == 2)
+        {
+          a.u[1] = a.u[0];
+          a.v[1] = a.v[0];
+          a.gaze = true;
+        }
+      }
+      const PSXR::VR::Foveation::Params& p = a.params;
+      out->version = 1;
+      out->level = static_cast<unsigned>(std::max(p.level, 0));
+      out->inner_radius = static_cast<float>(p.inner_pct) * 0.01f;
+      out->middle_radius = std::max(out->inner_radius, static_cast<float>(p.middle_pct) * 0.01f);
+      out->middle_rate = PSXR::VR::Foveation::RateByte(p.middle_rate);
+      out->outer_rate = PSXR::VR::Foveation::RateByte(p.outer_rate);
+      for (int e = 0; e < 2; e++)
+      {
+        out->eye[e].u = a.u[e];
+        out->eye[e].v = a.v[e];
+      }
+      out->flags = a.gaze ? RETRO_PSXR_FOVEATION_GAZE : 0u;
+      out->serial = a.serial;
+      if (s.foveation_calls++ == 0)
+        Log("frame %u: PSXR_GET_FOVEATION: level %u, rings %.2f/%.2f, rates %u/%u", s.frame, out->level,
+            out->inner_radius, out->middle_radius, out->middle_rate, out->outer_rate);
       return true;
     }
 
@@ -1615,11 +1657,12 @@ bool LibretroCore::Run()
     {
       // Let the core settle before unserialize: ARMSX2 boots its VM on its own thread and refuses a state
       // until the VM is up, so a slow disc start fails a load after a fixed 2 frames. A retry each frame
-      // (paced, its dupes come back at once) for up to 10 s.
+      // (paced, its dupes come back at once) for up to 30 s: ARMSX2 refuses loads until its fast boot is out of
+      // the BIOS (about 95 frames), which took more than 10 s on a loaded desktop (integ, 2026-12-09).
       RunFrames(2);
       int tries = 1;
       state_ok = Libretro::LoadState(spec.load_state, false);
-      const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(30);
       for (; !state_ok && std::chrono::steady_clock::now() < give_up; tries++)
       {
         std::this_thread::sleep_for(std::chrono::milliseconds(16));
@@ -1630,7 +1673,8 @@ bool LibretroCore::Run()
           tries);
     }
 
-    const auto frame_time = std::chrono::duration<double>(1.0 / (av.timing.fps > 1.0 ? av.timing.fps : 60.0));
+    const double pace_fps = spec.pace_fps > 1.0 ? spec.pace_fps : av.timing.fps; // PSXR frame gen, tests
+    const auto frame_time = std::chrono::duration<double>(1.0 / (pace_fps > 1.0 ? pace_fps : 60.0));
     auto next = std::chrono::steady_clock::now();
     const auto run_start = next;
     const unsigned presented_start = session.frames_presented;

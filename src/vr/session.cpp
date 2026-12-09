@@ -13,6 +13,7 @@
 #include <cstring>
 
 #include "vr/diorama/diorama_host.h"
+#include "vr/foveation/foveation_xr.h" // PSXR foveation
 #include "vr/layer_plan.h"
 #include "vr/log.h"
 #include "vr/platform.h"
@@ -173,6 +174,12 @@ bool Runtime::CreateInstance() {
     if (options.hooks && offers(XrActions::kFrameControllerExtension)) {
         enabled_extensions.emplace_back(XrActions::kFrameControllerExtension);
     }
+    // PSXR foveation: the eye gaze where the runtime offers it (only this one: SteamVR on the
+    // Frame refused the instance with META/FB foveation's). Never a reason to fail: dropped
+    // and asked again below.
+    if (options.hooks && offers(Foveation::kEyeGazeExtension)) {
+        enabled_extensions.emplace_back(Foveation::kEyeGazeExtension);
+    }
     std::vector<const char*> names;
     std::string list;
     for (const auto& n : enabled_extensions) {
@@ -189,6 +196,20 @@ bool Runtime::CreateInstance() {
     ci.enabledExtensionCount = static_cast<uint32_t>(names.size());
     ci.enabledExtensionNames = names.data();
     r = xr.xrCreateInstance(&ci, &instance);
+    if (XR_FAILED(r) && HasExtension(Foveation::kEyeGazeExtension)) { // PSXR foveation
+        VR_LOG_ERROR("xr: xrCreateInstance with eye gaze: %s; again without it", ResultName(r));
+        enabled_extensions.erase(std::find(enabled_extensions.begin(), enabled_extensions.end(),
+                                           std::string{Foveation::kEyeGazeExtension}));
+        names.clear();
+        list.clear();
+        for (const auto& n : enabled_extensions) {
+            names.push_back(n.c_str());
+            list += " " + n;
+        }
+        ci.enabledExtensionCount = static_cast<uint32_t>(names.size());
+        ci.enabledExtensionNames = names.data();
+        r = xr.xrCreateInstance(&ci, &instance);
+    }
     if (XR_FAILED(r)) {
         VR_LOG_ERROR("xr: xrCreateInstance: %s", ResultName(r));
         instance = XR_NULL_HANDLE;
@@ -204,6 +225,8 @@ bool Runtime::CreateInstance() {
         if (!actions_ok) {
             VR_LOG_ERROR("xr: no controller actions: the menu and the pad get no input");
         }
+        Foveation::XrInstanceMade(instance, actions_ok ? actions.Set() : XR_NULL_HANDLE,
+                                  HasExtension(Foveation::kEyeGazeExtension)); // PSXR foveation
     }
     XrInstanceProperties props{XR_TYPE_INSTANCE_PROPERTIES};
     xr.xrGetInstanceProperties(instance, &props);
@@ -274,6 +297,9 @@ bool Runtime::Start(VkQueue queue_) {
     // PSXR frame gen: the same (without it Frame Generation stays off).
     frame_gen.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
                    vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock);
+    fg_presenter_ok = fg_presenter.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(),
+                                        vulkan->PhysicalDevice(), vulkan->Device(),
+                                        vulkan->QueueFamily(), queue, &queue_lock);
     if (options.hooks &&
         !overlays.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
                        vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock)) {
@@ -334,6 +360,9 @@ bool Runtime::CreateSession() {
     }
     if (actions_ok && !actions.Attach(session)) {
         actions_ok = false;
+    }
+    if (actions_ok) {
+        Foveation::XrSessionMade(session); // PSXR foveation: the gaze's space
     }
     uint32_t format_count = 0;
     xr.xrEnumerateSwapchainFormats(session, 0, &format_count, nullptr);
@@ -656,25 +685,14 @@ void Runtime::SubmitFrame(const CoreFrame& core_frame) {
     CoreFrame shaded;
     const CoreFrame& shown = ShadeFrame(eyes_frame, &shaded) ? shaded : eyes_frame;
     // ==== end PSXR shaders ====
-    // ==== PSXR frame gen: the generated frames first, each handed off on its own, then the real
-    // one (the release thread holds each until its time, then the pacing gate). ====
-    FrameGen::Output generated[FrameGen::kMaxOutputs];
-    const int outputs = GenerateFrames(shown, generated);
-    for (int i = 0; i + 1 < outputs; i++) {
-        PresentFrame(generated[i].frame, generated[i].not_before_ns);
-        WaitReleased();
-        if (!WantsFrames()) {
-            return;
-        }
-    }
-    if (outputs > 0) {
-        PresentFrame(generated[outputs - 1].frame, generated[outputs - 1].not_before_ns);
-    } else {
-        PresentFrame(shown, 0);
+    // ==== PSXR frame gen: the screen as always, then the picture to Frame Generation (after the
+    // screen pass's submit, which waited on the core's semaphores). ====
+    if (PresentFrame(shown)) {
+        StageFrame(shown);
     }
 }
 
-void Runtime::PresentFrame(const CoreFrame& frame, int64_t not_before_ns) {
+bool Runtime::PresentFrame(const CoreFrame& frame) {
     // ==== end PSXR frame gen ====
     const PixelRect left = frame.RectOf(Eye::Left);
     const PixelRect right = frame.RectOf(Eye::Right);
@@ -683,7 +701,7 @@ void Runtime::PresentFrame(const CoreFrame& frame, int64_t not_before_ns) {
     const uint32_t eye_h = std::max(left.height, stereo ? right.height : 0u);
     if (!EnsureSwapchain(eye_w, stereo ? eye_h * 2 : eye_h)) {
         s_dropped++;
-        return;
+        return false;
     }
     // Acquire and wait (Azahar's Acquire): the acquire under the queue lock, the wait without.
     auto& xr = Xr();
@@ -694,7 +712,7 @@ void Runtime::PresentFrame(const CoreFrame& frame, int64_t not_before_ns) {
         if (XR_FAILED(r)) {
             VR_LOG_ERROR("xr: xrAcquireSwapchainImage: %s", ResultName(r));
             s_dropped++;
-            return;
+            return false;
         }
         chain.acquired = true;
     }
@@ -703,12 +721,12 @@ void Runtime::PresentFrame(const CoreFrame& frame, int64_t not_before_ns) {
     const XrResult wr = xr.xrWaitSwapchainImage(chain.handle, &wi);
     if (wr == XR_TIMEOUT_EXPIRED) {
         s_timeouts++; // kept acquired: the next frame waits for the same image again
-        return;
+        return false;
     }
     if (XR_FAILED(wr)) {
         VR_LOG_ERROR("xr: xrWaitSwapchainImage: %s", ResultName(wr));
         s_dropped++;
-        return;
+        return false;
     }
     chain.acquired = false;
     chain.waited = true;
@@ -719,9 +737,11 @@ void Runtime::PresentFrame(const CoreFrame& frame, int64_t not_before_ns) {
         regions[0] = {0.0f, 0.0f, 1.0f, 0.5f};
         regions[1] = {0.0f, 0.5f, 1.0f, 0.5f};
     }
+    bool drawn = true; // PSXR frame gen
     if (!presenter.Draw(frame, chain.images[chain.index], regions, stereo)) {
         // Nothing drawn: released as it is (it still holds an older picture or nothing).
         s_dropped++;
+        drawn = false;
     } else {
         s_draws++;
     }
@@ -735,8 +755,8 @@ void Runtime::PresentFrame(const CoreFrame& frame, int64_t not_before_ns) {
     pending.view[1] = frame.view[1];
     pending.aspect = frame.aspect > 0.1f ? frame.aspect : 4.0f / 3.0f;
     pending.picture = frame.picture;
-    pending.not_before_ns = not_before_ns; // PSXR frame gen
     handoff_cv.notify_all();
+    return drawn; // PSXR frame gen
 }
 
 // Azahar's handoff thread: an image goes to the runtime only once the GPU finished it, and then
@@ -755,9 +775,6 @@ void Runtime::ReleaseLoop() {
         const bool finished = presenter.Wait();
         if (!finished) {
             s_unfinished++;
-        }
-        if (job.not_before_ns > 0) { // PSXR frame gen: a frame's place between two game frames
-            std::this_thread::sleep_until(Clock::time_point(std::chrono::nanoseconds(job.not_before_ns)));
         }
         // The gate keeps a ~60 (30, 20) picture game's pictures 2 (4, 6) refreshes each at 120 Hz;
         // PAL's 50 has no such cadence, so its pictures go at once (todo, xr_pacer.h).
@@ -977,13 +994,17 @@ void Runtime::FrameLoop() {
                                                state.load() == XR_SESSION_STATE_FOCUSED);
             }
         }
+        // PSXR frame gen: Azahar's runner, each refresh (its swapchain shows instead of the screen's).
+        const bool fg_shown = FrameGenRefresh(game, fs.predictedDisplayPeriod, fs.shouldRender);
         uint64_t shown_serial = 0;
         bool shown = false;
         {
             std::scoped_lock lock{screens_mutex};
             pacing.NoteLatchTime();
             // The newest chain with a picture; the one before while the new one has none.
-            const Chain* c = chain.has_image ? &chain : (old_chain.has_image ? &old_chain : nullptr);
+            const Chain* c = fg_shown ? &fg_chain // PSXR frame gen
+                             : chain.has_image ? &chain
+                                               : (old_chain.has_image ? &old_chain : nullptr);
             screen_layers.clear();
             if (c && fs.shouldRender && screen_live.load()) {
                 const Screen::Placement place = Anchored(
@@ -991,6 +1012,23 @@ void Runtime::FrameLoop() {
                 const float radius = cylinder_ok ? Screen::CurveRadius(place.size.width, curve_deg)
                                                  : 0.0f;
                 UpdateWindowParallax(place, located, located_ok);
+                { // PSXR foveation: where each eye looks in this picture, for the cores
+                    Foveation::FramePicture fp;
+                    fp.screen = !c->tracked && !diorama_layer;
+                    fp.pose = place.pose;
+                    fp.size = place.size;
+                    fp.stereo = c->stereo;
+                    fp.tracked = c->tracked;
+                    fp.one_picture = c->one_picture;
+                    for (int e = 0; e < 2; e++) {
+                        for (int i = 0; i < 4; i++) {
+                            fp.fov_tan[e][i] = c->view[e].fov_tan[i];
+                        }
+                    }
+                    Foveation::XrFrame(session, local_space, fs.predictedDisplayTime,
+                                       actions_ok && state.load() == XR_SESSION_STATE_FOCUSED,
+                                       located, located_ok, fp, settings, game.c_str());
+                }
                 // The one projection layer replaces the screen's quad: a tracked frame's (Immersive) or
                 // the Diorama's (a 2D game's layers). Never both: the Diorama is offered only
                 // where the core says has_3d false, Immersive only where it says immersive_ok.
@@ -1018,7 +1056,7 @@ void Runtime::FrameLoop() {
                         screen_layers.emplace_back(MakeQuad(local_space, q));
                     }
                 }
-                shown_serial = c->serial;
+                shown_serial = fg_shown ? chain.serial : c->serial; // PSXR frame gen: the gate's
                 shown = true;
             }
             // The menu and the beams, over the screen.
@@ -1071,7 +1109,7 @@ void Runtime::FrameLoop() {
             pacing.NoteLatch(shown_serial, fs.predictedDisplayPeriod, shown);
             // Azahar's DropOldScreens: the one before goes once the new one was on view (on the
             // core's thread, SubmitFrame).
-            if (old_chain.handle && shown && c == &chain && r == XR_SUCCESS) {
+            if (old_chain.handle && shown && (c == &chain || fg_shown) && r == XR_SUCCESS) {
                 old_chain_done = true;
             }
         }
@@ -1196,7 +1234,12 @@ void Runtime::CoreStopped() {
     zbuffer_was_on = false;
     post.Idle();         // PSXR shaders: the same
     super_res.Idle();    // PSXR super resolution: the same, and its history starts again
-    frame_gen.Reset();   // PSXR frame gen: the chains' history is of this game
+    {
+        // PSXR frame gen: the chains' history is of this game; not while a refresh draws from them.
+        std::scoped_lock fg_lock{fg_mutex};
+        fg_presenter.Idle();
+        frame_gen.Reset();
+    }
     super_res.ResetHistory();
     if (diorama) {
         diorama->CoreStopped(); // PSXR diorama
@@ -1329,11 +1372,13 @@ void Runtime::DestroySession() {
         DestroyChain(old_chain);
         DestroyChain(chain);
     }
+    DestroyFgChain(); // PSXR frame gen
     overlays.DestroySwapchains();
     if (diorama) {
         diorama->DestroySwapchain(); // PSXR diorama
     }
     actions.DetachSession();
+    Foveation::XrSessionEnding(); // PSXR foveation
     if (view_space) {
         xr.xrDestroySpace(view_space);
         view_space = XR_NULL_HANDLE;
@@ -1367,6 +1412,7 @@ void Runtime::Shutdown() {
     post.Shutdown(); // PSXR shaders
     super_res.Shutdown(); // PSXR super resolution
     frame_gen.Destroy();  // PSXR frame gen
+    fg_presenter.Shutdown();
     presenter.Shutdown();
     diorama.reset(); // PSXR diorama
     overlays.Shutdown();
@@ -1374,6 +1420,7 @@ void Runtime::Shutdown() {
         vulkan->Destroy(); // after the session, before the XR instance
         vulkan.reset();
     }
+    Foveation::XrInstanceEnding(); // PSXR foveation
     actions.Destroy();
     actions_ok = false;
     if (instance) {

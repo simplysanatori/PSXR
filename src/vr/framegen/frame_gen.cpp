@@ -3,15 +3,18 @@
 // Refer to the license.txt file included.
 
 // PSXR frame gen: Azahar VR's frame_gen.cpp (fix/super-res-stabilise 3bb6fc016) on plain Vulkan
-// and PSXR's frames (frame_gen.h says what changed and why). Azahar's code is kept where it
-// carries over: CreateRgbaImage, CheckDeviceCaps, EnsureModulesLoaded, EnsureEye (with the
-// 45-frame settle), the LSFG calls and their barriers, the rate counter and the states.
+// (frame_gen.h says what changed and why). Azahar's code is kept where it carries over:
+// CreateRgbaImage, CheckDeviceCaps, EnsureModulesLoaded, EnsureEye (with the 45-frame settle),
+// ProcessEye's copies, LSFG calls and barriers, PickSlot, the rate counter and the states.
 
 #include "vr/framegen/frame_gen.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <mutex>
+#include <tuple>
+#include <utility>
 #include <cstdlib>
 #include <filesystem>
 #include <string>
@@ -19,6 +22,7 @@
 #include <vector>
 
 #include "vr/framegen/dll_files.h"
+#include "vr/framegen/frame_gen_place.h"
 #include "vr/framegen/lsfg/lsfg.h"
 #include "vr/log.h"
 #include "vr/post/glsl_compile.h"
@@ -40,7 +44,8 @@ namespace PSXR::VR::FrameGen {
     X(vkWaitForFences) X(vkResetFences) X(vkQueueSubmit) X(vkQueueWaitIdle)                        \
     X(vkCmdPipelineBarrier) X(vkCmdCopyImage) X(vkCmdBeginRenderPass) X(vkCmdEndRenderPass)        \
     X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets) X(vkCmdPushConstants) X(vkCmdSetViewport)      \
-    X(vkCmdSetScissor) X(vkCmdDraw)
+    X(vkCmdSetScissor) X(vkCmdDraw) X(vkCreateQueryPool) X(vkDestroyQueryPool)                   \
+    X(vkGetQueryPoolResults) X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp)
 
 namespace {
 
@@ -97,6 +102,16 @@ struct EyeChain {
 
 constexpr int kRebuildSettleFrames = 45;
 
+// PSXR: a picture the core's thread staged for the XR thread (one image per eye).
+struct Slot {
+    GpuImage eye[2]{};
+    uint32_t width = 0, height = 0;
+    bool stereo = false;
+    float aspect = 4.0f / 3.0f;
+    uint32_t scale = 1;
+};
+constexpr int kSlots = 3; ///< the XR thread's, the newest, and the one being staged
+
 const char* StateName(FrameGenState s) {
     switch (s) {
     case FrameGenState::Off:
@@ -141,16 +156,43 @@ struct FrameGen::Impl {
 
     bool init_done = false;
     bool gpu_supported = false;
+    bool trace = false; ///< PSXR_LSFG_TRACE=1
+
+    // ---- The XR thread (Refresh; xr_mutex) ----
+    std::mutex xr_mutex;
     bool mods_loaded = false;
     int64_t next_dll_probe_ns = 0;
     lsfg_modules mods{};
     std::array<EyeChain, 2> eyes{};
-    FrameGenPacer pacer{}; ///< PSXR: one for both eyes (the same interpolation in each)
+    FrameGenPacer pacer{}; ///< PSXR: one for both eyes (the same slot in each)
+    // PSXR (extends Azahar): frames placed at the refreshes when the cadence is uneven
+    // (frame_gen_place.h). The even cases keep Azahar's pacer and PickSlot.
+    FrameGenPlacer placer{};
+    bool placed = false;      ///< the last game frame's frames were placed
+    int placed_ngen = 0;
+    float placed_alpha[LSFG_MAX_GENERATIONS] = {};
+    uint64_t arrivals = 0;
+    uint64_t refreshes = 0;
+    int show_k = 1;           ///< placed: a new frame every show_k refreshes (60 at 120 Hz: 2)
+    int cadence_score = 0;    ///< -30..30: game frames the cadence looked uneven, less even
+    int last_pick = 0;        ///< placed: what a refresh between two show refreshes keeps
     FrameGenRateCounter rate_counter{};
     uint32_t chain_builds = 0;
     uint32_t stats_windows = 0;
+    VkCommandPool xr_pool = VK_NULL_HANDLE;
+    VkCommandBuffer xr_cmd = VK_NULL_HANDLE;
+    VkFence xr_fence = VK_NULL_HANDLE;
+    bool xr_in_flight = false;
+    // GPU time of the new-frame work (timestamps: start, after the flow history, end).
+    VkQueryPool timestamps = VK_NULL_HANDLE;
+    float timestamp_period = 0.0f;
+    bool timed = false;
+    int timed_gens = 0;
+    double ms_shared = 0.0, ms_gen = 0.0;
+    uint32_t timed_frames = 0, timed_gen_frames = 0;
+    std::atomic<bool> stage_wanted{false}; ///< the core's thread stages only while it can run
 
-    // PSXR: the copy draw, the command buffer and its fence.
+    // ---- The core's thread (Stage) ----
     VkRenderPass render_pass = VK_NULL_HANDLE;
     VkSampler sampler = VK_NULL_HANDLE;
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
@@ -162,14 +204,19 @@ struct FrameGen::Impl {
     std::atomic<bool> spv_ready{false};
     std::vector<uint32_t> spv_vert, spv_frag;
     bool pipeline_failed = false;
-    VkCommandPool command_pool = VK_NULL_HANDLE;
-    VkCommandBuffer cmd = VK_NULL_HANDLE;
-    VkFence fence = VK_NULL_HANDLE;
-    bool in_flight = false;
-    std::vector<VkImageView> frame_views;
-    uint64_t last_picture = 0;  ///< the core's picture last seen
-    bool have_picture = false;
-    uint64_t out_picture = 0;   ///< PSXR: the pictures handed out (the gate's cadence keys on them)
+    VkCommandPool stage_pool = VK_NULL_HANDLE;
+    VkCommandBuffer stage_cmd = VK_NULL_HANDLE;
+    VkFence stage_fence = VK_NULL_HANDLE;
+    bool stage_in_flight = false;
+    std::vector<VkImageView> stage_views;
+    uint64_t last_staged = 0;
+    bool have_staged = false;
+
+    // ---- The ring between them (ring_mutex) ----
+    std::mutex ring_mutex;
+    std::array<Slot, kSlots> ring{};
+    int latest = -1; ///< staged, not taken yet
+    int in_use = -1; ///< the XR thread's
 
     static VkResult SubmitCb(VkQueue q, const VkSubmitInfo* info, VkFence f, void* user) {
         auto* self = static_cast<Impl*>(user);
@@ -233,8 +280,9 @@ struct FrameGen::Impl {
         return true;
     }
 
+
     bool CreateRgbaImage(uint32_t width, uint32_t height, VkImageUsageFlags usage, bool storage,
-                         GpuImage& out) {
+                         bool framebuffer, GpuImage& out) {
         out = {};
         VkImageCreateInfo ci{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         if (storage) { // Azahar's flags for the chain's output views
@@ -271,7 +319,7 @@ struct FrameGen::Impl {
             vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
             ok = vk.vkCreateImageView(device, &vci, nullptr, &out.unorm_view) == VK_SUCCESS;
         }
-        if (ok && !storage) {
+        if (ok && framebuffer) {
             VkFramebufferCreateInfo fbci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
             fbci.renderPass = render_pass;
             fbci.attachmentCount = 1;
@@ -308,8 +356,8 @@ struct FrameGen::Impl {
         im = {};
     }
 
-    void Barrier(VkImage image, VkImageLayout old_layout, VkImageLayout new_layout,
-                 VkPipelineStageFlags src_stage, VkAccessFlags src_access,
+    void Barrier(VkCommandBuffer cb, VkImage image, VkImageLayout old_layout,
+                 VkImageLayout new_layout, VkPipelineStageFlags src_stage, VkAccessFlags src_access,
                  VkPipelineStageFlags dst_stage, VkAccessFlags dst_access, uint32_t layer = 0) {
         VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
         b.srcAccessMask = src_access;
@@ -319,7 +367,7 @@ struct FrameGen::Impl {
         b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         b.image = image;
         b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, layer, 1};
-        vk.vkCmdPipelineBarrier(cmd, src_stage, dst_stage, 0, 0, nullptr, 0, nullptr, 1, &b);
+        vk.vkCmdPipelineBarrier(cb, src_stage, dst_stage, 0, 0, nullptr, 0, nullptr, 1, &b);
     }
 
     bool EnsureModulesLoaded(int64_t now_ns) {
@@ -357,6 +405,7 @@ struct FrameGen::Impl {
         return false;
     }
 
+
     void WaitQueueIdle() {
         if (queue) {
             queue_lock->With([&] { return vk.vkQueueWaitIdle(queue); });
@@ -387,6 +436,9 @@ struct FrameGen::Impl {
             DestroyEye(e);
         }
         pacer.Reset();
+        placer.Reset();
+        placed = false;
+        placed_ngen = 0;
     }
 
     bool EnsureEye(EyeChain& e, uint32_t width, uint32_t height, uint32_t flow_pct) {
@@ -413,19 +465,18 @@ struct FrameGen::Impl {
         const VkImageUsageFlags out_usage =
             VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
             VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-        // PSXR: drawn into (the copy draw), copied from (into the chain's input), sampled.
         const VkImageUsageFlags real_usage = VK_IMAGE_USAGE_SAMPLED_BIT |
-                                             VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                             VK_IMAGE_USAGE_TRANSFER_DST_BIT |
                                              VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
         VkImageView raw_views[LSFG_MAX_GENERATIONS]{};
         for (int g = 0; g < LSFG_MAX_GENERATIONS; g++) {
-            if (!CreateRgbaImage(width, height, out_usage, true, e.out[g])) {
+            if (!CreateRgbaImage(width, height, out_usage, true, false, e.out[g])) {
                 DestroyEye(e);
                 return false;
             }
             raw_views[g] = e.out[g].unorm_view;
         }
-        if (!CreateRgbaImage(width, height, real_usage, false, e.real_cur)) {
+        if (!CreateRgbaImage(width, height, real_usage, false, false, e.real_cur)) {
             DestroyEye(e);
             return false;
         }
@@ -454,6 +505,7 @@ struct FrameGen::Impl {
         e.count = 0;
         return true;
     }
+
 
     bool EnsurePipeline() {
         if (pipeline || pipeline_failed) {
@@ -544,27 +596,49 @@ struct FrameGen::Impl {
         return pipeline != VK_NULL_HANDLE;
     }
 
-    bool Wait() {
-        if (!in_flight) {
-            FreeViews(); // made for a frame that was not submitted
+
+    bool WaitFence(VkFence f, bool* in_flight) {
+        if (!*in_flight) {
             return true;
         }
-        const VkResult r = vk.vkWaitForFences(device, 1, &fence, VK_TRUE, 2'000'000'000ull);
+        const VkResult r = vk.vkWaitForFences(device, 1, &f, VK_TRUE, 2'000'000'000ull);
         if (r != VK_SUCCESS) {
-            VR_LOG_ERROR("lsfg: the frame generation pass did not finish (%d)",
-                         static_cast<int>(r));
+            VR_LOG_ERROR("lsfg: the frame generation pass did not finish (%d)", static_cast<int>(r));
             return false;
         }
-        in_flight = false;
-        FreeViews();
+        *in_flight = false;
         return true;
     }
 
-    void FreeViews() {
-        for (VkImageView v : frame_views) {
-            vk.vkDestroyImageView(device, v, nullptr);
+    /// After the XR fence: the last new-frame work's GPU times.
+    void ReadTimes() {
+        if (!timed) {
+            return;
         }
-        frame_views.clear();
+        timed = false;
+        uint64_t ts[3] = {};
+        if (vk.vkGetQueryPoolResults(device, timestamps, 0, 3, sizeof(ts), ts, sizeof(uint64_t),
+                                     VK_QUERY_RESULT_64_BIT) != VK_SUCCESS ||
+            ts[1] < ts[0] || ts[2] < ts[1]) {
+            return;
+        }
+        ms_shared += static_cast<double>(ts[1] - ts[0]) * timestamp_period * 1e-6;
+        timed_frames++;
+        if (timed_gens > 0) {
+            ms_gen += static_cast<double>(ts[2] - ts[1]) * timestamp_period * 1e-6 / timed_gens;
+            timed_gen_frames++;
+        }
+    }
+
+    bool WaitStage() {
+        const bool ok = WaitFence(stage_fence, &stage_in_flight);
+        if (ok) {
+            for (VkImageView v : stage_views) {
+                vk.vkDestroyImageView(device, v, nullptr);
+            }
+            stage_views.clear();
+        }
+        return ok;
     }
 
     VkImageView SourceView(const ScreenImage& image) {
@@ -580,19 +654,19 @@ struct FrameGen::Impl {
         if (vk.vkCreateImageView(device, &ivci, nullptr, &view) != VK_SUCCESS) {
             return VK_NULL_HANDLE;
         }
-        frame_views.push_back(view);
+        stage_views.push_back(view);
         return view;
     }
 
-    /// PSXR: the eye's picture into real_cur (a draw: any sampled source), then into the chain's
-    /// input (Azahar's copy), real_cur left for the screen pass to read.
-    void CopyIn(EyeChain& e, int eye, VkImageView src, VkImageLayout src_layout,
-                const PixelRect& r) {
+    /// PSXR: the eye's picture into the slot's image (a draw: any sampled source); the render
+    /// pass leaves it in TRANSFER_SRC_OPTIMAL for Refresh's copies.
+    void StageEye(GpuImage& dst, int eye, VkImageView src, VkImageLayout src_layout,
+                  const PixelRect& r) {
         CopyPush push{};
         push.src_w = static_cast<float>(r.width);
         push.src_h = static_cast<float>(r.height);
-        push.dst_w = static_cast<float>(e.width);
-        push.dst_h = static_cast<float>(e.height);
+        push.dst_w = static_cast<float>(dst.width);
+        push.dst_h = static_cast<float>(dst.height);
         push.base_w = push.src_w;
         push.base_h = push.src_h;
         push.strength = 1.0f;
@@ -609,48 +683,65 @@ struct FrameGen::Impl {
         vk.vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
         VkRenderPassBeginInfo rpbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
         rpbi.renderPass = render_pass;
-        rpbi.framebuffer = e.real_cur.framebuffer;
-        rpbi.renderArea = {{0, 0}, {e.width, e.height}};
-        vk.vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
-        const VkViewport vp{0.0f, 0.0f, static_cast<float>(e.width),
-                            static_cast<float>(e.height), 0.0f, 1.0f};
-        const VkRect2D area{{0, 0}, {e.width, e.height}};
-        vk.vkCmdSetViewport(cmd, 0, 1, &vp);
-        vk.vkCmdSetScissor(cmd, 0, 1, &area);
-        vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-        vk.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &sets[eye],
-                                   0, nullptr);
-        vk.vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
-        vk.vkCmdDraw(cmd, 3, 1, 0, 0);
-        vk.vkCmdEndRenderPass(cmd); // real_cur: TRANSFER_SRC_OPTIMAL (the render pass's end)
+        rpbi.framebuffer = dst.framebuffer;
+        rpbi.renderArea = {{0, 0}, {dst.width, dst.height}};
+        vk.vkCmdBeginRenderPass(stage_cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+        const VkViewport vp{0.0f, 0.0f, static_cast<float>(dst.width),
+                            static_cast<float>(dst.height), 0.0f, 1.0f};
+        const VkRect2D area{{0, 0}, {dst.width, dst.height}};
+        vk.vkCmdSetViewport(stage_cmd, 0, 1, &vp);
+        vk.vkCmdSetScissor(stage_cmd, 0, 1, &area);
+        vk.vkCmdBindPipeline(stage_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        vk.vkCmdBindDescriptorSets(stage_cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
+                                   &sets[eye], 0, nullptr);
+        vk.vkCmdPushConstants(stage_cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push),
+                              &push);
+        vk.vkCmdDraw(stage_cmd, 3, 1, 0, 0);
+        vk.vkCmdEndRenderPass(stage_cmd);
+        dst.initialized = true;
+    }
 
+    /// Azahar's ProcessEye, the new-frame half: the picture into the chain's input and real_cur,
+    /// the flow history always (then GenerateEye: `ngen` frames).
+    void IngestEye(EyeChain& e, GpuImage& src) {
+        VkCommandBuffer cb = xr_cmd;
         const VkImage dst_in = lsfg_chain_input(e.chain, e.count);
         VkImageCopy region{};
         region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         region.extent = {e.width, e.height, 1};
-        // Azahar: the chain's input stays in GENERAL; its earlier reads before this write.
-        Barrier(dst_in, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+        Barrier(cb, src.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT);
+        Barrier(cb, e.real_cur.image,
+                e.real_cur.initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                       : VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_ACCESS_TRANSFER_WRITE_BIT);
+        Barrier(cb, dst_in, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT,
                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
-        vk.vkCmdCopyImage(cmd, e.real_cur.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst_in,
+        vk.vkCmdCopyImage(cb, src.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst_in,
                           VK_IMAGE_LAYOUT_GENERAL, 1, &region);
-        Barrier(dst_in, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-        Barrier(e.real_cur.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        vk.vkCmdCopyImage(cb, src.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, e.real_cur.image,
+                          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        Barrier(cb, e.real_cur.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                 VK_ACCESS_SHADER_READ_BIT);
         e.real_cur.initialized = true;
+        // Always update optical-flow history so Target-FPS fractional beats stay seamless.
+        lsfg_chain_shared(e.chain, cb, e.count);
     }
 
-    /// Azahar's LSFG calls for one eye: the flow history always, then `ngen` frames.
-    void Generate(EyeChain& e, int ngen) {
-        lsfg_chain_shared(e.chain, cmd, e.count);
+    /// The frames themselves (after both eyes' IngestEye, so the timestamps part them).
+    void GenerateEye(EyeChain& e, int ngen) {
+        VkCommandBuffer cb = xr_cmd;
         if (e.count >= 1 && ngen > 0) {
             for (int g = 0; g < ngen; g++) {
-                Barrier(e.out[g].image,
+                Barrier(cb, e.out[g].image,
                         e.out[g].initialized ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
                                              : VK_IMAGE_LAYOUT_UNDEFINED,
                         VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
@@ -658,11 +749,11 @@ struct FrameGen::Impl {
                         VK_ACCESS_SHADER_WRITE_BIT);
             }
             for (int g = 0; g < ngen; g++) {
-                lsfg_chain_generate(e.chain, cmd, e.count, static_cast<size_t>(ngen),
+                lsfg_chain_generate(e.chain, cb, e.count, static_cast<size_t>(ngen),
                                     static_cast<size_t>(g));
             }
             for (int g = 0; g < ngen; g++) {
-                Barrier(e.out[g].image, VK_IMAGE_LAYOUT_GENERAL,
+                Barrier(cb, e.out[g].image, VK_IMAGE_LAYOUT_GENERAL,
                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
@@ -672,6 +763,16 @@ struct FrameGen::Impl {
         e.count++;
     }
 
+    void DropRing() {
+        std::scoped_lock lock{ring_mutex};
+        for (Slot& s : ring) {
+            DestroyRgbaImage(s.eye[0]);
+            DestroyRgbaImage(s.eye[1]);
+            s = {};
+        }
+        latest = in_use = -1;
+    }
+
     void Teardown() {
         if (spv_thread.joinable()) {
             spv_thread.join();
@@ -679,23 +780,29 @@ struct FrameGen::Impl {
         if (!device) {
             return;
         }
-        Wait();
+        WaitFence(xr_fence, &xr_in_flight);
+        WaitStage();
         DestroyAllEyes();
+        DropRing();
         if (mods_loaded) {
             lsfg_modules_free(&mods);
             mods_loaded = false;
         }
         vk.vkDestroyPipeline(device, pipeline, nullptr);
-        vk.vkDestroyFence(device, fence, nullptr);
-        vk.vkDestroyCommandPool(device, command_pool, nullptr);
+        vk.vkDestroyQueryPool(device, timestamps, nullptr);
+        timestamps = VK_NULL_HANDLE;
+        vk.vkDestroyFence(device, xr_fence, nullptr);
+        vk.vkDestroyFence(device, stage_fence, nullptr);
+        vk.vkDestroyCommandPool(device, xr_pool, nullptr);
+        vk.vkDestroyCommandPool(device, stage_pool, nullptr);
         vk.vkDestroyDescriptorPool(device, pool, nullptr);
         vk.vkDestroyPipelineLayout(device, layout, nullptr);
         vk.vkDestroyDescriptorSetLayout(device, set_layout, nullptr);
         vk.vkDestroySampler(device, sampler, nullptr);
         vk.vkDestroyRenderPass(device, render_pass, nullptr);
         pipeline = VK_NULL_HANDLE;
-        fence = VK_NULL_HANDLE;
-        command_pool = VK_NULL_HANDLE;
+        xr_fence = stage_fence = VK_NULL_HANDLE;
+        xr_pool = stage_pool = VK_NULL_HANDLE;
         pool = VK_NULL_HANDLE;
         layout = VK_NULL_HANDLE;
         set_layout = VK_NULL_HANDLE;
@@ -810,19 +917,23 @@ void FrameGen::Init(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, VkPhysi
         dsai.pSetLayouts = ls;
         ok &= m.vk.vkAllocateDescriptorSets(device, &dsai, m.sets) == VK_SUCCESS;
     }
-    VkCommandPoolCreateInfo cpci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-    cpci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-    cpci.queueFamilyIndex = queue_family;
-    ok &= m.vk.vkCreateCommandPool(device, &cpci, nullptr, &m.command_pool) == VK_SUCCESS;
-    if (ok) {
-        VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-        cbai.commandPool = m.command_pool;
-        cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        cbai.commandBufferCount = 1;
-        ok &= m.vk.vkAllocateCommandBuffers(device, &cbai, &m.cmd) == VK_SUCCESS;
+    // A command pool, buffer and fence for each thread (the core's: Stage; the XR thread's).
+    for (auto [pool, cmd, fence] : {std::tuple{&m.stage_pool, &m.stage_cmd, &m.stage_fence},
+                                    std::tuple{&m.xr_pool, &m.xr_cmd, &m.xr_fence}}) {
+        VkCommandPoolCreateInfo cpci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        cpci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        cpci.queueFamilyIndex = queue_family;
+        ok &= m.vk.vkCreateCommandPool(device, &cpci, nullptr, pool) == VK_SUCCESS;
+        if (ok) {
+            VkCommandBufferAllocateInfo cbai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+            cbai.commandPool = *pool;
+            cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            cbai.commandBufferCount = 1;
+            ok &= m.vk.vkAllocateCommandBuffers(device, &cbai, cmd) == VK_SUCCESS;
+        }
+        VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        ok &= m.vk.vkCreateFence(device, &fci, nullptr, fence) == VK_SUCCESS;
     }
-    VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    ok &= m.vk.vkCreateFence(device, &fci, nullptr, &m.fence) == VK_SUCCESS;
     if (!ok) {
         VR_LOG_ERROR("lsfg: the frame generation pass could not be made");
         m.Teardown();
@@ -835,56 +946,40 @@ void FrameGen::Init(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, VkPhysi
         m.spv_ready.store(true, std::memory_order_release);
     });
     m.gpu_supported = m.CheckDeviceCaps(gipa, instance);
+    const char* trace = std::getenv("PSXR_LSFG_TRACE");
+    m.trace = trace && trace[0] == '1';
+    {
+        auto get_queues = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
+            gipa(instance, "vkGetPhysicalDeviceQueueFamilyProperties"));
+        uint32_t nq = 0;
+        get_queues(gpu, &nq, nullptr);
+        std::vector<VkQueueFamilyProperties> qf(nq);
+        get_queues(gpu, &nq, qf.data());
+        if (queue_family < nq && qf[queue_family].timestampValidBits > 0) {
+            VkQueryPoolCreateInfo qpci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+            qpci.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            qpci.queryCount = 3;
+            if (m.vk.vkCreateQueryPool(device, &qpci, nullptr, &m.timestamps) == VK_SUCCESS) {
+                m.timestamp_period = props.limits.timestampPeriod;
+            } else {
+                m.timestamps = VK_NULL_HANDLE;
+            }
+        }
+    }
     m.init_done = true;
 }
 
-int FrameGen::Process(const CoreFrame& in, int64_t now_ns, uint32_t mode, uint32_t flow_pct,
-                      float unique_hz, Output out[kMaxOutputs]) {
+
+void FrameGen::Stage(const CoreFrame& in, uint32_t mode) {
     Impl& m = *impl;
-    if (!FrameGenEnabled(mode)) {
-        if (m.eyes[0].chain || m.eyes[1].chain) {
-            m.Wait();
-            m.DestroyAllEyes();
-        }
-        m.rate_counter.Reset();
-        SetFrameGenLiveStats(0, 0);
-        SetState(FrameGenState::Off);
-        m.have_picture = false;
-        return 0;
+    if (!FrameGenEnabled(mode) || !m.init_done || !m.gpu_supported ||
+        !m.stage_wanted.load(std::memory_order_relaxed) || !in.HasPicture() ||
+        in.color.image == VK_NULL_HANDLE || !m.EnsurePipeline()) {
+        return;
     }
-    if (!m.init_done || !m.gpu_supported) {
-        m.rate_counter.Reset();
-        SetFrameGenLiveStats(0, 0);
-        SetState(m.init_done ? FrameGenState::UnsupportedGpu : FrameGenState::Off);
-        return 0;
+    if (m.have_staged && in.picture == m.last_staged) {
+        return; // the same picture again: nothing new for the chain
     }
-    if (!m.EnsureModulesLoaded(now_ns) || !m.EnsurePipeline() || !in.HasPicture() ||
-        in.color.image == VK_NULL_HANDLE) {
-        m.rate_counter.Reset();
-        SetFrameGenLiveStats(0, 0);
-        return 0;
-    }
-
-    // The same picture again (a 30 fps game's repeat): shown as it is, as the picture handed out
-    // last, so the pacing gate sees a repeat.
-    const bool new_frame = !m.have_picture || in.picture != m.last_picture;
-    if (!new_frame) {
-        out[0].frame = in;
-        out[0].frame.picture = m.out_picture;
-        out[0].not_before_ns = 0;
-        return 1;
-    }
-    m.have_picture = true;
-    m.last_picture = in.picture;
-    // A new picture shown as it is (a chain waiting for its rebuild): numbered as the frames
-    // handed out, so the pacing gate never takes it for a repeat.
-    const auto as_is = [&] {
-        out[0].frame = in;
-        out[0].frame.picture = ++m.out_picture;
-        out[0].not_before_ns = 0;
-        return 1;
-    };
-
     const bool stereo = in.stereo && !in.eye_rect[1].Empty();
     const ScreenImage* sources[2] = {&in.ImageOf(Eye::Left), &in.ImageOf(Eye::Right)};
     const PixelRect rects[2] = {in.RectOf(Eye::Left), in.RectOf(Eye::Right)};
@@ -896,173 +991,387 @@ int FrameGen::Process(const CoreFrame& in, int64_t now_ns, uint32_t mode, uint32
     const int n_eyes = same_input ? 1 : 2;
     const uint32_t w = std::max(rects[0].width, n_eyes == 2 ? rects[1].width : 0u);
     const uint32_t h = std::max(rects[0].height, n_eyes == 2 ? rects[1].height : 0u);
-    if (w < 32 || h < 32) {
-        return as_is();
+    if (w < 32 || h < 32 || !m.WaitStage()) {
+        return;
     }
-    if (!m.Wait()) {
-        SetState(FrameGenState::Error);
-        return as_is();
-    }
-    bool ready = true;
-    for (int e = 0; e < n_eyes; e++) {
-        ready &= m.EnsureEye(m.eyes[e], w, h, flow_pct);
-    }
-    if (n_eyes == 1 && m.eyes[1].chain) {
-        m.DestroyEye(m.eyes[1]);
-    }
-    if (!ready) {
-        // A chain is waiting to be rebuilt (a new size) or failed: the real frame meanwhile.
-        if (!m.eyes[0].chain) {
-            SetState(FrameGenState::Error);
+    int s = -1;
+    {
+        std::scoped_lock lock{m.ring_mutex};
+        for (int i = 0; i < kSlots && s < 0; i++) {
+            if (i != m.latest && i != m.in_use) {
+                s = i;
+            }
         }
-        return as_is();
     }
-
-    // One decision for both eyes: the same number of frames, the same places in time.
-    const int ngen = std::clamp(m.pacer.OnGameFrame(now_ns, mode, unique_hz), 0,
-                                static_cast<int>(LSFG_MAX_GENERATIONS));
+    Slot& slot = m.ring[static_cast<std::size_t>(s)];
+    for (int e = 0; e < n_eyes; e++) {
+        GpuImage& img = slot.eye[e];
+        if (img.width != w || img.height != h) {
+            m.DestroyRgbaImage(img); // free: neither thread's GPU work reads it any more
+            if (!m.CreateRgbaImage(w, h,
+                                   VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                       VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                       VK_IMAGE_USAGE_SAMPLED_BIT,
+                                   false, true, img)) {
+                return;
+            }
+        }
+    }
     VkImageView views[2] = {};
     VkImageLayout read_layout[2] = {};
     for (int e = 0; e < n_eyes; e++) {
         if (sources[e]->layout == VK_IMAGE_LAYOUT_UNDEFINED ||
             !(views[e] = m.SourceView(*sources[e]))) {
-            return as_is();
+            return;
         }
         read_layout[e] = ReadInPlace(sources[e]->layout) ? sources[e]->layout
                                                          : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     }
-
-    m.vk.vkResetCommandBuffer(m.cmd, 0);
+    VkCommandBuffer cb = m.stage_cmd;
+    m.vk.vkResetCommandBuffer(cb, 0);
     VkCommandBufferBeginInfo cbbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    m.vk.vkBeginCommandBuffer(m.cmd, &cbbi);
+    m.vk.vkBeginCommandBuffer(cb, &cbbi);
     for (int e = 0; e < n_eyes; e++) {
         const ScreenImage& src = *sources[e];
         const bool again = e == 1 && sources[1]->image == sources[0]->image;
         if (!again) { // the picture's writes before this read, in a layout it can be read in
-            m.Barrier(src.image, src.layout, read_layout[e], VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            m.Barrier(cb, src.image, src.layout, read_layout[e], VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                       VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                       VK_ACCESS_SHADER_READ_BIT, src.layer);
         }
-        m.CopyIn(m.eyes[e], e, views[e], read_layout[e], rects[e]);
+        m.StageEye(slot.eye[e], e, views[e], read_layout[e], rects[e]);
     }
     for (int e = 0; e < n_eyes; e++) {
         const ScreenImage& src = *sources[e];
         if (!(e == 1 && sources[1]->image == sources[0]->image) && !ReadInPlace(src.layout)) {
-            m.Barrier(src.image, read_layout[e], src.layout, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                      VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            m.Barrier(cb, src.image, read_layout[e], src.layout,
+                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT,
+                      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                       VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, src.layer);
         }
-        m.Generate(m.eyes[e], ngen);
     }
-    m.vk.vkEndCommandBuffer(m.cmd);
-    std::vector<VkPipelineStageFlags> wait_stages(in.wait_semaphore_count,
-                                                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    m.vk.vkEndCommandBuffer(cb);
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    si.waitSemaphoreCount = in.wait_semaphore_count;
-    si.pWaitSemaphores = in.wait_semaphores;
-    si.pWaitDstStageMask = wait_stages.data();
     si.commandBufferCount = 1;
-    si.pCommandBuffers = &m.cmd;
-    m.vk.vkResetFences(m.device, 1, &m.fence);
-    if (m.queue_lock->With([&] { return m.vk.vkQueueSubmit(m.queue, 1, &si, m.fence); }) !=
+    si.pCommandBuffers = &cb;
+    m.vk.vkResetFences(m.device, 1, &m.stage_fence);
+    if (m.queue_lock->With([&] { return m.vk.vkQueueSubmit(m.queue, 1, &si, m.stage_fence); }) !=
         VK_SUCCESS) {
-        VR_LOG_ERROR("lsfg: vkQueueSubmit failed");
-        SetState(FrameGenState::Error);
-        m.DestroyAllEyes(); // its history is broken
-        return as_is();
+        VR_LOG_ERROR("lsfg: vkQueueSubmit (stage) failed");
+        return;
     }
-    m.in_flight = true;
+    m.stage_in_flight = true;
+    m.have_staged = true;
+    m.last_staged = in.picture;
+    slot.width = w;
+    slot.height = h;
+    slot.stereo = !same_input;
+    slot.aspect = in.aspect > 0.1f ? in.aspect : 4.0f / 3.0f;
+    slot.scale = in.color.scale;
+    std::scoped_lock lock{m.ring_mutex};
+    m.latest = s; // a staged one not taken yet is replaced: the XR thread wants the newest
+}
+
+bool FrameGen::Refresh(int64_t now_ns, uint32_t mode, uint32_t flow_pct, float display_hz,
+                       Shown* out) {
+    Impl& m = *impl;
+    std::scoped_lock xr_lock{m.xr_mutex};
+    if (!FrameGenEnabled(mode)) {
+        m.stage_wanted = false;
+        if (m.eyes[0].chain || m.eyes[1].chain) {
+            m.WaitFence(m.xr_fence, &m.xr_in_flight);
+            m.DestroyAllEyes();
+        }
+        m.rate_counter.Reset();
+        SetFrameGenLiveStats(0, 0);
+        SetState(FrameGenState::Off);
+        return false;
+    }
+    if (!m.init_done || !m.gpu_supported) {
+        m.stage_wanted = false;
+        m.rate_counter.Reset();
+        SetFrameGenLiveStats(0, 0);
+        SetState(m.init_done ? FrameGenState::UnsupportedGpu : FrameGenState::Off);
+        return false;
+    }
+    if (!m.EnsureModulesLoaded(now_ns)) {
+        m.stage_wanted = false;
+        m.rate_counter.Reset();
+        SetFrameGenLiveStats(0, 0);
+        return false;
+    }
+    m.stage_wanted = true;
+    // The last refresh's GPU work is done before its images are written again.
+    if (!m.WaitFence(m.xr_fence, &m.xr_in_flight)) {
+        SetState(FrameGenState::Error);
+        return false;
+    }
+    m.ReadTimes();
+    bool new_frame = false;
+    // PSXR (extends Azahar): placed frames show on every show_k-th refresh; a new game frame is
+    // taken only on one (its frames replace the ones a refresh between would keep).
+    const bool show_refresh = !m.placed || m.show_k <= 1 || m.refreshes % m.show_k == 0;
+    m.refreshes++;
+    {
+        std::scoped_lock lock{m.ring_mutex};
+        if (m.latest >= 0 && show_refresh) {
+            m.in_use = std::exchange(m.latest, -1); // the one before is free (its reads are done)
+            new_frame = true;
+        }
+    }
+    if (m.in_use < 0) {
+        return false; // nothing staged yet
+    }
+    Slot& slot = m.ring[static_cast<std::size_t>(m.in_use)];
+    const int n_eyes = slot.stereo ? 2 : 1;
+    if (n_eyes == 1 && m.eyes[1].chain) {
+        m.DestroyEye(m.eyes[1]);
+    }
+    bool ready_chains = true;
+    for (int e = 0; e < n_eyes && new_frame; e++) {
+        ready_chains &= m.EnsureEye(m.eyes[e], slot.width, slot.height, flow_pct);
+    }
+    for (int e = 0; e < n_eyes; e++) {
+        ready_chains &= m.eyes[e].chain != nullptr && m.eyes[e].width == slot.width &&
+                        m.eyes[e].height == slot.height;
+    }
+    const auto show_staged = [&] {
+        // A chain waiting for its rebuild (a new size): the staged picture as it is.
+        for (int e = 0; e < 2; e++) {
+            const GpuImage& img = slot.eye[n_eyes == 2 ? e : 0];
+            out->image[e] = img.image;
+            out->view[e] = img.unorm_view;
+        }
+        out->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        out->width = slot.width;
+        out->height = slot.height;
+        out->stereo = slot.stereo;
+        out->aspect = slot.aspect;
+        out->scale = slot.scale;
+        out->generated = false;
+        return true;
+    };
+    if (!ready_chains) {
+        if (!m.eyes[0].chain) {
+            SetState(FrameGenState::Error);
+        }
+        return show_staged();
+    }
+    if (new_frame) {
+        // One decision for both eyes (Azahar's per-eye pacers get the same input anyway).
+        int ngen = std::clamp(m.pacer.OnGameFrame(now_ns, mode, display_hz), 0,
+                              static_cast<int>(kFrameGenMaxGenerations));
+        // ---- PSXR (extends Azahar): an uneven cadence places the frames at the refreshes ----
+        m.arrivals++;
+        {
+            const double interval = static_cast<double>(m.pacer.interval_ns);
+            const double fps = 1e9 / interval;
+            const double out_hz = OutputHz(mode, fps, display_hz);
+            // Hysteresis: a score over the last game frames (the arrival times are seen at
+            // refreshes, so the measured rate wobbles), switching only when most of about a
+            // second's worth agree: a hitch never takes an even game off Azahar's placement, and
+            // a little tolerance keeps a game near 30 or 60 even.
+            const bool uneven = !EvenCadence(fps, out_hz, display_hz, 0.12);
+            m.cadence_score = std::clamp(m.cadence_score + (uneven ? 1 : -1), -30, 30);
+            if (m.trace) {
+                VR_LOG_INFO("lsfg trace: arrival %.2f fps, %.1f out at %.1f Hz: %s, score %d",
+                            fps, out_hz, static_cast<double>(display_hz),
+                            uneven ? "uneven" : "even", m.cadence_score);
+            }
+            if ((!m.placed && m.cadence_score >= 20) || (m.placed && m.cadence_score <= -20)) {
+                m.placed = !m.placed;
+                VR_LOG_INFO("lsfg: %.1f fps to %.0f a second at %.0f Hz: %s", fps, out_hz,
+                            static_cast<double>(display_hz),
+                            m.placed ? "frames placed at the refreshes"
+                                     : "Azahar's placement");
+            }
+            if (m.placed && display_hz > 1.0f) {
+                const double refresh_ns = 1e9 / display_hz;
+                // Every k-th refresh shows a new frame (60 at 120 Hz: every other). A rate that is
+                // no whole number of refreshes (90 at 120 Hz, the runtime keeping 120) gets one a
+                // refresh: up to the target is up to the headset's rate there.
+                const double per = display_hz / out_hz;
+                m.show_k = std::max(1, static_cast<int>(std::lround(per)));
+                if (std::fabs(per - m.show_k) >= 0.05) {
+                    m.show_k = 1;
+                }
+                const double show_ns = m.show_k * refresh_ns;
+                m.placed_ngen = m.placer.OnArrival(now_ns, m.arrivals, interval, show_ns,
+                                                   0.5 * refresh_ns, m.placed_alpha,
+                                                   LSFG_MAX_GENERATIONS);
+                ngen = m.placed_ngen;
+                for (int e = 0; e < n_eyes; e++) { // the last submit is done: the blocks are free
+                    for (int g = 0; g < ngen; g++) {
+                        lsfg_chain_set_timestamp(m.eyes[e].chain, static_cast<size_t>(ngen),
+                                                 static_cast<size_t>(g), m.placed_alpha[g]);
+                    }
+                }
+            } else {
+                m.placer.Reset();
+                // Azahar's times again (a placed run may have moved this slot's).
+                for (int e = 0; e < n_eyes; e++) {
+                    for (int g = 0; g < ngen; g++) {
+                        lsfg_chain_set_timestamp(m.eyes[e].chain, static_cast<size_t>(ngen),
+                                                 static_cast<size_t>(g),
+                                                 static_cast<float>(g + 1) /
+                                                     static_cast<float>(ngen + 1));
+                    }
+                }
+            }
+        }
+        VkCommandBuffer cb = m.xr_cmd;
+        m.vk.vkResetCommandBuffer(cb, 0);
+        VkCommandBufferBeginInfo cbbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        m.vk.vkBeginCommandBuffer(cb, &cbbi);
+        m.timed = m.timestamps != VK_NULL_HANDLE;
+        if (m.timed) {
+            m.vk.vkCmdResetQueryPool(cb, m.timestamps, 0, 3);
+            m.vk.vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, m.timestamps, 0);
+        }
+        for (int e = 0; e < n_eyes; e++) {
+            m.IngestEye(m.eyes[e], slot.eye[e]);
+        }
+        if (m.timed) {
+            m.vk.vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m.timestamps, 1);
+        }
+        const bool gens = m.eyes[0].count >= 1 && ngen > 0; // GenerateEye's own test
+        for (int e = 0; e < n_eyes; e++) {
+            m.GenerateEye(m.eyes[e], ngen);
+        }
+        if (m.timed) {
+            m.vk.vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m.timestamps, 2);
+        }
+        m.timed_gens = gens ? ngen : 0;
+        m.vk.vkEndCommandBuffer(cb);
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &cb;
+        m.vk.vkResetFences(m.device, 1, &m.xr_fence);
+        if (m.queue_lock->With([&] { return m.vk.vkQueueSubmit(m.queue, 1, &si, m.xr_fence); }) !=
+            VK_SUCCESS) {
+            VR_LOG_ERROR("lsfg: vkQueueSubmit failed");
+            SetState(FrameGenState::Error);
+            m.DestroyAllEyes(); // its history is broken
+            return show_staged();
+        }
+        m.xr_in_flight = true;
+    }
     SetState(FrameGenState::Active);
 
-    // What to show: the generated frames (between the picture before and this one), then this
-    // one. Each at its place in the game's frame interval after now (Azahar's PickSlot: slot k
-    // of ngen + 1 at k / (ngen + 1) of the interval).
+    // Azahar's slot pick, once for both eyes.
     const EyeChain& e0 = m.eyes[0];
     const EyeChain& e1 = m.eyes[n_eyes == 2 ? 1 : 0];
-    const bool have_gen = ngen > 0 && e0.count >= 2 && e0.out[0].initialized;
-    const int gens = have_gen ? ngen : 0;
-    const int total = gens + 1;
-    const auto make = [&](VkImage left, VkImageView left_view, VkImage right,
-                          VkImageView right_view) {
-        CoreFrame f = in;
-        f.depth = {};
-        f.wait_semaphores = nullptr;
-        f.wait_semaphore_count = 0;
-        f.color = {};
-        f.right = {};
-        for (ScreenImage* img : {&f.color, &f.right}) {
-            img->format = kFormat;
-            img->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            img->width = w;
-            img->height = h;
-            img->scale = in.color.scale;
-            img->max_scale = in.color.max_scale;
+    const int cur_ngen = m.pacer.cur_ngen;
+    const bool ready = e0.count >= 2 && cur_ngen > 0 && e0.out[0].initialized &&
+                       e1.out[0].initialized;
+    // PSXR: the slot for the middle of this refresh, not its start. The XR thread sees a new
+    // picture at a refresh, so `now` and the arrival are both refresh-aligned; at exactly two
+    // refreshes a slot (60 -> 120) Azahar's floor lands on the boundary and timing noise picks the
+    // slot before about half the time (a frame shown twice, the next one skipped).
+    const int64_t half_refresh = display_hz > 1.0f ? static_cast<int64_t>(0.5e9 / display_hz) : 0;
+    int pick = m.pacer.PickSlot(now_ns + half_refresh, ready);
+    int slots = cur_ngen;
+    if (m.placed) {
+        // PSXR (extends Azahar): the frame made for this refresh's content time (the latest one
+        // at or before it: a refresh between two show refreshes keeps the last one).
+        slots = m.placed_ngen;
+        const double a = m.placer.AlphaNow(now_ns, m.arrivals, static_cast<double>(half_refresh));
+        const double margin = static_cast<double>(half_refresh) / m.placer.interval_ns;
+        pick = slots; // the real frame
+        if (a < 0.999 && slots > 0 && e0.count >= 2) {
+            pick = 0;
+            for (int g = 0; g < slots; g++) {
+                if (m.placed_alpha[g] <= a + margin) {
+                    pick = g;
+                }
+            }
         }
-        f.color.image = left;
-        f.color.view = left_view;
-        f.eye_rect[0] = {0, 0, w, h};
-        if (stereo) {
-            f.right.image = right;
-            f.right.view = right_view;
-            f.eye_rect[1] = {0, 0, w, h};
-        } else {
-            f.right = {};
-            f.eye_rect[1] = {};
+        if (!show_refresh) {
+            pick = std::min(m.last_pick, slots); // between two show refreshes: the same frame
         }
-        f.picture = ++m.out_picture;
-        return f;
-    };
-    const int64_t step = m.pacer.interval_ns / total;
-    for (int g = 0; g < gens; g++) {
-        out[g].frame = make(e0.out[g].image, e0.out[g].unorm_view, e1.out[g].image,
-                            e1.out[g].unorm_view);
-        out[g].not_before_ns = g == 0 ? 0 : now_ns + step * g;
+        m.last_pick = pick;
     }
-    out[gens].frame = make(e0.real_cur.image, e0.real_cur.unorm_view, e1.real_cur.image,
-                           e1.real_cur.unorm_view);
-    out[gens].not_before_ns = gens == 0 ? 0 : now_ns + step * gens;
-
-    // Azahar's live rate: each frame handed out once.
-    for (int k = 0; k < total; k++) {
-        if (m.rate_counter.NotePresented(now_ns + step * k, m.out_picture - total + 1 + k, k,
-                                         k < gens)) {
+    const bool is_gen = (m.placed ? e0.count >= 2 : ready) && pick < slots &&
+                        e0.out[static_cast<std::size_t>(pick)].initialized &&
+                        e1.out[static_cast<std::size_t>(pick)].initialized;
+    if (is_gen || e0.real_cur.initialized) {
+        if (m.rate_counter.NotePresented(now_ns, e0.count, is_gen ? pick : slots, is_gen)) {
             SetFrameGenLiveStats(m.rate_counter.published.generated_fps,
                                  m.rate_counter.published.total_fps);
             if (++m.stats_windows % 5 == 1) {
                 VR_LOG_INFO("lsfg: %u frames/s shown, %u generated, %d per game frame, %u chain "
-                            "builds",
+                            "builds; GPU %.2f ms a game frame for the flow, %.2f ms a generated "
+                            "frame (%s)%s",
                             m.rate_counter.published.total_fps,
-                            m.rate_counter.published.generated_fps, gens, m.chain_builds);
+                            m.rate_counter.published.generated_fps, slots, m.chain_builds,
+                            m.timed_frames ? m.ms_shared / m.timed_frames : -1.0,
+                            m.timed_gen_frames ? m.ms_gen / m.timed_gen_frames : -1.0,
+                            n_eyes == 2 ? "both eyes" : "one picture",
+                            m.placed ? "; placed at the refreshes" : "");
+                m.ms_shared = m.ms_gen = 0.0;
+                m.timed_frames = m.timed_gen_frames = 0;
             }
         }
     }
-    return total;
-}
-
-void FrameGen::Idle() {
-    impl->Wait();
+    if (m.trace) { // PSXR_LSFG_TRACE=1: a line a refresh (testing: spacing, slots)
+        // The content time shown (game frames since the start; placed frames: their own time).
+        // (count frames are in: the newest is count - 1, a generated one is after count - 2)
+        const double at = is_gen ? static_cast<double>(e0.count) - 2.0 +
+                                       (m.placed ? m.placed_alpha[pick]
+                                                 : static_cast<double>(pick + 1) / (slots + 1))
+                                 : static_cast<double>(e0.count) - 1.0;
+        VR_LOG_INFO("lsfg trace: t=%.3f ms frame %llu slot %d of %d %s at %.4f",
+                    static_cast<double>(now_ns) * 1e-6, static_cast<unsigned long long>(e0.count),
+                    is_gen ? pick : slots, slots + 1, is_gen ? "generated" : "real", at);
+    }
+    if (!is_gen && !e0.real_cur.initialized) {
+        return show_staged();
+    }
+    const EyeChain* chains[2] = {&e0, &e1};
+    for (int e = 0; e < 2; e++) {
+        const GpuImage& img = is_gen ? chains[e]->out[static_cast<std::size_t>(pick)]
+                                     : chains[e]->real_cur;
+        out->image[e] = img.image;
+        out->view[e] = img.unorm_view;
+    }
+    out->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    out->width = slot.width;
+    out->height = slot.height;
+    out->stereo = slot.stereo;
+    out->aspect = slot.aspect;
+    out->scale = slot.scale;
+    out->generated = is_gen;
+    return true;
 }
 
 void FrameGen::Reset() {
-    if (!impl->device) {
+    Impl& m = *impl;
+    std::scoped_lock xr_lock{m.xr_mutex};
+    if (!m.device) {
         return;
     }
-    impl->Wait();
-    impl->DestroyAllEyes();
-    impl->have_picture = false;
-    impl->rate_counter.Reset();
+    m.WaitFence(m.xr_fence, &m.xr_in_flight);
+    m.WaitStage();
+    m.DestroyAllEyes();
+    m.WaitQueueIdle(); // the screen may still read a staged image
+    m.DropRing();
+    m.have_staged = false;
+    m.rate_counter.Reset();
 }
 
 void FrameGen::Destroy() {
     if (!impl) {
         return;
     }
+    std::scoped_lock xr_lock{impl->xr_mutex};
     impl->Teardown();
     impl->init_done = false;
     impl->gpu_supported = false;
     impl->next_dll_probe_ns = 0;
-    impl->have_picture = false;
+    impl->have_staged = false;
+    impl->stage_wanted = false;
     impl->rate_counter.Reset();
     SetFrameGenLiveStats(0, 0);
     SetState(FrameGenState::Off);

@@ -102,7 +102,33 @@ struct retro_psxr_depth_image {
 #endif
 #include "pcsx2/GS/Renderers/Common/GSPsxrDepth.h"
 // ---- end PSXR depth ----
+#include "pcsx2/GS/Renderers/Vulkan/GSFoveationVK.h" // PSXR foveation
 #endif
+
+/* PSXR foveation: where each eye looks and the rings of Foveated Rendering (notes/WAVE2-CONTRACT.md
+ * "Foveation"). Copied verbatim into each core. data: struct retro_psxr_foveation *, version set by
+ * the core; the host fills the rest. Ask once in retro_load_game, before the core's Vulkan device is
+ * made (false: this host or its device can never foveate, don't set anything up, don't ask again),
+ * then once per retro_run (it changes live; level 0 is Off). */
+#ifndef RETRO_ENVIRONMENT_PSXR_GET_FOVEATION
+#define RETRO_ENVIRONMENT_PSXR_GET_FOVEATION (0x505B | RETRO_ENVIRONMENT_PRIVATE)
+#define RETRO_PSXR_FOVEATION_GAZE (1u << 0) /* the centres follow the eyes; else fixed where the head points */
+struct retro_psxr_foveation_eye {
+   float u, v;                 /* the full rate centre in this eye's picture: 0..1 across, 0..1 down (may be -0.1..1.1) */
+};
+struct retro_psxr_foveation {
+   unsigned version;           /* 1 */
+   unsigned level;             /* 0 Off, 1 Low, 2 Medium, 3 High */
+   float inner_radius;         /* full rate inside this ellipse; 1.0 = half the picture's width and half its height */
+   float middle_radius;        /* the middle ring's outer edge, same units, >= inner_radius */
+   unsigned middle_rate;       /* a shading rate attachment texel: log2(fragment width) << 2 | log2(fragment height) */
+   unsigned outer_rate;        /* the same, past the middle ring */
+   struct retro_psxr_foveation_eye eye[2]; /* 0 left, 1 right (the eye rectangles of SET_VIDEO_VIEWS); mono: the same */
+   unsigned flags;             /* RETRO_PSXR_FOVEATION_* */
+   unsigned long long serial;  /* new when the host has a new answer */
+};
+#endif
+
 
 #include "fmt/format.h"
 
@@ -1767,6 +1793,34 @@ static void OnGLContextDestroy(void)
 }
 #endif // ENABLE_OPENGL
 
+#ifdef ENABLE_VULKAN
+// PSXR foveation: the frontend's answer into the GS (GSFoveationVK.h). false: it can't foveate.
+static bool AskFoveation(retro_environment_t cb)
+{
+	retro_psxr_foveation f = {};
+	f.version = 1;
+	if (!cb || !cb(RETRO_ENVIRONMENT_PSXR_GET_FOVEATION, &f) || f.version < 1)
+		return false;
+	GSFoveation::Frame frame;
+	frame.level = f.level;
+	frame.inner = f.inner_radius;
+	frame.middle = f.middle_radius;
+	frame.middle_rate = static_cast<u8>(f.middle_rate);
+	frame.outer_rate = static_cast<u8>(f.outer_rate);
+	// The core's eyes may be swapped (Swap Eyes): the host's left eye sees the packed target's right half then.
+	for (int e = 0; e < 2; e++)
+	{
+		const int from = GSConfig.StereoSwapEyes ? 1 - e : e;
+		frame.u[e] = f.eye[from].u;
+		frame.v[e] = f.eye[from].v;
+	}
+	frame.gaze = (f.flags & RETRO_PSXR_FOVEATION_GAZE) != 0;
+	frame.serial = f.serial;
+	GSFoveation::SetFrame(frame);
+	return true;
+}
+#endif
+
 static void OnContextReset(void)
 {
 	retro_hw_render_interface* iface = nullptr;
@@ -2028,6 +2082,12 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
 	}
 
 	CrashHandler::Install();
+
+#ifdef ENABLE_VULKAN
+	// PSXR foveation: asked before the device is made (negotiation v2 makes it before context_reset): a frontend that
+	// can foveate gets one with the shading rate attachment.
+	GSFoveation::SetFrontendCan(AskFoveation(environ_cb));
+#endif
 
 	if (!LibretroCore::InitializeConfig())
 	{
@@ -2394,6 +2454,10 @@ RETRO_API void retro_run(void)
 		ApplyCoreOptions(false);
 
 	PSXRImmersive::BeforeFrame(environ_cb); // PSXR Immersive: the head for the EE's next vsync
+#ifdef ENABLE_VULKAN
+	if (GSFoveation::FrontendCan())
+		AskFoveation(environ_cb); // PSXR foveation: this frame's rings and centres
+#endif
 
 	// M3 input: forward the libretro joypads straight into the DualShock2
 	// bind slots (bypasses InputManager entirely).

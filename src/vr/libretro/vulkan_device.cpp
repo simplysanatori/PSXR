@@ -8,6 +8,7 @@
 // vkDestroyDevice/Instance, the queue lock around submits and waits). See libretro_frontend.h.
 
 #include "adapter_internal.h"
+#include "vr/foveation/foveation_state.h" // PSXR foveation
 
 #include <algorithm>
 #include <cstdio>
@@ -263,6 +264,8 @@ const FeatureStruct kFeatureStructs[] = {
   FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR, VkPhysicalDevicePresentWaitFeaturesKHR, "VK_KHR_present_wait", 0),
   FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_MODE_FIFO_LATEST_READY_FEATURES_KHR, VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR, "VK_KHR_present_mode_fifo_latest_ready", 0),
   FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT, VkPhysicalDeviceFaultFeaturesEXT, "VK_EXT_device_fault", 0),
+  // PSXR foveation: the shading rate attachment the PS2 core draws its targets with
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR, VkPhysicalDeviceFragmentShadingRateFeaturesKHR, "VK_KHR_fragment_shading_rate", 0),
 };
 #undef FS
 
@@ -312,6 +315,10 @@ void ClearExcluded(VkStructureType stype, void* s)
       r->robustBufferAccess2 = r->robustImageAccess2 = VK_FALSE;
       break;
     }
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR:
+      // PSXR foveation: the pipeline's and the attachment's rates only; no core writes a rate per primitive.
+      static_cast<VkPhysicalDeviceFragmentShadingRateFeaturesKHR*>(s)->primitiveFragmentShadingRate = VK_FALSE;
+      break;
     case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES:
       // Protected memory needs protected-capable queues; nothing here uses it.
       static_cast<VkPhysicalDeviceVulkan11Features*>(s)->protectedMemory = VK_FALSE;
@@ -357,6 +364,9 @@ const char* const kUnionExtensions[] = {
   "VK_KHR_swapchain", "VK_KHR_present_id", "VK_KHR_present_wait", "VK_KHR_present_mode_fifo_latest_ready",
   // PSP on Turnip: PPSSPP asks for stencil export where the GPU has it (Adreno, AMD; not NVIDIA)
   "VK_EXT_shader_stencil_export",
+  // PSXR foveation: the PS2 core's shading rate attachment (Foveated Rendering); its render passes need
+  // VK_KHR_create_renderpass2 (above, or Vulkan 1.2)
+  "VK_KHR_fragment_shading_rate",
 };
 
 bool HaveExtension(const std::vector<std::string>& list, const char* name)
@@ -656,6 +666,21 @@ bool CreateSharedDevice()
     return false;
   }
   vk.device_is_shared = true;
+  { // PSXR foveation: the menu's lock and GET_FOVEATION's answer
+    bool can = false;
+    for (const auto& fs : chain.structs)
+    {
+      const auto* base = reinterpret_cast<const VkBaseOutStructure*>(fs.data());
+      if (base->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR)
+        can = reinterpret_cast<const VkPhysicalDeviceFragmentShadingRateFeaturesKHR*>(fs.data())
+                ->attachmentFragmentShadingRate == VK_TRUE;
+    }
+    can = can && (vk.device_version >= VK_API_VERSION_1_2 || HaveExtension(vk.device_extensions, "VK_KHR_create_renderpass2"));
+    if (const char* off = std::getenv("PSXR_NO_VRS"); off && *off == '1')
+      can = false; // a test: the device as one without variable-rate shading
+    PSXR::VR::Foveation::SetDeviceCanFoveate(can);
+    Log("foveation: the shared device %s foveate (VK_KHR_fragment_shading_rate attachment)", can ? "can" : "can't");
+  }
   LoadDeviceFunctions();
   vk.GetDeviceQueue(vk.device, vk.queue_family, 0, &vk.queue);
   if (s_xr)

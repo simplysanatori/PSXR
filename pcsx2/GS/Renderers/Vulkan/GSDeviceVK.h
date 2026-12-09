@@ -103,6 +103,9 @@ public:
 		/// bindings: the run program (GSRunEmitterVK) samples each merged row's own texture from one array. Requested
 		/// wherever the driver has all three features.
 		bool vk_ext_descriptor_indexing : 1;
+		/// PSXR foveation: VK_KHR_fragment_shading_rate (with VK_KHR_create_renderpass2), asked for only
+		/// when the libretro frontend can foveate (GSFoveationVK.h).
+		bool vk_khr_fragment_shading_rate : 1;
 	};
 
 	/// The extensions a window needs: VK_KHR_surface and the platform's surface extension on the
@@ -248,6 +251,8 @@ public:
 
 	// Gets a non-clearing version of the specified render pass. Slow, don't call in hot path.
 	VkRenderPass GetRenderPassForRestarting(VkRenderPass pass);
+	/// PSXR foveation: the same pass with (fsr) or without the shading rate attachment.
+	VkRenderPass GetFsrVariant(VkRenderPass pass, bool fsr);
 
 	// These command buffers are allocated per-frame. They are valid until the command buffer
 	// is submitted, after that you should call these functions again.
@@ -358,6 +363,7 @@ private:
 			u32 stencil_store_op : 1;
 			u32 color_feedback_loop : 1;
 			u32 depth_sampling : 1;
+			u32 fsr : 1; ///< PSXR foveation: a shading rate attachment after the others
 		};
 
 		u32 key;
@@ -635,6 +641,9 @@ public:
 	/// pipeline of its own. The key's bit above stencil_counter, which no other device sets; it is named here rather
 	/// than in the key layout above so that their recorded key lists keep their names.
 	static constexpr u32 TFX_KEY_DS_STENCIL = 1u << 11;
+	/// PSXR foveation: built for the pass with the shading rate attachment, and takes its rate where it may. Never in
+	/// a recorded key list (RecordTFXPipelineKey drops it; IsLoadableTFXKey refuses bits from 12 up).
+	static constexpr u32 TFX_KEY_FSR = 1u << 12;
 	/// The depth slot of GetTFXRenderPass: 0 none, 1 depth, 2 depth with stencil.
 	static __fi u32 DepthSlot(const PipelineSelector& p) { return p.ds ? (1u + ((p.key & TFX_KEY_DS_STENCIL) ? 1u : 0u)) : 0u; }
 	static __fi void SetDepthStencilSlot(PipelineSelector& p, bool stencil)
@@ -1284,6 +1293,11 @@ private:
 	// Which bindings/state has to be updated before the next draw.
 	u32 m_dirty_flags = 0;
 	FeedbackLoopFlag m_current_framebuffer_feedback_loop = FeedbackLoopFlag_None;
+	// PSXR foveation: the next framebuffer has the shading rate attachment (DoRenderHW's draw sets it), and the current
+	// one does; passes begun on it are its variant (GetFsrVariant).
+	bool m_fsr_want = false;
+	bool m_current_framebuffer_fsr = false;
+	std::unordered_map<VkRenderPass, VkRenderPass> m_fsr_variants[2];
 	bool m_warned_slow_spin = false;
 
 	VkBuffer m_index_buffer = VK_NULL_HANDLE;

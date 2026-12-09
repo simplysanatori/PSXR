@@ -252,6 +252,7 @@ static char gExtNames[64][XR_MAX_EXTENSION_NAME_SIZE];
 static int gExtCount = 0;
 static int gFrameControllerExt = 0;  // XR_VALVE_frame_controller_interaction enabled
 static int gFocus3Ext = 0;           // AzaharVR: XR_HTC_vive_focus3_controller_interaction enabled
+static int gEyeGazeExt = 0;          // PSXR foveation: XR_EXT_eye_gaze_interaction enabled
 static int gCylinderExt = 0;        // XR_KHR_composition_layer_cylinder enabled
 
 static XrResult XRAPI_CALL mEnumExt(const char* layer, uint32_t cap, uint32_t* count, XrExtensionProperties* props) {
@@ -280,6 +281,7 @@ static XrResult XRAPI_CALL mCreateInstance(const XrInstanceCreateInfo* ci, XrIns
         }
         if (!strcmp(name, "XR_VALVE_frame_controller_interaction")) gFrameControllerExt = 1;
         if (!strcmp(name, "XR_HTC_vive_focus3_controller_interaction")) gFocus3Ext = 1;
+        if (!strcmp(name, "XR_EXT_eye_gaze_interaction")) gEyeGazeExt = 1;
         if (!strcmp(name, "XR_KHR_composition_layer_cylinder")) gCylinderExt = 1;
         if (strlen(line) + strlen(name) + 2 < sizeof(line)) {
             strcat(line, " ");
@@ -425,6 +427,12 @@ static const char* kProfiles[] = {"/interaction_profiles/valve/frame_controller"
                                   "/interaction_profiles/htc/vive_focus3_controller"};
 #define NPROFILES 6
 #define PROFILE_FOCUS3 5
+// PSXR foveation: XR_EXT_eye_gaze_interaction's profile. Not a controller: its bindings are live beside the active
+// controller profile's. The gaze pose is active only while the input script gives one
+// (/user/eyes_ext/input/gaze_ext/pose, x y z [yaw pitch | quaternion] in the HEAD's space, -Z ahead), as a
+// runtime without a tracked gaze.
+#define EYE_GAZE_PROFILE "/interaction_profiles/ext/eye_gaze_interaction"
+#define PROFILE_EYE_GAZE NPROFILES
 static int gProfileSuggested[NPROFILES];
 static int gProfile = -1;  // the active profile once the action sets are attached
 static int gAttached = 0, gSynced = 0;
@@ -561,7 +569,7 @@ static void applyScript(void) {
         }
         int bound = 0;
         for (int b = 0; b < gBindCount; b++) {
-            if (gBind[b].profile != gProfile) continue;
+            if (gBind[b].profile != gProfile && gBind[b].profile != PROFILE_EYE_GAZE) continue;
             const char* bp = gBind[b].path;
             size_t bl = strlen(bp);
             if (!strcmp(bp, e->path) || (!strncmp(bp, e->path, bl) && e->path[bl] == '/') ||
@@ -656,6 +664,13 @@ static XrResult XRAPI_CALL mSuggest(XrInstance i, const XrInteractionProfileSugg
     int pi = -1;
     for (int k = 0; k < NPROFILES; k++)
         if (!strcmp(prof, kProfiles[k])) pi = k;
+    if (!strcmp(prof, EYE_GAZE_PROFILE)) { // PSXR foveation
+        if (!gEyeGazeExt) {
+            mock_error("suggested bindings for %s without XR_EXT_eye_gaze_interaction", prof);
+            return XR_ERROR_PATH_UNSUPPORTED;
+        }
+        pi = PROFILE_EYE_GAZE;
+    }
     if (pi < 0) {
         mock_error("suggested bindings for unknown profile %s", prof);
         return XR_ERROR_PATH_UNSUPPORTED;
@@ -685,7 +700,7 @@ static XrResult XRAPI_CALL mSuggest(XrInstance i, const XrInteractionProfileSugg
         strncpy(bd->path, pathStr(b->suggestedBindings[k].binding), sizeof(bd->path) - 1);
         bd->path[sizeof(bd->path) - 1] = 0;
     }
-    gProfileSuggested[pi] = 1;
+    if (pi < NPROFILES) gProfileSuggested[pi] = 1;
     trace("suggestBindings %s count=%u", prof, b->countSuggestedBindings);
     UNLOCK();
     return XR_SUCCESS;
@@ -767,8 +782,12 @@ static int actionState(XrAction action, XrPath sub, In* tab, double* x, double* 
     int bound = 0;
     *x = *y = 0;
     for (int b = 0; b < gBindCount; b++) {
-        if (gBind[b].act != ai || gBind[b].profile != gProfile) continue;
+        if (gBind[b].act != ai || (gBind[b].profile != gProfile && gBind[b].profile != PROFILE_EYE_GAZE)) continue;
         if (sl && (strncmp(gBind[b].path, subs, sl) || gBind[b].path[sl] != '/')) continue;
+        if (gBind[b].profile == PROFILE_EYE_GAZE) { // PSXR foveation: a gaze only while the script gives one
+            In* in = inFind(tab, gBind[b].path);
+            if (!in || !in->isPose) continue;
+        }
         bound = 1;
         double vx, vy;
         if (inValue(tab, gBind[b].path, &vx, &vy) && fabs(vx) + fabs(vy) > fabs(*x) + fabs(*y)) {
@@ -953,6 +972,19 @@ static XrResult XRAPI_CALL mDestroySpace(XrSpace s) {
 // The pose of an action's space in LOCAL space (origin where the head began):
 // the script's pose for a path the action is bound to under the hand, else a
 // hand at rest.
+// PSXR foveation: the scripted gaze of an action bound to the eye gaze profile (head space), if any.
+static int gazePose(int act, XrPosef* out) {
+    for (int b = 0; b < gBindCount; b++) {
+        if (gBind[b].act != act || gBind[b].profile != PROFILE_EYE_GAZE) continue;
+        In* in = inFind(gIn, gBind[b].path);
+        if (in && in->isPose) {
+            *out = in->pose;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static XrPosef handPose(int act, XrPath sub) {
     const char* subs = sub ? pathStr(sub) : "";
     size_t sl = strlen(subs);
@@ -971,7 +1003,15 @@ static XrPosef worldOf(const Space* sp, XrTime t) {
     switch (sp->kind) {
     case SP_LOCAL: w = (XrPosef){{0, 0, 0, 1}, {0, 1.6f, 0}}; break;  // where the head began
     case SP_VIEW: w = headAt(t); break;
-    case SP_ACTION: w = pmul((XrPosef){{0, 0, 0, 1}, {0, 1.6f, 0}}, handPose(sp->act, sp->sub)); break;
+    case SP_ACTION: {
+        XrPosef gaze;
+        if (gazePose(sp->act, &gaze)) { // PSXR foveation: the eyes look from the head
+            w = pmul(headAt(t), gaze);
+            break;
+        }
+        w = pmul((XrPosef){{0, 0, 0, 1}, {0, 1.6f, 0}}, handPose(sp->act, sp->sub));
+        break;
+    }
     default: w = pident(); break;
     }
     return pmul(w, sp->offset);

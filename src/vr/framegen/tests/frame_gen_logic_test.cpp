@@ -16,9 +16,11 @@
 #include <string>
 #include <thread>
 #include <chrono>
+#include <vector>
 
 #include "vr/framegen/dll_files.h"
 #include "vr/framegen/frame_gen_logic.h"
+#include "vr/framegen/frame_gen_place.h"
 #include "vr/framegen/lsfg/lsfg.h"
 #include "vr/framegen/tests/fake_dll.h"
 
@@ -313,9 +315,66 @@ void StandIn() {
     fs::remove_all(dir, ec);
 }
 
+// PSXR (extends Azahar): which cadences keep Azahar's placement, and the placer on a PAL game.
+void Placement() {
+    g_name = "PSXR: even cadences keep Azahar's placement";
+    CHECK(EvenCadence(30, OutputHz(1, 30, 120), 120));  // 2x at 120 Hz
+    CHECK(EvenCadence(30, OutputHz(2, 30, 90), 90));    // 3x at 90 Hz
+    CHECK(EvenCadence(30, OutputHz(5, 30, 120), 120));  // 30 -> 120
+    CHECK(EvenCadence(30, OutputHz(4, 30, 90), 90));    // 30 -> 90
+    CHECK(EvenCadence(60, OutputHz(5, 60, 120), 120));  // 60 -> 120
+    CHECK(EvenCadence(29.2, OutputHz(1, 29.2, 120), 120)); // a game a little under 30
+    CHECK(!EvenCadence(50, OutputHz(5, 50, 120), 120)); // PAL 50 -> 120
+    CHECK(!EvenCadence(50, OutputHz(4, 50, 90), 90));   // PAL 50 -> 90
+    CHECK(!EvenCadence(25, OutputHz(5, 25, 120), 120)); // 25 -> 120
+    CHECK(!EvenCadence(30, OutputHz(2, 30, 120), 120)); // 3x at 120 Hz (90 on 120)
+
+    g_name = "PSXR: the placer, PAL 50 -> 120";
+    // Game frames every 20 ms, seen at the next 120 Hz refresh; each refresh's content time
+    // should step 50/120 of a game frame, whatever refresh a frame was seen at.
+    constexpr double kP = 1e9 / 120.0, kI = 20'000'000.0;
+    FrameGenPlacer pl;
+    float alphas[5];
+    int count = 0;
+    uint64_t n = 0;
+    double next_arrival = 0;
+    std::vector<double> shown;
+    for (int r = 0; r < 1200; r++) {
+        const int64_t now = static_cast<int64_t>(1e9 + r * kP);
+        if (static_cast<double>(now) >= 1e9 + next_arrival) {
+            n++;
+            next_arrival += kI;
+            count = pl.OnArrival(now, n, kI, kP, 0.5 * kP, alphas, 5);
+            CHECK(count >= 1 && count <= 3);
+        }
+        if (n < 2) {
+            continue;
+        }
+        const double a = pl.AlphaNow(now, n, 0.5 * kP);
+        double pick = 1.0; // the real frame
+        for (int g = 0; g < count; g++) {
+            if (alphas[g] <= a + 0.5 * kP / kI) {
+                pick = alphas[g];
+            }
+        }
+        if (a >= 0.999) {
+            pick = 1.0;
+        }
+        shown.push_back(static_cast<double>(n - 1) + pick);
+    }
+    int even = 0, total = 0;
+    for (std::size_t i = 200; i + 1 < shown.size(); i++) {
+        total++;
+        even += std::fabs((shown[i + 1] - shown[i]) - 50.0 / 120.0) < 0.02 ? 1 : 0;
+    }
+    std::printf("placer: %d of %d refreshes step 50/120 of a game frame\n", even, total);
+    CHECK(even >= total * 99 / 100);
+}
+
 } // namespace
 
 int main() {
+    Placement();
     PacerAndPaths();
     Import();
     StandIn();

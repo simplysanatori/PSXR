@@ -41,6 +41,8 @@ public:
     void DetachSession();
     /// The actions and the set (before xrDestroyInstance).
     void Destroy();
+    /// PSXR foveation: the set, for the gaze action (vr/foveation/foveation_xr.h).
+    XrActionSet Set() const { return set; }
 
 private:
     XrInstance instance = XR_NULL_HANDLE;

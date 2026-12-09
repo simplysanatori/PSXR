@@ -8,6 +8,7 @@
 
 #include "vr/settings_keys.h"
 #include "vr/diorama/core_layers_state.h"
+#include "vr/foveation/foveation_state.h" // PSXR foveation
 
 #include <algorithm>
 #include <array>
@@ -103,6 +104,7 @@ void MenuController::Open(const MenuContext& context) {
     state.settings.layers_ok =
         Diorama::CurrentCoreState() == Diorama::CoreLayersState::Is2D;
     state.settings.game_3d = Diorama::CurrentCoreState() == Diorama::CoreLayersState::Has3D;
+    state.settings.can_foveate = Foveation::DeviceCanFoveate(); // PSXR foveation
     state.settings.scope = Scope::Global;
     m_state = std::move(state);
     Refresh();
