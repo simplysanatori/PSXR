@@ -268,6 +268,19 @@ public:
   /// PSXR qt-cores: the game's discs as the core counts them (0: it doesn't say), and the one in.
   std::atomic<unsigned> disk_count{0};
   std::atomic<unsigned> disk_index{0};
+  /// Each disc's label as the core names it (the ext interface's get_image_label; empty: none).
+  std::vector<std::string> DiskLabels() const {
+    std::lock_guard lock(disk_mutex);
+    return disk_labels;
+  }
+  void SetDiskLabels(std::vector<std::string> labels) {
+    std::lock_guard lock(disk_mutex);
+    disk_labels = std::move(labels);
+  }
+private:
+  mutable std::mutex disk_mutex;
+  std::vector<std::string> disk_labels; ///< disk_mutex
+public:
 private:
   std::atomic<uint64_t> frames{0};
   std::atomic<const char*> console{""};

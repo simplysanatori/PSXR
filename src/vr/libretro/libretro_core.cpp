@@ -1140,6 +1140,12 @@ bool LibretroCore::RunCommands()
                index < ds.disk.get_num_images() && ds.disk.set_eject_state(true) &&
                ds.disk.set_image_index(index) && ds.disk.set_eject_state(false);
         r.detail = "disc " + std::to_string(index + 1);
+        if (ds.disk.get_image_label)
+        {
+          char label[256] = {};
+          if (ds.disk.get_image_label(index, label, sizeof(label)) && label[0])
+            r.detail += std::string(" (") + label + ")";
+        }
         break;
       }
       case VR::CoreCommand::Analog:
@@ -1504,7 +1510,24 @@ bool LibretroCore::Run()
       }
       if (session.disk.get_num_images) // PSXR qt-cores: Change Disc's menu
       {
-        disk_count = session.disk.get_num_images();
+        const unsigned count = session.disk.get_num_images();
+        if (count != disk_count.load() || (i == 0 && count > 0))
+        {
+          // The labels once per count (an .m3u's "file|label" lines, or the core's own names).
+          std::vector<std::string> labels(count);
+          for (unsigned d = 0; d < count && session.disk.get_image_label; d++)
+          {
+            char label[256] = {};
+            if (session.disk.get_image_label(d, label, sizeof(label)))
+              labels[d] = label;
+          }
+          SetDiskLabels(labels);
+          std::string list;
+          for (unsigned d = 0; d < count; d++)
+            list += (d ? ", " : "") + (labels[d].empty() ? "disc " + std::to_string(d + 1) : labels[d]);
+          Log("discs: %u (%s)", count, list.c_str());
+        }
+        disk_count = count;
         disk_index = session.disk.get_image_index ? session.disk.get_image_index() : 0;
       }
       if (hooks.after_frame)
