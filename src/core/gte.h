@@ -52,6 +52,9 @@ void SetImmersiveView(const ImmersiveView& view); // now (turning Immersive off,
 void SetPendingImmersiveView(const ImmersiveView& view); // at the game's next buffer swap (Azahar's FrameLatch)
 void OnImmersiveBufferSwap(); // GPU: display start address changed
 void OnImmersiveVBlank();     // frontend: once per emulated frame
+/// Called when the GTE is about to take the pending view (the game's swap, or the VBlank fallback), so the frontend
+/// can make the newest head pose the pending view first.
+void SetImmersiveSwapHook(void (*hook)());
 const ImmersiveView& GetImmersiveView(); // the camera vertices are being moved with now (GPU: eye parallax)
 /// The serial of the view the picture on screen was drawn with: the one in use until the game's last buffer swap
 /// (or the VBlank fallback). 0: drawn without the head camera.

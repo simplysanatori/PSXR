@@ -28,6 +28,7 @@
 Log_SetChannel(PSXRImmersive);
 
 namespace PSXRImmersive {
+static void ApplyPose(const retro_vr_frame_state& fs); // the head pose to the GTE view (below)
 namespace {
 
 // psxr_ps1_immersive_ok: a game is 3D when it projects at least this many vertices a frame through the GTE, on
@@ -48,6 +49,7 @@ struct State
   bool fov_headset = true;
   bool cull_fix = false;
   float scale = 1.0f; // units per metre multiplier (psxr_ps1_immersive_scale / 100)
+  retro_environment_t env = nullptr; // for the pose at the game's swap (OnGameSwap)
 
   // Origin of the head pose (captured on enable and on recentre): position and yaw.
   bool have_origin = false;
@@ -122,6 +124,22 @@ float YawOf(const double m[3][3])
   return static_cast<float>(std::atan2(m[0][2], m[2][2]));
 }
 
+// At the game's buffer swap (or the VBlank fallback), just before the GTE takes the pending view: ask the host for
+// the newest pose and make that the pending view, so the frame the game draws next (the one that will be shown)
+// uses a pose as fresh as it can be. Called from inside the emulated frame (retro_run, emulation thread).
+void OnGameSwap()
+{
+  static const bool at_swap = [] {
+    const char* v = std::getenv("PSXR_IMMERSIVE_POSE_AT_SWAP");
+    return !(v && v[0] == '0');
+  }();
+  if (!at_swap || !s.active || !s.env)
+    return;
+  retro_vr_frame_state fs = {};
+  if (s.env(RETRO_ENVIRONMENT_GET_VR_FRAME_STATE, &fs))
+    ApplyPose(fs);
+}
+
 void SetOk(retro_environment_t env, bool ok)
 {
   // With PGXP on the hardware renderer, Geometry 3D's has_3d (psxr_ps1_has_3d: 15 PGXP polygons with depth a
@@ -167,6 +185,7 @@ void AppendVariables(std::vector<retro_variable>& vars)
 
 void ApplyOptions(retro_environment_t env)
 {
+  GTE::SetImmersiveSwapHook(&OnGameSwap);
   const bool was_enabled = s.enabled;
   s.enabled = Is(GetVariable(env, "psxr_ps1_immersive"), "enabled");
   s.fov_headset = !Is(GetVariable(env, "psxr_ps1_immersive_fov"), "game");
@@ -198,7 +217,12 @@ void BeforeFrame(retro_environment_t env)
       Deactivate(env);
     return;
   }
+  s.env = env;
+  ApplyPose(fs);
+}
 
+static void ApplyPose(const retro_vr_frame_state& fs)
+{
   // The head: between the eyes, eye 0's orientation (both eyes share it).
   float pos[3];
   for (int i = 0; i < 3; i++)
@@ -321,7 +345,7 @@ void BeforeFrame(retro_environment_t env)
   State::Drawn& drawn = s.drawn[view.serial % State::kDrawn];
   drawn.serial = view.serial;
   drawn.fs = fs;
-  drawn.fs.flags = 0;
+  drawn.fs.flags = fs.flags & ~(RETRO_VR_FRAME_RECENTERED | RETRO_VR_FRAME_TARGET_RESIZED); // others: the host's own
   for (int e = 0; e < 2; e++)
   {
     std::memcpy(drawn.fs.eyes[e].orientation, fs.eyes[0].orientation, sizeof(fs.eyes[0].orientation)); // as drawn

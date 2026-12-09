@@ -51,6 +51,7 @@ static ImmersiveView s_immersive;
 static ImmersiveView s_immersive_pending;
 static bool s_immersive_has_pending = false;
 static u32 s_immersive_shown_serial = 0;
+static void (*s_immersive_swap_hook)() = nullptr;
 static PSXR::FrameLatch s_immersive_latch;
 static u32 s_rtps_count = 0;
 
@@ -283,7 +284,10 @@ void GTE::OnImmersiveBufferSwap()
 {
   // The picture now on screen was drawn with the view in use until this swap.
   s_immersive_shown_serial = s_immersive.camera ? s_immersive.serial : 0;
-  if (s_immersive_latch.OnSwap() && s_immersive_has_pending)
+  const bool take = s_immersive_latch.OnSwap();
+  if (take && s_immersive.camera && s_immersive_swap_hook)
+    s_immersive_swap_hook();
+  if (take && s_immersive_has_pending)
   {
     s_immersive = s_immersive_pending;
     s_immersive_has_pending = false;
@@ -296,12 +300,19 @@ void GTE::OnImmersiveVBlank()
   {
     // No swap for a while: the game draws where it shows (or doesn't draw); the shown picture is the current view's.
     s_immersive_shown_serial = s_immersive.camera ? s_immersive.serial : 0;
+    if (s_immersive.camera && s_immersive_swap_hook)
+      s_immersive_swap_hook();
     if (s_immersive_has_pending)
     {
       s_immersive = s_immersive_pending;
       s_immersive_has_pending = false;
     }
   }
+}
+
+void GTE::SetImmersiveSwapHook(void (*hook)())
+{
+  s_immersive_swap_hook = hook;
 }
 
 const GTE::ImmersiveView& GTE::GetImmersiveView()
