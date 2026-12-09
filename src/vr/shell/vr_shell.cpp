@@ -22,6 +22,7 @@
 #include "vr/menu/vr_menu.h"
 #include "vr/pointer/beam.h"
 #include "vr/pointer/geometry.h"
+#include "vr/pointer/panel_grab.h"
 #include "vr/settings_keys.h"
 #include "vr/ui/png_write.h"
 #ifdef PSXR_HAVE_PADART
@@ -124,6 +125,21 @@ int Flick(float value, int* held) {
         return dir;
     }
     return 0;
+}
+
+/// Azahar VR's HandUsed (vis/visuals.cpp): a button, trigger, grip or stick of this hand in use.
+/// The Frame has A, B, X, Y and Menu on the right; Quest has X, Y and Menu on the left.
+bool HandUsed(const Fx::InputFrame& in, int h, UI::Profile profile) {
+    const Fx::HandInput& hand = in.hand[static_cast<size_t>(h)];
+    bool used = hand.trigger > 0.1f || hand.grip > 0.1f || hand.bumper || hand.stick_click ||
+                std::abs(hand.stick.x) > 0.2f || std::abs(hand.stick.y) > 0.2f;
+    const int xy = profile == UI::Profile::Frame ? 1 : 0;
+    if (h == 1) {
+        used = used || in.a || in.b;
+    } else {
+        used = used || in.view || in.dpad_up || in.dpad_down || in.dpad_left || in.dpad_right;
+    }
+    return used || (h == xy && (in.x || in.y || in.menu));
 }
 
 std::string When(const std::filesystem::path& path) {
@@ -237,6 +253,9 @@ struct VrShell::State {
     std::array<bool, 2> trigger_armed{}, trigger_down{};
     int pointer_hand = 1;
     bool on_panel = false;
+    Fx::PanelGrab grab; ///< a Frame grip moves the menu (Azahar VR's)
+    /// When each controller was last used or moved: an idle one's beam fades (Azahar VR's).
+    std::array<FrameXr::Vis::HandActivity, 2> activity{};
     int flick_x = 0, flick_y = 0;
 
     int sweep_step = -1; ///< -1: not begun; past the pages: done
@@ -368,6 +387,7 @@ struct VrShell::State {
         trigger_down = {false, false};
         on_panel = false;
         flick_x = flick_y = 0;
+        grab.Reset();
         open = true;
         drawn = false;
         VR_LOG_INFO("shell: menu opened (%s controllers)",
@@ -427,6 +447,13 @@ struct VrShell::State {
 
     /// The beam's hand: the one whose trigger was pressed last.
     void Pointer(const Fx::InputFrame& in, FrameOverlay* out) {
+        // The Frame's grips move the menu first (Quest's change tabs, Pad).
+        if (profile == UI::Profile::Frame) {
+            if (const auto moved =
+                    grab.Update(in, {FromXr(panel), kPanelWidth, kPanelHeight, true, 0.0f})) {
+                panel = ToXr(*moved);
+            }
+        }
         const Fx::PanelQuad quad{FromXr(panel), kPanelWidth, kPanelHeight, true, 0.0f};
         std::array<Fx::QuadHit, 2> hits{};
         for (int h = 0; h < 2; h++) {
@@ -466,7 +493,10 @@ struct VrShell::State {
             const Fx::Vec3f end =
                 hhit.in_bounds ? hhit.point_world : ray.origin + ray.direction * kBeamLength;
             const auto beam = FrameXr::Vis::PlaceBeam(ray.origin, end, head, kBeamWidth);
-            const auto level = FrameXr::Vis::BeamLevel(h == pointer_hand ? 1.0f : 0.35f);
+            // An idle controller's beam fades out (HandActivity), and back when it is used.
+            const auto level =
+                FrameXr::Vis::BeamLevel(activity[static_cast<size_t>(h)].Beam() *
+                                        (h == pointer_hand ? 1.0f : 0.35f));
             if (!beam || !level) {
                 continue;
             }
@@ -651,6 +681,12 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
         pad = game_pad;
     }
 
+    for (int h = 0; h < 2; h++) {
+        Fx::HandInput hand = input.hand[static_cast<size_t>(h)];
+        hand.active = in.have_input && hand.active;
+        st.activity[static_cast<size_t>(h)].Update(in.now_ns, hand,
+                                                   in.have_input && HandUsed(input, h, st.profile));
+    }
     st.Sweep(in);
     if (st.open && in.have_input) {
         st.Pointer(input, out);
