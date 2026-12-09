@@ -140,6 +140,9 @@ struct RunHooks
   /// PSXR qt-cores: with no headset (StartVulkan without a runtime), each picture the core presents, as the headset
   /// would get it (inside video_refresh; its semaphores are waited by whoever draws it, before this returns).
   std::function<void(LibretroCore&, const VR::CoreFrame&)> presented;
+  /// PSXR qt-cores: the core's sound, interleaved stereo frames at `sample_rate` Hz (audio_sample(_batch), the
+  /// core's thread). Empty: counted only.
+  std::function<void(const int16_t* frames, size_t count, double sample_rate)> audio;
 };
 
 struct Session; // libretro_core.cpp
@@ -172,6 +175,14 @@ public:
   bool FastForward() const override;
   /// Frames left of the Analog press (CoreCommand::Analog), for input_state.
   unsigned AnalogFrames() const { return analog_frames; }
+  /// PSXR qt-cores: the frontend's, inside audio_sample(_batch) (RunHooks::audio).
+  void Audio(const int16_t* frames, size_t count)
+  {
+    if (hooks.audio)
+      hooks.audio(frames, count, sample_rate);
+  }
+  /// The core's sample rate (its av info), for Audio.
+  double sample_rate = 44100.0;
   /// PSXR qt-cores: the frontend's, inside video_refresh (RunHooks::presented).
   bool HasPresented() const { return static_cast<bool>(hooks.presented); }
   void Presented(const VR::CoreFrame& frame)

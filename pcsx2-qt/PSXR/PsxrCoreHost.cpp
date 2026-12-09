@@ -10,10 +10,12 @@
 
 #include "pcsx2/Config.h"
 #include "pcsx2/Host.h"
+#include "pcsx2/Host/AudioStream.h"
 #include "pcsx2/SIO/Pad/Pad.h"
 #include "pcsx2/SIO/Pad/PadDualshock2.h"
 
 #include "common/Console.h"
+#include "common/Error.h"
 #include "common/FileSystem.h"
 #include "common/Path.h"
 
@@ -35,6 +37,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <memory>
+#include <mutex>
 
 namespace
 {
@@ -141,6 +144,91 @@ PSXR::Libretro::PadState DesktopPad(unsigned)
 	return out;
 }
 
+// ---- The core's sound: PCSX2's own audio output (its backend, device, buffer and volumes) ----
+
+// Made on the core's thread at its first samples (and again for a new rate), gone with the game.
+class CoreAudio
+{
+public:
+	// The core's thread.
+	void Write(const int16_t* frames, size_t count, double rate)
+	{
+		const u32 hz = static_cast<u32>(std::lround(rate));
+		if (!stream || hz != stream_rate)
+			Open(hz);
+		if (!stream)
+			return;
+		const bool ff = fast_forward.load();
+		if (ff != was_fast_forward)
+		{
+			was_fast_forward = ff;
+			stream->SetOutputVolume(Volume());
+		}
+		for (size_t i = 0; i < count; i++)
+		{
+			chunk[fill * 2] = frames[i * 2] / 32768.0f;
+			chunk[fill * 2 + 1] = frames[i * 2 + 1] / 32768.0f;
+			if (++fill == AudioStream::CHUNK_SIZE)
+			{
+				stream->WriteChunk(chunk);
+				fill = 0;
+			}
+		}
+	}
+	void SetPaused(bool paused)
+	{
+		std::scoped_lock lock{mutex};
+		this->paused = paused;
+		if (stream)
+			stream->SetPaused(paused);
+	}
+	std::atomic<bool> fast_forward{false};
+	// The Qt thread, after the core's thread ended.
+	void Close()
+	{
+		std::scoped_lock lock{mutex};
+		stream.reset();
+		stream_rate = 0;
+		fill = 0;
+		paused = false;
+	}
+
+private:
+	u32 Volume() const
+	{
+		if (EmuConfig.SPU2.OutputMuted)
+			return 0;
+		return fast_forward ? EmuConfig.SPU2.FastForwardVolume : EmuConfig.SPU2.StandardVolume;
+	}
+	void Open(u32 hz)
+	{
+		std::scoped_lock lock{mutex};
+		stream.reset();
+		Error error;
+		stream = AudioStream::CreateStream(EmuConfig.SPU2.Backend, hz, EmuConfig.SPU2.StreamParameters,
+			EmuConfig.SPU2.DriverName.c_str(), EmuConfig.SPU2.DeviceName.c_str(), EmuConfig.SPU2.IsTimeStretchEnabled(), &error);
+		if (!stream)
+		{
+			::Console.Error("PSXR: no sound for the game (%s)", error.GetDescription().c_str());
+			stream = AudioStream::CreateNullStream(hz, EmuConfig.SPU2.StreamParameters.buffer_ms);
+		}
+		stream_rate = hz;
+		fill = 0;
+		stream->SetOutputVolume(Volume());
+		stream->SetPaused(paused);
+		::Console.WriteLn("PSXR: the game's sound at %u Hz through PCSX2's audio output", hz);
+	}
+
+	std::mutex mutex; // stream's making and going, against SetPaused
+	std::unique_ptr<AudioStream> stream;
+	u32 stream_rate = 0;
+	float chunk[AudioStream::CHUNK_SIZE * 2] = {};
+	u32 fill = 0;
+	bool paused = false;
+	bool was_fast_forward = false;
+};
+CoreAudio s_audio;
+
 void ShowToast(const std::string& text)
 {
 	VR::VrShell* shell = PsxrVrHost::Shell();
@@ -233,6 +321,9 @@ bool Launch(bool vr, const std::string& state)
 	};
 	s_family = static_cast<int>(In::FamilyOf(s_console == "PSP" ? In::Console::PSP : In::Console::PS1));
 	PSXR::Libretro::RunHooks hooks;
+	hooks.audio = [](const int16_t* frames, size_t count, double rate) { s_audio.Write(frames, count, rate); };
+	// Fast Forward (the VR menu's) at PCSX2's fast forward volume.
+	hooks.before_frame = [](PSXR::Libretro::LibretroCore& core, unsigned) { s_audio.fast_forward = core.FastForward(); };
 	if (s_flat)
 	{
 		VR::Flat::FlatPresenter* flat = s_flat.get();
@@ -262,6 +353,7 @@ void TearDown()
 		s_game->Join();
 		s_game.reset();
 	}
+	s_audio.Close();
 	QObject::disconnect(s_resize);
 	if (s_flat)
 	{
@@ -378,6 +470,7 @@ namespace PsxrCoreHost
 			return;
 		s_game->Core().Request(paused ? VR::CoreCommand::Pause : VR::CoreCommand::Resume);
 		s_paused = paused;
+		s_audio.SetPaused(paused);
 	}
 
 	void Reset()

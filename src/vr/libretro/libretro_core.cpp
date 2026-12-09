@@ -516,6 +516,9 @@ bool Environment(unsigned cmd, void* data)
       s.aspect = aspect;
       if (cmd == RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO && s_xr)
         s_xr->SetCoreFps(static_cast<const retro_system_av_info*>(data)->timing.fps);
+      if (cmd == RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO && s_core &&
+          static_cast<const retro_system_av_info*>(data)->timing.sample_rate > 0.0)
+        s_core->sample_rate = static_cast<const retro_system_av_info*>(data)->timing.sample_rate; // PSXR qt-cores
       return true;
     }
 
@@ -711,14 +714,19 @@ void VideoRefresh(const void* data, unsigned width, unsigned height, size_t pitc
   }
 }
 
-void AudioSample(int16_t, int16_t)
+void AudioSample(int16_t left, int16_t right)
 {
   s_session->audio_frames++;
+  const int16_t frame[2] = {left, right};
+  if (s_core)
+    s_core->Audio(frame, 1);
 }
 
-size_t AudioSampleBatch(const int16_t*, size_t frames)
+size_t AudioSampleBatch(const int16_t* data, size_t frames)
 {
   s_session->audio_frames += frames;
+  if (s_core)
+    s_core->Audio(data, frames);
   return frames;
 }
 
@@ -1355,6 +1363,8 @@ bool LibretroCore::Run()
     running = true;
     retro_system_av_info av = {};
     c.retro_get_system_av_info(&av);
+    if (av.timing.sample_rate > 0.0)
+      sample_rate = av.timing.sample_rate; // PSXR qt-cores: RunHooks::audio
     Log("av: %ux%u (max %ux%u) aspect %.3f, %.3f fps, %.0f Hz", av.geometry.base_width, av.geometry.base_height,
         av.geometry.max_width, av.geometry.max_height, av.geometry.aspect_ratio, av.timing.fps, av.timing.sample_rate);
     session.aspect = av.geometry.aspect_ratio > 0.0f ? av.geometry.aspect_ratio :
