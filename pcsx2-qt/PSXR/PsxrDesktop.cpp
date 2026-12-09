@@ -300,6 +300,15 @@ void RunScript(const QString& path)
 					if (w->inherits("MainWindow"))
 						if (auto* settings = w->findChild<QAction*>(QStringLiteral("actionSettings")))
 							settings->trigger();
+				// In front, as a window manager would put it (the test X server has none).
+				QTimer::singleShot(500, qApp, [] {
+					for (QWidget* w : QApplication::topLevelWidgets())
+						if (w->inherits("SettingsWindow") && w->isVisible())
+						{
+							w->raise();
+							w->activateWindow();
+						}
+				});
 			}
 			else if (action == QLatin1String("sweep"))
 			{
