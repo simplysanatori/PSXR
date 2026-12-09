@@ -37,6 +37,31 @@ namespace GSFoveation
 		Display s_display; // the GS thread
 	} // namespace
 
+	u64 InputsKey(const Frame& f, u32 width, u32 height)
+	{
+		// FNV-1a over everything MakeRateImage reads: the frame's answer, the display and the target's size.
+		u64 h = 1469598103934665603ull;
+		const auto mix = [&h](const void* p, size_t n) {
+			const u8* b = static_cast<const u8*>(p);
+			for (size_t i = 0; i < n; i++)
+				h = (h ^ b[i]) * 1099511628211ull;
+		};
+		mix(&f.level, sizeof(f.level));
+		mix(&f.inner, sizeof(f.inner));
+		mix(&f.middle, sizeof(f.middle));
+		mix(&f.middle_rate, 1);
+		mix(&f.outer_rate, 1);
+		mix(f.u, sizeof(f.u));
+		mix(f.v, sizeof(f.v));
+		mix(&s_display.width, sizeof(int));
+		mix(&s_display.height, sizeof(int));
+		mix(&s_display.rect, sizeof(s_display.rect));
+		mix(&s_display.packed, sizeof(bool));
+		mix(&width, sizeof(width));
+		mix(&height, sizeof(height));
+		return h | 1;
+	}
+
 	void SetFrontendCan(bool can)
 	{
 		s_frontend_can.store(can, std::memory_order_relaxed);
@@ -158,6 +183,7 @@ namespace GSFoveationVK
 			VkBuffer buffer = VK_NULL_HANDLE; // the upload's source (written with vkCmdUpdateBuffer)
 			VmaAllocation buffer_alloc = nullptr;
 			u64 key = ~0ull; // the content uploaded (~0: none yet, its layout undefined)
+			u64 inputs = 0; // what that content was made from (InputsKey): a pass on the same frame makes nothing
 		};
 
 		VkPhysicalDeviceFragmentShadingRateFeaturesKHR s_features = {
@@ -475,6 +501,11 @@ namespace GSFoveationVK
 			return;
 		const GSFoveation::Frame f = GSFoveation::GetFrame();
 		u64 key = 0;
+		// Only when what it is made from changed: a frame switches targets hundreds of times.
+		const u64 inputs = GSFoveation::InputsKey(f, width, height);
+		if (inputs == r->inputs)
+			return;
+		r->inputs = inputs;
 		GSFoveation::MakeRateImage(f, width, height, s_texel, &s_scratch, &key);
 		if (key == r->key)
 			return;

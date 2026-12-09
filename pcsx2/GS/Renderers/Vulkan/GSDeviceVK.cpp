@@ -8422,13 +8422,13 @@ VkPipeline GSDeviceVK::CreateTFXPipeline(const PipelineSelector& p)
 	}
 	else
 	{
-		gpb.SetRenderPass(
-			GetFsrVariant(GetTFXRenderPass(p.rt, DepthSlot(p), p.ps.colclip_hw, p.dss.date,
-				p.IsRTFeedbackLoop(), p.IsTestingAndSamplingDepth(),
-				p.rt ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-				p.ds ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE),
-				(p.key & TFX_KEY_FSR) != 0), // PSXR foveation
-			0);
+		const VkRenderPass rp = GetTFXRenderPass(p.rt, DepthSlot(p), p.ps.colclip_hw, p.dss.date,
+			p.IsRTFeedbackLoop(), p.IsTestingAndSamplingDepth(),
+			p.rt ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+			p.ds ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE);
+		// PSXR foveation: the pass with the rate attachment. Only on the GS thread: a key with TFX_KEY_FSR is never
+		// precompiled (IsLoadableTFXKey refuses it), so the compile workers never reach GetFsrVariant's maps.
+		gpb.SetRenderPass((p.key & TFX_KEY_FSR) ? GetFsrVariant(rp, true) : rp, 0);
 	}
 	// PSXR foveation: the attachment's rate, except where a fragment reads its own pixel of the target or the
 	// device can't shade coarsely with what the shader does (no state: 1x1).

@@ -60,6 +60,8 @@ namespace GSFoveation
 	/// picture: the rings around each eye's centre where the target is the displayed picture's size,
 	/// else all full rate. `key` gets a value that changes when the content does.
 	void MakeRateImage(const Frame& f, u32 width, u32 height, u32 texel, std::vector<u8>* out, u64* key);
+	/// A value that changes when anything MakeRateImage reads for this target does (the GS thread).
+	u64 InputsKey(const Frame& f, u32 width, u32 height);
 } // namespace GSFoveation
 
 namespace GSFoveationVK
