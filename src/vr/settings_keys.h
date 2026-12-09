@@ -168,6 +168,22 @@ inline constexpr double kCrtCurvatureDefault = 50.0;
 /// Custom Shader: the file's name in the shader folders (vr/post/shader_files.h); a string.
 inline constexpr const char* kCustomShader = "VR/custom_shader";
 
+// PSXR super resolution: Azahar VR's Super Resolution rows (vr/post/super_res.h), per game, every
+// console. The stored values are Azahar's (SuperResMode: 0 Off, 1 AMD CAS, 2 SGSR 1, 3 SGSR 2).
+inline constexpr const char* kSuperResolution = "VR/super_resolution";
+inline constexpr int kSuperResolutionDefault = 0; ///< Off
+/// Sharpness, percent (Azahar's vr_super_resolution_sharpness).
+inline constexpr const char* kSuperResolutionSharpness = "VR/super_resolution_sharpness";
+inline constexpr double kSuperResolutionSharpnessDefault = 75.0;
+
+// PSXR frame gen: Azahar VR's Frame Generation rows (vr/framegen), per game, every console. The
+// stored values are Azahar's (vr_frame_gen: 0 Off, 1 2x, 2 3x, 3 60, 4 90, 5 120 FPS).
+inline constexpr const char* kFrameGen = "VR/frame_gen";
+inline constexpr int kFrameGenDefault = 0; ///< Off
+/// Flow Scale, percent, 25..100 (Azahar's vr_frame_gen_flow).
+inline constexpr const char* kFrameGenFlow = "VR/frame_gen_flow";
+inline constexpr double kFrameGenFlowDefault = 75.0;
+
 // PSXR desktop: pcsx2-qt's window only (the VR page's top rows; not on the VR menu, whose Switch
 // to Flat bar sets kFlat). Global.
 /// Flat: the game in the window, no headset (false: VR when a headset is there).

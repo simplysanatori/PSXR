@@ -35,7 +35,7 @@ add_library(psxr_vr_menu STATIC
 	toast_fit.h
 	vr_menu.cpp
 	vr_menu.h)
-target_link_libraries(psxr_vr_menu PUBLIC psxr_vr_ui psxr_vr_settings psxr_vr_post_cpu Threads::Threads)
+target_link_libraries(psxr_vr_menu PUBLIC psxr_vr_ui psxr_vr_settings psxr_vr_post_cpu psxr_vr_framegen_cpu Threads::Threads)
 target_compile_features(psxr_vr_menu PUBLIC cxx_std_20)
 
 add_executable(menu_controller_test tests/menu_controller_test.cpp)

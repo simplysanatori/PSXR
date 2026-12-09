@@ -224,7 +224,7 @@ void PageChecks(const fs::path& dir)
   int rows = 0;
   for (const SettingRow& row : GetSettingRows())
   {
-    if (row.kind == RowKind::Header)
+    if (row.kind == RowKind::Header || row.key.empty()) // an action row (Import Lossless.dll): the VR menu's only
       continue;
     ++rows;
     const bool there = row.section == MenuSection::EditControls ?

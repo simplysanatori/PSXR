@@ -34,10 +34,13 @@ add_library(psxr_vr_settings STATIC settings_store.cpp)
 target_include_directories(psxr_vr_settings PUBLIC "${PSXR_ROOT}/src")
 target_compile_features(psxr_vr_settings PUBLIC cxx_std_20)
 
+# The log on its own (PSXR frame gen: the DLL reader logs without the XR side).
+add_library(psxr_vr_log STATIC log.cpp)
+target_include_directories(psxr_vr_log PUBLIC "${PSXR_ROOT}/src")
+
 # The module: OpenXR session, the screen pass, pacing, the settings store. Platform split in
 # platform.h (Linux x86_64 and aarch64; Windows meant to compile).
 add_library(psxr_vr STATIC
-	log.cpp
 	overlay_images.cpp
 	pacing.cpp
 	screen_present.cpp
@@ -53,7 +56,7 @@ add_library(psxr_vr STATIC
 	diorama/diorama_settings.cpp
 	diorama/diorama_vk.cpp
 	diorama/layer_intake.cpp)
-target_link_libraries(psxr_vr PUBLIC psxr_vr_headers psxr_vr_settings Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(psxr_vr PUBLIC psxr_vr_headers psxr_vr_settings psxr_vr_log Threads::Threads ${CMAKE_DL_LIBS})
 # Azahar's own include paths for the ported files ("common/diorama_layers.h").
 target_include_directories(psxr_vr PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/diorama")
 if(NOT MSVC)
@@ -62,8 +65,15 @@ endif()
 
 enable_testing()
 
+# PSXR imm-polish: how far ahead the core's eyes are located (pose_lead.h).
+add_executable(pose_lead_test tests/pose_lead_test.cpp)
+target_link_libraries(pose_lead_test PRIVATE psxr_vr_headers)
+add_test(NAME pose_lead COMMAND pose_lead_test)
+
 # PSXR shaders: the post-process pass (in psxr_vr) and its CPU half (the menu's Shader rows).
 add_subdirectory(post)
+# PSXR frame gen: Lossless Scaling Frame Generation from the player's own Lossless.dll.
+add_subdirectory(framegen)
 
 # The VR menu (no XR or Vulkan): the canvas, the Material 3 kit and the menu itself.
 add_subdirectory(ui)

@@ -15,6 +15,9 @@ SLUS-21207:
     # The head's rotation for the cave, every vsync (identity while Immersive is off).
     headBasis:
       - { address: 0x000F2200, counter: 0x000F2240 }
+    # The lens the game draws with (the frontend shows a tracked frame at it): the field camera's vertical field
+    # of view (40.0 degrees) and the projection's height over width (0.5625: 16:9 drawn into the 4:3 picture).
+    lens: { fovAddress: 0x0087E390, aspectAddress: 0x003E57EC }
     silence:
       # 80 cave words at 0x000F2000-0x000F213F (SLUS-21207.s)
       - { address: 0x000F2000, on: 0x3C08000F, off: 0x00000000 }

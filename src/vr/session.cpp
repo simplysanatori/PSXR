@@ -266,6 +266,14 @@ bool Runtime::Start(VkQueue queue_) {
                    vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock)) {
         post.Shutdown();
     }
+    // PSXR super resolution: the same.
+    if (!super_res.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
+                        vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock)) {
+        super_res.Shutdown();
+    }
+    // PSXR frame gen: the same (without it Frame Generation stays off).
+    frame_gen.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
+                   vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock);
     if (options.hooks &&
         !overlays.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
                        vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock)) {
@@ -646,8 +654,28 @@ void Runtime::SubmitFrame(const CoreFrame& core_frame) {
     // that make the eyes' pictures (Z-Buffer 3D above); the screen pass and the swapchain's size
     // take what it gives (its own images when a shader is on). ====
     CoreFrame shaded;
-    const CoreFrame& frame = ShadeFrame(eyes_frame, &shaded) ? shaded : eyes_frame;
+    const CoreFrame& shown = ShadeFrame(eyes_frame, &shaded) ? shaded : eyes_frame;
     // ==== end PSXR shaders ====
+    // ==== PSXR frame gen: the generated frames first, each handed off on its own, then the real
+    // one (the release thread holds each until its time, then the pacing gate). ====
+    FrameGen::Output generated[FrameGen::kMaxOutputs];
+    const int outputs = GenerateFrames(shown, generated);
+    for (int i = 0; i + 1 < outputs; i++) {
+        PresentFrame(generated[i].frame, generated[i].not_before_ns);
+        WaitReleased();
+        if (!WantsFrames()) {
+            return;
+        }
+    }
+    if (outputs > 0) {
+        PresentFrame(generated[outputs - 1].frame, generated[outputs - 1].not_before_ns);
+    } else {
+        PresentFrame(shown, 0);
+    }
+}
+
+void Runtime::PresentFrame(const CoreFrame& frame, int64_t not_before_ns) {
+    // ==== end PSXR frame gen ====
     const PixelRect left = frame.RectOf(Eye::Left);
     const PixelRect right = frame.RectOf(Eye::Right);
     const bool stereo = frame.stereo && !right.Empty();
@@ -707,6 +735,7 @@ void Runtime::SubmitFrame(const CoreFrame& core_frame) {
     pending.view[1] = frame.view[1];
     pending.aspect = frame.aspect > 0.1f ? frame.aspect : 4.0f / 3.0f;
     pending.picture = frame.picture;
+    pending.not_before_ns = not_before_ns; // PSXR frame gen
     handoff_cv.notify_all();
 }
 
@@ -726,6 +755,9 @@ void Runtime::ReleaseLoop() {
         const bool finished = presenter.Wait();
         if (!finished) {
             s_unfinished++;
+        }
+        if (job.not_before_ns > 0) { // PSXR frame gen: a frame's place between two game frames
+            std::this_thread::sleep_until(Clock::time_point(std::chrono::nanoseconds(job.not_before_ns)));
         }
         // The gate keeps a ~60 (30, 20) picture game's pictures 2 (4, 6) refreshes each at 120 Hz;
         // PAL's 50 has no such cadence, so its pictures go at once (todo, xr_pacer.h).
@@ -852,26 +884,41 @@ void Runtime::FrameLoop() {
         if (recentre.exchange(false)) {
             Recentre(fs.predictedDisplayTime);
         }
-        // host3d: the eyes at this frame's display time, for the core (GET_VR_FRAME_STATE) and
-        // Window Parallax; and the screen's limit for the eyes' pictures.
+        // host3d: the eyes at this frame's display time, for Window Parallax and the screen's
+        // limit for the eyes' pictures. imm-polish: the core (GET_VR_FRAME_STATE) gets the eyes at
+        // the display time its picture will first show at: this frame's, plus the refreshes its
+        // tracked pictures took from the frame that handed their eyes out to their first display
+        // (PoseLead). The projection layer then carries the eyes the picture was drawn for, and
+        // the runtime's own reprojection corrects only the prediction's error.
+        if (pose_lead_reset.exchange(false)) {
+            pose_lead.Reset();
+        }
         XrView located[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
         bool located_ok = false;
         {
-            XrViewLocateInfo vli{XR_TYPE_VIEW_LOCATE_INFO};
-            vli.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
-            vli.displayTime = fs.predictedDisplayTime;
-            vli.space = local_space;
-            XrViewState vs{XR_TYPE_VIEW_STATE};
-            uint32_t n = 0;
-            const XrResult lr = xr.xrLocateViews(session, &vli, &vs, 2, &n, located);
-            constexpr XrViewStateFlags kValid =
-                XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
-            located_ok = XR_SUCCEEDED(lr) && n == 2 && (vs.viewStateFlags & kValid) == kValid;
+            const auto locate = [&](XrTime time, XrView out[2]) {
+                XrViewLocateInfo vli{XR_TYPE_VIEW_LOCATE_INFO};
+                vli.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
+                vli.displayTime = time;
+                vli.space = local_space;
+                XrViewState vs{XR_TYPE_VIEW_STATE};
+                uint32_t n = 0;
+                const XrResult lr = xr.xrLocateViews(session, &vli, &vs, 2, &n, out);
+                constexpr XrViewStateFlags kValid =
+                    XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
+                return XR_SUCCEEDED(lr) && n == 2 && (vs.viewStateFlags & kValid) == kValid;
+            };
+            located_ok = locate(fs.predictedDisplayTime, located);
+            const int64_t lead = pose_lead.LeadRefreshes(fs.predictedDisplayPeriod);
+            const XrTime target = fs.predictedDisplayTime + lead * fs.predictedDisplayPeriod;
+            XrView ahead[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+            const bool ahead_ok = located_ok && lead > 0 && locate(target, ahead);
+            const XrView* for_core = ahead_ok ? ahead : located;
             if (located_ok) {
                 HeadViews hv;
                 for (int e = 0; e < 2; e++) {
-                    const XrPosef& p = located[e].pose;
-                    const XrFovf& f = located[e].fov;
+                    const XrPosef& p = for_core[e].pose;
+                    const XrFovf& f = for_core[e].fov;
                     hv.eye[e].position[0] = p.position.x;
                     hv.eye[e].position[1] = p.position.y;
                     hv.eye[e].position[2] = p.position.z;
@@ -886,6 +933,8 @@ void Runtime::FrameLoop() {
                 }
                 hv.recentres = recentres.load();
                 views.Publish(hv);
+                pose_lead.NoteHanded(fs.predictedDisplayTime,
+                                     ahead_ok ? target : fs.predictedDisplayTime, hv.eye);
             }
         }
         // The screen's place and shape: the game's own values (Per-Game), else the global ones.
@@ -950,6 +999,8 @@ void Runtime::FrameLoop() {
                     // host3d: a picture drawn for the head's pose: a projection layer with the
                     // eyes it was drawn for (each eye's half of the chain), not the screen.
                     MakeProjection(*c);
+                    pose_lead.NoteShown(c->view, fs.predictedDisplayTime,
+                                        fs.predictedDisplayPeriod);
                 }
                 for (int e = 0; e < eyes; e++) {
                     Quad q;
@@ -1039,6 +1090,7 @@ void Runtime::FrameLoop() {
             fs.predictedDisplayTime, fs.predictedDisplayPeriod);
         last_work_end = work_end;
     }
+    VR_LOG_INFO("xr: session: %s", pose_lead.TotalLine().c_str()); // imm-polish
 }
 
 void Runtime::LogSummary(double seconds) {
@@ -1060,6 +1112,9 @@ void Runtime::LogSummary(double seconds) {
                 s_unfinished.exchange(0), w, h, stereo ? "stereo" : "mono",
                 queue_lock.TakeMaxWaitUs() / 1000.0);
     VR_LOG_INFO("xr: XR thread %.1fs: %s", seconds, frame_times.TakeLine().c_str());
+    if (const std::string line = pose_lead.TakeLine(p); !line.empty()) {
+        VR_LOG_INFO("xr: %.1fs %s", seconds, line.c_str()); // imm-polish
+    }
     pacing.Second(seconds);
     if (diorama) {
         diorama->LogSecond(seconds); // PSXR diorama
@@ -1085,11 +1140,19 @@ bool Runtime::ShadeFrame(const CoreFrame& in, CoreFrame* out) {
     if (value(Keys::kImmersiveMode, Keys::kImmersiveModeDefault ? 1.0 : 0.0) != 0.0) {
         return false; // Immersive Mode (host3d's key): no screen
     }
+    // ==== PSXR super resolution: before the Shader, as in Azahar ====
+    CoreFrame upscaled;
+    const bool up = UpscaleFrame(in, game, &upscaled);
+    const CoreFrame& shade_in = up ? upscaled : in;
+    // ==== end PSXR super resolution ====
     Post::PostParams params;
     params.shader = static_cast<Post::PostShaderId>(
         std::lround(value(Keys::kShader, Keys::kShaderDefault)));
     if (params.shader == Post::PostShaderId::Off) {
-        return false;
+        if (up) { // PSXR super resolution
+            *out = upscaled;
+        }
+        return up;
     }
     params.strength =
         static_cast<float>(value(Keys::kShaderStrength, Keys::kShaderStrengthDefault) / 100.0);
@@ -1100,7 +1163,7 @@ bool Runtime::ShadeFrame(const CoreFrame& in, CoreFrame* out) {
         params.custom = Post::ResolveCustomShader(
             game.empty() ? global : settings->GetString(PerGameKey(Keys::kCustomShader, game), global));
     }
-    const bool drawn = post.Apply(in, params, out);
+    const bool drawn = post.Apply(shade_in, params, out); // PSXR super resolution: shade_in
     const auto now = std::chrono::steady_clock::now();
     if (now - post_log_at >= std::chrono::seconds(1)) {
         post_log_at = now;
@@ -1110,6 +1173,10 @@ bool Runtime::ShadeFrame(const CoreFrame& in, CoreFrame* out) {
                         out->eye_rect[0].width, out->eye_rect[0].height,
                         in.stereo ? "stereo" : "mono", ms);
         }
+    }
+    if (!drawn && up) { // PSXR super resolution: a Shader not ready yet shows the upscaled frame
+        *out = upscaled;
+        return true;
     }
     return drawn;
 }
@@ -1128,6 +1195,9 @@ void Runtime::CoreStopped() {
     zbuffer_ease = 0.0f;
     zbuffer_was_on = false;
     post.Idle();         // PSXR shaders: the same
+    super_res.Idle();    // PSXR super resolution: the same, and its history starts again
+    frame_gen.Reset();   // PSXR frame gen: the chains' history is of this game
+    super_res.ResetHistory();
     if (diorama) {
         diorama->CoreStopped(); // PSXR diorama
     }
@@ -1142,6 +1212,7 @@ void Runtime::CoreStarting() {
     WaitReleased();
     screen_live = false;
     core_stopped = false;
+    pose_lead_reset = true;
     VR_LOG_INFO("xr: a core starts: its frames are shown from its first picture");
 }
 
@@ -1294,6 +1365,8 @@ void Runtime::Shutdown() {
     }
     depth_pass.Shutdown();
     post.Shutdown(); // PSXR shaders
+    super_res.Shutdown(); // PSXR super resolution
+    frame_gen.Destroy();  // PSXR frame gen
     presenter.Shutdown();
     diorama.reset(); // PSXR diorama
     overlays.Shutdown();

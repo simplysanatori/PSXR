@@ -77,14 +77,16 @@ void Defaults() {
             CHECK(!a.label.empty()); // PSXR host3d: Stereoscopic 3D, no value of its own
             continue;
         }
-        CHECK(!a.key.empty() && !a.label.empty() && !a.tooltip.empty());
+        // PSXR frame gen: Import Lossless.dll is an action; it stores nothing, so has no key.
+        CHECK((!a.key.empty() || a.id == SettingId::ImportLosslessDll) && !a.label.empty() &&
+              !a.tooltip.empty());
         for (const SettingRow& b : GetSettingRows()) {
             // PSXR diorama: Dominant Eye's one key has two places (never shown together).
             const bool dominant = (a.id == SettingId::DominantEye &&
                                    b.id == SettingId::LayerDominantEye) ||
                                   (a.id == SettingId::LayerDominantEye &&
                                    b.id == SettingId::DominantEye);
-            CHECK(&a == &b || a.key != b.key || dominant);
+            CHECK(&a == &b || a.key != b.key || a.key.empty() || dominant); // empty: Import, a header
         }
     }
 }
@@ -218,6 +220,9 @@ void BackgroundShowsKeyColor() {
         Click(m, MenuItem::Setting, static_cast<int>(SettingId::Background), x);
     }
     CHECK(store.GetInt(Keys::kBackground, -1) == Keys::kBackgroundChromaKey);
+    // The 3D, Diorama and Picture rows push Key Colour down: scrolled until it shows (only once
+    // Chroma Key is chosen does it exist).
+    ScrollTo(m, SettingId::KeyColor);
     CHECK(Find(VrMenu::Layout(m.State()), MenuItem::Setting, static_cast<int>(SettingId::KeyColor)));
     // Without passthrough the Background has two choices.
     MenuContext c = Context();

@@ -68,6 +68,13 @@ enum class SettingId : int {
     CustomShader, ///< a file name in the store, a number on the row (vr/post/shader_files.h)
     ShaderStrength,
     CrtCurvature,
+    // PSXR super resolution: Settings, Display, the Picture block before Shader (Azahar's rows)
+    SuperResolution,
+    SuperResolutionSharpness,
+    // PSXR frame gen: Settings, Display, after Sharpness (Azahar's rows and order)
+    FrameGen,
+    ImportLosslessDll, ///< an action: no key, nothing stored (vr/framegen/dll_files.h)
+    FrameGenFlow,
     // PSXR desktop: the Qt VR page's own rows (MenuSection::Desktop), never on the VR menu
     Flat,
     Flat3D,
@@ -191,6 +198,7 @@ struct SettingState {
     /// psxr_layers there); `game_3d`: the core says the game is 3D.
     bool layers_ok = false;
     bool game_3d = false;
+    bool lossless_dll = false;   ///< PSXR frame gen: the player's Lossless.dll was found
 
     /// The value shown: the game's in Per-Game, else the global one.
     double Get(SettingId id) const;
@@ -204,7 +212,7 @@ struct SettingState {
 
 /// Why a row can't be changed.
 enum class Lock { None, GlobalOnly, NoGame, CannotCurve, NoImmersive, No3D, Not3DMode, NoLayers,
-                  Game3D, NoScreen };
+                  Game3D, NoScreen, NoLosslessDll };
 
 /// Whether the row is on the menu at all (console, controllers, shown_with).
 bool IsShown(const SettingRow& row, const SettingState& state);

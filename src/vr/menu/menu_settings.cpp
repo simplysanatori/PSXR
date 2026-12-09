@@ -13,6 +13,8 @@
 #include "vr/menu/menu_settings_3d.h"
 #include "vr/post/post_shaders.h"
 #include "vr/post/shader_files.h"
+#include "vr/framegen/dll_files.h"
+#include "vr/post/super_res.h"
 #include "vr/settings_keys.h"
 
 namespace PSXR::VR::UI {
@@ -214,6 +216,58 @@ std::vector<SettingRow> MakeRows() {
     // tooltips and order: Shader, then Custom Shader or Shader Strength and CRT Curvature). It goes
     // right below the 3D block. ----
     {
+        // PSXR super resolution: Azahar's Super Resolution and Sharpness, first in the Picture
+        // block (Azahar's Graphics order: before Frame Generation and Shader). Drafts as Azahar's;
+        // SGSR 2's tooltip says PlayStation cores where Azahar's says 3DS games.
+        using Post::SuperResMode;
+        rows.push_back(Choice(
+            SuperResolution, Keys::kSuperResolution, MenuSection::Display, RowKind::Segmented,
+            "Super Resolution", "Sharpens or upscales the game's picture.",
+            Keys::kSuperResolutionDefault, Scope::PerGame,
+            {{Post::SuperResLabel(SuperResMode::Off), 0, {}},
+             {Post::SuperResLabel(SuperResMode::AmdCas), 1, "Sharpens the picture."},
+             {Post::SuperResLabel(SuperResMode::Sgsr1), 2, "Upscales from the current frame."},
+             {Post::SuperResLabel(SuperResMode::Sgsr2), 3,
+              "Blends earlier frames to upscale, like SGSR 2, but guesses motion from the picture "
+              "since PlayStation games give no motion data."}}));
+        SettingRow sharpness = Slider(SuperResolutionSharpness, Keys::kSuperResolutionSharpness,
+                                      MenuSection::Display, "Sharpness",
+                                      "How strongly edges are sharpened.",
+                                      Keys::kSuperResolutionSharpnessDefault, Scope::PerGame, 0,
+                                      100, 5, "%", 0);
+        sharpness.shown_if = [](const SettingState& state) {
+            return state.Get(SuperResolution) > 0.0;
+        };
+        rows.push_back(std::move(sharpness));
+
+        // PSXR frame gen: Azahar's Frame Generation, Import Lossless.dll and Flow Scale (drafts as
+        // Azahar's). Azahar shows Import and Flow Scale only while Frame Generation is on; here
+        // Import shows too while no Lossless.dll is found, as Frame Generation is locked until then.
+        rows.push_back(Choice(
+            FrameGen, Keys::kFrameGen, MenuSection::Display, RowKind::Segmented,
+            "Frame Generation",
+            "Adds frames with Lossless Scaling Frame Generation (LSFG, Performance mode), from your "
+            "own Lossless.dll.",
+            Keys::kFrameGenDefault, Scope::PerGame,
+            {{"Off", 0, {}},
+             {"2x", 1, "Doubles the frame rate."},
+             {"3x", 2, "Triples the frame rate."},
+             {"60", 3, "Adds frames up to 60 FPS."},
+             {"90", 4, "Adds frames up to 90 FPS."},
+             {"120", 5, "Adds frames up to 120 FPS."}}));
+        SettingRow import = Choice(
+            ImportLosslessDll, "", MenuSection::Display, RowKind::Dropdown, "Import Lossless.dll",
+            "Copies Lossless.dll from your Lossless Scaling install so Frame Generation can use it.",
+            0, Scope::Global, {});
+        import.shown_if = [](const SettingState& state) {
+            return state.Get(FrameGen) > 0.0 || !state.lossless_dll;
+        };
+        rows.push_back(std::move(import));
+        SettingRow flow = Slider(FrameGenFlow, Keys::kFrameGenFlow, MenuSection::Display,
+                                 "Flow Scale", "How finely LSFG tracks motion; lower uses less GPU.",
+                                 Keys::kFrameGenFlowDefault, Scope::PerGame, 25, 100, 5, "%", 0);
+        flow.shown_if = [](const SettingState& state) { return state.Get(FrameGen) > 0.0; };
+        rows.push_back(std::move(flow));
         std::vector<SettingOption> choices;
         for (const Post::PostShaderId id : Post::ShadersFor("")) {
             choices.push_back({Post::ShaderLabel(id), static_cast<double>(id), {}});
@@ -548,6 +602,9 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
     if (row.kind == RowKind::Header) {
         return Lock::None;
     }
+    if (row.id == SettingId::ImportLosslessDll) { // PSXR frame gen: an action, for every game
+        return Lock::None;
+    }
     if (state.scope == Scope::PerGame && row.scope == Scope::Global) {
         return Lock::GlobalOnly;
     }
@@ -563,9 +620,18 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
     // PSXR shaders: Immersive has no screen; the shader runs on the screen modes only (3D Depth
     // Off, plain 2D, included). ImmersiveOn is the one place that knows how Immersive is chosen.
     if ((row.id == SettingId::Shader || row.id == SettingId::CustomShader ||
-         row.id == SettingId::ShaderStrength || row.id == SettingId::CrtCurvature) &&
+         row.id == SettingId::ShaderStrength || row.id == SettingId::CrtCurvature ||
+         row.id == SettingId::SuperResolution || // PSXR super resolution
+         row.id == SettingId::SuperResolutionSharpness || // PSXR frame gen, below
+         row.id == SettingId::FrameGen || row.id == SettingId::FrameGenFlow) &&
         ImmersiveOn(state)) {
         return Lock::NoScreen;
+    }
+    // PSXR frame gen: nothing to run until the player's Lossless.dll is found (Azahar's note).
+    // The state's flag (read when the menu refreshes), else the probe's answer now: a probe that
+    // finishes or an import while the menu is open unlocks it at the next layout.
+    if (row.id == SettingId::FrameGen && !state.lossless_dll && !FrameGen::LosslessDllFound()) {
+        return Lock::NoLosslessDll;
     }
     return ThreeDLock(row, state);
 }
@@ -589,6 +655,8 @@ std::string ExplainLock(Lock lock) {
         return "The Diorama is for 2D games; this one is 3D.";
     case Lock::NoScreen: // PSXR shaders; the owner's wording (2026-12-09)
         return "Turn off Immersive Mode to change it.";
+    case Lock::NoLosslessDll: // PSXR frame gen: Azahar's note on the row, draft
+        return "Missing Lossless.dll";
     case Lock::None:
         break;
     }
@@ -613,6 +681,15 @@ std::vector<SettingOption> GetOptions(const SettingRow& row, const SettingState&
         const std::vector<std::string> files = Post::CustomShaderFiles();
         for (std::size_t i = 0; i < files.size(); i++) {
             options.push_back({files[i], static_cast<double>(i + 1), {}});
+        }
+    }
+    if (row.id == SettingId::ImportLosslessDll) { // PSXR frame gen: the files it can import
+        const std::vector<std::string> files = FrameGen::ImportChoices();
+        for (std::size_t i = 0; i < files.size(); i++) {
+            options.push_back({FrameGen::ShownPath(files[i]), static_cast<double>(i), {}});
+        }
+        if (files.empty()) {
+            options.push_back({"No .dll Files", -1.0, {}}); // Azahar's browser, draft
         }
     }
     if (row.id == SettingId::Background && !state.passthrough_ok) {
@@ -668,6 +745,9 @@ double SliderValue(const SettingRow& row, float t) {
 }
 
 std::string FormatValue(const SettingRow& row, double value) {
+    if (row.id == SettingId::ImportLosslessDll) { // PSXR frame gen: Azahar's Browse value
+        return "Browse...";
+    }
     if (row.id == SettingId::CustomShader) { // PSXR shaders
         const std::string name = Post::CustomShaderName(static_cast<int>(std::lround(value)));
         return name.empty() ? "None" : name;
@@ -704,6 +784,9 @@ std::string DescribeOwnValues(int count) {
 
 void SetDefaults(SettingsStore& store) {
     for (const SettingRow& row : Rows()) {
+        if (row.key.empty()) { // PSXR frame gen: an action row
+            continue;
+        }
         if (row.id == SettingId::CustomShader) { // PSXR shaders: a file name
             store.SetDefault(row.key, std::string{});
             continue;
@@ -719,6 +802,9 @@ SettingValues ReadSettings(const SettingsStore& store, const std::string& game) 
     SettingValues out;
     for (const SettingRow& row : Rows()) {
         const std::size_t i = Index(row.id);
+        if (row.key.empty()) { // PSXR frame gen: an action row
+            continue;
+        }
         if (row.id == SettingId::CustomShader) { // PSXR shaders: the file's name, as its number
             out.global[i] = out.game[i] = Post::CustomShaderNumber(store.GetString(row.key, ""));
             SettingValue v;
@@ -746,7 +832,7 @@ SettingValues ReadSettings(const SettingsStore& store, const std::string& game) 
 void WriteSetting(SettingsStore& store, SettingId id, double value, Scope scope,
                   const std::string& game) {
     const SettingRow& row = GetSettingRow(id);
-    if (row.id == SettingId::None) {
+    if (row.id == SettingId::None || row.key.empty()) { // PSXR frame gen: an action row
         return;
     }
     // PSXR shaders: Custom Shader keeps the file's name.
@@ -766,7 +852,7 @@ void UseGlobalValues(SettingsStore& store, MenuSection section, const std::strin
         return;
     }
     for (const SettingRow& row : Rows()) {
-        if (row.section == section && row.scope == Scope::PerGame) {
+        if (row.section == section && row.scope == Scope::PerGame && !row.key.empty()) {
             store.Erase(PerGameKey(row.key, game));
         }
     }

@@ -10,6 +10,7 @@
 #include "IconsFontAwesome.h"
 #include "PerformanceMetrics.h"
 #include "VMManager.h"
+#include "VR/CameraDriver.h" // PSXR Immersive
 
 #include "common/FPControl.h"
 #include "common/HostSys.h"
@@ -239,7 +240,8 @@ struct RingCmdPacket_Vsync
 
 	// must be 16 byte aligned
 	u32 registers_written;
-	u32 pad[3];
+	u32 psxr_take; // PSXR Immersive: VR::CameraDriver::FrameTag() at this vsync
+	u32 pad[2];
 };
 
 void MTGS::PostVsyncStart(bool registers_written)
@@ -258,6 +260,7 @@ void MTGS::PostVsyncStart(bool registers_written)
 	remainder[1] = GSIMR._u32;
 	(GSRegSIGBLID&)remainder[2] = GSSIGLBLID;
 	remainder[4] = static_cast<u32>(registers_written);
+	remainder[5] = VR::CameraDriver::FrameTag(); // PSXR Immersive: the head the game's camera took last
 	s_packet_writepos = (s_packet_writepos + 2) & RingBufferMask;
 
 	SendDataPacket();
@@ -594,6 +597,9 @@ void MTGS::MainLoop()
 							((u32&)RingBuffer.Regs[0x1000]) = remainder[0];
 							((u32&)RingBuffer.Regs[0x1010]) = remainder[1];
 							((GSRegSIGBLID&)RingBuffer.Regs[0x1080]) = (GSRegSIGBLID&)remainder[2];
+
+							// PSXR Immersive: the vsync's camera take, for the frame this vsync presents.
+							VR::CameraDriver::SetGsTag(remainder[5]);
 
 							// CSR & 0x2000; is the pageflip id.
 							GSvsync((((u32&)RingBuffer.Regs[0x1000]) & 0x2000) ? 0 : 1, remainder[4] != 0);

@@ -753,6 +753,43 @@ namespace VR::CameraDriver
 		std::atomic<bool> s_enabled{false};
 		std::mutex s_head_mutex;
 		HeadSnapshot s_head;
+
+		// PSXR: the poses the game's camera took, for the frame that shows each (TakeBefore).
+		constexpr u32 kTakes = 64;
+		std::mutex s_takes_mutex;
+		Take s_takes[kTakes];
+		u32 s_take_count = 0;           // ids handed out (under s_takes_mutex)
+		std::atomic<u32> s_frame_tag{0}; // the latest take's id
+		std::atomic<u32> s_gs_tag{0};
+		u32 s_written_serial = 0;       // the head written at the last vsync (0: none, the driver was off)
+
+		float ReadGuestFloat(u32 address)
+		{
+			return std::bit_cast<float>(static_cast<u32>(memRead32(address)));
+		}
+
+		void NoteTake(u32 serial, const ProfileDB::CameraProfile& cam)
+		{
+			Take t;
+			t.serial = serial;
+			if (cam.lens.has_value())
+			{
+				const ProfileDB::CameraLens& lens = cam.lens.value();
+				const float fov = lens.fov_address ? ReadGuestFloat(lens.fov_address) : lens.fov_deg;
+				const float aspect = lens.aspect_address ? ReadGuestFloat(lens.aspect_address) : lens.aspect;
+				if (fov > 1.0f && fov < 179.0f && aspect > 0.1f && aspect < 10.0f)
+				{
+					t.fov_tan_v = std::tan(fov * 0.5f * 3.14159265f / 180.0f);
+					t.fov_tan_h = t.fov_tan_v / aspect;
+				}
+			}
+			std::lock_guard lock(s_takes_mutex);
+			if (++s_take_count == 0)
+				++s_take_count;
+			t.id = s_take_count;
+			s_takes[t.id % kTakes] = t;
+			s_frame_tag.store(t.id, std::memory_order_release);
+		}
 		std::mutex s_status_mutex;
 		Status s_status;
 		std::atomic<bool> s_state_loaded{false};
@@ -813,6 +850,9 @@ namespace VR::CameraDriver
 	void Apply()
 	{
 		s_vsync_counter++;
+		// PSXR: the head written at the vsync before; the game's camera code ran since then with that one.
+		const u32 prev_written = s_written_serial;
+		s_written_serial = 0;
 
 		// PSXR: a state load (from the frontend's thread) drops what the driver remembered, here on the EE thread.
 		if (s_state_loaded.exchange(false, std::memory_order_acq_rel))
@@ -985,22 +1025,59 @@ namespace VR::CameraDriver
 		}
 
 		WriteCodeHookScratch(euler, pose);
+		s_written_serial = pose.serial;
 
-		// PSXR: tracked while the cave keeps running (a profile without a counter: whenever armed).
+		// PSXR: tracked while the cave keeps running (a profile without a counter: whenever armed). Each time it
+		// ran, the camera took the head written at the vsync before (a profile without a counter: every vsync).
 		bool tracking = true;
+		bool took = true;
 		for (const ProfileDB::CameraHeadBasisOp& op : cam.head_basis)
 		{
 			if (!op.counter_address)
 				continue;
+			took = false;
 			const u32 c = memRead32(op.counter_address);
 			if (c != s_counter_last)
 			{
 				s_counter_last = c;
 				s_counter_moved_vsync = s_vsync_counter;
+				took = true;
 			}
 			tracking = s_counter_moved_vsync && s_vsync_counter - s_counter_moved_vsync <= kCounterQuietVsyncs;
 		}
+		if (took && prev_written)
+			NoteTake(prev_written, cam);
 		PublishStatus(serial, profile, true, written, tracking);
+	}
+
+	u32 FrameTag()
+	{
+		return s_frame_tag.load(std::memory_order_acquire);
+	}
+
+	void SetGsTag(u32 tag)
+	{
+		s_gs_tag.store(tag, std::memory_order_relaxed);
+	}
+
+	u32 GsTag()
+	{
+		return s_gs_tag.load(std::memory_order_relaxed);
+	}
+
+	bool TakeBefore(u32 tag, u32 back, Take* out)
+	{
+		if (tag == 0 || back >= kTakes / 2)
+			return false;
+		std::lock_guard lock(s_takes_mutex);
+		const u32 id = tag - back;
+		if (id == 0 || s_take_count - id >= kTakes / 2)
+			return false;
+		const Take& t = s_takes[id % kTakes];
+		if (t.id != id)
+			return false;
+		*out = t;
+		return true;
 	}
 
 	void OnStateLoaded()

@@ -4,6 +4,8 @@
 
 #include "vr/menu/menu_controller.h"
 
+#include "vr/framegen/dll_files.h" // PSXR frame gen
+
 #include "vr/settings_keys.h"
 #include "vr/diorama/core_layers_state.h"
 
@@ -108,6 +110,7 @@ void MenuController::Open(const MenuContext& context) {
 
 void MenuController::Refresh() {
     m_state.settings.values = ReadSettings(m_store, m_context.game);
+    m_state.settings.lossless_dll = FrameGen::LosslessDllFound(); // PSXR frame gen
 }
 
 void MenuController::GoTo(MenuTab tab) {
@@ -199,6 +202,13 @@ void MenuController::ChoosePopup(int index, std::vector<MenuEvent>* events) {
     if (const SettingId id = std::exchange(m_state.open_setting, SettingId::None);
         id != SettingId::None) {
         const std::vector<SettingOption> options = GetOptions(GetSettingRow(id), m_state.settings);
+        if (id == SettingId::ImportLosslessDll) { // PSXR frame gen: copies it, stores nothing
+            const std::vector<std::string> files = FrameGen::ImportChoices();
+            if (index >= 0 && index < static_cast<int>(files.size())) {
+                FrameGen::ImportLosslessDllAsync(files[static_cast<size_t>(index)]);
+            }
+            return;
+        }
         if (index >= 0 && index < static_cast<int>(options.size())) {
             Write(id, options[static_cast<size_t>(index)].value, events);
         }

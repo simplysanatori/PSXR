@@ -124,6 +124,19 @@ namespace VR::ProfileDB
 		std::vector<CameraGuard> when;
 	};
 
+	// PSXR: the lens the game draws its 3D with, so the frontend shows a tracked frame at that field of view
+	// (sent with RETRO_ENVIRONMENT_PSXR_SET_VIEW_POSES). `fovAddress`: a float, the full vertical field of view
+	// in degrees (or `fov`, a fixed one). `aspectAddress`: a float, the projection's height over its width (or
+	// `aspect`, a fixed one; 0.75 for a plain 4:3 game, 0.5625 for 16:9 drawn into the 4:3 picture). Read when the
+	// camera takes the head (the headBasis counter moves). The picture is taken to fill the frame.
+	struct CameraLens
+	{
+		u32 fov_address = 0; ///< 0: `fov_deg`
+		float fov_deg = 0.0f;
+		u32 aspect_address = 0; ///< 0: `aspect`
+		float aspect = 0.75f;
+	};
+
 	struct CameraBase
 	{
 		std::vector<u8> pattern;
@@ -166,6 +179,7 @@ namespace VR::ProfileDB
 		std::vector<CameraWriteOp> writes;
 		std::vector<CameraMatrixOp> matrix_writes;
 		std::vector<CameraHeadBasisOp> head_basis; // PSXR
+		std::optional<CameraLens> lens;            // PSXR
 		std::optional<CameraBase> base;
 		std::vector<CameraGuard> guards;
 		std::vector<CameraSilence> silence;

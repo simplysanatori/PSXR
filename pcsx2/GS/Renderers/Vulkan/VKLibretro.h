@@ -80,6 +80,13 @@ namespace VKLibretro
 		// pixels (x, y, width, height); swapped eyes are already swapped here.
 		bool stereo = false;
 		u32 eye[2][4] = {};
+		// PSXR depth: the frame's depth canvas (GSPsxrDepth.h; R32F, the frame's size and
+		// rectangles, 0 far, 1 near), shader-readable. Null: none for this frame.
+		VkImage depth_image = VK_NULL_HANDLE;
+		VkImageView depth_view = VK_NULL_HANDLE;
+		VkFormat depth_format = VK_FORMAT_UNDEFINED;
+		// PSXR Immersive: the camera take of the vsync this frame was presented at (VR::CameraDriver::GsTag).
+		u32 take = 0;
 	};
 	void PublishFrame(const Frame& frame);
 	// PSXR desktop: pcsx2-qt's VR host takes each frame on the GS thread as it is published (after

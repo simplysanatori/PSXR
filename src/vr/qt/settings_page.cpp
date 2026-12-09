@@ -93,7 +93,9 @@ void SettingsPage::Build()
     int line = 0;
     for (const SettingRow& setting : GetSettingRows())
     {
-      if (setting.section != section || setting.kind == RowKind::Header ||
+      // PSXR frame gen: an action row with nothing stored (Import Lossless.dll) is the VR menu's
+      // only for now (a Qt file dialog is not wired yet).
+      if (setting.section != section || setting.kind == RowKind::Header || setting.key.empty() ||
           (m_filter && !m_filter(setting)))
         continue;
       Row row;

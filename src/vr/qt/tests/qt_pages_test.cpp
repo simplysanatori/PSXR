@@ -91,7 +91,7 @@ int main(int argc, char** argv)
     {
       for (const SettingRow& row : GetSettingRows())
       {
-        if (row.section == section && row.kind != RowKind::Header)
+        if (row.section == section && row.kind != RowKind::Header && !row.key.empty()) // Import is VR-only
           CHECK(page.FindControl(row.id) != nullptr);
       }
     }

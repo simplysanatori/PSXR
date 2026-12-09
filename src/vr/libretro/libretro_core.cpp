@@ -1149,8 +1149,16 @@ bool SaveState(const std::string& path, size_t* out_size)
 
 bool LoadState(const std::string& path, bool log = true)
 {
-  std::ifstream f(path, std::ios::binary);
-  std::vector<uint8_t> state((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  // One read (a byte at a time took ~200 ms for a 71 MB PS2 state, each retry, while the core's VM waited).
+  std::ifstream f(path, std::ios::binary | std::ios::ate);
+  std::vector<uint8_t> state;
+  if (f)
+  {
+    state.resize(static_cast<size_t>(f.tellg()));
+    f.seekg(0);
+    if (!f.read(reinterpret_cast<char*>(state.data()), static_cast<std::streamsize>(state.size())))
+      state.clear();
+  }
   const bool ok = !state.empty() && s_session->core.retro_unserialize(state.data(), state.size());
   if (log)
     Log("load state %s: %s", path.c_str(), ok ? "ok" : "FAILED");

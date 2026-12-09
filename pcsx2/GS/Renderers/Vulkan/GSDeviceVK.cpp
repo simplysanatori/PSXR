@@ -17,6 +17,7 @@
 #include "GS/Renderers/Vulkan/VKShaderCache.h"
 #include "GS/Renderers/Vulkan/VKSwapChain.h"
 #include "GS/Renderers/Vulkan/VKLibretro.h"
+#include "VR/CameraDriver.h" // PSXR Immersive
 #include "GS/Renderers/Common/GSStereoPresentation.h"
 #include "GS/Renderers/Common/GSHeadlessPresent.h"
 
@@ -43,6 +44,9 @@ namespace
 	std::vector<RetiredBackbuffer> s_libretro_bb_retired;
 	// Comfortably beyond any libretro frontend's swapchain depth (2-3).
 	constexpr u64 kLibretroRetireFrames = 6;
+	// PSXR depth: the depth canvas of each backbuffer (R32F, the same size), handed to the
+	// frontend with it (GSPsxrDepth.h).
+	std::unique_ptr<GSTextureVK> s_libretro_depth[kLibretroBackbuffers];
 } // namespace
 #include "GS/Renderers/Common/GSDevice.h"
 #include "GS/Renderers/Common/GSAlphaBitLogicOp.h"
@@ -3428,6 +3432,8 @@ void GSDeviceVK::Destroy()
 		WaitForGPUIdle();
 		for (std::unique_ptr<GSTextureVK>& bb : s_libretro_bb)
 			bb.reset();
+		for (std::unique_ptr<GSTextureVK>& d : s_libretro_depth)
+			d.reset();
 		s_libretro_bb_retired.clear();
 		s_libretro_bb_idx = 0;
 		s_libretro_present_count = 0;
@@ -3958,6 +3964,8 @@ void GSDeviceVK::EndPresent()
 		// semantics, and hand the image to the frontend.
 		GSTextureVK* bb = s_libretro_bb[s_libretro_bb_idx].get();
 		bb->TransitionToLayout(cmdbuffer, GSTextureVK::Layout::ShaderReadOnly);
+		if (m_psxr_depth_drawn && s_libretro_depth[s_libretro_bb_idx])
+			s_libretro_depth[s_libretro_bb_idx]->TransitionToLayout(cmdbuffer, GSTextureVK::Layout::ShaderReadOnly);
 		g_perfmon.Put(GSPerfMon::RenderPasses, 1);
 
 		SubmitCommandBuffer(static_cast<VKSwapChain*>(nullptr));
@@ -3994,6 +4002,16 @@ void GSDeviceVK::EndPresent()
 			}
 			frame.stereo = true;
 		}
+		// PSXR depth: this present's depth canvas, readable by the frontend (GSPsxrDepth.h).
+		if (m_psxr_depth_drawn && s_libretro_depth[s_libretro_bb_idx])
+		{
+			const GSTextureVK* d = s_libretro_depth[s_libretro_bb_idx].get();
+			frame.depth_image = d->GetImage();
+			frame.depth_view = d->GetView();
+			frame.depth_format = d->GetVkFormat();
+		}
+		m_psxr_depth_drawn = false;
+		frame.take = VR::CameraDriver::GsTag(); // PSXR Immersive
 		s_libretro_bb_idx = (s_libretro_bb_idx + 1) % kLibretroBackbuffers;
 		VKLibretro::PublishFrame(frame);
 		return;
@@ -8036,6 +8054,11 @@ void GSDeviceVK::DestroyResources()
 	{
 		if (it != VK_NULL_HANDLE)
 			vkDestroyPipeline(m_device, it, nullptr);
+	}
+	if (m_psxr_depth_pipeline != VK_NULL_HANDLE)
+	{
+		vkDestroyPipeline(m_device, m_psxr_depth_pipeline, nullptr);
+		m_psxr_depth_pipeline = VK_NULL_HANDLE;
 	}
 	for (VkPipeline it : m_merge)
 	{
@@ -12512,3 +12535,83 @@ void GSDeviceVK::RemotePlayRelease(bool device_idle)
 }
 
 #endif // __ANDROID__
+
+// PSXR depth (GSPsxrDepth.h): the shown frame's depth on a canvas the backbuffer's size, R32F,
+// each quad's kept depth (Z / 2^32) times its scale (Z / 2^bits, 0 far, 1 the nearest), a HUD quad
+// at 1 (scale 0, bias 1). Libretro only: the frontend gets it with the frame (EndPresent).
+void GSDeviceVK::PsxrDepthDraw(const std::vector<GSPsxrDepth::Quad>& quads)
+{
+	m_psxr_depth_drawn = false;
+	if (!VKLibretro::Active || m_swap_chain || quads.empty())
+		return;
+
+	if (m_psxr_depth_pipeline == VK_NULL_HANDLE)
+	{
+		const std::optional<std::string> source = ReadShaderSource("shaders/vulkan/convert.glsl");
+		if (!source)
+			return;
+		static constexpr const char* fs_source = R"(
+layout(push_constant) uniform cb_psxr_depth { vec4 k; }; // x scale, y bias
+layout(set = 0, binding = 0) uniform sampler2D samp0;
+layout(location = 0) in vec2 v_tex;
+layout(location = 0) out float o_col0;
+void main()
+{
+	o_col0 = clamp(texture(samp0, v_tex).r * k.x + k.y, 0.0, 1.0);
+}
+)";
+		VkShaderModule vs = GetUtilityVertexShader(*source, nullptr);
+		VkShaderModule ps = GetUtilityFragmentShader(fs_source, nullptr);
+		if (vs != VK_NULL_HANDLE && ps != VK_NULL_HANDLE)
+		{
+			Vulkan::GraphicsPipelineBuilder gpb;
+			SetPipelineProvokingVertex(m_features, gpb);
+			AddUtilityVertexAttributes(gpb);
+			gpb.SetPipelineLayout(m_utility_pipeline_layout);
+			AddCachedDynamicState(gpb);
+			gpb.SetNoCullRasterizationState();
+			gpb.SetNoBlendingState();
+			gpb.SetDepthState(false, false, VK_COMPARE_OP_ALWAYS);
+			gpb.SetNoStencilState();
+			gpb.SetVertexShader(vs);
+			gpb.SetFragmentShader(ps);
+			gpb.SetRenderPass(GetRenderPass(LookupNativeFormat(GSTexture::Format::DepthColor),
+				LookupNativeFormat(GSTexture::Format::Invalid), VK_ATTACHMENT_LOAD_OP_DONT_CARE), 0);
+			m_psxr_depth_pipeline = gpb.Create(m_device, g_vulkan_shader_cache->GetPipelineCache(true), false);
+			if (m_psxr_depth_pipeline)
+				Vulkan::SetObjectName(m_device, m_psxr_depth_pipeline, "PSXR depth canvas pipeline");
+		}
+		if (vs != VK_NULL_HANDLE)
+			vkDestroyShaderModule(m_device, vs, nullptr);
+		if (ps != VK_NULL_HANDLE)
+			vkDestroyShaderModule(m_device, ps, nullptr);
+		if (m_psxr_depth_pipeline == VK_NULL_HANDLE)
+		{
+			Console.Error("PSXR depth: the depth canvas pipeline could not be made");
+			return;
+		}
+	}
+
+	const GSVector2i pres = GetPresentationSize();
+	std::unique_ptr<GSTextureVK>& canvas = s_libretro_depth[s_libretro_bb_idx];
+	if (!canvas || canvas->GetWidth() != pres.x || canvas->GetHeight() != pres.y)
+	{
+		// The frontend may still read the old one for a few frames, as with the backbuffers.
+		if (canvas)
+			s_libretro_bb_retired.push_back({std::move(canvas), s_libretro_present_count});
+		canvas = GSTextureVK::Create(GSTexture::RenderTarget, GSTexture::Format::DepthColor, pres.x, pres.y, 1);
+		if (!canvas)
+			return;
+	}
+
+	canvas->SetClearColor(0);
+	for (const GSPsxrDepth::Quad& q : quads)
+	{
+		const float k[4] = {q.scale, q.bias, 0.0f, 0.0f};
+		SetUtilityPushConstants(k, sizeof(k));
+		DoStretchRect(static_cast<GSTextureVK*>(q.depth), q.uv, canvas.get(), q.canvas, m_psxr_depth_pipeline,
+			Nearest, false);
+	}
+	EndRenderPass();
+	m_psxr_depth_drawn = true;
+}
