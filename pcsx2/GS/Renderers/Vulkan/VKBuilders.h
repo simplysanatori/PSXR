@@ -152,6 +152,8 @@ namespace Vulkan
 		/// feedback-loop bits, which the spec requires on any pipeline used while its
 		/// attachments sit in FEEDBACK_LOOP_OPTIMAL. Ported from sashkinbro/EmuCoreX.
 		void AddPipelineFlags(VkPipelineCreateFlags flags);
+		/// PSXR foveation: a struct for VkGraphicsPipelineCreateInfo's chain (alive until Create).
+		void AddPipelineNext(const void* next);
 
 	private:
 		VkGraphicsPipelineCreateInfo m_ci;
@@ -289,7 +291,7 @@ namespace Vulkan
 	{
 		enum : u32
 		{
-			MAX_ATTACHMENTS = 2,
+			MAX_ATTACHMENTS = 3, // PSXR foveation: colour, depth and the shading rate attachment
 		};
 
 	public:

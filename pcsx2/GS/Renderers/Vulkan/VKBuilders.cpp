@@ -624,6 +624,11 @@ void Vulkan::GraphicsPipelineBuilder::SetProvokingVertex(VkProvokingVertexModeEX
 	m_provoking_vertex.provokingVertexMode = mode;
 }
 
+void Vulkan::GraphicsPipelineBuilder::AddPipelineNext(const void* next)
+{
+	AddPointerToChain(&m_ci, next);
+}
+
 void Vulkan::GraphicsPipelineBuilder::AddPipelineFlags(VkPipelineCreateFlags flags)
 {
 	// OR, not assign: callers add the colour and depth feedback-loop bits independently, and a

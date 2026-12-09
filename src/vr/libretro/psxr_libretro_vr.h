@@ -121,9 +121,9 @@ struct retro_psxr_layers {
 
 /* PSXR foveation: where each eye looks and the rings of Foveated Rendering (notes/WAVE2-CONTRACT.md
  * "Foveation"). Copied verbatim into each core. data: struct retro_psxr_foveation *, version set by
- * the core; the host fills the rest. Ask once at context_reset (false: this host or its device can
- * never foveate, don't set anything up, don't ask again) and then once per retro_run (it changes
- * live; level 0 is Off). */
+ * the core; the host fills the rest. Ask once in retro_load_game, before the core's Vulkan device is
+ * made (false: this host or its device can never foveate, don't set anything up, don't ask again),
+ * then once per retro_run (it changes live; level 0 is Off). */
 #ifndef RETRO_ENVIRONMENT_PSXR_GET_FOVEATION
 #define RETRO_ENVIRONMENT_PSXR_GET_FOVEATION (0x505B | RETRO_ENVIRONMENT_PRIVATE)
 #define RETRO_PSXR_FOVEATION_GAZE (1u << 0) /* the centres follow the eyes; else fixed where the head points */

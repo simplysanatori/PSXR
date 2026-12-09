@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "GS/Renderers/HW/GSRendererHW.h"
+#ifdef ENABLE_VULKAN
+#include "GS/Renderers/Vulkan/GSFoveationVK.h" // PSXR foveation
+#endif
 #include "GS/Renderers/HW/GSHwHack.h"
 #include "GS/Renderers/HW/GSDepthCoverage.h"
 #include "GS/Renderers/HW/GSDrawLog.h"
@@ -373,6 +376,12 @@ GSTexture* GSRendererHW::GetOutput(int i, float& scale, int& y_offset)
 		{
 			t->Save(GetDrawDumpPath("%05lld_f%05lld_fr%d_%05x_%s.bmp", s_n, g_perfmon.GetFrame(), i, static_cast<int>(TEX0.TBP0), GSUtil::GetPSMName(TEX0.PSM)));
 		}
+#ifdef ENABLE_VULKAN
+		// PSXR foveation: the picture shown this frame, in its target's pixels, for the rate image's rings.
+		const GSVector4i shown = curFramebuffer.framebufferRect + GSVector4i(0, y_offset, 0, y_offset);
+		GSFoveation::NoteDisplayTarget(t->GetWidth(), t->GetHeight(),
+			GSVector4i(GSVector4(shown) * GSVector4(scale, scale, scale, scale)), t->IsPackedStereo());
+#endif
 	}
 
 	return t;

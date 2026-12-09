@@ -87,7 +87,9 @@ public:
 	/// Framebuffers are lazily allocated.
 	VkFramebuffer GetFramebuffer(bool feedback_loop);
 
-	VkFramebuffer GetLinkedFramebuffer(GSTextureVK* depth_texture, bool feedback_loop_color, bool feedback_loop_depth);
+	/// PSXR foveation: `fsr`, with the shading rate attachment (GSFoveationVK) after the others.
+	VkFramebuffer GetLinkedFramebuffer(GSTextureVK* depth_texture, bool feedback_loop_color, bool feedback_loop_depth,
+		bool fsr = false);
 
 	/// Moves the texture to a new image the driver lays out without framebuffer compression
 	/// (VK_EXT_image_compression_control), copying what it holds. The GSTextureVK keeps its
@@ -138,7 +140,7 @@ private:
 
 	// linked framebuffer is combined with depth texture
 	// list of color textures this depth texture is linked to or vice versa
-	std::vector<std::tuple<GSTextureVK*, VkFramebuffer, bool, bool>> m_framebuffers;
+	std::vector<std::tuple<GSTextureVK*, VkFramebuffer, bool, bool, bool>> m_framebuffers; // PSXR foveation: + fsr
 };
 
 class GSDownloadTextureVK final : public GSDownloadTexture
