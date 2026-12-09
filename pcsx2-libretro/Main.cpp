@@ -1100,7 +1100,8 @@ static struct retro_core_option_v2_definition kOptionDefinitions[] = {
 	{"armsx2_upscale", "Internal Resolution", "Internal Resolution",
 		"Renders the PS2 output at a multiple of native resolution. The output canvas follows this size.",
 		nullptr, "video",
-		{{"1x", "1x (native)"}, {"2x", nullptr}, {"3x", nullptr}, {"4x", nullptr}, {nullptr, nullptr}}, "1x"},
+		{{"1x", "1x (native)"}, {"2x", nullptr}, {"3x", nullptr}, {"4x", nullptr}, {"5x", nullptr}, {"6x", nullptr},
+		 {"7x", nullptr}, {"8x", nullptr}, {nullptr, nullptr}}, "1x"},
 	{"armsx2_aspect_ratio", "Aspect Ratio", "Aspect Ratio",
 		"Display aspect ratio. 16:9 is intended for games with widescreen patches or native widescreen modes.",
 		nullptr, "video",
@@ -1254,7 +1255,7 @@ static struct retro_variable kCoreVariables[] = {
 #else
 	{"armsx2_renderer", "GS renderer (restart); Software"},
 #endif
-	{"armsx2_upscale", "Internal resolution; 1x|2x|3x|4x"},
+	{"armsx2_upscale", "Internal resolution; 1x|2x|3x|4x|5x|6x|7x|8x"},
 	{"armsx2_aspect_ratio", "Aspect ratio; Auto 4:3/3:2|4:3|16:9|Stretch"},
 	{"armsx2_deinterlacing", "Deinterlacing; Automatic|Off|Weave TFF|Weave BFF|Bob TFF|Bob BFF|Blend TFF|Blend BFF|Adaptive TFF|Adaptive BFF"},
 	{"armsx2_no_interlacing_patches", "No-interlacing patches (restart); disabled|enabled"},
@@ -1377,7 +1378,7 @@ static void ApplyCoreOptions(bool startup)
 		var = {"armsx2_upscale", nullptr};
 		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
 			s_base_settings->SetFloatValue("EmuCore/GS", "upscale_multiplier",
-				static_cast<float>(std::clamp(atoi(var.value), 1, 4)));
+				static_cast<float>(std::clamp(atoi(var.value), 1, 8))); // PSXR: to 8x, Immersive's ceiling (vr/stereo/immersive_resolution.h)
 
 		var = {"armsx2_fast_boot", nullptr};
 		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)

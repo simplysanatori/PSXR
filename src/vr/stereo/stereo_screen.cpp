@@ -11,6 +11,7 @@
 #include "vr/log.h"
 #include "vr/menu/menu_settings.h"
 #include "vr/settings_keys.h"
+#include "vr/stereo/immersive_resolution.h"
 
 namespace PSXR::VR {
 
@@ -21,6 +22,8 @@ constexpr const char* kWatched[] = {
     Keys::kThreeDConversion, Keys::kGeometry3D, Keys::kThreeDDepth,   Keys::kConvergence,
     Keys::kHudDepth,         Keys::kDominantEye, Keys::kThreeDFov,    Keys::kWindowParallax,
     Keys::kDisplay,          Keys::kImmersiveMode,
+    // PSXR picture: Internal Resolution (each console's; a game only reads its own).
+    Keys::kInternalResolutionPs1, Keys::kInternalResolutionPs2, Keys::kInternalResolutionPsp,
 };
 
 /// Geometry 3D's separation at 100%: 1.1% of the picture's width per eye (Azahar's 3D Depth 50).
@@ -232,6 +235,12 @@ std::map<std::string, std::string> StereoScreen::OptionsFor(Mode mode, bool imme
     o[prefix + "_hud_depth"] =
         Snap(prefix + "_hud_depth", Number(Keys::kHudDepth, Keys::kHudDepthDefault));
     o[prefix + "_3d_fov"] = Snap(prefix + "_3d_fov", Number(Keys::kThreeDFov, Keys::kThreeDFovDefault));
+    // Internal Resolution: the setting, two steps more while Immersive runs (Azahar's
+    // AdjustResolution); back to the setting when it stops.
+    {
+        auto [key, value] = InternalResolutionOption(console, ScaleFor(immersive));
+        o[key] = value;
+    }
     const int dominant = Number(Keys::kDominantEye, Keys::kDominantBoth);
     o[prefix + "_dominant_eye"] = dominant == Keys::kDominantLeft    ? "left"
                                   : dominant == Keys::kDominantRight ? "right"
@@ -291,6 +300,33 @@ void StereoScreen::SetZBufferSink(std::function<void(const ZBufferSettings&)> si
     Apply();
 }
 
+int StereoScreen::ResolutionScale(bool immersive) const {
+    std::scoped_lock lock{mutex};
+    return ScaleFor(immersive);
+}
+
+int StereoScreen::ScaleFor(bool immersive) const {
+    const InternalResolutionKey r = InternalResolutionFor(console);
+    const int base = std::clamp(Number(r.key, r.fallback), 1, r.max);
+    const int ceiling = ImmersiveResolution(base, immersive);
+    const int drop = drop_fn ? std::max(0, drop_fn()) : 0;
+    return std::max(base, ceiling - drop); // Azahar's kFloorAtSetting: only Immersive's steps come off
+}
+
+void StereoScreen::SetResolutionDrop(std::function<int()> drop,
+                                     std::function<void(int scale)> took_effect) {
+    {
+        std::scoped_lock lock{mutex};
+        drop_fn = std::move(drop);
+        took_effect_fn = std::move(took_effect);
+    }
+    Apply();
+}
+
+void StereoScreen::ResolutionDropChanged() {
+    Apply();
+}
+
 void StereoScreen::SetMaxShift(std::function<float()> max_shift) {
     std::scoped_lock lock{mutex};
     max_shift_fn = std::move(max_shift);
@@ -314,6 +350,9 @@ void StereoScreen::Apply() {
         if (core.set(key, value)) {
             sent[key] = value;
             VR_LOG_INFO("3D: %s = %s", key.c_str(), value.c_str());
+            if (took_effect_fn && key == InternalResolutionOption(console, 1).first) {
+                took_effect_fn(ScaleFor(immersive));
+            }
         }
     }
     if (core.set_hmd) {

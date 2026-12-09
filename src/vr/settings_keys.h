@@ -108,6 +108,20 @@ inline constexpr int kThreeDDepthOn = 50;
 /// Immersive Mode, per game: the head moves the game's camera (a core that has it for the game).
 inline constexpr const char* kImmersiveMode = "VR/immersive_mode";
 inline constexpr bool kImmersiveModeDefault = false;
+/// Internal Resolution, per console and per game (the global value, each game's own over it): the
+/// core's multiple of the console's own resolution, as Azahar VR's resolution_factor (no Auto).
+/// The menu lane's rows write them; StereoScreen sends them to the cores (PS1
+/// psxr_ps1_resolution_scale, PSP ppsspp_internal_resolution, PS2 armsx2_upscale: the GS's
+/// upscale multiplier), two steps more while Immersive runs (vr/stereo/immersive_resolution.h).
+inline constexpr const char* kInternalResolutionPs1 = "VR/internal_resolution_ps1";
+inline constexpr int kInternalResolutionPs1Default = 4;
+inline constexpr int kInternalResolutionPs1Max = 16;
+inline constexpr const char* kInternalResolutionPs2 = "VR/internal_resolution_ps2";
+inline constexpr int kInternalResolutionPs2Default = 2;
+inline constexpr int kInternalResolutionPs2Max = 8;
+inline constexpr const char* kInternalResolutionPsp = "VR/internal_resolution_psp";
+inline constexpr int kInternalResolutionPspDefault = 3;
+inline constexpr int kInternalResolutionPspMax = 10;
 /// Convergence, -100..100 (each eye's picture moves up to 1.5% of its width).
 inline constexpr const char* kConvergence = "VR/convergence";
 inline constexpr int kConvergenceDefault = 0;
