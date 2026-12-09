@@ -25,4 +25,48 @@ inline constexpr double kScreenOffsetYDefault = 0.0;
 inline constexpr const char* kScreenCurve = "VR/screen_curve";
 inline constexpr int kScreenCurveDefault = 0;
 
+// PSXR vr-menu: the rest of the settings table's keys (vr/menu/menu_settings.cpp has the rows;
+// the numbers are the stored values).
+
+/// Aspect Ratio, per game.
+inline constexpr const char* kAspectRatio = "VR/aspect_ratio";
+inline constexpr int kAspectAutomatic = 0;
+inline constexpr int kAspectStandard = 1; ///< 4:3
+inline constexpr int kAspectWide = 2;     ///< 16:9
+inline constexpr int kAspectRatioDefault = kAspectAutomatic;
+
+/// Face Buttons (Quest / XR Elite): Alternate puts Triangle on the right controller and Circle
+/// on the left.
+inline constexpr const char* kFaceButtons = "VR/face_buttons";
+inline constexpr int kFaceByPosition = 0;
+inline constexpr int kFaceAlternate = 1;
+/// Shoulders (Quest / XR Elite): the triggers as L1/R1 (grips L2/R2) or as L2/R2 (grips L1/R1).
+inline constexpr const char* kShoulders = "VR/shoulders";
+inline constexpr int kShouldersL1R1 = 0;
+inline constexpr int kShouldersL2R2 = 1;
+/// Left Stick: Auto (the D-Pad while the game's pad is digital), Stick, D-Pad.
+inline constexpr const char* kLeftStick = "VR/left_stick";
+inline constexpr int kLeftStickAuto = 0;
+inline constexpr int kLeftStickStick = 1;
+inline constexpr int kLeftStickDPad = 2;
+
+/// Menu Pauses Game (global).
+inline constexpr const char* kMenuPausesGame = "VR/menu_pauses_game";
+inline constexpr bool kMenuPausesGameDefault = true;
+
+/// Display: Stereo Screen or Immersive (no core has Immersive yet).
+inline constexpr const char* kDisplay = "VR/display";
+inline constexpr int kDisplayStereoScreen = 0;
+inline constexpr int kDisplayImmersive = 1;
+/// Background (global): Black, Passthrough (where the runtime has it), Chroma Key.
+inline constexpr const char* kBackground = "VR/background";
+inline constexpr int kBackgroundBlack = 0;
+inline constexpr int kBackgroundPassthrough = 1;
+inline constexpr int kBackgroundChromaKey = 2;
+/// Key Color, while the Background is Chroma Key (global).
+inline constexpr const char* kKeyColor = "VR/chroma_key_color";
+inline constexpr int kKeyColorGreen = 0;
+inline constexpr int kKeyColorBlue = 1;
+inline constexpr int kKeyColorMagenta = 2;
+
 } // namespace PSXR::VR::Keys

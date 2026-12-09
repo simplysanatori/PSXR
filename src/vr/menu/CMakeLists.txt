@@ -7,18 +7,28 @@
 # (steam-frame/dev/make-md3-fonts.py); the fonts' licences are in licenses/.
 add_library(psxr_vr_menu STATIC
 	badge_seal.h
+	cover_art.cpp
+	cover_art.h
 	crash_note.h
+	games_snapshot.cpp
+	games_snapshot.h
+	games_tab.cpp
+	games_tab.h
 	grid_focus.h
 	list_scroll.cpp
 	list_scroll.h
 	md3.cpp
 	md3.h
 	md3_fonts.h
+	menu_settings.cpp
+	menu_settings.h
 	name_chip.h
 	swkbd_model.cpp
 	swkbd_model.h
 	swkbd_view.cpp
 	swkbd_view.h
-	toast_fit.h)
-target_link_libraries(psxr_vr_menu PUBLIC psxr_vr_ui)
+	toast_fit.h
+	vr_menu.cpp
+	vr_menu.h)
+target_link_libraries(psxr_vr_menu PUBLIC psxr_vr_ui psxr_vr_settings)
 target_compile_features(psxr_vr_menu PUBLIC cxx_std_20)

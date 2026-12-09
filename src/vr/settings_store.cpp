@@ -104,6 +104,30 @@ void MemorySettingsStore::SetDefault(const std::string& key, const SettingValue&
     defaults[key] = value;
 }
 
+void MemorySettingsStore::Erase(const std::string& key) {
+    std::vector<ChangeCallback> callbacks;
+    SettingValue now;
+    {
+        std::scoped_lock lock{mutex};
+        if (values.erase(key) == 0) {
+            return;
+        }
+        const auto def = defaults.find(key);
+        if (def == defaults.end()) {
+            return;
+        }
+        now = def->second;
+        for (const Subscriber& s : subscribers) {
+            if (s.key.empty() || s.key == key) {
+                callbacks.push_back(s.callback);
+            }
+        }
+    }
+    for (const ChangeCallback& cb : callbacks) {
+        cb(key, now);
+    }
+}
+
 int MemorySettingsStore::Subscribe(const std::string& key, ChangeCallback callback) {
     std::scoped_lock lock{mutex};
     const int id = next_id++;

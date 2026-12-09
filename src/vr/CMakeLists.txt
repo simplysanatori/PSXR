@@ -24,6 +24,11 @@ target_include_directories(psxr_vr_headers INTERFACE
 	"${PSXR_ROOT}/3rdparty/openxr/include"
 	"${PSXR_ROOT}/src")
 
+# The settings store on its own: the menu and the Qt pages use it without the XR side.
+add_library(psxr_vr_settings STATIC settings_store.cpp)
+target_include_directories(psxr_vr_settings PUBLIC "${PSXR_ROOT}/src")
+target_compile_features(psxr_vr_settings PUBLIC cxx_std_20)
+
 # The module: OpenXR session, the screen pass, pacing, the settings store. Platform split in
 # platform.h (Linux x86_64 and aarch64; Windows meant to compile).
 add_library(psxr_vr STATIC
@@ -31,10 +36,9 @@ add_library(psxr_vr STATIC
 	pacing.cpp
 	screen_present.cpp
 	session.cpp
-	settings_store.cpp
 	vulkan_bridge.cpp
 	xr_loader.cpp)
-target_link_libraries(psxr_vr PUBLIC psxr_vr_headers Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(psxr_vr PUBLIC psxr_vr_headers psxr_vr_settings Threads::Threads ${CMAKE_DL_LIBS})
 if(NOT MSVC)
 	target_compile_options(psxr_vr PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 endif()
@@ -42,5 +46,15 @@ endif()
 # The VR menu (no XR or Vulkan): the canvas, the Material 3 kit and the menu itself.
 add_subdirectory(ui)
 add_subdirectory(menu)
+# The controller drawings (PadArt) and the input layer between OpenXR actions and the cores.
+foreach(dir padart input libretro)
+	if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${dir}/CMakeLists.txt")
+		add_subdirectory(${dir})
+	endif()
+endforeach()
+
+# psxr-menu-dump: every tab and page of the VR menu as PNG, with the layout checks.
+add_executable(psxr-menu-dump menu/menu_dump.cpp)
+target_link_libraries(psxr-menu-dump PRIVATE psxr_vr_menu psxr_vr_png)
 
 add_subdirectory(host)

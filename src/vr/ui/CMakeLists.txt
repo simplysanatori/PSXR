@@ -10,6 +10,10 @@ add_library(psxr_vr_ui STATIC
 	ui_font.h
 	ui_ttf.cpp
 	ui_ttf.h)
+
+# PNG files of the canvas (the dumps).
+add_library(psxr_vr_png STATIC png_write.cpp png_write.h)
+target_link_libraries(psxr_vr_png PUBLIC psxr_vr_ui ZLIB::ZLIB)
 # stb_truetype is vendored unchanged (MIT or public domain): its warnings are not ours.
 set_source_files_properties(stb_truetype.cpp PROPERTIES COMPILE_OPTIONS "-w")
 target_include_directories(psxr_vr_ui PUBLIC "${PSXR_ROOT}/src")

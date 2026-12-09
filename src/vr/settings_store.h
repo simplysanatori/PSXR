@@ -38,6 +38,9 @@ public:
     virtual void Set(const std::string& key, const SettingValue& value) = 0;
     /// The value used while a key has none of its own (the settings table's defaults).
     virtual void SetDefault(const std::string& key, const SettingValue& value) = 0;
+    /// The key's own value goes (a game's value back to the global one); callbacks get the
+    /// default, if the key has one.
+    virtual void Erase(const std::string& key) = 0;
 
     /// `key` empty: every key. Returns an id for Unsubscribe.
     virtual int Subscribe(const std::string& key, ChangeCallback callback) = 0;
@@ -56,6 +59,7 @@ public:
     bool Get(const std::string& key, SettingValue* out) const override;
     void Set(const std::string& key, const SettingValue& value) override;
     void SetDefault(const std::string& key, const SettingValue& value) override;
+    void Erase(const std::string& key) override;
     int Subscribe(const std::string& key, ChangeCallback callback) override;
     void Unsubscribe(int id) override;
 
