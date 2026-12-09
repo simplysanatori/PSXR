@@ -396,7 +396,8 @@ void Finish()
 	{
 		ended_itself = true;
 		reason = s_game->Core().EndMessage();
-		if (reason.empty() && s_game->Core().LoadFailed())
+		// A core that asks to stop before its first frame did not start either (no BIOS).
+		if (reason.empty() && (s_game->Core().LoadFailed() || s_game->Core().Frames() == 0))
 			reason = "The game could not start."; // draft (psxr-vrhost's)
 	}
 	const bool was_vr = s_vr;
