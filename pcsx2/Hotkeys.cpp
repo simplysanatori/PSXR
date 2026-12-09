@@ -5,6 +5,7 @@
 #include "Arcade/ArcadeInput.h"
 #include "GS.h"
 #include "Host.h"
+#include "ImGui/StereoscopyOverlay.h"
 #include "IconsFontAwesome.h"
 #include "ImGui/FullscreenUI.h"
 #include "ImGui/ImGuiOverlays.h"
@@ -161,6 +162,7 @@ DEFINE_HOTKEY("ToggleFullscreen", TRANSLATE_NOOP("Hotkeys", "Navigation"), TRANS
 		if (!pressed)
 			Host::SetFullscreen(!Host::IsFullscreen());
 	})
+// PSXR: no hotkeys for the upstream stereo overlay or convergence cycling (PSXR's own 3D setting only).
 DEFINE_HOTKEY("OpenPauseMenu", TRANSLATE_NOOP("Hotkeys", "Navigation"), TRANSLATE_NOOP("Hotkeys", "Open Pause Menu"),
 	[](s32 pressed) {
 		if (!pressed && VMManager::HasValidVM() && CanPause())

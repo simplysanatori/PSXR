@@ -4,6 +4,8 @@
 #include "ImGui/FullscreenUI.h"
 #include "ImGui/ImGuiManager.h"
 #include "GS/Renderers/Common/GSRenderer.h"
+#include "GS/Renderers/Common/GSStereoPresentation.h"
+#include "GS/MetaStereo.h"
 #include "GS/Renderers/Common/GSFieldShiftPolicy.h"
 #include "GS/Renderers/Common/GSInterlaceModePolicy.h"
 #include "GS/Renderers/Common/GSPresentationPolicy.h"
@@ -328,7 +330,7 @@ bool GSRenderer::Merge(int field)
 		if (!curCircuit.enabled || !tex[i])
 			continue;
 
-		const GSVector4 scale = GSVector4(tex_scale[i]);
+		const GSVector4 scale = GetStereoScaleVector4(tex_scale[i]);
 
 		// dst is the final destination rect with offset on the screen.
 		dst[i] = scale * GSVector4(curCircuit.displayRect);
@@ -420,7 +422,7 @@ bool GSRenderer::Merge(int field)
 
 	if (feedback_merge && tex[2])
 	{
-		const GSVector4 scale = GSVector4(tex_scale[2]);
+		const GSVector4 scale = GetStereoScaleVector4(tex_scale[2]);
 		GSVector4i feedback_rect;
 
 		feedback_rect.left = m_regs->EXTBUF.WDX;
@@ -432,8 +434,16 @@ bool GSRenderer::Merge(int field)
 	}
 
 	const GSVector2i resolution = PCRTCDisplays.GetResolution();
-	fs = GSVector2i(static_cast<int>(static_cast<float>(resolution.x) * GetUpscaleMultiplier()),
-		static_cast<int>(static_cast<float>(resolution.y) * GetUpscaleMultiplier()));
+	const GSVector2 stereo_scale = GetStereoScaleVector2(GetUpscaleMultiplier());
+	fs = GSVector2i(static_cast<int>(static_cast<float>(resolution.x) * stereo_scale.x),
+		static_cast<int>(static_cast<float>(resolution.y) * stereo_scale.y));
+
+	if ((tex[0] && tex[0]->IsPackedStereo()) || (tex[1] && tex[1]->IsPackedStereo()) || (tex[2] && tex[2]->IsPackedStereo()))
+	{
+		const GSPackedStereo::Axis axis = GetPackedStereoAxis();
+		if (axis == GSPackedStereo::Axis::Horizontal)
+			fs.x = (fs.x + 1) & ~1;
+	}
 
 	m_real_size = GSVector2i(fs.x, fs.y);
 
@@ -459,7 +469,7 @@ bool GSRenderer::Merge(int field)
 
 	if ((tex[0] || tex[1]) && isReallyInterlaced() && GSConfig.InterlaceMode != GSInterlaceMode::Off)
 	{
-		const float offset = is_bob ? (tex[1] ? tex_scale[1] : tex_scale[0]) : 0.0f;
+		const float offset = is_bob ? ((tex[1] ? tex_scale[1] : tex_scale[0]) * stereo_scale.y) : 0.0f;
 
 		// Device rows at the top of the merge that nothing drew for this field. In FFMD mode the
 		// loop above pushed one field's picture down by a native line, and the merge target is
@@ -666,7 +676,7 @@ static GSVector4 CalculateDrawDstRect(s32 window_width, s32 window_height, const
 		{
 			const GSVector2i resolution = g_gs_renderer->PCRTCDisplays.GetResolution();
 			const GSVector2i fs = GSVector2i(static_cast<int>(static_cast<float>(resolution.x) * g_gs_renderer->GetUpscaleMultiplier()),
-				static_cast<int>(static_cast<float>(resolution.y) * g_gs_renderer->GetUpscaleMultiplier()));
+				static_cast<int>(static_cast<float>(resolution.y) * g_gs_renderer->GetUpscaleMultiplier())); // TODO works incorrect in stereoscopic rendering
 
 			const GSVector2i pres_size = g_gs_device->GetPresentationSize();
 			if (pres_size.x > fs.x || pres_size.y > fs.y)
@@ -800,7 +810,12 @@ static void PresentFrameRects(GSTexture* current, const GSVector4i& src_rect, co
 {
 	const PresentShader shader = s_tv_shader_indices[GSConfig.TVShader];
 	const Filter filter = BilnIf(GSConfig.LinearPresent != GSPostBilinearMode::Off);
-	if (!s_sbs_vr)
+	if (GSConfig.GetStereoRenderMode() != GSStereoMode::Off && GSIsHardwareRenderer())
+	{
+		g_gs_renderer->PresentFrameTexture(current, src_rect, src_uv, draw_rect);
+		return;
+	}
+	if (!s_sbs_vr || GSConfig.StereoMode == GSStereoMode::DisplayXR || GSConfig.StereoMode == GSStereoMode::Meta)
 	{
 		g_gs_device->PresentRect(current, src_uv, nullptr, draw_rect, shader, shader_time, filter);
 		return;
@@ -954,6 +969,12 @@ static std::string DescribeDeviceForLossReport()
 bool GSRenderer::BeginPresentFrame(bool frame_skip)
 {
 	Host::BeginPresentFrame();
+
+	if (!MetaStereo_CanPresent())
+	{
+		ImGuiManager::SkipFrame();
+		return false;
+	}
 
 	const GSDevice::PresentResult res = g_gs_device->BeginPresent(frame_skip);
 	if (res == GSDevice::PresentResult::FrameSkipped)
@@ -1303,8 +1324,13 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 			// below is computed so the whole frame stays consistent.
 			if (VKLibretro::Active)
 			{
+				// PSXR: in stereo 3D the frame is the packed atlas, both eyes side by side
+				// (PresentFrameTexture takes half its width per eye): the canvas is sized for one
+				// eye, then doubled across (Full SBS) or down (Full TAB), so each eye keeps the
+				// picture's aspect and its whole resolution.
+				const GSStereoMode stereo_mode = GSIsHardwareRenderer() ? GSConfig.GetStereoRenderMode() : GSStereoMode::Off;
 				const float aspect = GetCurrentAspectRatioFloat(GetVideoMode() == GSVideoMode::SDTV_480P);
-				float fwidth = static_cast<float>(current->GetWidth());
+				float fwidth = static_cast<float>(stereo_mode != GSStereoMode::Off ? current->GetWidth() / 2 : current->GetWidth());
 				float fheight = static_cast<float>(current->GetHeight());
 				if (fwidth / fheight >= aspect)
 					fheight = fwidth / aspect;
@@ -1313,8 +1339,12 @@ void GSRenderer::VSync(u32 field, bool registers_written, bool idle_frame)
 				const float clamp_scale = std::min({1.0f,
 					static_cast<float>(VKLibretro::kMaxCanvasWidth) / fwidth,
 					static_cast<float>(VKLibretro::kMaxCanvasHeight) / fheight});
-				const u32 canvas_width = std::max(1, static_cast<int>(std::lround(fwidth * clamp_scale)));
-				const u32 canvas_height = std::max(1, static_cast<int>(std::lround(fheight * clamp_scale)));
+				u32 canvas_width = std::max(1, static_cast<int>(std::lround(fwidth * clamp_scale)));
+				u32 canvas_height = std::max(1, static_cast<int>(std::lround(fheight * clamp_scale)));
+				if (stereo_mode == GSStereoMode::FullSideBySide)
+					canvas_width *= 2;
+				else if (stereo_mode == GSStereoMode::FullTopAndBottom)
+					canvas_height *= 2;
 				if (canvas_width != static_cast<u32>(g_gs_device->GetWindowWidth()) ||
 					canvas_height != static_cast<u32>(g_gs_device->GetWindowHeight()))
 				{
@@ -1715,6 +1745,68 @@ void GSRenderer::StopGSDump()
 	m_snapshot = {};
 	m_snapshot_dump_frames = 0;
 	m_dump_frames = 0;
+}
+
+// Redraws while paused must preserve the same per-eye borders and eye order. (AI-assisted)
+// Paused window resizing needs proper testing across graphics backends. (AI-assisted)
+void GSRenderer::PresentFrameTexture(GSTexture* current, const GSVector4i& src_rect, const GSVector4& src_uv, const GSVector4& draw_rect)
+{
+	const u64 current_time = Common::Timer::GetCurrentValue();
+	const float shader_time = static_cast<float>(Common::Timer::ConvertValueToSeconds(current_time - m_shader_time_start));
+	const GSVector2i presentation_size = g_gs_device->GetPresentationSize();
+	const s32 window_width = presentation_size.x;
+	const s32 window_height = presentation_size.y;
+	const bool flip_y = g_gs_device->UsesLowerLeftOrigin();
+	const bool is_progressive = GetVideoMode() == GSVideoMode::SDTV_480P;
+
+	GSVector4i src_rect_left, src_rect_right;
+	GSVector2i left_src_size, right_src_size;
+
+	{
+		const GSPackedStereo::PixelRect crop{src_rect.x, src_rect.y, src_rect.z, src_rect.w};
+		const auto left = GSPackedStereo::CropEyePixels(crop, current->GetWidth(), 0);
+		const auto right = GSPackedStereo::CropEyePixels(crop, current->GetWidth(), 1);
+		src_rect_left = GSVector4i(left.x, left.y, left.z, left.w);
+		src_rect_right = GSVector4i(right.x, right.y, right.z, right.w);
+		left_src_size = GSVector2i(current->GetWidth() / 2, current->GetHeight());
+		right_src_size = GSVector2i(current->GetWidth() - left_src_size.x, current->GetHeight());
+	}
+
+	const GSVector4 src_uv_l = GSVector4(src_rect_left) / GSVector4(current->GetSize()).xyxy();
+	const GSVector4 src_uv_r = GSVector4(src_rect_right) / GSVector4(current->GetSize()).xyxy();
+
+	if (GSConfig.StereoMode == GSStereoMode::DisplayXR && !g_gs_device->IsDisplayXRCapturing())
+	{
+		const GSVector4 mono_rect = GSConfig.GetStereoRenderMode() != GSStereoMode::Off ?
+		                                CalculateDrawDstRect(window_width, window_height, GSConfig.StereoSwapEyes ? src_rect_right : src_rect_left,
+											GSConfig.StereoSwapEyes ? right_src_size : left_src_size, s_display_alignment, flip_y, is_progressive) :
+		                                draw_rect;
+		const GSVector4 uv = GSConfig.GetStereoRenderMode() != GSStereoMode::Off ?
+		                         (GSConfig.StereoSwapEyes ? src_uv_r : src_uv_l) :
+		                         src_uv;
+		g_gs_device->PresentRect(current, uv, nullptr, mono_rect,
+			s_tv_shader_indices[GSConfig.TVShader], shader_time, BilnIf(GSConfig.LinearPresent != GSPostBilinearMode::Off));
+	}
+	else if (GSConfig.GetStereoRenderMode() != GSStereoMode::Off)
+	{
+		const auto rects = GSStereoPresentation::GetRects(GSConfig.GetStereoRenderMode(), window_width, window_height,
+			flip_y, GSConfig.StereoSwapEyes, [&](int width, int height, unsigned eye) {
+				return CalculateDrawDstRect(width, height, eye ? src_rect_right : src_rect_left,
+					eye ? right_src_size : left_src_size, s_display_alignment, flip_y, is_progressive);
+			});
+		g_gs_device->PresentRect(current, src_uv_l, nullptr, rects[0],
+			s_tv_shader_indices[GSConfig.TVShader], shader_time,
+			BilnIf(GSConfig.LinearPresent != GSPostBilinearMode::Off));
+		g_gs_device->PresentRect(current, src_uv_r, nullptr, rects[1],
+			s_tv_shader_indices[GSConfig.TVShader], shader_time,
+			BilnIf(GSConfig.LinearPresent != GSPostBilinearMode::Off));
+	}
+	else
+	{
+		// Normal mono presentation
+		g_gs_device->PresentRect(current, src_uv, nullptr, draw_rect,
+			s_tv_shader_indices[GSConfig.TVShader], shader_time, BilnIf(GSConfig.LinearPresent != GSPostBilinearMode::Off));
+	}
 }
 
 void GSRenderer::PresentCurrentFrame()

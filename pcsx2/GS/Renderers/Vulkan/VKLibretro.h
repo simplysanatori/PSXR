@@ -34,6 +34,8 @@ namespace VKLibretro
 	// canvas to the merged frame.
 	static constexpr u32 kMaxCanvasWidth = 2732;
 	static constexpr u32 kMaxCanvasHeight = 2048;
+	// PSXR: stereo 3D (Full SBS) puts two such canvases side by side, one per eye.
+	static constexpr u32 kMaxStereoCanvasWidth = 2 * kMaxCanvasWidth;
 
 	struct InitInfo
 	{
@@ -73,6 +75,11 @@ namespace VKLibretro
 		VkFormat format = VK_FORMAT_UNDEFINED;
 		u32 width = 0;
 		u32 height = 0;
+		// PSXR: stereo 3D drew each eye into its own part of the image (Full SBS: the left
+		// and right halves). eye[0] is the left eye's rectangle, eye[1] the right eye's, in
+		// pixels (x, y, width, height); swapped eyes are already swapped here.
+		bool stereo = false;
+		u32 eye[2][4] = {};
 	};
 	void PublishFrame(const Frame& frame);
 	bool ConsumeFrame(Frame* out_frame); // true if a new frame arrived since the last consume

@@ -63,6 +63,10 @@ inline constexpr bool kMenuPausesGameDefault = true;
 inline constexpr const char* kDisplay = "VR/display";
 inline constexpr int kDisplayStereoScreen = 0;
 inline constexpr int kDisplayImmersive = 1;
+/// Geometry 3D (per game, PS2 only for now): the core draws the game once for each eye and the
+/// Stereo Screen shows each eye its own picture (vr/stereo/stereo_screen.h). Off by default.
+inline constexpr const char* kGeometry3D = "VR/geometry_3d";
+inline constexpr bool kGeometry3DDefault = false;
 /// Background (global): Black, Passthrough (where the runtime has it), Chroma Key.
 inline constexpr const char* kBackground = "VR/background";
 inline constexpr int kBackgroundBlack = 0;

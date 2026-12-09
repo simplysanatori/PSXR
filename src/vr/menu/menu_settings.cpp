@@ -129,6 +129,16 @@ std::vector<SettingRow> MakeRows() {
                           Scope::PerGame,
                           {{"Stereo Screen", Keys::kDisplayStereoScreen, {}},
                            {"Immersive", Keys::kDisplayImmersive, {}}}));
+    {
+        // PSXR vr-stereo (draft wording): the PS2 core's packed stereo, shown per eye.
+        SettingRow geometry = Row(Geometry3D, Keys::kGeometry3D, MenuSection::Display,
+                                  RowKind::Switch, "Geometry 3D",
+                                  "Draws the game once for each eye, so the scene has depth.",
+                                  Stored::Bool, Keys::kGeometry3DDefault ? 1.0 : 0.0,
+                                  Scope::PerGame);
+        geometry.consoles = Consoles::PS2;
+        rows.push_back(std::move(geometry));
+    }
     rows.push_back(Choice(Background, Keys::kBackground, MenuSection::Display,
                           RowKind::Segmented, "Background", "What shows behind the screen.",
                           Keys::kBackgroundBlack, Scope::Global,

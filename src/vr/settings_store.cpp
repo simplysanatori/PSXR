@@ -109,14 +109,15 @@ void MemorySettingsStore::Erase(const std::string& key) {
     SettingValue now;
     {
         std::scoped_lock lock{mutex};
-        if (values.erase(key) == 0) {
+        const auto it = values.find(key);
+        if (it == values.end()) {
             return;
         }
+        // PSXR vr-stereo: a key with no default (a game's own value) still tells its subscribers,
+        // with the value it had, so they read what applies now (the global value).
         const auto def = defaults.find(key);
-        if (def == defaults.end()) {
-            return;
-        }
-        now = def->second;
+        now = def != defaults.end() ? def->second : it->second;
+        values.erase(it);
         for (const Subscriber& s : subscribers) {
             if (s.key.empty() || s.key == key) {
                 callbacks.push_back(s.callback);

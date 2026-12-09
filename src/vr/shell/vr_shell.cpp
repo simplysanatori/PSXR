@@ -630,6 +630,11 @@ void VrShell::SetCore(CoreControl* core, const ShellGame& game) {
     }
 }
 
+void VrShell::SetStereoToggle(std::function<void()> toggle) {
+    std::scoped_lock lock{core_mutex};
+    stereo_toggle = std::move(toggle);
+}
+
 ShellPad VrShell::Pad() const {
     std::scoped_lock lock{pad_mutex};
     return pad;
@@ -715,6 +720,8 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
             st.Request(CoreCommand::SaveState, st.StatePath("quick"));
         } else if (!st.open && o.events.quick_load) {
             st.Request(CoreCommand::LoadState, st.StatePath("quick"));
+        } else if (!st.open && o.events.stereo_or_immersive && stereo_toggle) {
+            stereo_toggle(); // PSXR vr-stereo
         }
     }
     {

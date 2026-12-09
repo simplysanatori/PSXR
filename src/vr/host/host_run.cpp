@@ -5,6 +5,9 @@
 
 #include "host_run.h"
 
+#include "vr/session.h"
+#include "vr/stereo/stereo_screen.h"
+
 #include <zlib.h>
 
 #include <algorithm>
@@ -439,13 +442,28 @@ bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std
     return image_ok;
   };
 
-  LibretroCore core(spec.run, hooks);
   // The game's name for per-game settings and its states: the file's stem.
   std::string key = spec.run.game;
   if (const size_t slash = key.find_last_of("/\\"); slash != std::string::npos)
     key = key.substr(slash + 1);
   if (const size_t dot = key.find_last_of('.'); dot != std::string::npos && dot > 0)
     key = key.substr(0, dot);
+  // PSXR vr-stereo: Geometry 3D from the settings into the core's start options, its later changes and the shell's
+  // stereo event to the core.
+  Libretro::RunOptions run = spec.run;
+  std::unique_ptr<VR::StereoScreen> stereo;
+  if (xr && xr->Settings())
+  {
+    stereo = std::make_unique<VR::StereoScreen>(*xr->Settings(), key);
+    stereo->AddStartOptions(&run.options);
+  }
+  LibretroCore core(run, hooks);
+  if (stereo)
+  {
+    stereo->Attach([&core](const std::string& k, const std::string& v) { return core.SetOption(k, v); });
+    if (shell)
+      shell->SetStereoToggle([s = stereo.get()] { Log("stereo event: %s", VR::ToString(s->Toggle())); });
+  }
   if (xr)
     xr->SetGame(key);
   if (shell)
@@ -455,6 +473,10 @@ bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std
   const bool ok = core.Join();
   if (shell)
     shell->SetCore(nullptr, {});
+  if (shell)
+    shell->SetStereoToggle({});
+  if (stereo)
+    stereo->Attach({});
   if (xr)
     xr->SetGame({});
   return ok;

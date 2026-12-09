@@ -7,6 +7,8 @@
 #include "GS/GS.h"
 #include "GS/Renderers/Common/GSHeadlessPresent.h"
 #include "Host.h"
+#include "ImGui/StereoscopyOverlay.h"
+#include "GS/MetaStereo.h"
 #include "IconsFontAwesome.h"
 #include "ImGui/FullscreenUI.h"
 #include "ImGui/ImGuiFullscreen.h"
@@ -193,7 +195,7 @@ bool ImGuiManager::Initialize()
 
 	{
 		const GSVector2i pres = g_gs_device->GetPresentationSize();
-		s_window_width = static_cast<float>(pres.x);
+		s_window_width = static_cast<float>(pres.x / (GSConfig.StereoMode == GSStereoMode::Meta && GSConfig.StereoMetaReady ? 2 : 1));
 		s_window_height = static_cast<float>(pres.y);
 	}
 	io.DisplayFramebufferScale = ImVec2(1, 1); // We already scale things ourselves, this would double-apply scaling
@@ -275,7 +277,7 @@ void ImGuiManager::WindowResized()
 	if (g_gs_device)
 		new_size = g_gs_device->GetPresentationSize();
 
-	s_window_width = static_cast<float>(new_size.x);
+	s_window_width = static_cast<float>(new_size.x / (GSConfig.StereoMode == GSStereoMode::Meta && GSConfig.StereoMetaReady ? 2 : 1));
 	s_window_height = static_cast<float>(new_size.y);
 	ImGui::GetIO().DisplaySize = ImVec2(s_window_width, s_window_height);
 
@@ -1178,6 +1180,7 @@ void ImGuiManager::RenderOSD()
 		DrawOSDMessages(current_time);
 	}
 
+	StereoscopyOverlay::Render();
 	// Cursors are always last.
 	DrawSoftwareCursors();
 }
@@ -1195,7 +1198,7 @@ bool ImGuiManager::HasPresentableOverlayContent()
 	if (!s_osd_active_messages.empty())
 		return true;
 
-	return FullscreenUI::HasActiveWindow() || ImGuiFullscreen::HasActiveNotifications();
+	return StereoscopyOverlay::IsOpen() || FullscreenUI::HasActiveWindow() || ImGuiFullscreen::HasActiveNotifications();
 }
 
 float ImGuiManager::GetGlobalScale()
@@ -1264,6 +1267,9 @@ void ImGuiManager::UpdateMousePosition(float x, float y)
 	if (!ImGui::GetCurrentContext())
 		return;
 
+	// Android pointer positions use the encoded render window dimensions.
+	if (GSConfig.StereoMode == GSStereoMode::Meta && GSConfig.StereoMetaReady)
+		x *= 0.5f;
 	ImGui::GetIO().MousePos = ImVec2(x, y);
 	std::atomic_thread_fence(std::memory_order_release);
 }
