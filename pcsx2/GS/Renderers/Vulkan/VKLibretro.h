@@ -82,6 +82,13 @@ namespace VKLibretro
 		u32 eye[2][4] = {};
 	};
 	void PublishFrame(const Frame& frame);
+	// PSXR desktop: pcsx2-qt's VR host takes each frame on the GS thread as it is published (after
+	// its submit), with no libretro frontend in between. Null: none.
+	using FrameSink = void (*)(const Frame& frame, void* opaque);
+	void SetFrameSink(FrameSink sink, void* opaque);
+	// PSXR desktop: the device is about to go (GS thread): the sink gets an empty frame and lets go
+	// of the published images before they are freed.
+	void NotifyClosing();
 	bool ConsumeFrame(Frame* out_frame); // true if a new frame arrived since the last consume
 
 	// Frame pacing: when enabled, PublishFrame blocks the GS thread until

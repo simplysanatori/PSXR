@@ -146,6 +146,9 @@ namespace VKLibretro
 
 	void InstallWraps()
 	{
+		// PSXR desktop: pcsx2-qt may switch to VR more than once; wrapping the wrapper would recurse.
+		if (vkGetInstanceProcAddr == vkGetInstanceProcAddr_libretro)
+			return;
 		s_vkGetInstanceProcAddr_org = vkGetInstanceProcAddr;
 		vkGetInstanceProcAddr = vkGetInstanceProcAddr_libretro;
 	}
@@ -167,8 +170,43 @@ namespace VKLibretro
 	static u64 s_frame_consumed = 0;
 	static bool s_pacing = false;
 
+	static FrameSink s_sink = nullptr;
+	static void* s_sink_opaque = nullptr;
+
+	void SetFrameSink(FrameSink sink, void* opaque)
+	{
+		std::lock_guard<std::mutex> lock(s_frame_mutex);
+		s_sink = sink;
+		s_sink_opaque = opaque;
+	}
+
+	void NotifyClosing()
+	{
+		FrameSink sink;
+		void* opaque;
+		{
+			std::lock_guard<std::mutex> lock(s_frame_mutex);
+			sink = s_sink;
+			opaque = s_sink_opaque;
+		}
+		if (sink)
+			sink(Frame{}, opaque);
+	}
+
 	void PublishFrame(const Frame& frame)
 	{
+		{
+			// PSXR desktop: straight to pcsx2-qt's VR host, on this (the GS) thread.
+			FrameSink sink;
+			void* opaque;
+			{
+				std::lock_guard<std::mutex> lock(s_frame_mutex);
+				sink = s_sink;
+				opaque = s_sink_opaque;
+			}
+			if (sink)
+				sink(frame, opaque);
+		}
 		std::unique_lock<std::mutex> lock(s_frame_mutex);
 		s_frame = frame;
 		s_frame_serial++;

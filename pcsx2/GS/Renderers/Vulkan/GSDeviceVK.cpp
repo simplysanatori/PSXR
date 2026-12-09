@@ -3423,6 +3423,8 @@ void GSDeviceVK::Destroy()
 	// frontend stopped sampling at context_destroy.
 	if (VKLibretro::Active || GSHeadless::IsEnabled())
 	{
+		if (VKLibretro::Active) // PSXR desktop: pcsx2-qt's VR host lets go of the backbuffers first
+			VKLibretro::NotifyClosing();
 		WaitForGPUIdle();
 		for (std::unique_ptr<GSTextureVK>& bb : s_libretro_bb)
 			bb.reset();
@@ -4164,6 +4166,11 @@ bool GSDeviceVK::CreateDeviceAndSwapChain()
 		Host::ReportErrorAsync("Error", error.GetDescription());
 		return false;
 	}
+
+	// PSXR desktop: pcsx2-qt's VR host turns VKLibretro on with no frontend to wrap the loader, and
+	// a device before this one may have unloaded the library: wrap it now (once; a no-op if done).
+	if (VKLibretro::Active)
+		VKLibretro::InstallWraps();
 
 	if (!AcquireWindow(true))
 		return false;

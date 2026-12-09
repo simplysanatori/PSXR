@@ -482,6 +482,20 @@ void GSDrainBackQueue()
 	DrainBackQueueBeforeDeviceMutation();
 }
 
+// PSXR desktop: runs between closing the old device and opening the new one (GSSwitchDevice).
+static std::function<void()> s_between_devices;
+
+bool GSSwitchDevice(std::function<void()> between)
+{
+	s_between_devices = std::move(between);
+	const Pcsx2Config::GSOptions old_config = GSConfig;
+	const bool ok = GSreopen(true, true, GSConfig.Renderer, &old_config);
+	if (s_between_devices) // the device was never closed (the flush failed): run it anyway
+		s_between_devices();
+	s_between_devices = {};
+	return ok;
+}
+
 bool GSreopen(bool recreate_device, bool recreate_renderer, GSRendererType new_renderer,
 	std::optional<const Pcsx2Config::GSOptions*> old_config)
 {
@@ -547,6 +561,11 @@ bool GSreopen(bool recreate_device, bool recreate_renderer, GSRendererType new_r
 		const GSVSyncMode vsync_mode = s_requested_vsync_mode;
 		const bool allow_present_throttle = s_requested_present_throttle;
 		CloseGSDevice(false);
+		if (s_between_devices)
+		{
+			s_between_devices();
+			s_between_devices = {};
+		}
 
 		if (!OpenGSDevice(new_renderer, false, recreate_window, vsync_mode, allow_present_throttle))
 		{
