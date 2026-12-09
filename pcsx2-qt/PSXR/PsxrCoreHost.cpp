@@ -492,7 +492,7 @@ void RestartPadPoll()
 bool OnHotkey(const char* name, int pressed)
 {
 	const std::string n = name;
-	static const char* const kTaken[] = {"TogglePause", "ToggleFullscreen", "ToggleTurbo", "HoldTurbo",
+	static const char* const kTaken[] = {"FrameAdvance", "TogglePause", "ToggleFullscreen", "ToggleTurbo", "HoldTurbo",
 		"ToggleFrameLimit", "ShutdownVM", "ResetVM", "SaveStateToSlot", "LoadStateFromSlot", "PreviousSaveStateSlot",
 		"NextSaveStateSlot", "SaveStateAndSelectNextSlot", "SelectNextSlotAndSaveState", "Screenshot"};
 	bool taken = n.rfind("SaveStateToSlot", 0) == 0 || n.rfind("LoadStateFromSlot", 0) == 0;
@@ -516,6 +516,8 @@ bool OnHotkey(const char* name, int pressed)
 		};
 		if (n == "TogglePause")
 			PsxrCoreHost::SetPaused(!PsxrCoreHost::Paused());
+		else if (n == "FrameAdvance")
+			PsxrCoreHost::FrameAdvance();
 		else if (n == "ToggleFullscreen")
 			PsxrCoreHost::SetFullscreen(!PsxrCoreHost::Fullscreen());
 		else if (n == "ToggleTurbo" || n == "ToggleFrameLimit")
@@ -631,6 +633,17 @@ namespace PsxrCoreHost
 		s_paused = paused;
 		::Console.WriteLn("PSXR: %s", paused ? "paused" : "resumed");
 		s_audio.SetPaused(paused);
+	}
+
+	void FrameAdvance()
+	{
+		if (!s_running || !s_game)
+			return;
+		s_paused = true; // the game stays paused after its one frame
+		s_audio.SetPaused(true);
+		s_game->Core().Request(VR::CoreCommand::FrameAdvance, {}, [](const VR::CoreCommandResult& r) {
+			::Console.WriteLn("PSXR: frame advance: %s (%s)", r.ok ? "one frame" : "FAILED", r.detail.c_str());
+		});
 	}
 
 	void Reset()

@@ -974,6 +974,8 @@ const char* CommandName(VR::CoreCommand command)
       return "analog";
     case VR::CoreCommand::ChangeDisc:
       return "change disc";
+    case VR::CoreCommand::FrameAdvance:
+      return "frame advance";
   }
   return "?";
 }
@@ -1108,6 +1110,19 @@ bool LibretroCore::RunCommands()
           resumed = true;
         paused = false;
         break;
+      case VR::CoreCommand::FrameAdvance:
+      {
+        // PSXR qt-cores: one retro_run, here between two (the loop runs none while paused).
+        if (!paused)
+          paused = true;
+        const uint64_t before = frames;
+        RunFrames(1);
+        if (hooks.after_frame)
+          hooks.after_frame(*this);
+        r.ok = frames == before + 1;
+        r.detail = "frame " + std::to_string(static_cast<unsigned long long>(frames.load()));
+        break;
+      }
       case VR::CoreCommand::Reset:
         Reset();
         r.ok = true;
