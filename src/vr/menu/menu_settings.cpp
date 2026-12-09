@@ -483,7 +483,9 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
         return Lock::NoScreen;
     }
     // PSXR frame gen: nothing to run until the player's Lossless.dll is found (Azahar's note).
-    if (row.id == SettingId::FrameGen && !state.lossless_dll) {
+    // The state's flag (read when the menu refreshes), else the probe's answer now: a probe that
+    // finishes or an import while the menu is open unlocks it at the next layout.
+    if (row.id == SettingId::FrameGen && !state.lossless_dll && !FrameGen::LosslessDllFound()) {
         return Lock::NoLosslessDll;
     }
     return Lock::None;

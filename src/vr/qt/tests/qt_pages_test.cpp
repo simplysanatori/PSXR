@@ -91,7 +91,7 @@ int main(int argc, char** argv)
     {
       for (const SettingRow& row : GetSettingRows())
       {
-        if (row.section == section)
+        if (row.section == section && !row.key.empty()) // PSXR frame gen: Import is VR-only
           CHECK(page.FindControl(row.id) != nullptr);
       }
     }

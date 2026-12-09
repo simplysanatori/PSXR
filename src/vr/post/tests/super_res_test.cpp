@@ -12,6 +12,11 @@
 #include <algorithm>
 #include <string>
 
+#include <cstdlib>
+#include <filesystem>
+
+#include "vr/framegen/dll_files.h"
+#include "vr/framegen/tests/fake_dll.h"
 #include "vr/menu/menu_settings.h"
 #include "vr/post/glsl_compile.h"
 #include "vr/settings_keys.h"
@@ -171,6 +176,25 @@ void FrameGenRows() {
     SetDefaults(store);
     CHECK(store.GetInt(Keys::kFrameGen, -1) == 0 && fg.scope == Scope::PerGame);
     CHECK(store.GetDouble(Keys::kFrameGenFlow, 0) == 75.0);
+    // A Lossless.dll that turns up while the menu is open unlocks it without a refresh (the
+    // probe's answer is read at the layout): a stand-in in the user folder.
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / "psxr-fg-rows-test";
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir / "home");
+    setenv("HOME", (dir / "home").c_str(), 1);
+    unsetenv("PSXR_LSFG_DLL");
+    SettingState fresh;
+    FrameGen::SetUserFolder((dir / "user").string());
+    FrameGen::WaitDllProbe();
+    CHECK(GetLock(fg, fresh) == Lock::NoLosslessDll);
+    fs::create_directories(dir / "user/lsfg");
+    CHECK(FrameGen::Test::WriteFakeLosslessDll((dir / "user/lsfg/Lossless.dll").string()));
+    FrameGen::SetUserFolder((dir / "user").string()); // as the host does at start
+    FrameGen::WaitDllProbe();
+    CHECK(GetLock(fg, fresh) == Lock::None);
+    fs::remove_all(dir, ec);
     WriteSetting(store, SettingId::ImportLosslessDll, 0, Scope::Global, "");
     SettingValue v;
     CHECK(!store.Get("", &v));
