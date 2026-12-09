@@ -85,6 +85,8 @@ private:
     Common::Diorama::DynamicDepthRouter router;
     Common::Diorama::OwnedStack router_stack{}; ///< by layer id (the router's tracks are by index)
     uint64_t router_serial = 0;
+    bool router_used = false; ///< this second (the summary line)
+    std::array<float, Common::Diorama::kMaxLayers> last_bias{};
     std::array<uint64_t, LayerIntake::kSlots> bound_generation{};
     bool ready = false;
 

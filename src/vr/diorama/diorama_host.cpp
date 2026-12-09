@@ -473,6 +473,8 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
             router_serial = st.serial;
         }
         const auto auto_bias = router.Update(router_stack, cfg.auto_depth);
+        router_used = true;
+        last_bias = auto_bias;
         for (std::size_t i = 0; i < Common::Diorama::kMaxLayers; ++i) {
             cfg.layer_depth_bias[i] =
                 std::clamp(cfg.layer_depth_bias[i] + auto_bias[i], -0.5f, 0.5f);
@@ -650,6 +652,23 @@ void DioramaHost::LogSecond(double seconds) {
     if (passes == 0 && s_draws == 0) {
         return;
     }
+    if (router_used && router_stack.count > 0) {
+        // By Role's view of the layers (by id): role and the bias it adds.
+        static constexpr const char* kRoles[] = {"default", "HUD", "sprite", "scene"};
+        std::string line;
+        for (uint32_t id = 0; id < router_stack.count && id < Common::Diorama::kMaxLayers; id++) {
+            if (router_stack.layers[id].pixels.empty()) {
+                continue;
+            }
+            const auto role = static_cast<std::size_t>(router.RoleOf(id));
+            char part[64];
+            std::snprintf(part, sizeof(part), " %u:%s %+.2f", id, role < 4 ? kRoles[role] : "?",
+                          last_bias[id]);
+            line += part;
+        }
+        VR_LOG_INFO("diorama: By Role%s", line.c_str());
+    }
+    router_used = false;
     VR_LOG_INFO("diorama: %.1fs: %u layer passes (GPU %.3f ms avg, %.3f max; CPU %.3f ms), "
                 "%u draws (GPU %.3f ms avg, %.3f max for both eyes; XR thread %.3f ms, router "
                 "%.3f ms)",
