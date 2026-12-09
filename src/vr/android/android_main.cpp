@@ -87,7 +87,60 @@ constexpr Core kCores[] = {
     {"psp", "libppsspp_libretro.so"},
 };
 
-/// Each core opens and says what it is. Not closed: the host's own dlopen gets the same handle.
+/// DuckStation opens libshaderc_shared.so by name at run time (gpu_device.cpp): every function it
+/// looks up is there, and one shader compiles to SPIR-V.
+bool ProbeShaderc() {
+    void* h = dlopen("libshaderc_shared.so", RTLD_NOW | RTLD_LOCAL);
+    if (!h) {
+        __android_log_print(ANDROID_LOG_ERROR, kTag, "shaderc: dlopen: %s", dlerror());
+        return false;
+    }
+    static constexpr const char* kNames[] = {
+        "shaderc_compiler_initialize", "shaderc_compiler_release",
+        "shaderc_compile_options_initialize", "shaderc_compile_options_release",
+        "shaderc_compile_options_set_source_language",
+        "shaderc_compile_options_set_generate_debug_info",
+        "shaderc_compile_options_set_optimization_level", "shaderc_compile_options_set_target_env",
+        "shaderc_compile_into_spv", "shaderc_result_release", "shaderc_result_get_length",
+        "shaderc_result_get_num_warnings", "shaderc_result_get_bytes",
+        "shaderc_result_get_compilation_status", "shaderc_result_get_error_message"};
+    for (const char* name : kNames) {
+        if (!dlsym(h, name)) {
+            __android_log_print(ANDROID_LOG_ERROR, kTag, "shaderc: no %s", name);
+            dlclose(h);
+            return false;
+        }
+    }
+    using InitFn = void* (*)();
+    using CompileFn = void* (*)(void*, const char*, size_t, int, const char*, const char*, void*);
+    using StatusFn = int (*)(void*);
+    using LengthFn = size_t (*)(void*);
+    using ReleaseFn = void (*)(void*);
+    void* compiler = reinterpret_cast<InitFn>(dlsym(h, "shaderc_compiler_initialize"))();
+    static constexpr char kShader[] = "#version 450\nvoid main() { gl_Position = vec4(0.0); }\n";
+    void* result = compiler ? reinterpret_cast<CompileFn>(dlsym(h, "shaderc_compile_into_spv"))(
+                                  compiler, kShader, sizeof(kShader) - 1, 0 /* vertex */, "probe",
+                                  "main", nullptr)
+                            : nullptr;
+    const int status =
+        result ? reinterpret_cast<StatusFn>(dlsym(h, "shaderc_result_get_compilation_status"))(result) : -1;
+    const size_t length =
+        result ? reinterpret_cast<LengthFn>(dlsym(h, "shaderc_result_get_length"))(result) : 0;
+    if (result) {
+        reinterpret_cast<ReleaseFn>(dlsym(h, "shaderc_result_release"))(result);
+    }
+    if (compiler) {
+        reinterpret_cast<ReleaseFn>(dlsym(h, "shaderc_compiler_release"))(compiler);
+    }
+    dlclose(h);
+    const bool ok = status == 0 && length > 0;
+    __android_log_print(ok ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR, kTag,
+                        "shaderc: a vertex shader compiles to %zu bytes of SPIR-V (status %d)",
+                        length, status);
+    return ok;
+}
+
+/// Each core opens and says what it is, then closes again: the host loads it fresh for each game.
 int ProbeCores(const std::string& lib_dir) {
     int ok = 0;
     for (const Core& c : kCores) {
@@ -105,6 +158,7 @@ int ProbeCores(const std::string& lib_dir) {
         if (!api || !info_fn) {
             __android_log_print(ANDROID_LOG_ERROR, kTag, "core %s: no retro_* entry points",
                                 c.console);
+            dlclose(h);
             continue;
         }
         retro_system_info info{};
@@ -113,6 +167,7 @@ int ProbeCores(const std::string& lib_dir) {
                             c.console, info.library_name ? info.library_name : "?",
                             info.library_version ? info.library_version : "?", api(),
                             info.valid_extensions ? info.valid_extensions : "-");
+        dlclose(h);
         ok++;
     }
     __android_log_print(ANDROID_LOG_INFO, kTag, "cores: %d/%zu load", ok, std::size(kCores));
@@ -174,7 +229,8 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_simplysanatori_psxr_PsxrActivit
 
     const int cores = ProbeCores(lib_dir);
     if (probe_only) {
-        return cores == static_cast<int>(std::size(kCores)) ? 0 : 1;
+        const bool shaderc = ProbeShaderc();
+        return cores == static_cast<int>(std::size(kCores)) && shaderc ? 0 : 1;
     }
 
     // /sdcard/PSXR (or the app's own external folder): roms, bios, saves. The cores' packs
