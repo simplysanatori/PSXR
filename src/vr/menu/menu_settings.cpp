@@ -21,6 +21,11 @@ std::size_t Index(SettingId id) {
     return static_cast<std::size_t>(id);
 }
 
+// PSXR shaders: whether the game is shown Immersive (no screen, so no shader).
+bool ImmersiveOn(const SettingState& state) {
+    return state.Get(SettingId::Display) == Keys::kDisplayImmersive;
+}
+
 SettingRow Row(SettingId id, const char* key, MenuSection section, RowKind kind, const char* label,
                const char* tooltip, Stored stored, double default_value, Scope scope) {
     SettingRow row;
@@ -141,26 +146,9 @@ std::vector<SettingRow> MakeRows() {
         geometry.consoles = Consoles::PS2;
         rows.push_back(std::move(geometry));
     }
-    rows.push_back(Choice(Background, Keys::kBackground, MenuSection::Display,
-                          RowKind::Segmented, "Background", "What shows behind the screen.",
-                          Keys::kBackgroundBlack, Scope::Global,
-                          {{"Black", Keys::kBackgroundBlack, {}},
-                           {"Passthrough", Keys::kBackgroundPassthrough, {}},
-                           {"Chroma Key", Keys::kBackgroundChromaKey, {}}}));
-    {
-        SettingRow key = Choice(KeyColor, Keys::kKeyColor, MenuSection::Display,
-                                RowKind::Segmented, "Key Colour",
-                                "The colour Virtual Desktop or OBS removes to show your room.",
-                                Keys::kKeyColorGreen, Scope::Global,
-                                {{"Green", Keys::kKeyColorGreen, {}},
-                                 {"Blue", Keys::kKeyColorBlue, {}},
-                                 {"Magenta", Keys::kKeyColorMagenta, {}}});
-        key.shown_with = Background;
-        key.shown_value = Keys::kBackgroundChromaKey;
-        rows.push_back(std::move(key));
-    }
-
-    // ---- Settings, Display: PSXR shaders (Azahar VR's rows, names, choices and tooltips) ----
+    // ---- Settings, Display: PSXR shaders, the Picture block (Azahar VR's rows, names, choices,
+    // tooltips and order: Shader, then Custom Shader or Shader Strength and CRT Curvature). It goes
+    // right below the 3D block. ----
     {
         std::vector<SettingOption> choices;
         for (const Post::PostShaderId id : Post::ShadersFor("")) {
@@ -196,6 +184,25 @@ std::vector<SettingRow> MakeRows() {
                 static_cast<Post::PostShaderId>(std::lround(state.Get(Shader))));
         };
         rows.push_back(std::move(curvature));
+    }
+
+    rows.push_back(Choice(Background, Keys::kBackground, MenuSection::Display,
+                          RowKind::Segmented, "Background", "What shows behind the screen.",
+                          Keys::kBackgroundBlack, Scope::Global,
+                          {{"Black", Keys::kBackgroundBlack, {}},
+                           {"Passthrough", Keys::kBackgroundPassthrough, {}},
+                           {"Chroma Key", Keys::kBackgroundChromaKey, {}}}));
+    {
+        SettingRow key = Choice(KeyColor, Keys::kKeyColor, MenuSection::Display,
+                                RowKind::Segmented, "Key Colour",
+                                "The colour Virtual Desktop or OBS removes to show your room.",
+                                Keys::kKeyColorGreen, Scope::Global,
+                                {{"Green", Keys::kKeyColorGreen, {}},
+                                 {"Blue", Keys::kKeyColorBlue, {}},
+                                 {"Magenta", Keys::kKeyColorMagenta, {}}});
+        key.shown_with = Background;
+        key.shown_value = Keys::kBackgroundChromaKey;
+        rows.push_back(std::move(key));
     }
 
     // ---- Edit Controls' own row, at the start of its bar (Boto VR's, f0bafa0d4d) ----
@@ -408,10 +415,11 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
     if (row.id == SettingId::ScreenCurve && !state.can_curve) {
         return Lock::CannotCurve;
     }
-    // PSXR shaders: Immersive has no screen; the shader runs on the screen modes only.
+    // PSXR shaders: Immersive has no screen; the shader runs on the screen modes only (3D Depth
+    // Off, plain 2D, included). ImmersiveOn is the one place that knows how Immersive is chosen.
     if ((row.id == SettingId::Shader || row.id == SettingId::CustomShader ||
          row.id == SettingId::ShaderStrength || row.id == SettingId::CrtCurvature) &&
-        state.Get(SettingId::Display) == Keys::kDisplayImmersive) {
+        ImmersiveOn(state)) {
         return Lock::NoScreen;
     }
     return Lock::None;
