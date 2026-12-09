@@ -124,4 +124,5 @@ private:
 	// PSXR qt-cores: the PS1 and PSP games after PCSX2's (refresh() takes PsxrGameList's).
 	std::vector<GameList::Entry> m_other_entries;
 	std::vector<int> m_other_systems;
+	QPixmap m_psp_pixmap; ///< PSXR qt-cores: the PSP rows' type icon
 };

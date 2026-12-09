@@ -21,6 +21,48 @@ std::vector<PsxrGameList::Game> s_games; // s_mutex
 
 namespace PsxrGameList
 {
+	GameList::Region RegionOf(const std::string& serial, const std::string& name_region)
+	{
+		using R = GameList::Region;
+		// The serial's prefix (PS1 and PSP), as Redump and the PSP's own discs write them.
+		struct Prefix
+		{
+			const char* prefix;
+			R region;
+		};
+		static constexpr Prefix kPrefixes[] = {
+			// PS1
+			{"SLUS", R::NTSC_U}, {"SCUS", R::NTSC_U}, {"LSP", R::NTSC_U}, {"PAPX", R::NTSC_J},
+			{"SLES", R::PAL_E}, {"SCES", R::PAL_E}, {"SCED", R::PAL_E}, {"SLED", R::PAL_E},
+			{"SLPS", R::NTSC_J}, {"SLPM", R::NTSC_J}, {"SCPS", R::NTSC_J}, {"SCPM", R::NTSC_J}, {"SIPS", R::NTSC_J},
+			{"SLKA", R::NTSC_K}, {"SCKA", R::NTSC_K},
+			// PSP (UMD and PSN)
+			{"ULUS", R::NTSC_U}, {"UCUS", R::NTSC_U}, {"NPUH", R::NTSC_U}, {"NPUG", R::NTSC_U}, {"NPUZ", R::NTSC_U},
+			{"NPUF", R::NTSC_U}, {"NPUX", R::NTSC_U},
+			{"ULES", R::PAL_E}, {"UCES", R::PAL_E}, {"NPEH", R::PAL_E}, {"NPEG", R::PAL_E}, {"NPEZ", R::PAL_E},
+			{"NPEF", R::PAL_E}, {"NPEX", R::PAL_E},
+			{"ULJS", R::NTSC_J}, {"ULJM", R::NTSC_J}, {"UCJS", R::NTSC_J}, {"UCJM", R::NTSC_J}, {"UCJB", R::NTSC_J},
+			{"NPJH", R::NTSC_J}, {"NPJG", R::NTSC_J}, {"NPJJ", R::NTSC_J}, {"NPJF", R::NTSC_J},
+			{"ULKS", R::NTSC_K}, {"UCKS", R::NTSC_K}, {"NPHH", R::NTSC_HK}, {"NPHG", R::NTSC_HK}, {"ULAS", R::NTSC_HK},
+			{"UCAS", R::NTSC_HK},
+		};
+		for (const Prefix& p : kPrefixes)
+		{
+			if (serial.rfind(p.prefix, 0) == 0)
+				return p.region;
+		}
+		// No serial (a .chd's sectors are compressed): the file name's region, "Title (USA)".
+		static constexpr std::pair<const char*, R> kNames[] = {{"USA", R::NTSC_U}, {"Canada", R::NTSC_U},
+			{"Japan", R::NTSC_J}, {"Europe", R::PAL_E}, {"UK", R::PAL_UK}, {"Germany", R::PAL_G}, {"France", R::PAL_F},
+			{"Spain", R::PAL_S}, {"Italy", R::PAL_I}, {"Australia", R::PAL_AU}, {"Korea", R::NTSC_K}, {"Asia", R::NTSC_HK}};
+		for (const auto& [name, region] : kNames)
+		{
+			if (name_region.rfind(name, 0) == 0)
+				return region;
+		}
+		return R::Other;
+	}
+
 	void Rescan()
 	{
 		namespace Games = PSXR::VR::Games;
@@ -38,9 +80,11 @@ namespace PsxrGameList
 			GameList::Entry& e = game.entry;
 			e.type = GameList::EntryType::PS1Disc; // a disc of the list's own kinds: Properties, covers
 			e.path = g.path;
-			e.serial = g.game_id;
+			// The game's key as the VR shell makes it (GameFor): its serial, else its file's name. Its
+			// Properties and per-game VR values go by it.
+			e.serial = g.game_id.empty() ? g.file_name : g.game_id;
 			e.title = g.title;
-			e.region = GameList::Region::Other;
+			e.region = RegionOf(g.game_id, g.region);
 			FILESYSTEM_STAT_DATA sd;
 			if (FileSystem::StatFile(g.path.c_str(), &sd))
 			{
