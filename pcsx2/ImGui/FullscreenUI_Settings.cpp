@@ -2911,7 +2911,7 @@ void FullscreenUI::DrawStereoscopySettings(SettingsInterface* bsi)
 	Pcsx2Config::GSOptions options;
 	options.LoadSave(save);
 	const char* section = "EmuCore/GS";
-	options.StereoMode = bsi->GetStringValue(section, "StereoMode", Host::Internal::GetBaseSettingsLayer()->GetStringValue(section, "StereoMode", "Half SBS (Side-by-Side)").c_str()) == "Off" ? GSStereoMode::Off : GSStereoMode::HalfSideBySide;
+	options.StereoMode = bsi->GetStringValue(section, "StereoMode", Host::Internal::GetBaseSettingsLayer()->GetStringValue(section, "StereoMode", "Off").c_str()) == "Off" ? GSStereoMode::Off : GSStereoMode::HalfSideBySide;
 	options.StereoPackedEnable = GetEffectiveBoolSetting(bsi, section, "StereoPackedEnable", true);
 	options.StereoUiDetectMode = GetEffectiveIntSetting(bsi, section, "StereoUiDetectMode", 2);
 	std::string_view group;

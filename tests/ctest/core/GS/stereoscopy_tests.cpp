@@ -31,13 +31,13 @@ namespace
 	}
 } // namespace
 
-TEST(Stereoscopy, FreshConfigurationUsesHalfSbsAndPackedDefaults)
+TEST(Stereoscopy, FreshConfigurationIsOffWithPackedDefaults)
 {
 	MemorySettingsInterface settings;
 	SettingsLoadWrapper load(settings);
 	Pcsx2Config::GSOptions options;
 	options.LoadSave(load);
-	EXPECT_EQ(options.StereoMode, GSStereoMode::HalfSideBySide);
+	EXPECT_EQ(options.StereoMode, GSStereoMode::Off);
 	EXPECT_TRUE(options.StereoPackedEnable);
 	EXPECT_FALSE(options.StereoProjectionDepth);
 	EXPECT_FALSE(options.StereoFixStencilShadows4);

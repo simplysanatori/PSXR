@@ -1309,7 +1309,7 @@ void GraphicsSettingsWidget::setupStereoscopyTab()
 			{
 				// DisplayXR is Android-only; retain saved enum values in the core.
 				static const char* modes[] = {"Off", "Half SBS (Side-by-Side)", "Full SBS (Side-by-Side)", "Half TAB (Top-and-Bottom)", "Full TAB (Top-and-Bottom)", nullptr};
-				SettingWidgetBinder::BindWidgetToEnumSetting(sif, combo, section, setting.key, modes, GSStereoMode::HalfSideBySide);
+				SettingWidgetBinder::BindWidgetToEnumSetting(sif, combo, section, setting.key, modes, GSStereoMode::Off);
 			}
 			else if (std::string_view(setting.key) == "StereoDominantEye")
 				SettingWidgetBinder::BindWidgetToEnumSetting(sif, combo, section, setting.key, Pcsx2Config::GSOptions::StereoDominantEyeNames, GSStereoDominantEye::None);
@@ -1371,7 +1371,7 @@ void GraphicsSettingsWidget::setupStereoscopyTab()
 void GraphicsSettingsWidget::updateStereoscopyOptions()
 {
 	Pcsx2Config::GSOptions options;
-	options.StereoMode = dialog()->getEffectiveStringValue("EmuCore/GS", "StereoMode", "Half SBS (Side-by-Side)") == "Off" ? GSStereoMode::Off : GSStereoMode::HalfSideBySide;
+	options.StereoMode = dialog()->getEffectiveStringValue("EmuCore/GS", "StereoMode", "Off") == "Off" ? GSStereoMode::Off : GSStereoMode::HalfSideBySide;
 	options.StereoPackedEnable = dialog()->getEffectiveBoolValue("EmuCore/GS", "StereoPackedEnable", true);
 	options.StereoUiDetectMode = dialog()->getEffectiveIntValue("EmuCore/GS", "StereoUiDetectMode", 2);
 	for (QWidget* widget : findChildren<QWidget*>())

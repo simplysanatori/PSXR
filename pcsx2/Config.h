@@ -1186,7 +1186,7 @@ struct Pcsx2Config
 		u8 ShadeBoost_Gamma = DEFAULT_SHADEBOOST_GAMMA;
 		u8 PNGCompressionLevel = 1;
 
-		GSStereoMode StereoMode = GSStereoMode::HalfSideBySide;
+		GSStereoMode StereoMode = GSStereoMode::Off; // PSXR: off until the player turns 3D on
 		// Runtime snapshot, never serialized. Changed only with the back queue drained.
 		bool StereoDisplayXRReady = false;
 		bool StereoMetaReady = false;
