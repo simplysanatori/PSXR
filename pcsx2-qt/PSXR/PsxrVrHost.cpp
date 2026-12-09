@@ -488,7 +488,7 @@ void Follow()
 	if (want_vr && !StartXr())
 	{
 		Host::AddKeyedOSDMessage("PSXRFlat", "VR needs an OpenXR runtime and a headset: Flat.", Host::OSD_INFO_DURATION); // draft
-		PsxrDesktop::SetFlat(true);
+		PsxrDesktop::FallBackToFlat(); // this session only: the next start tries VR again
 		return;
 	}
 	s_vr = want_vr;
@@ -581,6 +581,11 @@ namespace PsxrVrHost
 		s_vr = false;
 		StopXr();
 		s_store = nullptr;
+	}
+
+	void FollowFlat()
+	{
+		OnQtThread(Follow);
 	}
 
 	bool Available()

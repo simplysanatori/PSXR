@@ -42,6 +42,8 @@ namespace PsxrDesktop
 	/// Flat). Any thread.
 	bool IsFlat();
 	void SetFlat(bool flat);
+	/// No runtime or headset answered: Flat for this session, not saved (the VR host).
+	void FallBackToFlat();
 	/// The Toggle Immersive Mode hotkey (and View then L3 in the headset): the game's own value,
 	/// with a toast in the headset or an OSD message in Flat. Any thread.
 	void ToggleImmersiveMode();

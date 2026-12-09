@@ -29,6 +29,8 @@ namespace PsxrVrHost
 	/// The Qt pages' context: the running game's console and 3D, the controllers.
 	PSXR::VR::UI::SettingState MenuContext();
 	void ToggleImmersiveMode();
+	/// VR or Flat as PsxrDesktop::IsFlat says now (posted to the Qt thread).
+	void FollowFlat();
 	void GameChanged(const std::string& serial);
 	/// The test driver: a DualShock button pressed for a few frames ("cross", "start", "up"...).
 	bool TestPress(const std::string& button);

@@ -146,6 +146,7 @@ public:
 	}
 };
 
+#ifdef PSXR_DESKTOP_TEST_DRIVER // CMake PSXR_DESKTOP_TEST_DRIVER, off in release builds
 // Test driver (PSXR_DESKTOP_SCRIPT=<file>): lines "SECONDS ACTION [ARG]" from the start, for the
 // desktop runs: flat 0|1, flat3d 0|1|2, swap 0|1, depth N (3D Depth, global), immersive (the
 // hotkey), grab PNG (the screen), pad BUTTON (a DualShock press), sweep (the settings window's
@@ -238,10 +239,15 @@ void RunScript(const QString& path)
 	}
 }
 
+#endif
+
 std::unique_ptr<QtIniBackend> s_backend;
 // Flat as the store has it, for readers that may hold PCSX2's settings lock (VMManager's settings
 // load: the store takes that lock when it first reads PCSX2.ini, so they never wait on the store).
 std::atomic<bool> s_flat{true};
+// Flat for this session only: VR was asked for and no runtime or headset answered. Never saved,
+// so the next start tries VR again; Flat ticked and unticked tries again now.
+std::atomic<bool> s_flat_fallback{false};
 int s_flat_subscription = 0;
 std::unique_ptr<IniSettingsStore> s_store;
 std::unique_ptr<PSXR::VR::QtUi::StoreBridge> s_bridge;
@@ -266,11 +272,15 @@ namespace PsxrDesktop
 		s_flat_subscription = s_store->Subscribe(PSXR::VR::Keys::kFlat, [](const std::string&, const PSXR::VR::SettingValue& v) {
 			const bool* b = std::get_if<bool>(&v);
 			s_flat = b && *b;
+			if (!s_flat)
+				s_flat_fallback = false; // the player asks for VR: try again
 		});
 		s_bridge = std::make_unique<PSXR::VR::QtUi::StoreBridge>(*s_store);
 		PsxrVrHost::Initialize(*s_store);
+#ifdef PSXR_DESKTOP_TEST_DRIVER
 		if (const char* script = std::getenv("PSXR_DESKTOP_SCRIPT"); script && *script)
 			RunScript(QString::fromUtf8(script));
+#endif
 	}
 
 	void Shutdown()
@@ -339,11 +349,18 @@ namespace PsxrDesktop
 
 	bool IsFlat()
 	{
-		return s_flat;
+		return s_flat || s_flat_fallback;
+	}
+
+	void FallBackToFlat()
+	{
+		s_flat_fallback = true;
 	}
 
 	void SetFlat(bool flat)
 	{
+		if (!flat && s_flat_fallback.exchange(false))
+			PsxrVrHost::FollowFlat(); // the store may say VR already: try the headset again now
 		if (s_store)
 			s_store->Set(PSXR::VR::Keys::kFlat, flat);
 	}
