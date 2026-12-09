@@ -136,10 +136,24 @@ bool PageFaultHandler::Install(Error* error)
   return true;
 }
 
+void PageFaultHandler::Uninstall()
+{
+}
+
 #else
 
 namespace PageFaultHandler {
 static void SignalHandler(int sig, siginfo_t* info, void* ctx);
+// PSXR: what was there before Install (the host's or the system's), for Uninstall.
+static struct sigaction s_old_segv;
+static struct sigaction s_old_bus;
+static bool s_have_old = false;
+static bool IsOurs(int sig)
+{
+  struct sigaction current;
+  return sigaction(sig, nullptr, &current) == 0 && (current.sa_flags & SA_SIGINFO) &&
+         current.sa_sigaction == SignalHandler;
+}
 } // namespace PageFaultHandler
 
 void PageFaultHandler::SignalHandler(int sig, siginfo_t* info, void* ctx)
@@ -229,9 +243,7 @@ bool PageFaultHandler::Install(Error* error)
   // between cores. Already ours: nothing to do. Replaced since: take SIGSEGV again.
   if (s_installed)
   {
-    struct sigaction current;
-    if (sigaction(SIGSEGV, nullptr, &current) == 0 && (current.sa_flags & SA_SIGINFO) &&
-        current.sa_sigaction == SignalHandler)
+    if (IsOurs(SIGSEGV))
       return true;
     s_installed = false;
   }
@@ -245,11 +257,16 @@ bool PageFaultHandler::Install(Error* error)
   // Don't block the signal from executing recursively, we want to fire the original handler.
   sa.sa_flags |= SA_NODEFER;
 #endif
-  if (sigaction(SIGSEGV, &sa, nullptr) != 0)
+  struct sigaction old_segv, old_bus;
+  if (sigaction(SIGSEGV, &sa, &old_segv) != 0)
   {
     Error::SetErrno(error, "sigaction() for SIGSEGV failed: ", errno);
     return false;
   }
+  sigaction(SIGBUS, nullptr, &old_bus);
+  s_old_segv = old_segv;
+  s_old_bus = old_bus;
+  s_have_old = true;
 #if defined(__APPLE__) || defined(__aarch64__)
   // MacOS uses SIGBUS for memory permission violations
   if (sigaction(SIGBUS, &sa, nullptr) != 0)
@@ -264,6 +281,20 @@ bool PageFaultHandler::Install(Error* error)
 
   s_installed = true;
   return true;
+}
+
+void PageFaultHandler::Uninstall()
+{
+  std::unique_lock lock(s_exception_handler_mutex);
+  if (!s_have_old)
+    return;
+  // Only where ours still is: a handler someone put there since stays.
+  if (IsOurs(SIGSEGV))
+    sigaction(SIGSEGV, &s_old_segv, nullptr);
+  if (IsOurs(SIGBUS))
+    sigaction(SIGBUS, &s_old_bus, nullptr);
+  s_have_old = false;
+  s_installed = false;
 }
 
 #endif

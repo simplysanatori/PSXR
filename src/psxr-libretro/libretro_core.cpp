@@ -26,6 +26,7 @@
 #include "util/imgui_fullscreen.h"
 #include "util/imgui_manager.h"
 #include "util/input_manager.h"
+#include "util/page_fault_handler.h"
 #include "util/platform_misc.h"
 #include "util/psxr_foveation.h"
 #include "util/vulkan_device.h"
@@ -849,6 +850,9 @@ RETRO_EXPORT void retro_deinit(void)
     System::Internal::ProcessShutdown();
     s_core.process_started = false;
   }
+  // PSXR: the fastmem handlers (SIGSEGV, and SIGBUS on arm64) go back to what was there before: the host's, as the
+  // next core in the same process expects.
+  PageFaultHandler::Uninstall();
 
   // The base settings layer stays registered (DuckStation can't unset it); retro_init replaces it.
   Log::UnregisterCallback(LibretroLogCallback, nullptr);

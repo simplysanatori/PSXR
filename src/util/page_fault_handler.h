@@ -15,4 +15,7 @@ enum class HandlerResult
 
 HandlerResult HandlePageFault(void* exception_pc, void* fault_address, bool is_write);
 bool Install(Error* error = nullptr);
+
+/// PSXR: puts back the handlers Install found (the libretro core's retro_deinit), where the process still has ours.
+void Uninstall();
 } // namespace PageFaultHandler
