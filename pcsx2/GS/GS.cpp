@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 
+#ifdef ENABLE_VULKAN
+#include "GS/Renderers/Vulkan/VKLibretro.h" // PSXR: GSImGuiPerEye
+#endif
 #include "Config.h"
 #include "Counters.h"
 #include "ImGui/FullscreenUI.h"
@@ -480,6 +483,17 @@ static void DrainBackQueueBeforeDeviceMutation()
 void GSDrainBackQueue()
 {
 	DrainBackQueueBeforeDeviceMutation();
+}
+
+bool GSImGuiPerEye()
+{
+	if (GSConfig.StereoMode == GSStereoMode::Meta && GSConfig.StereoMetaReady)
+		return true;
+#ifdef ENABLE_VULKAN
+	return VKLibretro::Active && GSIsHardwareRenderer() && GSConfig.GetStereoRenderMode() == GSStereoMode::FullSideBySide;
+#else
+	return false;
+#endif
 }
 
 // PSXR desktop: runs between closing the old device and opening the new one (GSSwitchDevice).
