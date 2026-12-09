@@ -146,10 +146,16 @@ public:
   /// 256 entries, group id -> layer id: what the split pass looks pixels up in.
   const uint8_t* GroupTable() const { return m_table; }
 
-  /// Layers that some group is in right now (bit per id), so the sender can leave empty ones out.
-  uint32_t UsedLayers() const;
+  /// Layers that some group seen in the last `within_frames` frames is in (bit per id; the backdrop always), so
+  /// the sender can leave empty ones out.
+  uint32_t UsedLayers(uint32_t within_frames = 0xFFFFFFFFu) const;
 
   const Stats& GetStats() const { return m_stats; }
+
+  /// For tuning: with SetExplain(true), Explain() is the last EndFrame's groups, one line each (what they were
+  /// seen as and the layer they were proposed for).
+  void SetExplain(bool on);
+  const char* Explain() const;
 
   ~Buckets();
   Buckets(const Buckets&) = delete;

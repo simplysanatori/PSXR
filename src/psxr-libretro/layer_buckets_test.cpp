@@ -380,6 +380,149 @@ void TestEmptyFrameKeepsLayers()
   CHECK_EQ(b.GroupLayer(kNoGroup), kBackdrop);
 }
 
+/// A reset (state load) between BeginFrame and the draws keeps the screen size.
+void TestResetMidFrame()
+{
+  std::printf("reset in a frame\n");
+  Buckets b;
+  b.BeginFrame(W, H);
+  b.Reset();
+  Draw d;
+  d.kind = Kind::Sprite;
+  d.texture_key = kHero;
+  d.rect = {10, 10, 20, 20};
+  CHECK(b.AddDraw(d) != kNoClaim);
+  b.EndFrame(); // must not divide by zero
+  // And a buckets never given a screen at all.
+  Buckets c;
+  c.AddDraw(d);
+  c.EndFrame();
+  CHECK_EQ(c.GetStats().frames, 1);
+}
+
+/// Tokimeki Memorial's intro: the grass is eight big tiles, each its own texture page, then a girl in the
+/// middle (still, drawn late) and a fade drawn in two halves.
+void TestTiledBackdropAndCentrePortrait()
+{
+  std::printf("tiled backdrop, portrait, fade in pieces\n");
+  Buckets b;
+  std::vector<uint8_t> g;
+  for (int t = 0; t < 60; t++)
+  {
+    Frame f;
+    for (int i = 0; i < 8; i++)
+    {
+      const int x = (i % 4) * 80, y = (i / 4) * 120;
+      f.Add(Kind::Sprite, 0x7000 + i, {x, y, x + 80, y + 120});
+    }
+    f.Add(Kind::Sprite, kPortrait, {120, 60, 200, 230});         // the girl, standing in the middle
+    f.Add(Kind::Polygon, 0, {0, 0, W, H / 2}, true);              // a white fade, top half...
+    f.Add(Kind::Polygon, 0, {0, H / 2, W, H}, true);              // ...and bottom half
+    g = f.Run(b);
+  }
+  for (int i = 0; i < 8; i++)
+    CHECK_EQ(b.GroupLayer(g[static_cast<size_t>(i)]), kBackdrop);
+  CHECK(b.GroupLayer(g[8]) != kHud);
+  CHECK_EQ(b.GroupLayer(g[8]), kFarSprites);
+  CHECK_EQ(g[9], kNoClaim); // the fade's group was an overlay last frame
+  CHECK_EQ(g[10], kNoClaim);
+}
+
+/// A plane cut in big tiles after the clear: one plane, one tier.
+void TestPlaneInBigTiles()
+{
+  std::printf("plane in big tiles\n");
+  Buckets b;
+  std::vector<uint8_t> g;
+  for (int t = 0; t < 30; t++)
+  {
+    Frame f;
+    f.Add(Kind::Fill, 0, {0, 0, W, H});
+    for (int i = 0; i < 4; i++)
+      f.Add(Kind::Sprite, 0x8000 + i, {i * 80, 80, i * 80 + 80, 200}); // hills, four pages
+    f.Tiles(kTileset, {0, 200, W, H});                                 // ground
+    g = f.Run(b);
+  }
+  for (int i = 1; i <= 4; i++)
+    CHECK_EQ(b.GroupLayer(g[static_cast<size_t>(i)]), kFarPlane);
+  CHECK_EQ(b.GroupLayer(g[5]), kNearPlane);
+}
+
+/// Valkyrie Profile: a character walking near the bottom edge, rocks in front, then the dialogue (box, text),
+/// her portrait in the corner and a light ring over it all.
+void TestDialogueScene()
+{
+  std::printf("dialogue scene\n");
+  Buckets b;
+  std::vector<uint8_t> g;
+  for (int t = 0; t < 60; t++)
+  {
+    Frame f;
+    f.Add(Kind::Upload, 0, {0, 0, W, H});                      // the painted background
+    f.Add(Kind::Sprite, kHero, {40 + t, 200, 64 + t, 236});    // Platina, walking along the bottom
+    f.Add(Kind::Sprite, kTileset, {0, 150, 120, 240});         // rocks in front
+    f.Add(Kind::Polygon, 0, {16, 16, 150, 60}, true);          // the dialogue box
+    for (int i = 0; i < 10; i++)
+      f.Add(Kind::Sprite, kFont, {24 + i * 10, 24, 34 + i * 10, 36});
+    f.Add(Kind::Sprite, kPortrait, {220, 140, W, H});          // her face, bottom right
+    f.Add(Kind::Sprite, kSky, {100, 40, 200, 140}, true);      // a light ring over everything
+    g = f.Run(b);
+  }
+  CHECK(b.GroupLayer(g[1]) != kHud);
+  CHECK(b.GroupLayer(g[2]) != kHud);  // the rocks in front
+  CHECK_EQ(b.GroupLayer(g[3]), kHud); // the box
+  CHECK_EQ(b.GroupLayer(g[4]), kHud); // its text
+  CHECK(b.GroupLayer(g[14]) != kHud); // the portrait in the corner: a big piece, outside the box
+  CHECK(b.GroupLayer(g[15]) != kHud);
+}
+
+/// A HUD-like piece (small, still, at the bottom edge: a character standing still) with the middle of the scene
+/// drawn after it is the scene.
+void TestStillPieceBeforeSceneIsNotHud()
+{
+  std::printf("still piece before the scene\n");
+  Buckets b;
+  std::vector<uint8_t> g;
+  for (int t = 0; t < 60; t++)
+  {
+    Frame f;
+    f.Add(Kind::Upload, 0, {0, 0, W, H});
+    f.Add(Kind::Sprite, kHero, {40, 200, 64, 236});            // standing still
+    f.Add(Kind::Sprite, kTileset, {100, 40, 220, 200});        // a tree in the middle, in front
+    g = f.Run(b);
+  }
+  CHECK(b.GroupLayer(g[1]) != kHud);
+}
+
+/// Valkyrie Profile's painted scenes: 16x16 tiles with their palettes mixed (one group per palette, the draws
+/// interleaved), a character, then an opaque textured window with its text at the top.
+void TestPaletteTilesAndTexturedWindow()
+{
+  std::printf("palette tiles, textured window\n");
+  Buckets b;
+  std::vector<uint8_t> g;
+  for (int t = 0; t < 60; t++)
+  {
+    Frame f;
+    f.Add(Kind::Fill, 0, {0, 0, W, H});
+    for (int y = 64; y < H; y += 16)
+      for (int x = 0; x < W; x += 16)
+        f.Add(Kind::Sprite, 0x9000 + static_cast<uint64_t>((x / 16 + y / 16) % 5), {x, y, x + 16, y + 16});
+    f.Add(Kind::Sprite, kHero, {100 + t, 150, 124 + t, 198});   // walking
+    f.Add(Kind::Sprite, 0xA000, {16, 8, 160, 48});              // the window frame, opaque, textured
+    for (int i = 0; i < 12; i++)
+      f.Add(Kind::Sprite, kFont, {24 + i * 10, 16, 34 + i * 10, 28});
+    g = f.Run(b);
+  }
+  const size_t tiles = 1, n_tiles = static_cast<size_t>((H - 64) / 16 * (W / 16));
+  for (size_t i = tiles; i < tiles + 5; i++)
+    CHECK(b.GroupLayer(g[i]) == b.GroupLayer(g[tiles])); // one plane
+  CHECK_EQ(b.GroupLayer(g[tiles]), kMidPlane);
+  CHECK_EQ(b.GroupLayer(g[tiles + n_tiles]), kMidSprites); // on that plane
+  CHECK_EQ(b.GroupLayer(g[tiles + n_tiles + 1]), kHud);     // the window
+  CHECK_EQ(b.GroupLayer(g[tiles + n_tiles + 2]), kHud);     // its text
+}
+
 void TestDeterministic()
 {
   std::printf("same input, same table\n");
@@ -411,6 +554,12 @@ int main()
   TestScrollOrdersPlanes();
   TestEviction();
   TestEmptyFrameKeepsLayers();
+  TestResetMidFrame();
+  TestTiledBackdropAndCentrePortrait();
+  TestPlaneInBigTiles();
+  TestDialogueScene();
+  TestStillPieceBeforeSceneIsNotHud();
+  TestPaletteTilesAndTexturedWindow();
   TestDeterministic();
   std::printf("%d checks, %d failed\n", s_checks, s_failures);
   return s_failures == 0 ? 0 : 1;
