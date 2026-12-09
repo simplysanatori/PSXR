@@ -183,4 +183,8 @@ std::string ToText(const SettingValue& value) {
     return std::get<std::string>(value);
 }
 
+std::string PerGameKey(const std::string& key, const std::string& game) {
+    return "Game/" + game + "/" + key;
+}
+
 } // namespace PSXR::VR

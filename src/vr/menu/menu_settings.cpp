@@ -453,10 +453,6 @@ std::string DescribeOwnValues(int count) {
                       : std::to_string(count) + " settings on this tab are this game's own.";
 }
 
-std::string PerGameKey(const std::string& key, const std::string& game) {
-    return "Game/" + game + "/" + key;
-}
-
 void SetDefaults(SettingsStore& store) {
     for (const SettingRow& row : Rows()) {
         store.SetDefault(row.key, ToStored(row, row.default_value));

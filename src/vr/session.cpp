@@ -733,8 +733,7 @@ void Runtime::FrameLoop() {
                 return fallback;
             }
             const double global = settings->GetDouble(key, fallback);
-            // menu_settings.h PerGameKey
-            return game.empty() ? global : settings->GetDouble("Game/" + game + "/" + key, global);
+            return game.empty() ? global : settings->GetDouble(PerGameKey(key, game), global);
         };
         const float distance =
             static_cast<float>(number(Keys::kScreenDistance, Keys::kScreenDistanceDefault));
