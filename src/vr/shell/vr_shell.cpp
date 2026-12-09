@@ -20,6 +20,7 @@
 #include "vr/input/pad_filter.h"
 #include "vr/log.h"
 #include "vr/menu/md3.h"
+#include "vr/menu/toast_fit.h"
 #include "vr/menu/menu_controller.h"
 #include "vr/menu/menu_renderer.h"
 #include "vr/menu/menu_settings.h"
@@ -223,6 +224,76 @@ constexpr SweepPage kSweep[] = {
 struct VrShell::State {
     VrShell* owner;
     ShellOptions opt;
+    // PSXR desktop: the toast (ShowToast), drawn on this thread when it changes.
+    std::mutex toast_mutex;
+    std::string toast_text; ///< toast_mutex
+    bool toast_new = false; ///< toast_mutex
+    std::atomic<bool> close_menu{false}; ///< CloseMenu
+    int64_t toast_until_ns = 0;
+    bool toast_placed = false;
+    XrPosef toast_pose{{0, 0, 0, 1}, {0, 0, 0}};
+    float toast_width_m = 0.0f, toast_height_m = 0.0f;
+    FrameXr::Menu::Canvas toast_canvas;
+    std::unique_ptr<FrameXr::Menu::Kit> toast_kit;
+
+    /// The toast's quad (the last of the overlay's), and its picture when it is new.
+    void Toast(const FrameInput& in, const Fx::InputFrame& input, FrameOverlay* out) {
+        std::string text;
+        {
+            std::scoped_lock lock{toast_mutex};
+            if (toast_new) {
+                toast_new = false;
+                text = toast_text;
+            }
+        }
+        if (!text.empty()) {
+            // The kit's text at the menu's density; the box as wide as the text (toast_fit.h).
+            constexpr float kDp = 2.0f;
+            if (!toast_kit) {
+                toast_kit = std::make_unique<FrameXr::Menu::Kit>(kDp);
+            }
+            const float text_dp = toast_kit->TextWidth(FrameXr::Menu::Type::Title, text);
+            const float pad_dp = 24.0f;
+            const float w_dp = std::max(160.0f, text_dp + 2.0f * pad_dp);
+            const float h_dp = 48.0f;
+            toast_canvas.Init(static_cast<int>(std::lround(w_dp * kDp)), static_cast<int>(std::lround(h_dp * kDp)));
+            toast_canvas.Clear({0.0f, 0.0f, 0.0f, 0.0f});
+            toast_kit->Begin(toast_canvas);
+            toast_kit->Fill({0.0f, 0.0f, w_dp, h_dp}, h_dp * 0.5f, 0x2B2930, 0.94f);
+            toast_kit->TextMid(w_dp * 0.5f, h_dp * 0.5f, FrameXr::Menu::Type::Title, 0xE6E0E9, text, 1);
+            out->upload[static_cast<int>(OverlayImage::Toast)] = {
+                toast_canvas.px.data(), static_cast<uint32_t>(toast_canvas.w),
+                static_cast<uint32_t>(toast_canvas.h), true};
+            toast_width_m = w_dp * UI::VrMenu::METRES_PER_DP;
+            toast_height_m = h_dp * UI::VrMenu::METRES_PER_DP;
+            toast_until_ns = in.now_ns + FrameXr::ToastFit::kShortNs;
+            toast_placed = false;
+        }
+        if (toast_until_ns == 0 || in.now_ns > toast_until_ns) {
+            return;
+        }
+        if (!toast_placed) {
+            // In front of the head and a little below where it looks, facing it.
+            Fx::Vec3f head{0.0f, 0.0f, 0.0f};
+            Fx::Vec3f ahead{0.0f, 0.0f, -1.0f};
+            if (in.have_input && input.head_active) {
+                head = input.head.position;
+                const Fx::Vec3f f = Fx::Rotate(input.head.orientation, {0.0f, 0.0f, -1.0f});
+                if (std::hypot(f.x, f.z) > 0.1f) {
+                    ahead = Fx::Normalized(Fx::Vec3f{f.x, 0.0f, f.z});
+                }
+            }
+            const Fx::Vec3f at = head + ahead * 1.0f + Fx::Vec3f{0.0f, -0.25f, 0.0f};
+            toast_pose = ToXr({Fx::FaceViewer(at, head, {0.0f, 1.0f, 0.0f}), at});
+            toast_placed = true;
+        }
+        OverlayQuad& q = out->quads[kOverlayQuads - 1];
+        q.visible = true;
+        q.image = OverlayImage::Toast;
+        q.pose = toast_pose;
+        q.width_m = toast_width_m;
+        q.height_m = toast_height_m;
+    }
     In::PadFilter filter;
     UI::MenuController menu;
     // controls-qt: Edit Controls and the bindings PadFilter reads.
@@ -529,6 +600,7 @@ struct VrShell::State {
         ctx.console = GameConsole();
         ctx.profile = profile;
         ctx.can_curve = true;
+        ctx.can_flat = static_cast<bool>(opt.switch_to_flat); // PSXR desktop
         if (owner->three_d_caps) {
             ctx.three_d = owner->three_d_caps();
         }
@@ -627,6 +699,13 @@ struct VrShell::State {
                 break;
             case UI::MenuAction::PlayGame:
                 Play(e.path);
+                break;
+            case UI::MenuAction::SwitchToFlat: // PSXR desktop
+                VR_LOG_INFO("shell: Switch to Flat");
+                Close();
+                if (opt.switch_to_flat) {
+                    opt.switch_to_flat();
+                }
                 break;
             case UI::MenuAction::SettingChanged: {
                 const auto id = static_cast<UI::SettingId>(e.index);
@@ -971,7 +1050,13 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
             st.recentre = true;
         } else if (!st.open && o.events.stereo_or_immersive) {
             st.StereoToggle();
+        } else if (!st.open && o.events.vr_or_flat && st.opt.switch_to_flat) {
+            VR_LOG_INFO("shell: VR or Flat (pad): Flat");
+            st.opt.switch_to_flat(); // PSXR desktop
         }
+    }
+    if (st.close_menu.exchange(false) && st.open) {
+        st.Close(); // PSXR desktop: Flat took the game
     }
     if (st.display_check.exchange(false)) {
         st.RefuseImmersive();
@@ -1046,6 +1131,7 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     }
     if (!st.open) {
         out->quads = {}; // a click that closed it: no beams either
+        st.Toast(in, input, out);
         return;
     }
     // The drawing thread draws a state that changed; the newest finished picture is uploaded.
@@ -1078,6 +1164,18 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     q.pose = st.panel;
     q.width_m = kPanelWidth;
     q.height_m = kPanelHeight;
+    st.Toast(in, input, out);
+}
+
+void VrShell::CloseMenu() {
+    s->close_menu = true;
+}
+
+void VrShell::ShowToast(const std::string& text) {
+    VR_LOG_INFO("shell: toast \"%s\"", text.c_str());
+    std::scoped_lock lock{s->toast_mutex};
+    s->toast_text = text;
+    s->toast_new = true;
 }
 
 } // namespace PSXR::VR

@@ -18,6 +18,7 @@ namespace PSXR::VR {
 enum class OverlayImage : int {
     Panel, ///< the menu
     Beam,  ///< the beam art (vr/pointer/beam.h), uploaded once
+    Toast, ///< PSXR desktop: a short message ("Immersive Mode: On")
     Count,
 };
 constexpr int kOverlayImages = static_cast<int>(OverlayImage::Count);
@@ -43,7 +44,7 @@ struct OverlayQuad {
     XrRect2Di rect{}; ///< pixels of the image shown; zero size: all of it
 };
 
-constexpr int kOverlayQuads = 3; ///< the panel and two beams
+constexpr int kOverlayQuads = 4; ///< the panel, two beams and a toast
 
 struct FrameOverlay {
     std::array<OverlayPixels, kOverlayImages> upload{};

@@ -28,7 +28,7 @@ struct OverlayImages::Fns {
 namespace {
 
 const char* Name(OverlayImage image) {
-    return image == OverlayImage::Panel ? "menu" : "beam";
+    return image == OverlayImage::Panel ? "menu" : image == OverlayImage::Beam ? "beam" : "toast";
 }
 
 bool IsBgra(VkFormat format) {
