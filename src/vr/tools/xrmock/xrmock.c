@@ -1809,6 +1809,12 @@ static XrResult XRAPI_CALL mEndFrame(XrSession s, const XrFrameEndInfo* ei) {
                 snprintf(t, sizeof(t), " sc%d:%dx%d%s", chainId(pv->subImage.swapchain), pv->subImage.imageRect.extent.width,
                          pv->subImage.imageRect.extent.height, warp ? "+warp" : "");
                 strcat(buf, t);
+                // PSXR imm-polish: MOCK_XR_TRACE_POSE: each view's field of view (tangents left, right, up, down).
+                if (getenv("MOCK_XR_TRACE_POSE")) {
+                    snprintf(t, sizeof(t), " fov=%.3f,%.3f,%.3f,%.3f", tan(-pv->fov.angleLeft), tan(pv->fov.angleRight), tan(pv->fov.angleUp),
+                             tan(-pv->fov.angleDown));
+                    strcat(buf, t);
+                }
             }
             strcat(buf, "]");
         } else if (l->type == XR_TYPE_COMPOSITION_LAYER_QUAD) {
