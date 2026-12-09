@@ -13,6 +13,8 @@
 #include <jni.h>
 #include <unistd.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -24,6 +26,7 @@
 #include "libretro.h"
 
 int PsxrVrHostMain(int argc, char* argv[]);
+bool PsxrVrHostSessionStopped();
 
 namespace {
 
@@ -31,6 +34,21 @@ constexpr const char* kTag = "PSXR";
 
 JavaVM* s_vm = nullptr;
 jobject s_activity = nullptr;
+std::atomic<bool> s_restarted{false}; // the one restart after a session stop is used (Boto VR's)
+
+/// PsxrActivity.isInFront(): resumed, not paused or going.
+bool InFront(JNIEnv* env) {
+    jclass cls = env->FindClass("io/github/simplysanatori/psxr/PsxrActivity");
+    if (!cls) {
+        env->ExceptionClear();
+        return false;
+    }
+    const jmethodID m = env->GetStaticMethodID(cls, "isInFront", "()Z");
+    const bool front = m && env->CallStaticBooleanMethod(cls, m);
+    env->ExceptionClear();
+    env->DeleteLocalRef(cls);
+    return front;
+}
 
 std::string FromJString(JNIEnv* env, jstring s) {
     if (!s) {
@@ -260,9 +278,21 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_simplysanatori_psxr_PsxrActivit
         argv.push_back(a.data());
     }
     argv.push_back(nullptr);
-    const int rc = PsxrVrHostMain(static_cast<int>(args.size()), argv.data());
+    int rc = PsxrVrHostMain(static_cast<int>(args.size()), argv.data());
+    // The runtime stopped the session while the app is still in front (the headset taken off and
+    // put on again): the host starts once more; a second stop closes the app (Boto VR's).
+    while (PsxrVrHostSessionStopped() && InFront(env) && !s_restarted.exchange(true)) {
+        __android_log_print(ANDROID_LOG_INFO, kTag, "the session stopped: psxr-vrhost starts again");
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        rc = PsxrVrHostMain(static_cast<int>(args.size()), argv.data());
+    }
     __android_log_print(ANDROID_LOG_INFO, kTag, "psxr-vrhost returned %d", rc);
     return rc;
+}
+
+/// onResume: the restart is there again.
+extern "C" JNIEXPORT void JNICALL Java_io_github_simplysanatori_psxr_PsxrActivity_nativeResumed(JNIEnv*, jclass) {
+    s_restarted = false;
 }
 
 #endif // __ANDROID__

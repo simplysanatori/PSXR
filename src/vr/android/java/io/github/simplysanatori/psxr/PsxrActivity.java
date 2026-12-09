@@ -57,6 +57,14 @@ public class PsxrActivity extends Activity {
 
     private static native int nativeRun(Activity activity, String nativeLibDir, String filesDir,
                                         String dataDir, boolean probeOnly);
+    private static native void nativeResumed();
+
+    private static volatile boolean sInFront = false;
+
+    // The native side asks before it starts the host again after a session stop.
+    static boolean isInFront() {
+        return sInFront;
+    }
 
     private static synchronized void loadNativeLibraries() {
         if (sLibsLoaded) {
@@ -148,6 +156,7 @@ public class PsxrActivity extends Activity {
 
     @Override
     protected void onPause() {
+        sInFront = false;
         super.onPause();
         mLeftForFiles = mAskedForFiles;
     }
@@ -155,6 +164,10 @@ public class PsxrActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        sInFront = true;
+        if (sLibsLoaded) {
+            nativeResumed();
+        }
         if (mAskedForFiles && (mLeftForFiles || Environment.isExternalStorageManager())) {
             mAskedForFiles = false;
             startNative();

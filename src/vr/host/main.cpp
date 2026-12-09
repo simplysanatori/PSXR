@@ -38,6 +38,7 @@
 //   --play-png PREFIX: its last picture as PREFIX-<n>.png
 //   --idle S: after the last game, wait S seconds for the menu to start another (default 0)
 //   --no-audio: no sound (PSXR audio: an --xr run plays the cores' sound through vr/audio)
+//   --again-after-stop N: when the runtime stops the session, start again, at most N times (the APK's restart)
 // Screenshots go to <save dir>/screenshots.
 
 #include "host_run.h"
@@ -61,6 +62,7 @@
 #include <filesystem>
 #include <mutex>
 #include <optional>
+#include <thread>
 #include <cstdlib>
 #include <map>
 #include <memory>
@@ -79,6 +81,8 @@ using PSXR::Libretro::Log;
 PSXR::Libretro::FrontendOptions s_opt;
 bool s_xr_wanted = false; // --xr: the OpenXR runtime makes the instance and device; frames go to the headset
 bool s_audio_wanted = true; // PSXR audio: --no-audio keeps an --xr run silent
+bool s_session_stopped = false;  // the last run ended because the XR session did
+unsigned s_again_after_stop = 0; // --again-after-stop N
 std::unique_ptr<PSXR::VR::Audio::Output> s_audio;
 
 // --xr: the VR module's runtime and settings.
@@ -247,14 +251,22 @@ bool ParseRunArg(RunSpec& spec, const std::string& arg)
 
 } // namespace
 
-#ifdef __ANDROID__
-// PSXR android: the APK's JNI entry (src/vr/android/android_main.cpp) calls this with the
-// headset's command line; the program is the same.
-int PsxrVrHostMain(int argc, char* argv[])
-#else
-int main(int argc, char* argv[])
-#endif
+// The whole run, from the command line to the XR instance gone. It may run again in the same process
+// (the runtime stopped the session: psxr-vrhost --again-after-stop, the APK's restart), so it starts from
+// a clean slate.
+int RunHost(int argc, char* argv[])
 {
+  s_session_stopped = false;
+  s_xr_wanted = false;
+  s_audio_wanted = true;
+  s_cores.clear();
+  s_play_frames = UINT_MAX;
+  s_play_png.clear();
+  s_idle_seconds = 0.0;
+  {
+    std::scoped_lock lock{s_play_mutex};
+    s_play.clear();
+  }
   std::vector<RunSpec> runs;
 
   if (argc >= 7 && argv[1][0] != '-')
@@ -304,6 +316,8 @@ int main(int argc, char* argv[])
         s_xr_wanted = true;
       else if (a == "--no-audio")
         s_audio_wanted = false;
+      else if (a == "--again-after-stop" && i + 1 < argc)
+        s_again_after_stop = static_cast<unsigned>(std::strtoul(argv[++i], nullptr, 10));
       else if (a == "--config" && i + 1 < argc)
       {
         // PSXR android: the settings kept between runs; later --vr-set and --games go in too.
@@ -493,6 +507,8 @@ int main(int argc, char* argv[])
       next = queue.front();
       queue.pop_front();
     }
+    if (s_xr && s_xr->Ended())
+      s_session_stopped = true; // the runtime (or the player in the headset) ended it, not the runs
     if (!next || (s_xr && s_xr->Ended()))
       break;
     const bool ok = PSXR::Host::RunCore(*next, s_xr.get(), s_shell.get(), s_opt.save_dir + "/states");
@@ -517,3 +533,30 @@ int main(int argc, char* argv[])
   Log("%u/%zu runs passed", passed, results.size());
   return passed == results.size() && !results.empty() ? 0 : 1;
 }
+
+#ifdef __ANDROID__
+// PSXR android: the APK's JNI entry (src/vr/android/android_main.cpp) calls these with the
+// headset's command line; the program is the same.
+int PsxrVrHostMain(int argc, char* argv[])
+{
+  return RunHost(argc, argv);
+}
+
+bool PsxrVrHostSessionStopped()
+{
+  return s_session_stopped;
+}
+#else
+int main(int argc, char* argv[])
+{
+  int rc = RunHost(argc, argv);
+  // --again-after-stop N: as the APK does when the headset was taken off and put on again (tests).
+  for (unsigned again = s_again_after_stop; again > 0 && s_session_stopped; again--)
+  {
+    Log("the runtime stopped the session: psxr-vrhost starts again (%u more allowed)", again - 1);
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+    rc = RunHost(argc, argv);
+  }
+  return rc;
+}
+#endif
