@@ -560,6 +560,8 @@ namespace PsxrVrHost
 			}));
 		}
 		Follow(); // before any game starts: the GS opens the right way the first time
+		if (!s_vr)
+			AttachGame(); // Flat from the start: the 3D for Flat 3D (Follow attached it for VR)
 	}
 
 	void Shutdown()
