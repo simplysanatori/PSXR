@@ -27,6 +27,8 @@
 #include "vr/core_frame.h"
 #include "vr/pacing.h"
 #include "vr/post/post_process.h"
+#include "vr/post/super_res_pass.h" // PSXR super resolution
+#include "vr/framegen/frame_gen.h"   // PSXR frame gen
 #include "vr/queue_lock.h"
 #include "vr/screen_present.h"
 #include "vr/screen_geometry.h"
@@ -155,6 +157,7 @@ private:
         CoreFrame::EyeView view[2];
         float aspect = 4.0f / 3.0f;
         uint64_t picture = 0;
+        int64_t not_before_ns = 0; ///< PSXR frame gen: released no earlier (steady_clock)
     };
 
     bool CreateSession();
@@ -170,6 +173,14 @@ private:
     void LogSummary(double seconds);
     /// PSXR shaders: runs the Shader rows' pass over `in` (the core's thread); true: show `out`.
     bool ShadeFrame(const CoreFrame& in, CoreFrame* out);
+    /// PSXR super resolution: the Super Resolution rows' pass over `in`, before the Shader (the
+    /// core's thread; vr/post/session_super_res.cpp); true: `out` is the upscaled frame.
+    bool UpscaleFrame(const CoreFrame& in, const std::string& game, CoreFrame* out);
+    /// PSXR frame gen: the Frame Generation rows' pass over the shown frame (the core's thread;
+    /// vr/framegen/session_frame_gen.cpp). 0: show `in`; else what to show, in order.
+    int GenerateFrames(const CoreFrame& in, FrameGen::Output out[FrameGen::kMaxOutputs]);
+    /// SubmitFrame's drawing and hand-off of one frame (PSXR frame gen: once per frame shown).
+    void PresentFrame(const CoreFrame& frame, int64_t not_before_ns);
     void Recentre(XrTime time); ///< the XR thread
     /// host3d, the XR thread: Window Parallax's move and MaxShift from the eyes against the
     /// screen's placement.
@@ -201,6 +212,9 @@ private:
     std::unique_ptr<Diorama::DioramaHost> diorama; ///< PSXR diorama: 2D games' layers
     bool projection_clash_logged = false; ///< the XR thread: tracked frame and Diorama at once
     Post::PostProcess post; ///< PSXR shaders: the core's thread, like the presenter
+    Post::SuperResPass super_res; ///< PSXR super resolution: the core's thread, before `post`
+    std::chrono::steady_clock::time_point super_res_log_at{}; ///< PSXR super resolution
+    FrameGen::FrameGen frame_gen; ///< PSXR frame gen: the core's thread, after `post`
     std::chrono::steady_clock::time_point post_log_at{}; ///< PSXR shaders
     XrActions actions;    ///< the XR thread, after CreateInstance
     bool actions_ok = false;
