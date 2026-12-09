@@ -868,6 +868,8 @@ struct Session
   unsigned poses_frame = 0;
   retro_vulkan_image depth_image = {};
   bool have_depth = false;
+  bool depth_this_frame = false; // a depth image came with the frame being presented
+  bool depth_fresh = false;      // ... with the last presented frame (only that one matches its size)
   unsigned depth_calls = 0;
   unsigned depth_flags = 0;
 };
@@ -1321,7 +1323,7 @@ struct Picture
 void GrabDepth(const std::string& png, unsigned w, unsigned h)
 {
   Session& s = *s_session;
-  if (!s.have_depth)
+  if (!s.have_depth || !s.depth_fresh)
     return;
   if (s.depth_image.create_info.format != VK_FORMAT_R32_SFLOAT)
   {
@@ -1643,6 +1645,7 @@ bool Environment(unsigned cmd, void* data)
       s.depth_image = *d->image;
       s.depth_flags = d->flags;
       s.have_depth = true;
+      s.depth_this_frame = true;
       return true;
     }
 
@@ -1664,6 +1667,8 @@ void VideoRefresh(const void* data, unsigned width, unsigned height, size_t pitc
     s.frame_width = width;
     s.frame_height = height;
     s.frames_presented++;
+    s.depth_fresh = s.depth_this_frame;
+    s.depth_this_frame = false;
   }
   else
   {
@@ -2287,6 +2292,7 @@ bool ComboTest(const std::string& prefix)
     const char* fov;
     Pose pose;
     const char* separation = "100";
+    const char* depth = "disabled";
   };
   Pose p0;
   Pose ipd0;
@@ -2299,6 +2305,7 @@ bool ComboTest(const std::string& prefix)
   // Order matters: the core takes its origin from the head when Immersive is switched on (here: pose 0).
   const Variant variants[] = {
     {"mono", "disabled", "disabled", "game", p0},
+    {"mono-depth", "disabled", "disabled", "game", p0, "100", "enabled"}, // PGXP depth buffer on, as stereo has it
     {"stereo", "geometry", "disabled", "game", p0},
     {"stereo-sep0", "geometry", "disabled", "game", p0, "0"},
     {"imm", "disabled", "enabled", "game", p0},
@@ -2308,6 +2315,7 @@ bool ComboTest(const std::string& prefix)
     {"both-ipd0", "geometry", "enabled", "game", ipd0},
     {"both", "geometry", "enabled", "game", p0},
     {"both-yaw20", "geometry", "enabled", "game", yaw20},
+    {"both-imm-off", "geometry", "disabled", "game", p0}, // Immersive off under Geometry 3D: halves, not tracked
     {"imm-hs", "disabled", "enabled", "headset", p0},
     {"imm-hs-left", "disabled", "enabled", "headset", left},
     {"imm-hs-right", "disabled", "enabled", "headset", right},
@@ -2328,7 +2336,7 @@ bool ComboTest(const std::string& prefix)
   {
     const std::pair<const char*, const char*> opts[] = {
       {"psxr_ps1_stereo", v.stereo}, {"psxr_ps1_immersive", v.immersive}, {"psxr_ps1_immersive_fov", v.fov},
-      {"psxr_ps1_stereo_separation", v.separation}};
+      {"psxr_ps1_stereo_separation", v.separation}, {"psxr_depth", v.depth}};
     for (const auto& [k, val] : opts)
     {
       if (s.options[k] != val)
@@ -2456,10 +2464,13 @@ bool ComboTest(const std::string& prefix)
     // Pose 0 and IPD 0 with both on: the mono picture in each eye.
     if (exact(mono, res["imm"].pic) != 0)
       fail("Immersive pose 0 isn't mono", "imm");
-    // Geometry 3D's own floor: separation 0 in screen mode against mono (drawing both eyes isn't bit-exact
-    // with drawing one; logged above). Both on, pose 0, IPD 0 must be exactly that picture in each eye.
+    // Both on, pose 0, IPD 0: the separation-0 stereo picture in each eye, and that against mono with the PGXP
+    // depth buffer on (Geometry 3D turns it on; it changes a few depth-tested pixels against plain mono).
     if (exact(eye("stereo-sep0", 0), eye("both-ipd0", 0)) != 0 || exact(eye("stereo-sep0", 1), eye("both-ipd0", 1)) != 0)
       fail("both, pose 0, IPD 0 isn't the separation 0 stereo picture in each eye", "both-ipd0");
+    describe("mono-depth vs both-ipd0 left", res["mono-depth"].pic, eye("both-ipd0", 0));
+    if (exact(res["mono-depth"].pic, eye("both-ipd0", 0)) != 0 || exact(res["mono-depth"].pic, eye("both-ipd0", 1)) != 0)
+      fail("both, pose 0, IPD 0 isn't mono (depth buffer on) in each eye", "both-ipd0");
     if (exact(eye("both-ipd0", 0), eye("both-ipd0", 1)) != 0)
       fail("both, pose 0, IPD 0: the eyes differ", "both-ipd0");
     if (exact(eye("both", 0), eye("both", 1)) == 0)
