@@ -10,17 +10,23 @@
 // The comparison leaves the text out: pads.py's text goes through rsvg, ours through the menu's
 // own rasteriser, so every label box (from the kit's text record, grown to take in descenders and
 // rsvg's placement) is masked in both pictures. What is left is the drawing, the lines and the
-// dots. Two masks of it are compared, each with a 2 px tolerance for antialiasing:
+// dots, compared three ways:
 //   lines: the drawing's outlines and details (all three channels at least 168: LINE at full and
 //          at 0.75, not the leaders' kOutline or the dots' kPrimary);
 //   ink:   anything at least 48 off the background in a channel (lines, leaders, dots; not the
-//          BODY and PART fills).
-// For each, "match" is the smaller of: the share of the reference's mask pixels with one of ours
-// within 2 px, and the other way round. A third number, "fill", is the share of the pixels (outside
-// the text) whose colour is more than 24 off every reference pixel within 1 px: wrong fills
-// (BODY, PART, GLASS) show there.
-// Thresholds: lines and ink match at least 0.98, fill at most 0.004. The traced drawing scores
-// lines 0.998 or better, ink 1.000 and fill 0.000 on all six pictures.
+//          BODY and PART fills);
+//   fill:  inside fills only (our pixel and its neighbours one colour), the share of pixels more
+//          than 10 off every reference pixel within 1 px: a wrong BODY, PART or GLASS shows here.
+// For lines and ink, "match" is the smaller of: the share of the reference's mask pixels with one
+// of ours within 1 px, and the other way round.
+// Thresholds: lines and ink at least 0.99, fill at most 0.002. When written, the six pictures
+// scored lines 0.9984 or better, ink 1.0000, fill 0.0000. Moved on purpose, they fail: a stick
+// 1 mm over, lines 0.937 (0.952 with the Quest labels); every outline 1 mm down, lines 0.69 to
+// 0.94; the PSP's glass 1 mm narrower, lines 0.92; the glass in BODY, fill 0.62; the draft's
+// hand-drawn outlines, lines 0.78 to 0.87; the placeholder, lines 0.
+//
+// DrawPadLinks and the highlight: a lit line and dot in kPrimary, an unlit line in kOutline, the
+// D-Pad's dot moved to its arm.
 #include <zlib.h>
 
 #include <algorithm>
@@ -59,8 +65,10 @@ constexpr float MENU_AREA_H_DP = 360.0f;
 constexpr float MENU_MARGIN_DP = 16.0f;
 constexpr uint32_t BACKGROUND = 0x111418;  // Tok::kSurface
 
-constexpr float MIN_MATCH = 0.98f;
-constexpr float MAX_FILL_MISS = 0.004f;
+constexpr float MIN_MATCH = 0.99f;
+constexpr int NEAR_PX = 1;  // antialiasing
+constexpr float MAX_FILL_MISS = 0.002f;
+constexpr int FILL_OFF = 10;  // BODY is 14 off the background, GLASS 20 off BODY, PART 19
 
 struct Image
 {
@@ -294,12 +302,12 @@ Score Compare(const Image& ours, const Image& ref, const Mask& keep)
   Score score;
   const Mask lines_ours = MaskOf(ours, keep, bright);
   const Mask lines_ref = MaskOf(ref, keep, bright);
-  score.lines = std::min(Covered(lines_ref, lines_ours, w, h, 2), Covered(lines_ours, lines_ref, w, h, 2));
+  score.lines = std::min(Covered(lines_ref, lines_ours, w, h, NEAR_PX), Covered(lines_ours, lines_ref, w, h, NEAR_PX));
   const Mask ink_ours = MaskOf(ours, keep, ink);
   const Mask ink_ref = MaskOf(ref, keep, ink);
-  score.ink = std::min(Covered(ink_ref, ink_ours, w, h, 2), Covered(ink_ours, ink_ref, w, h, 2));
+  score.ink = std::min(Covered(ink_ref, ink_ours, w, h, NEAR_PX), Covered(ink_ours, ink_ref, w, h, NEAR_PX));
 
-  size_t total = 0;
+  size_t total = 0;  // the filled pixels, in either picture
   size_t missed = 0;
   for (int y = 0; y < h; ++y)
   {
@@ -307,7 +315,9 @@ Score Compare(const Image& ours, const Image& ref, const Mask& keep)
     {
       if (!keep[static_cast<size_t>(y) * w + x])
         continue;
-      ++total;
+      // Only inside a fill: where our pixel and its eight neighbours are one colour.
+      const uint8_t* here = ours.At(x, y);
+      bool flat = true;
       int best = 255;
       for (int dy = -1; dy <= 1; ++dy)
       {
@@ -315,10 +325,14 @@ Score Compare(const Image& ours, const Image& ref, const Mask& keep)
         {
           const int xx = std::clamp(x + dx, 0, w - 1);
           const int yy = std::clamp(y + dy, 0, h - 1);
-          best = std::min(best, Off(ours.At(x, y), ref.At(xx, yy)));
+          flat = flat && Off(here, ours.At(xx, yy)) < FILL_OFF;
+          best = std::min(best, Off(here, ref.At(xx, yy)));
         }
       }
-      missed += best > 24;
+      if (!flat || (Off(here, BACKGROUND) < FILL_OFF && Off(ref.At(x, y), BACKGROUND) < FILL_OFF))
+        continue;
+      ++total;
+      missed += best >= FILL_OFF;
     }
   }
   score.fill = total ? static_cast<float>(missed) / static_cast<float>(total) : 1.0f;
@@ -420,6 +434,84 @@ int main(int argc, char** argv)
         CHECK(problems.empty());
       }
     }
+  }
+
+  // DrawPadLinks: a lit and an unlit line out to the right of the drawing, and the D-Pad's dot on
+  // its arm. The highlight: DrawPad with Cross lit only turns pixels bluer (kPrimary is the only
+  // blue token: B - R 0x5D, the others 0x04 to 0x0C).
+  {
+    Kit kit(MENU_PX_PER_DP);
+    const Rect area{100.0f, 40.0f, 400.0f, 240.0f};
+    const auto draw = [&](const std::vector<PadLink>& links) {
+      Canvas canvas;
+      canvas.Init(900, 450);
+      canvas.Clear(Rgb(BACKGROUND));
+      DrawPadLinks(&kit, &canvas, area, PadKind::DualShock, links);
+      return FromCanvas(canvas);
+    };
+    const auto at = [](const Image& image, float x_dp, float y_dp) {
+      return image.At(static_cast<int>(x_dp * MENU_PX_PER_DP), static_cast<int>(y_dp * MENU_PX_PER_DP));
+    };
+    PadLink lit;
+    lit.control = PadControl::Cross;
+    lit.x = 560.0f;
+    lit.y = 100.0f;
+    lit.lit = true;
+    PadLink unlit;
+    unlit.control = PadControl::L1;
+    unlit.x = 560.0f;
+    unlit.y = 20.0f;
+    const Image links = draw({lit, unlit});
+    // Both lines end at their points, past the drawing (which ends at area.x1 = 400 dp).
+    const auto near = [&](const Image& image, float x_dp, float y_dp, uint32_t rgb) {
+      int best = 255;
+      for (float dy = -1.0f; dy <= 1.0f; dy += 0.5f)
+      {
+        for (float dx = -1.0f; dx <= 1.0f; dx += 0.5f)
+          best = std::min(best, Off(at(image, x_dp + dx, y_dp + dy), rgb));
+      }
+      return best;
+    };
+    CHECK(near(links, lit.x, lit.y, Tok::kPrimary) < 24);
+    CHECK(near(links, unlit.x, unlit.y, Tok::kOutline) < 24);
+    CHECK(near(draw({}), lit.x, lit.y, BACKGROUND) == 0);
+
+    PadLink centre;
+    centre.control = PadControl::DPad;
+    centre.x = 20.0f;
+    centre.y = 400.0f;
+    PadLink arm = centre;
+    arm.arm_y = -1.0f;
+    const Image a = draw({centre});
+    const Image b = draw({arm});
+    CHECK(a.rgb != b.rgb);
+
+    const Rect menu{MENU_MARGIN_DP, MENU_MARGIN_DP, MENU_MARGIN_DP + MENU_AREA_W_DP,
+                    MENU_MARGIN_DP + MENU_AREA_H_DP};
+    const auto pad = [&](int highlight) {
+      Canvas canvas;
+      canvas.Init(1056, 588);
+      canvas.Clear(Rgb(BACKGROUND));
+      DrawPad(&kit, &canvas, menu, PadKind::Psp, DefaultPadLabels(PadKind::Psp, PadProfile::Frame), highlight);
+      return FromCanvas(canvas);
+    };
+    const Image plain = pad(-1);
+    const Image cross = pad(static_cast<int>(PadControl::Cross));
+    size_t changed = 0;
+    size_t primary = 0;
+    for (int y = 0; y < plain.h; ++y)
+    {
+      for (int x = 0; x < plain.w; ++x)
+      {
+        if (Off(plain.At(x, y), cross.At(x, y)) == 0)
+          continue;
+        ++changed;
+        const auto blue = [](const uint8_t* p) { return p[2] - p[0]; };
+        primary += blue(cross.At(x, y)) > blue(plain.At(x, y));
+      }
+    }
+    CHECK(changed > 100);
+    CHECK(primary == changed);
   }
 
   if (argc < 2)
