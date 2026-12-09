@@ -45,8 +45,8 @@ namespace PSXR::VR::XrPacer {
 // GSVideoMode; FramePeriodUs takes it from there.
 //
 // TODO(PAL): 50 and 25 pictures a second have no even cadence at 120 Hz (2.4 refreshes each) or
-// at 90 Hz (1.8). The parity gate and the lock below are off for them (EvenCadencePeriod is 120 Hz
-// only, and a 50 Hz game's period is not two refreshes). What the Frame offers instead (a 100 Hz
+// at 90 Hz (1.8). PSXR's release thread skips the gate for them (session.cpp ReleaseLoop, by
+// NearSixty), and the lock below is not wired to PSXR's retro_run pacing yet. What the Frame offers instead (a 100 Hz
 // display rate through XR_FB_display_refresh_rate, if SteamVR lists it) is not checked yet; with
 // it 50 would be 2 refreshes a picture and 25 would be 4, and EvenCadencePeriod would need a
 // 100 Hz case.

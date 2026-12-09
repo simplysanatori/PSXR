@@ -163,7 +163,7 @@ private:
     std::atomic<uint32_t> s_frames{0}, s_shown{0}, s_layers{0}, s_releases{0}, s_draws{0},
         s_timeouts{0}, s_dropped{0}, s_unfinished{0};
     std::atomic<int64_t> period_ns{0};
-    double core_fps = 0.0;
+    std::atomic<double> core_fps{0.0};
 };
 
 } // namespace PSXR::VR

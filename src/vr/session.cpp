@@ -232,7 +232,7 @@ bool Runtime::Start(VkQueue queue_) {
 }
 
 void Runtime::SetCoreFps(double fps) {
-    core_fps = fps;
+    core_fps.store(fps);
     XrPacer::Get().emu_frame_us.store(XrPacer::FramePeriodUs(fps), std::memory_order_relaxed);
     VR_LOG_INFO("xr: the core runs at %.3f fps%s", fps,
                 XrPacer::NearSixty(fps) ? ""
@@ -598,7 +598,12 @@ void Runtime::ReleaseLoop() {
         if (!finished) {
             s_unfinished++;
         }
-        pacing.WaitSlot(release_serial, job.picture);
+        // The gate keeps a ~60 (30, 20) picture game's pictures 2 (4, 6) refreshes each at 120 Hz;
+        // PAL's 50 has no such cadence, so its pictures go at once (todo, xr_pacer.h).
+        const double fps = core_fps.load();
+        if (fps <= 0.0 || XrPacer::NearSixty(fps)) {
+            pacing.WaitSlot(release_serial, job.picture);
+        }
         {
             // Set releases: under screens_mutex, so a frame's layers see this picture or the one
             // before, whole.
