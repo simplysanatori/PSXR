@@ -15,6 +15,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -24,6 +25,7 @@
 #include <vector>
 
 #include "libretro.h"
+#include "vr/audio/audio_output.h"
 
 int PsxrVrHostMain(int argc, char* argv[]);
 bool PsxrVrHostSessionStopped();
@@ -158,6 +160,43 @@ bool ProbeShaderc() {
     return ok;
 }
 
+/// The sound output (AAudio): two seconds of a tone pushed as a core would, 48 kHz in frames of
+/// 800; how much the device took and the underruns after the start.
+bool ProbeAudio() {
+    std::string backend;
+    auto out = PSXR::VR::Audio::Output::Open(&backend);
+    if (!out) {
+        __android_log_print(ANDROID_LOG_ERROR, kTag, "audio: no output");
+        return false;
+    }
+    out->SetSourceRate(48000.0);
+    std::vector<int16_t> frame(800 * 2);
+    double phase = 0.0;
+    const auto start = std::chrono::steady_clock::now();
+    PSXR::VR::Audio::Stats started{};
+    for (int f = 0; f < 120; f++) {
+        for (size_t i = 0; i < 800; i++) {
+            const auto v = static_cast<int16_t>(3000 * std::sin(phase));
+            phase += 2 * 3.14159265358979 * 440.0 / 48000.0;
+            frame[i * 2] = frame[i * 2 + 1] = v;
+        }
+        out->Push(frame.data(), 800);
+        if (f == 30) {
+            started = out->GetStats();
+        }
+        std::this_thread::sleep_until(start + std::chrono::microseconds(16667 * (f + 1)));
+    }
+    const PSXR::VR::Audio::Stats s = out->GetStats();
+    const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    __android_log_print(ANDROID_LOG_INFO, kTag,
+                        "audio: %s, in %llu, device took %.0f frames/s at %u Hz, underruns after the start %llu, "
+                        "queued %.1f ms",
+                        backend.c_str(), static_cast<unsigned long long>(s.frames_in), s.frames_out / wall,
+                        s.device_rate, static_cast<unsigned long long>(s.underruns - started.underruns),
+                        s.queued_ms);
+    return s.frames_out > 0;
+}
+
 /// Each core opens and says what it is, then closes again: the host loads it fresh for each game.
 int ProbeCores(const std::string& lib_dir) {
     int ok = 0;
@@ -248,7 +287,8 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_simplysanatori_psxr_PsxrActivit
     const int cores = ProbeCores(lib_dir);
     if (probe_only) {
         const bool shaderc = ProbeShaderc();
-        return cores == static_cast<int>(std::size(kCores)) && shaderc ? 0 : 1;
+        const bool audio = ProbeAudio();
+        return cores == static_cast<int>(std::size(kCores)) && shaderc && audio ? 0 : 1;
     }
 
     // /sdcard/PSXR (or the app's own external folder): roms, bios, saves. The cores' packs
