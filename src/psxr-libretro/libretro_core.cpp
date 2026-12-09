@@ -1,0 +1,1024 @@
+// SPDX-FileCopyrightText: 2019-2024 Connor McLaughlin <stenzek@gmail.com>
+// SPDX-FileCopyrightText: 2026 PSXR contributors
+// SPDX-License-Identifier: GPL-3.0
+
+// libretro frontend for the PSXR PS1 core.
+// The Host:: side is DuckStation's regression test host (src/duckstation-regtest/regtest_host.cpp) reshaped for
+// libretro: one frame per retro_run, Vulkan only, and the device made by the frontend through negotiation
+// interface v2 (the core picks queue, extensions and features, the frontend calls vkCreateDevice), the same
+// scheme SwanStation's libretro frontend uses.
+
+#include "core/achievements.h"
+#include "core/analog_controller.h"
+#include "core/controller.h"
+#include "core/fullscreen_ui.h"
+#include "core/game_list.h"
+#include "core/gpu.h"
+#include "core/host.h"
+#include "core/settings.h"
+#include "core/spu.h"
+#include "core/system.h"
+
+#include "util/audio_stream.h"
+#include "util/gpu_device.h"
+#include "util/imgui_fullscreen.h"
+#include "util/imgui_manager.h"
+#include "util/input_manager.h"
+#include "util/platform_misc.h"
+#include "util/vulkan_device.h"
+#include "util/vulkan_loader.h"
+#include "util/vulkan_texture.h"
+
+#include "common/error.h"
+#include "common/file_system.h"
+#include "common/log.h"
+#include "common/memory_settings_interface.h"
+#include "common/path.h"
+#include "common/small_string.h"
+#include "common/string_util.h"
+
+#include "libretro.h"
+#include "libretro_vulkan.h"
+
+#include <array>
+#include <cstdarg>
+#include <cstring>
+#include <dlfcn.h>
+
+Log_SetChannel(PSXRLibretro);
+
+namespace {
+struct CoreState
+{
+  retro_environment_t environment = nullptr;
+  retro_video_refresh_t video_refresh = nullptr;
+  retro_audio_sample_batch_t audio_batch = nullptr;
+  retro_input_poll_t input_poll = nullptr;
+  retro_input_state_t input_state = nullptr;
+  retro_log_printf_t log = nullptr;
+
+  retro_hw_render_callback hw_render = {};
+  const retro_hw_render_interface_vulkan* vulkan = nullptr;
+  retro_vulkan_create_device_wrapper_t create_device_wrapper = nullptr;
+  void* create_device_opaque = nullptr;
+
+  std::unique_ptr<MemorySettingsInterface> settings;
+  std::string game_path;
+  std::string system_directory;
+  std::string save_directory;
+  bool process_started = false;
+  bool booted = false;
+
+  std::unique_ptr<GPUTexture> output_texture;
+  std::vector<AudioStream::SampleType> audio_buffer;
+};
+} // namespace
+
+static CoreState s_core;
+
+static constexpr u32 AUDIO_SAMPLE_RATE = 44100;
+static constexpr const char* CORE_NAME = "PSXR PS1";
+
+//////////////////////////////////////////////////////////////////////////
+// Logging
+//////////////////////////////////////////////////////////////////////////
+
+static void LibretroLogCallback(void* user, const char* channel, const char* function, LOGLEVEL level,
+                                std::string_view message)
+{
+  if (!s_core.log)
+    return;
+
+  retro_log_level rlevel;
+  switch (level)
+  {
+    case LOGLEVEL_ERROR:
+      rlevel = RETRO_LOG_ERROR;
+      break;
+    case LOGLEVEL_WARNING:
+      rlevel = RETRO_LOG_WARN;
+      break;
+    case LOGLEVEL_INFO:
+      rlevel = RETRO_LOG_INFO;
+      break;
+    default:
+      rlevel = RETRO_LOG_DEBUG;
+      break;
+  }
+
+  s_core.log(rlevel, "[%s] %.*s\n", channel, static_cast<int>(message.size()), message.data());
+}
+
+//////////////////////////////////////////////////////////////////////////
+// Settings / core options
+//////////////////////////////////////////////////////////////////////////
+
+static const retro_variable s_core_variables[] = {
+  {"psxr_ps1_renderer", "Renderer; vulkan|software"},
+  {"psxr_ps1_resolution_scale", "Internal Resolution; 1|2|3|4|5|6|8"},
+  {"psxr_ps1_pgxp", "PGXP Geometry Correction; disabled|enabled"},
+  {nullptr, nullptr},
+};
+
+static const char* GetCoreVariable(const char* key)
+{
+  retro_variable var = {key, nullptr};
+  if (s_core.environment && s_core.environment(RETRO_ENVIRONMENT_GET_VARIABLE, &var))
+    return var.value;
+  return nullptr;
+}
+
+/// Core options -> DuckStation settings. Returns true if anything changed.
+static bool ApplyCoreOptions()
+{
+  SettingsInterface& si = *s_core.settings;
+  bool changed = false;
+
+  const char* renderer_value = GetCoreVariable("psxr_ps1_renderer");
+  const GPURenderer renderer = (renderer_value && std::strcmp(renderer_value, "software") == 0) ?
+                                 GPURenderer::Software :
+                                 GPURenderer::HardwareVulkan;
+  if (si.GetStringValue("GPU", "Renderer") != Settings::GetRendererName(renderer))
+  {
+    si.SetStringValue("GPU", "Renderer", Settings::GetRendererName(renderer));
+    changed = true;
+  }
+
+  const char* scale_value = GetCoreVariable("psxr_ps1_resolution_scale");
+  const s32 scale = std::clamp(scale_value ? StringUtil::FromChars<s32>(scale_value).value_or(1) : 1, 1, 16);
+  if (si.GetIntValue("GPU", "ResolutionScale", 1) != scale)
+  {
+    si.SetIntValue("GPU", "ResolutionScale", scale);
+    changed = true;
+  }
+
+  const char* pgxp_value = GetCoreVariable("psxr_ps1_pgxp");
+  const bool pgxp = (pgxp_value && std::strcmp(pgxp_value, "enabled") == 0);
+  if (si.GetBoolValue("GPU", "PGXPEnable", false) != pgxp)
+  {
+    si.SetBoolValue("GPU", "PGXPEnable", pgxp);
+    changed = true;
+  }
+
+  return changed;
+}
+
+static std::string GetCoreDirectory()
+{
+  Dl_info info = {};
+  if (dladdr(reinterpret_cast<const void*>(&GetCoreDirectory), &info) && info.dli_fname)
+    return std::string(Path::GetDirectory(Path::Canonicalize(info.dli_fname)));
+  return {};
+}
+
+static bool InitializeConfig()
+{
+  // Resources (game database, fonts, shaders) next to the core, or <system>/psxr/resources.
+  EmuFolders::AppRoot = GetCoreDirectory();
+  EmuFolders::Resources = Path::Combine(EmuFolders::AppRoot, "resources");
+  if (!FileSystem::DirectoryExists(EmuFolders::Resources.c_str()) && !s_core.system_directory.empty())
+    EmuFolders::Resources = Path::Combine(s_core.system_directory, "psxr/resources");
+
+  // Everything the core writes (memory cards, cache) goes under the frontend's save directory.
+  EmuFolders::DataRoot = Path::Combine(s_core.save_directory.empty() ? EmuFolders::AppRoot : s_core.save_directory,
+                                       "psxr_ps1");
+
+  s_core.settings = std::make_unique<MemorySettingsInterface>();
+  Host::Internal::SetBaseSettingsLayer(s_core.settings.get());
+
+  SettingsInterface& si = *s_core.settings;
+  g_settings.Save(si, false);
+  si.SetStringValue("GPU", "Renderer", Settings::GetRendererName(GPURenderer::HardwareVulkan));
+  si.SetBoolValue("GPU", "ThreadedPresentation", false);
+  si.SetBoolValue("GPU", "DisableShaderCache", true);
+  si.SetBoolValue("Display", "VSync", false);
+  si.SetStringValue("Pad1", "Type", Controller::GetControllerInfo(ControllerType::AnalogController)->name);
+  si.SetStringValue("Pad2", "Type", Controller::GetControllerInfo(ControllerType::None)->name);
+  si.SetStringValue("MemoryCards", "Card1Type", Settings::GetMemoryCardTypeName(MemoryCardType::PerGameTitle));
+  si.SetStringValue("MemoryCards", "Card2Type", Settings::GetMemoryCardTypeName(MemoryCardType::None));
+  si.SetStringValue("ControllerPorts", "MultitapMode", Settings::GetMultitapModeName(MultitapMode::Disabled));
+  si.SetStringValue("Audio", "Backend", AudioStream::GetBackendName(AudioBackend::Null));
+  si.SetIntValue("Audio", "BufferMS", 100);
+  si.SetStringValue("Audio", "StretchMode", AudioStream::GetStretchModeName(AudioStretchMode::Off));
+  si.SetBoolValue("Logging", "LogToConsole", false);
+  si.SetBoolValue("Logging", "LogToFile", false);
+  si.SetStringValue("Logging", "LogLevel", Settings::GetLogLevelName(LOGLEVEL_INFO));
+  si.SetBoolValue("Main", "ApplyGameSettings", true);
+  si.SetFloatValue("Main", "EmulationSpeed", 0.0f);
+  si.SetBoolValue("Main", "SyncToHostRefreshRate", false);
+  si.SetBoolValue("Cheevos", "Enabled", false);
+  si.SetBoolValue("BIOS", "PatchFastBoot", false);
+
+  // BIOS images live in the frontend's system directory, as with every other PS1 core.
+  if (!s_core.system_directory.empty())
+    si.SetStringValue("BIOS", "SearchDirectory", s_core.system_directory.c_str());
+
+  // The frontend owns every input device.
+  for (u32 i = 0; i < static_cast<u32>(InputSourceType::Count); i++)
+    si.SetBoolValue("InputSources", InputManager::InputSourceToString(static_cast<InputSourceType>(i)), false);
+
+  ApplyCoreOptions();
+
+  EmuFolders::LoadConfig(si);
+  EmuFolders::EnsureFoldersExist();
+
+  // No OSD font needed; keep ImGui from looking for one.
+  ImGuiManager::SetFontPathAndRange(std::string(), {0x0020, 0x00FF, 0, 0});
+  return true;
+}
+
+//////////////////////////////////////////////////////////////////////////
+// Vulkan negotiation (interface v2)
+//////////////////////////////////////////////////////////////////////////
+
+static VkDevice CallCreateDeviceWrapper(VkPhysicalDevice gpu, const VkDeviceCreateInfo* create_info, void* opaque)
+{
+  return s_core.create_device_wrapper(gpu, s_core.create_device_opaque, create_info);
+}
+
+static const VkApplicationInfo* GetVulkanApplicationInfo()
+{
+  static const VkApplicationInfo app_info = {VK_STRUCTURE_TYPE_APPLICATION_INFO,
+                                             nullptr,
+                                             "PSXR",
+                                             VK_MAKE_VERSION(0, 1, 0),
+                                             "PSXR",
+                                             VK_MAKE_VERSION(0, 1, 0),
+                                             VK_API_VERSION_1_1};
+  return &app_info;
+}
+
+// The frontend calls this after retro_load_game; DuckStation's own device setup runs here, with vkCreateDevice
+// replaced by the frontend's wrapper.
+static bool CreateVulkanDevice2(retro_vulkan_context* context, VkInstance instance, VkPhysicalDevice gpu,
+                                VkSurfaceKHR surface, PFN_vkGetInstanceProcAddr get_instance_proc_addr,
+                                retro_vulkan_create_device_wrapper_t create_device_wrapper, void* opaque)
+{
+  if (g_gpu_device)
+  {
+    ERROR_LOG("create_device2 called with a device already present");
+    return false;
+  }
+
+  s_core.create_device_wrapper = create_device_wrapper;
+  s_core.create_device_opaque = opaque;
+
+  const VulkanDevice::ExternalContext ec = {
+    get_instance_proc_addr, instance, gpu, &CallCreateDeviceWrapper, nullptr, nullptr, nullptr, nullptr};
+  VulkanDevice::SetExternalContext(&ec);
+
+  Error error;
+  if (!Host::CreateGPUDevice(RenderAPI::Vulkan, &error))
+  {
+    ERROR_LOG("Failed to create the Vulkan device: {}", error.GetDescription());
+    VulkanDevice::SetExternalContext(nullptr);
+    return false;
+  }
+
+  VulkanDevice& dev = VulkanDevice::GetInstance();
+  context->gpu = dev.GetVulkanPhysicalDevice();
+  context->device = dev.GetVulkanDevice();
+  context->queue = dev.GetGraphicsQueue();
+  context->queue_family_index = dev.GetGraphicsQueueFamilyIndex();
+  context->presentation_queue = dev.GetGraphicsQueue();
+  context->presentation_queue_family_index = dev.GetGraphicsQueueFamilyIndex();
+  INFO_LOG("Vulkan device made through the frontend (queue family {})", context->queue_family_index);
+  return true;
+}
+
+static void DestroyVulkanDevice()
+{
+  // Called by the frontend before it destroys the device.
+  if (System::IsValid())
+    System::ShutdownSystem(false);
+  s_core.output_texture.reset();
+  Host::ReleaseGPUDevice();
+  VulkanDevice::SetExternalContext(nullptr);
+  s_core.booted = false;
+}
+
+static const retro_hw_render_context_negotiation_interface_vulkan s_vulkan_negotiation = {
+  RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN,
+  2,
+  GetVulkanApplicationInfo,
+  nullptr, // create_device: v1 is not supported, the frontend must make the device.
+  DestroyVulkanDevice,
+  nullptr, // create_instance: nothing special needed at instance level.
+  CreateVulkanDevice2,
+};
+
+static bool BootSystem()
+{
+  if (!g_gpu_device)
+  {
+    ERROR_LOG("No Vulkan device: the frontend must support negotiation interface v2.");
+    return false;
+  }
+
+  Error error;
+  SystemBootParameters params(s_core.game_path);
+  if (!System::BootSystem(std::move(params), &error))
+  {
+    ERROR_LOG("Failed to boot '{}': {}", s_core.game_path, error.GetDescription());
+    return false;
+  }
+
+  s_core.booted = true;
+  return true;
+}
+
+static void HWContextReset()
+{
+  retro_hw_render_interface* ri = nullptr;
+  if (!s_core.environment(RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE, &ri) || !ri ||
+      ri->interface_type != RETRO_HW_RENDER_INTERFACE_VULKAN ||
+      ri->interface_version != RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION)
+  {
+    ERROR_LOG("No usable Vulkan HW render interface");
+    return;
+  }
+
+  s_core.vulkan = reinterpret_cast<const retro_hw_render_interface_vulkan*>(ri);
+  VulkanDevice::SetExternalQueueLock(s_core.vulkan->lock_queue, s_core.vulkan->unlock_queue,
+                                     s_core.vulkan->handle);
+
+  if (!s_core.booted)
+    BootSystem();
+}
+
+static void HWContextDestroy()
+{
+  s_core.vulkan = nullptr;
+  VulkanDevice::SetExternalQueueLock(nullptr, nullptr, nullptr);
+}
+
+//////////////////////////////////////////////////////////////////////////
+// Per-frame work
+//////////////////////////////////////////////////////////////////////////
+
+static void UpdateInput()
+{
+  Controller* controller = System::GetController(0);
+  if (!controller || controller->GetType() != ControllerType::AnalogController)
+    return;
+
+  static constexpr std::array<std::pair<AnalogController::Button, unsigned>, 16> button_map = {{
+    {AnalogController::Button::Up, RETRO_DEVICE_ID_JOYPAD_UP},
+    {AnalogController::Button::Down, RETRO_DEVICE_ID_JOYPAD_DOWN},
+    {AnalogController::Button::Left, RETRO_DEVICE_ID_JOYPAD_LEFT},
+    {AnalogController::Button::Right, RETRO_DEVICE_ID_JOYPAD_RIGHT},
+    {AnalogController::Button::Cross, RETRO_DEVICE_ID_JOYPAD_B},
+    {AnalogController::Button::Circle, RETRO_DEVICE_ID_JOYPAD_A},
+    {AnalogController::Button::Square, RETRO_DEVICE_ID_JOYPAD_Y},
+    {AnalogController::Button::Triangle, RETRO_DEVICE_ID_JOYPAD_X},
+    {AnalogController::Button::L1, RETRO_DEVICE_ID_JOYPAD_L},
+    {AnalogController::Button::R1, RETRO_DEVICE_ID_JOYPAD_R},
+    {AnalogController::Button::L2, RETRO_DEVICE_ID_JOYPAD_L2},
+    {AnalogController::Button::R2, RETRO_DEVICE_ID_JOYPAD_R2},
+    {AnalogController::Button::L3, RETRO_DEVICE_ID_JOYPAD_L3},
+    {AnalogController::Button::R3, RETRO_DEVICE_ID_JOYPAD_R3},
+    {AnalogController::Button::Select, RETRO_DEVICE_ID_JOYPAD_SELECT},
+    {AnalogController::Button::Start, RETRO_DEVICE_ID_JOYPAD_START},
+  }};
+
+  for (const auto& [button, id] : button_map)
+  {
+    const s16 pressed = s_core.input_state(0, RETRO_DEVICE_JOYPAD, 0, id);
+    controller->SetBindState(static_cast<u32>(button), pressed ? 1.0f : 0.0f);
+  }
+
+  // Sticks: libretro gives -0x8000..0x7fff per axis, DuckStation wants two half axes per axis.
+  static constexpr u32 HALF_AXIS_BASE = static_cast<u32>(AnalogController::Button::Count);
+  auto set_axis = [controller](unsigned stick, unsigned axis, AnalogController::HalfAxis negative,
+                               AnalogController::HalfAxis positive) {
+    const float value = static_cast<float>(s_core.input_state(0, RETRO_DEVICE_ANALOG, stick, axis)) / 32767.0f;
+    controller->SetBindState(HALF_AXIS_BASE + static_cast<u32>(negative), std::max(-value, 0.0f));
+    controller->SetBindState(HALF_AXIS_BASE + static_cast<u32>(positive), std::max(value, 0.0f));
+  };
+  set_axis(RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X, AnalogController::HalfAxis::LLeft,
+           AnalogController::HalfAxis::LRight);
+  set_axis(RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y, AnalogController::HalfAxis::LUp,
+           AnalogController::HalfAxis::LDown);
+  set_axis(RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X, AnalogController::HalfAxis::RLeft,
+           AnalogController::HalfAxis::RRight);
+  set_axis(RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y, AnalogController::HalfAxis::RUp,
+           AnalogController::HalfAxis::RDown);
+}
+
+static void PresentFrame()
+{
+  const s32 width = g_gpu ? g_gpu->GetDisplayTextureViewWidth() : 0;
+  const s32 height = g_gpu ? g_gpu->GetDisplayTextureViewHeight() : 0;
+  if (width <= 0 || height <= 0 || !s_core.vulkan)
+  {
+    s_core.video_refresh(nullptr, 0, 0, 0);
+    return;
+  }
+
+  if (!s_core.output_texture || s_core.output_texture->GetWidth() != static_cast<u32>(width) ||
+      s_core.output_texture->GetHeight() != static_cast<u32>(height))
+  {
+    s_core.output_texture.reset();
+    s_core.output_texture = g_gpu_device->FetchTexture(width, height, 1, 1, 1, GPUTexture::Type::RenderTarget,
+                                                       GPUTexture::Format::RGBA8);
+    if (!s_core.output_texture)
+    {
+      ERROR_LOG("Failed to create {}x{} output texture", width, height);
+      s_core.video_refresh(nullptr, 0, 0, 0);
+      return;
+    }
+  }
+
+  // Aspect ratio is reported through av_info; the frame itself is the internal-resolution image.
+  if (!g_gpu->RenderDisplayToTexture(s_core.output_texture.get(), false))
+  {
+    s_core.video_refresh(nullptr, 0, 0, 0);
+    return;
+  }
+
+  VulkanTexture* vtex = static_cast<VulkanTexture*>(s_core.output_texture.get());
+  VulkanDevice::GetInstance().SubmitTextureForExternalUse(vtex, false);
+
+  retro_vulkan_image image = {};
+  image.image_view = vtex->GetView();
+  image.image_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  image.create_info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+  image.create_info.image = vtex->GetImage();
+  image.create_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
+  image.create_info.format = vtex->GetVkFormat();
+  image.create_info.components = {VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
+                                  VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY};
+  image.create_info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+  s_core.vulkan->set_image(s_core.vulkan->handle, &image, 0, nullptr, VK_QUEUE_FAMILY_IGNORED);
+  s_core.video_refresh(RETRO_HW_FRAME_BUFFER_VALID, static_cast<unsigned>(width), static_cast<unsigned>(height), 0);
+}
+
+static void OutputAudio()
+{
+  AudioStream* stream = SPU::GetOutputStream();
+  if (!stream || !s_core.audio_batch)
+    return;
+
+  static constexpr u32 MAX_FRAMES = 4096;
+  s_core.audio_buffer.resize(MAX_FRAMES * AudioStream::NUM_INPUT_CHANNELS);
+  u32 frames;
+  while ((frames = stream->ReadBufferedFrames(s_core.audio_buffer.data(), MAX_FRAMES)) > 0)
+    s_core.audio_batch(s_core.audio_buffer.data(), frames);
+}
+
+//////////////////////////////////////////////////////////////////////////
+// libretro API
+//////////////////////////////////////////////////////////////////////////
+
+#define RETRO_EXPORT extern "C" __attribute__((visibility("default")))
+
+RETRO_EXPORT unsigned retro_api_version(void)
+{
+  return RETRO_API_VERSION;
+}
+
+RETRO_EXPORT void retro_set_environment(retro_environment_t cb)
+{
+  s_core.environment = cb;
+
+  retro_log_callback log = {};
+  if (cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log))
+    s_core.log = log.log;
+
+  cb(RETRO_ENVIRONMENT_SET_VARIABLES, const_cast<retro_variable*>(s_core_variables));
+}
+
+RETRO_EXPORT void retro_set_video_refresh(retro_video_refresh_t cb)
+{
+  s_core.video_refresh = cb;
+}
+
+RETRO_EXPORT void retro_set_audio_sample(retro_audio_sample_t cb)
+{
+}
+
+RETRO_EXPORT void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb)
+{
+  s_core.audio_batch = cb;
+}
+
+RETRO_EXPORT void retro_set_input_poll(retro_input_poll_t cb)
+{
+  s_core.input_poll = cb;
+}
+
+RETRO_EXPORT void retro_set_input_state(retro_input_state_t cb)
+{
+  s_core.input_state = cb;
+}
+
+RETRO_EXPORT void retro_get_system_info(retro_system_info* info)
+{
+  std::memset(info, 0, sizeof(*info));
+  info->library_name = CORE_NAME;
+  info->library_version = "0.1.0";
+  info->valid_extensions = "cue|chd|m3u|bin|img|iso|ecm|mds|pbp|exe|psexe|psf";
+  info->need_fullpath = true;
+  info->block_extract = false;
+}
+
+RETRO_EXPORT void retro_get_system_av_info(retro_system_av_info* info)
+{
+  std::memset(info, 0, sizeof(*info));
+  const u32 scale = std::max<u32>(g_settings.gpu_resolution_scale, 1u);
+  info->geometry.base_width = 320 * scale;
+  info->geometry.base_height = 240 * scale;
+  info->geometry.max_width = 1024 * scale;
+  info->geometry.max_height = 512 * scale;
+  info->geometry.aspect_ratio = (g_gpu && System::IsValid()) ? g_gpu->ComputeDisplayAspectRatio() : (4.0f / 3.0f);
+  info->timing.fps = System::IsValid() ? System::GetThrottleFrequency() : 59.94;
+  info->timing.sample_rate = AUDIO_SAMPLE_RATE;
+}
+
+RETRO_EXPORT void retro_init(void)
+{
+  if (s_core.log)
+    Log::RegisterCallback(LibretroLogCallback, nullptr);
+  else
+    Log::SetConsoleOutputParams(true);
+  Log::SetLogLevel(LOGLEVEL_INFO);
+
+  const char* dir = nullptr;
+  if (s_core.environment(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir) && dir)
+    s_core.system_directory = dir;
+  dir = nullptr;
+  if (s_core.environment(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &dir) && dir)
+    s_core.save_directory = dir;
+
+  InitializeConfig();
+
+  Error error;
+  if (!System::Internal::PerformEarlyHardwareChecks(&error) || !System::Internal::ProcessStartup(&error) ||
+      !System::Internal::CPUThreadInitialize(&error))
+  {
+    ERROR_LOG("Core startup failed: {}", error.GetDescription());
+    return;
+  }
+
+  s_core.process_started = true;
+}
+
+RETRO_EXPORT void retro_deinit(void)
+{
+  if (s_core.process_started)
+  {
+    System::Internal::CPUThreadShutdown();
+    System::Internal::ProcessShutdown();
+    s_core.process_started = false;
+  }
+
+  Log::UnregisterCallback(LibretroLogCallback, nullptr);
+  Host::Internal::SetBaseSettingsLayer(nullptr);
+  s_core.settings.reset();
+}
+
+RETRO_EXPORT void retro_set_controller_port_device(unsigned port, unsigned device)
+{
+}
+
+RETRO_EXPORT void retro_reset(void)
+{
+  if (System::IsValid())
+    System::ResetSystem();
+}
+
+RETRO_EXPORT void retro_run(void)
+{
+  bool updated = false;
+  if (s_core.environment(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated && ApplyCoreOptions())
+    System::ApplySettings(false);
+
+  if (!System::IsValid())
+  {
+    s_core.video_refresh(nullptr, 0, 0, 0);
+    return;
+  }
+
+  s_core.input_poll();
+  UpdateInput();
+
+  System::ExecuteFrame();
+
+  PresentFrame();
+  OutputAudio();
+}
+
+RETRO_EXPORT size_t retro_serialize_size(void)
+{
+  return System::GetMaxRawStateSize();
+}
+
+RETRO_EXPORT bool retro_serialize(void* data, size_t size)
+{
+  Error error;
+  size_t written = 0;
+  if (!System::SaveRawState(std::span<u8>(static_cast<u8*>(data), size), &written, &error))
+  {
+    ERROR_LOG("retro_serialize failed: {}", error.GetDescription());
+    return false;
+  }
+
+  return true;
+}
+
+RETRO_EXPORT bool retro_unserialize(const void* data, size_t size)
+{
+  Error error;
+  if (!System::LoadRawState(std::span<const u8>(static_cast<const u8*>(data), size), &error))
+  {
+    ERROR_LOG("retro_unserialize failed: {}", error.GetDescription());
+    return false;
+  }
+
+  return true;
+}
+
+RETRO_EXPORT void retro_cheat_reset(void)
+{
+}
+
+RETRO_EXPORT void retro_cheat_set(unsigned index, bool enabled, const char* code)
+{
+}
+
+RETRO_EXPORT bool retro_load_game(const retro_game_info* game)
+{
+  if (!s_core.process_started || !game || !game->path)
+    return false;
+
+  s_core.game_path = game->path;
+
+  retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
+  s_core.environment(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format);
+
+  if (ApplyCoreOptions())
+    System::ApplySettings(false);
+
+  // Vulkan only, and only through negotiation v2 (the frontend makes the device for both).
+  retro_hw_render_context_negotiation_interface support = {RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN, 0};
+  if (!s_core.environment(RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT, &support) ||
+      support.interface_version < 2)
+  {
+    ERROR_LOG("Frontend does not support Vulkan context negotiation v2");
+    return false;
+  }
+
+  s_core.hw_render = {};
+  s_core.hw_render.context_type = RETRO_HW_CONTEXT_VULKAN;
+  s_core.hw_render.version_major = VK_API_VERSION_1_1;
+  s_core.hw_render.context_reset = HWContextReset;
+  s_core.hw_render.context_destroy = HWContextDestroy;
+  if (!s_core.environment(RETRO_ENVIRONMENT_SET_HW_RENDER, &s_core.hw_render) ||
+      !s_core.environment(RETRO_ENVIRONMENT_SET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE,
+                          const_cast<retro_hw_render_context_negotiation_interface_vulkan*>(&s_vulkan_negotiation)))
+  {
+    ERROR_LOG("Frontend rejected the Vulkan HW render context");
+    return false;
+  }
+
+  // The system boots in context_reset, once the frontend has made the device.
+  return true;
+}
+
+RETRO_EXPORT bool retro_load_game_special(unsigned game_type, const retro_game_info* info, size_t num_info)
+{
+  return false;
+}
+
+RETRO_EXPORT void retro_unload_game(void)
+{
+  if (System::IsValid())
+    System::ShutdownSystem(false);
+  s_core.booted = false;
+  s_core.game_path.clear();
+}
+
+RETRO_EXPORT unsigned retro_get_region(void)
+{
+  return (System::IsValid() && System::GetRegion() == ConsoleRegion::PAL) ? RETRO_REGION_PAL : RETRO_REGION_NTSC;
+}
+
+RETRO_EXPORT void* retro_get_memory_data(unsigned id)
+{
+  return nullptr;
+}
+
+RETRO_EXPORT size_t retro_get_memory_size(unsigned id)
+{
+  return 0;
+}
+
+//////////////////////////////////////////////////////////////////////////
+// Host interface (after duckstation-regtest's host)
+//////////////////////////////////////////////////////////////////////////
+
+void Host::ReportFatalError(std::string_view title, std::string_view message)
+{
+  ERROR_LOG("ReportFatalError: {}: {}", title, message);
+  abort();
+}
+
+void Host::ReportErrorAsync(std::string_view title, std::string_view message)
+{
+  if (!title.empty() && !message.empty())
+    ERROR_LOG("ReportErrorAsync: {}: {}", title, message);
+  else if (!message.empty())
+    ERROR_LOG("ReportErrorAsync: {}", message);
+}
+
+bool Host::ConfirmMessage(std::string_view title, std::string_view message)
+{
+  if (!title.empty() && !message.empty())
+    ERROR_LOG("ConfirmMessage: {}: {}", title, message);
+  else if (!message.empty())
+    ERROR_LOG("ConfirmMessage: {}", message);
+
+  return true;
+}
+
+void Host::ReportDebuggerMessage(std::string_view message)
+{
+  ERROR_LOG("ReportDebuggerMessage: {}", message);
+}
+
+std::span<const std::pair<const char*, const char*>> Host::GetAvailableLanguageList()
+{
+  return {};
+}
+
+bool Host::ChangeLanguage(const char* new_language)
+{
+  return false;
+}
+
+s32 Host::Internal::GetTranslatedStringImpl(std::string_view context, std::string_view msg, char* tbuf,
+                                            size_t tbuf_space)
+{
+  if (msg.size() > tbuf_space)
+    return -1;
+  else if (msg.empty())
+    return 0;
+
+  std::memcpy(tbuf, msg.data(), msg.size());
+  return static_cast<s32>(msg.size());
+}
+
+std::string Host::TranslatePluralToString(const char* context, const char* msg, const char* disambiguation, int count)
+{
+  TinyString count_str = TinyString::from_format("{}", count);
+
+  std::string ret(msg);
+  for (;;)
+  {
+    std::string::size_type pos = ret.find("%n");
+    if (pos == std::string::npos)
+      break;
+
+    ret.replace(pos, pos + 2, count_str.view());
+  }
+
+  return ret;
+}
+
+SmallString Host::TranslatePluralToSmallString(const char* context, const char* msg, const char* disambiguation,
+                                               int count)
+{
+  SmallString ret(msg);
+  ret.replace("%n", TinyString::from_format("{}", count));
+  return ret;
+}
+
+void Host::LoadSettings(SettingsInterface& si, std::unique_lock<std::mutex>& lock)
+{
+}
+
+void Host::CheckForSettingsChanges(const Settings& old_settings)
+{
+}
+
+void Host::CommitBaseSettingChanges()
+{
+}
+
+bool Host::ResourceFileExists(std::string_view filename, bool allow_override)
+{
+  const std::string path(Path::Combine(EmuFolders::Resources, filename));
+  return FileSystem::FileExists(path.c_str());
+}
+
+std::optional<DynamicHeapArray<u8>> Host::ReadResourceFile(std::string_view filename, bool allow_override)
+{
+  const std::string path(Path::Combine(EmuFolders::Resources, filename));
+  std::optional<DynamicHeapArray<u8>> ret(FileSystem::ReadBinaryFile(path.c_str()));
+  if (!ret.has_value())
+    ERROR_LOG("Failed to read resource file '{}'", filename);
+  return ret;
+}
+
+std::optional<std::string> Host::ReadResourceFileToString(std::string_view filename, bool allow_override)
+{
+  const std::string path(Path::Combine(EmuFolders::Resources, filename));
+  std::optional<std::string> ret(FileSystem::ReadFileToString(path.c_str()));
+  if (!ret.has_value())
+    ERROR_LOG("Failed to read resource file to string '{}'", filename);
+  return ret;
+}
+
+std::optional<std::time_t> Host::GetResourceFileTimestamp(std::string_view filename, bool allow_override)
+{
+  const std::string path(Path::Combine(EmuFolders::Resources, filename));
+  FILESYSTEM_STAT_DATA sd;
+  if (!FileSystem::StatFile(path.c_str(), &sd))
+  {
+    ERROR_LOG("Failed to stat resource file '{}'", filename);
+    return std::nullopt;
+  }
+
+  return sd.ModificationTime;
+}
+
+void Host::OnSystemStarting()
+{
+}
+
+void Host::OnSystemStarted()
+{
+}
+
+void Host::OnSystemDestroyed()
+{
+}
+
+void Host::OnSystemPaused()
+{
+}
+
+void Host::OnSystemResumed()
+{
+}
+
+void Host::OnIdleStateChanged()
+{
+}
+
+void Host::OnPerformanceCountersUpdated()
+{
+}
+
+void Host::OnGameChanged(const std::string& disc_path, const std::string& game_serial, const std::string& game_name)
+{
+  INFO_LOG("Game: {} ({}) from {}", game_name, game_serial, disc_path);
+}
+
+void Host::OnMediaCaptureStarted()
+{
+}
+
+void Host::OnMediaCaptureStopped()
+{
+}
+
+void Host::PumpMessagesOnCPUThread()
+{
+  // Called at the end of every emulated frame: hand control back to retro_run.
+  System::InterruptExecution();
+}
+
+void Host::RunOnCPUThread(std::function<void()> function, bool block /* = false */)
+{
+  // retro_run is the CPU thread.
+  function();
+}
+
+void Host::RequestResizeHostDisplay(s32 width, s32 height)
+{
+}
+
+void Host::RequestExitApplication(bool save_state_if_running)
+{
+}
+
+void Host::RequestExitBigPicture()
+{
+}
+
+void Host::RequestSystemShutdown(bool allow_confirm, bool save_state)
+{
+}
+
+bool Host::IsFullscreen()
+{
+  return false;
+}
+
+void Host::SetFullscreen(bool enabled)
+{
+}
+
+std::optional<WindowInfo> Host::AcquireRenderWindow(bool recreate_window)
+{
+  WindowInfo wi;
+  wi.SetSurfaceless();
+  return wi;
+}
+
+void Host::ReleaseRenderWindow()
+{
+}
+
+void Host::FrameDone()
+{
+}
+
+void Host::OpenURL(std::string_view url)
+{
+}
+
+bool Host::CopyTextToClipboard(std::string_view text)
+{
+  return false;
+}
+
+void Host::SetMouseMode(bool relative, bool hide_cursor)
+{
+}
+
+void Host::OnAchievementsLoginRequested(Achievements::LoginRequestReason reason)
+{
+}
+
+void Host::OnAchievementsLoginSuccess(const char* username, u32 points, u32 sc_points, u32 unread_messages)
+{
+}
+
+void Host::OnAchievementsRefreshed()
+{
+}
+
+void Host::OnAchievementsHardcoreModeChanged(bool enabled)
+{
+}
+
+void Host::OnCoverDownloaderOpenRequested()
+{
+}
+
+bool Host::ShouldPreferHostFileSelector()
+{
+  return false;
+}
+
+void Host::OpenHostFileSelectorAsync(std::string_view title, bool select_directory, FileSelectorCallback callback,
+                                     FileSelectorFilters filters /* = FileSelectorFilters() */,
+                                     std::string_view initial_directory /* = std::string_view() */)
+{
+  callback(std::string());
+}
+
+std::optional<u32> InputManager::ConvertHostKeyboardStringToCode(std::string_view str)
+{
+  return std::nullopt;
+}
+
+std::optional<std::string> InputManager::ConvertHostKeyboardCodeToString(u32 code)
+{
+  return std::nullopt;
+}
+
+const char* InputManager::ConvertHostKeyboardCodeToIcon(u32 code)
+{
+  return nullptr;
+}
+
+void Host::AddFixedInputBindings(SettingsInterface& si)
+{
+}
+
+void Host::OnInputDeviceConnected(std::string_view identifier, std::string_view device_name)
+{
+}
+
+void Host::OnInputDeviceDisconnected(InputBindingKey key, std::string_view identifier)
+{
+}
+
+std::optional<WindowInfo> Host::GetTopLevelWindowInfo()
+{
+  return std::nullopt;
+}
+
+void Host::RefreshGameListAsync(bool invalidate_cache)
+{
+}
+
+void Host::CancelGameListRefresh()
+{
+}
+
+BEGIN_HOTKEY_LIST(g_host_hotkeys)
+END_HOTKEY_LIST()
