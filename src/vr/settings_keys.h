@@ -50,6 +50,11 @@ inline constexpr int kLeftStickAuto = 0;
 inline constexpr int kLeftStickStick = 1;
 inline constexpr int kLeftStickDPad = 2;
 
+/// Share Buttons (global, on Edit Controls): a button pressed for a control is added to it
+/// instead of swapped with the control that had it.
+inline constexpr const char* kShareButtons = "VR/share_buttons";
+inline constexpr bool kShareButtonsDefault = false;
+
 /// Menu Pauses Game (global).
 inline constexpr const char* kMenuPausesGame = "VR/menu_pauses_game";
 inline constexpr bool kMenuPausesGameDefault = true;

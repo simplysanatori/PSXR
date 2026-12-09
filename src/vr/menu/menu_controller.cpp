@@ -113,7 +113,11 @@ void MenuController::GoTo(MenuTab tab) {
 }
 
 void MenuController::Write(SettingId id, double value, std::vector<MenuEvent>* events) {
-    WriteSetting(m_store, id, value, m_state.settings.scope, m_context.game);
+    // A row that is the same for every game is written as that (Share Buttons on Edit Controls,
+    // which has no scope of its own).
+    const Scope scope =
+        GetSettingRow(id).scope == Scope::Global ? Scope::Global : m_state.settings.scope;
+    WriteSetting(m_store, id, value, scope, m_context.game);
     Refresh();
     events->push_back({MenuAction::SettingChanged, static_cast<int>(id), {}});
 }
@@ -370,6 +374,10 @@ std::vector<MenuEvent> MenuController::Pointer(float x, float y, bool pressed) {
     std::vector<MenuEvent> events;
     const std::vector<MenuWidget> widgets = VrMenu::Layout(m_state);
     const MenuWidget* at = x < 0.0f ? nullptr : VrMenu::At(widgets, x, y, true);
+    // While a control listens for a button, only Cancel is for the menu.
+    if (at && m_state.edit.listening >= 0 && at->item != MenuItem::EditCancel) {
+        at = nullptr;
+    }
     m_state.focus = false;
     m_state.hover = at ? at->item : MenuItem::None;
     m_state.hover_index = at ? at->index : 0;
@@ -430,8 +438,17 @@ void MenuController::Back(std::vector<MenuEvent>* events) {
     }
 }
 
+void MenuController::SwallowPress() {
+    m_down_item = MenuItem::None;
+    m_state.pressed = MenuItem::None;
+}
+
 std::vector<MenuEvent> MenuController::Pad(const MenuPad& pad) {
     std::vector<MenuEvent> events;
+    // While a control listens, the pad's presses are the answer, not for the menu.
+    if (m_state.edit.listening >= 0) {
+        return events;
+    }
     if (pad.tab != 0) {
         const auto it = std::find(kTabs.begin(), kTabs.end(), m_state.tab);
         const int i = static_cast<int>(it - kTabs.begin()) + pad.tab;

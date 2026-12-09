@@ -498,9 +498,18 @@ void AddEditControls(Builder* builder, const MenuState& state)
 {
   const MenuEditView& edit = state.edit;
   const bool listening = edit.listening >= 0;
-  MenuWidget& headline = builder->Add(Kind::Headline, MenuItem::None);
-  headline.rect = {LEFT, TOP, LEFT + 260.0f, TOP + CONTROL_H};
-  headline.label = "Edit Controls";
+  // Share Buttons at the start of the bar, where the title was (Boto VR's, f0bafa0d4d).
+  const SettingRow& share = GetSettingRow(SettingId::ShareButtons);
+  AddRow(builder, state, share, TOP + CONTROL_H * 0.5f - (ROW_H - 4.0f) * 0.5f);
+  if (MenuWidget* const w = builder->Find(Kind::Switch, static_cast<int>(share.id)))
+  {
+    constexpr float SWITCH_X0 = LEFT + 180.0f;
+    w->control = {SWITCH_X0, TOP, SWITCH_X0 + SWITCH_W, TOP + CONTROL_H};
+    w->rect.x1 = w->control.x1 + 8.0f;
+    // It is the same for every game, whatever the tabs' scope.
+    w->disabled = listening;
+    w->tooltip = share.tooltip;
+  }
   MenuWidget& done = builder->Add(Kind::Button, MenuItem::EditDone);
   constexpr float DONE_X0 = RIGHT - 96.0f;
   done.rect = {DONE_X0, TOP, RIGHT, TOP + CONTROL_H};
@@ -945,6 +954,11 @@ void AddSettings(Builder* builder, const MenuState& state)
 }
 }  // namespace
 
+
+Rect VrMenu::GetEditArea()
+{
+  return EDIT_AREA;
+}
 
 bool ShowsGame(MenuTab tab, MenuSection section)
 {

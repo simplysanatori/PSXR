@@ -46,12 +46,13 @@ if(NOT MSVC)
 endif()
 
 # The VR menu (no XR or Vulkan): the canvas, the Material 3 kit and the menu itself.
+enable_testing()
 add_subdirectory(ui)
 add_subdirectory(menu)
-enable_testing()
 
-# The controller drawings (PadArt) and the input layer between OpenXR actions and the cores.
-foreach(dir padart input pointer shell libretro)
+# The controller drawings (PadArt), the input layer between OpenXR actions and the cores, and the
+# Controls tab's bindings half (controls).
+foreach(dir padart input controls pointer shell libretro)
 	if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${dir}/CMakeLists.txt")
 		add_subdirectory(${dir})
 	endif()
