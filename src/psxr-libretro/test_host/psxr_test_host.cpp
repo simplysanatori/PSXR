@@ -26,6 +26,9 @@
 //             layers=refuse (answer false to PSXR_SET_LAYERS)  layercheck=N (every N frames: the layers put back
 //             together must be the shown frame, each pixel opaque in exactly one layer; PNG dumps: <png>-layer*.png)
 //             state_at=N state=PATH (save a state at frame N) | load_state=PATH (load before frame 0)
+//             cheat=FRAME:CODE (retro_cheat_set before that frame, "80012345 0001+..."; CODE reset: retro_cheat_reset)
+//             peek=FRAME:ADDR:VALUE16 (hex; system RAM's 16 bits at ADDR after that frame must be VALUE16; ADDR an
+//             offset into the core's RETRO_MEMORY_SYSTEM_RAM, or a PS1 address)
 //             seconds=S (run for S s of wall time; frames= still caps it) idle_us=N (sleep after a duped frame)
 //   psxr_test_host <core.so> <game> <system dir> <save dir> <frames> <out.png> [--no-serialize]   (old form)
 //
@@ -797,6 +800,10 @@ struct Core
   CORE_FUNC(retro_serialize_size);
   CORE_FUNC(retro_serialize);
   CORE_FUNC(retro_unserialize);
+  CORE_FUNC(retro_cheat_reset);      // PSXR cheats (optional)
+  CORE_FUNC(retro_cheat_set);        // PSXR cheats (optional)
+  CORE_FUNC(retro_get_memory_data);  // PSXR cheats: peek= (optional)
+  CORE_FUNC(retro_get_memory_size);  // PSXR cheats: peek= (optional)
 #undef CORE_FUNC
 };
 
@@ -818,6 +825,12 @@ struct RunSpec
   unsigned state_at = 0;
   std::map<std::string, std::string> options;
   std::multimap<unsigned, std::pair<std::string, std::string>> options_at; // opt_at=FRAME:key=value (live change)
+  std::multimap<unsigned, std::string> cheats_at; // cheat=FRAME:CODE (retro_cheat_set, index in order); CODE "reset": retro_cheat_reset
+  struct Peek
+  {
+    unsigned frame, address, value; // peek=FRAME:ADDR:VALUE16 (hex): system RAM's 16 bits there after that frame
+  };
+  std::vector<Peek> peeks;
   std::vector<Press> presses;
   unsigned vr_status = 0;
   unsigned shots = 0; // PNG every N frames: <png without .png>-<frame>.png
@@ -858,6 +871,7 @@ struct Session
   unsigned frames_presented = 0, frames_duped = 0;
   size_t audio_frames = 0;
   unsigned frame = 0;
+  unsigned cheat_index = 0; // cheat=: the next retro_cheat_set index
 
   std::map<std::string, std::string> options;  // host overrides
   std::map<std::string, std::string> defaults; // first value of each SET_VARIABLES entry
@@ -2048,6 +2062,13 @@ bool LoadCore(Core& c, const std::string& path)
   LOAD(retro_serialize);
   LOAD(retro_unserialize);
 #undef LOAD
+  // Optional (PSXR cheats): a core without them still runs.
+  c.retro_cheat_reset = reinterpret_cast<decltype(c.retro_cheat_reset)>(dlsym(c.handle, "retro_cheat_reset"));
+  c.retro_cheat_set = reinterpret_cast<decltype(c.retro_cheat_set)>(dlsym(c.handle, "retro_cheat_set"));
+  c.retro_get_memory_data =
+    reinterpret_cast<decltype(c.retro_get_memory_data)>(dlsym(c.handle, "retro_get_memory_data"));
+  c.retro_get_memory_size =
+    reinterpret_cast<decltype(c.retro_get_memory_size)>(dlsym(c.handle, "retro_get_memory_size"));
   return ok;
 }
 
@@ -2807,6 +2828,25 @@ bool RunCore(const RunSpec& spec)
         next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(frame_time);
         std::this_thread::sleep_until(next);
       }
+      for (auto [it, end] = spec.cheats_at.equal_range(session.frame); it != end; ++it)
+      {
+        if (!session.core.retro_cheat_set || !session.core.retro_cheat_reset)
+        {
+          Log("frame %u: CHEAT the core has no retro_cheat_set", session.frame);
+          ok = false;
+        }
+        else if (it->second == "reset")
+        {
+          session.core.retro_cheat_reset();
+          session.cheat_index = 0;
+          Log("frame %u: cheats reset", session.frame);
+        }
+        else
+        {
+          Log("frame %u: cheat %u = %s", session.frame, session.cheat_index, it->second.c_str());
+          session.core.retro_cheat_set(session.cheat_index++, true, it->second.c_str());
+        }
+      }
       for (auto [it, end] = spec.options_at.equal_range(session.frame); it != end; ++it)
       {
         Log("frame %u: option %s = %s (live)", session.frame, it->second.first.c_str(), it->second.second.c_str());
@@ -2837,6 +2877,27 @@ bool RunCore(const RunSpec& spec)
       }
       const unsigned presented_before = session.frames_presented;
       c.retro_run();
+      for (const RunSpec::Peek& pk : spec.peeks)
+      {
+        if (pk.frame != session.frame)
+          continue;
+        const uint8_t* ram =
+          c.retro_get_memory_data ? static_cast<const uint8_t*>(c.retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM)) : nullptr;
+        const size_t ram_size = c.retro_get_memory_size ? c.retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM) : 0;
+        // An offset into what the core exposes; past it, a PS1 address (KSEG0/KSEG1 mirrors of the 2 MB).
+        const unsigned at = pk.address < ram_size ? pk.address : (pk.address & 0x1FFFFFu);
+        if (!ram || at + 1 >= ram_size)
+        {
+          Log("frame %u: PEEK no system RAM from the core", session.frame);
+          ok = false;
+          continue;
+        }
+        const unsigned v = ram[at] | (ram[at + 1] << 8);
+        Log("frame %u: PEEK %08x = %04x (want %04x): %s", session.frame, pk.address, v, pk.value,
+            v == pk.value ? "ok" : "FAILED");
+        if (v != pk.value)
+          ok = false;
+      }
       session.frame++;
       if (spec.idle_us && session.frames_presented == presented_before)
         std::this_thread::sleep_for(std::chrono::microseconds(spec.idle_us));
@@ -3106,6 +3167,22 @@ bool ParseRunArg(RunSpec& spec, const std::string& arg)
   }
   else if (key == "discapi")
     spec.disc_plain = (value == "plain");
+  else if (key == "cheat") // FRAME:CODE (a code as libretro sends it, "80012345 0001+..."), or FRAME:reset
+  {
+    const size_t colon = value.find(':');
+    if (colon == std::string::npos)
+      return false;
+    spec.cheats_at.emplace(static_cast<unsigned>(std::strtoul(value.c_str(), nullptr, 10)), value.substr(colon + 1));
+  }
+  else if (key == "peek") // FRAME:ADDR:VALUE16, hex address and value (system RAM, little-endian)
+  {
+    const auto f = Split(value, ':');
+    if (f.size() != 3)
+      return false;
+    spec.peeks.push_back({static_cast<unsigned>(std::strtoul(f[0].c_str(), nullptr, 10)),
+                          static_cast<unsigned>(std::strtoul(f[1].c_str(), nullptr, 16)),
+                          static_cast<unsigned>(std::strtoul(f[2].c_str(), nullptr, 16))});
+  }
   else if (key == "opt_at") // FRAME:key=value, a live option change before that frame's retro_run
   {
     const size_t colon = value.find(':');

@@ -10,6 +10,8 @@
 
 #include "core/achievements.h"
 #include "core/analog_controller.h"
+#include "core/bus.h"
+#include "core/cheats.h"
 #include "core/controller.h"
 #include "core/fullscreen_ui.h"
 #include "core/game_list.h"
@@ -870,6 +872,10 @@ RETRO_EXPORT void retro_reset(void)
   PSXRStereo::GetStatus().boot_grace = PSXRStereo::kHas3DBootGrace; // has_3d: nor does the logo count
 }
 
+namespace PSXRCheats {
+static void Install();
+} // namespace PSXRCheats
+
 RETRO_EXPORT void retro_run(void)
 {
   bool updated = false;
@@ -892,6 +898,7 @@ RETRO_EXPORT void retro_run(void)
   if (PSXRFoveation::FrontendCan())
     AskFoveation(); // PSXR foveation: this frame's rings and centres
 
+  PSXRCheats::Install(); // PSXR cheats: after a boot or a game change, the frontend's codes again
   PSXRImmersive::BeforeFrame(s_core.environment); // PSXR Immersive: head pose for this frame
   System::ExecuteFrame();
 
@@ -945,12 +952,93 @@ RETRO_EXPORT bool retro_unserialize(const void* data, size_t size)
   return true;
 }
 
+// PSXR cheats: the frontend's codes (libretro's GameShark lines, "80012345 0001", several joined by '+' or on
+// lines of their own) kept here by index, and put into the System's cheat list whenever they changed or the System
+// made a new list (a boot or a game change drops it). DuckStation applies the list at each frame's end.
+namespace PSXRCheats {
+struct Entry
+{
+  bool enabled = false;
+  std::string code;
+};
+static std::vector<Entry> s_entries;
+static bool s_dirty = false;
+static CheatList* s_installed = nullptr; // the list this core put into the System
+
+// One libretro code into a GameShark CheatCode; false if no line of it parses.
+static bool Parse(const std::string& code, u32 index, CheatCode* cc)
+{
+  cc->description = fmt::format("libretro {}", index);
+  cc->type = CheatCode::Type::Gameshark;
+  cc->activation = CheatCode::Activation::EndFrame;
+  cc->enabled = true;
+  std::string joined;
+  for (char ch : code)
+    joined += (ch == '\n' || ch == '\r') ? '+' : ch;
+  // ParseLibretroCheat reads "address value" pairs with ' ', '-', ':' or '+' between: no empty pieces.
+  std::string clean;
+  for (char ch : joined)
+  {
+    if ((ch == '+' || ch == ' ') && (clean.empty() || clean.back() == '+' || clean.back() == ' '))
+      continue;
+    clean += ch;
+  }
+  while (!clean.empty() && (clean.back() == '+' || clean.back() == ' '))
+    clean.pop_back();
+  return !clean.empty() && CheatList::ParseLibretroCheat(cc, clean.c_str());
+}
+
+static void Install()
+{
+  if (!System::IsValid())
+    return;
+  if (!s_dirty && (s_installed == nullptr || System::GetCheatList() == s_installed))
+    return;
+  s_dirty = false;
+  auto list = std::make_unique<CheatList>();
+  for (u32 i = 0; i < static_cast<u32>(s_entries.size()); i++)
+  {
+    const Entry& e = s_entries[i];
+    CheatCode cc;
+    if (!e.enabled || e.code.empty())
+      continue;
+    if (!Parse(e.code, i, &cc))
+    {
+      WARNING_LOG("PSXR cheats: code {} is no GameShark code: '{}'", i, e.code);
+      continue;
+    }
+    list->AddCode(std::move(cc));
+  }
+  const u32 count = list->GetCodeCount();
+  if (count == 0)
+  {
+    if (s_installed && System::GetCheatList() == s_installed)
+      System::SetCheatList(nullptr);
+    s_installed = nullptr;
+    return;
+  }
+  s_installed = list.get();
+  System::SetCheatList(std::move(list));
+  INFO_LOG("PSXR cheats: {} code(s) on", count);
+}
+} // namespace PSXRCheats
+
 RETRO_EXPORT void retro_cheat_reset(void)
 {
+  PSXRCheats::s_entries.clear();
+  PSXRCheats::s_dirty = true;
+  PSXRCheats::Install();
 }
 
 RETRO_EXPORT void retro_cheat_set(unsigned index, bool enabled, const char* code)
 {
+  if (index >= 4096)
+    return;
+  if (PSXRCheats::s_entries.size() <= index)
+    PSXRCheats::s_entries.resize(index + 1);
+  PSXRCheats::s_entries[index] = {enabled, code ? std::string(code) : std::string()};
+  PSXRCheats::s_dirty = true;
+  PSXRCheats::Install();
 }
 
 RETRO_EXPORT bool retro_load_game(const retro_game_info* game)
@@ -1027,6 +1115,9 @@ RETRO_EXPORT void retro_unload_game(void)
 {
   if (System::IsValid())
     System::ShutdownSystem(false);
+  PSXRCheats::s_entries.clear(); // the System's list went with it
+  PSXRCheats::s_installed = nullptr;
+  PSXRCheats::s_dirty = false;
   s_core.booted = false;
   s_core.game_path.clear();
   if (s_core.views_sent)
@@ -1047,14 +1138,15 @@ RETRO_EXPORT unsigned retro_get_region(void)
   return (System::IsValid() && System::GetRegion() == ConsoleRegion::PAL) ? RETRO_REGION_PAL : RETRO_REGION_NTSC;
 }
 
+// PSXR: the PS1's main RAM for the frontend (cheat search, RAM watches); nothing else is exposed.
 RETRO_EXPORT void* retro_get_memory_data(unsigned id)
 {
-  return nullptr;
+  return (id == RETRO_MEMORY_SYSTEM_RAM && System::IsValid()) ? Bus::g_ram : nullptr;
 }
 
 RETRO_EXPORT size_t retro_get_memory_size(unsigned id)
 {
-  return 0;
+  return (id == RETRO_MEMORY_SYSTEM_RAM && System::IsValid()) ? Bus::g_ram_size : 0;
 }
 
 //////////////////////////////////////////////////////////////////////////
