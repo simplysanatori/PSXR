@@ -8,8 +8,8 @@
 //
 // Off is the core as it was: with no yes from the host nothing here runs and no pipeline or pass changes. With
 // a yes, the VRAM pipelines are made able to sit in a pass with the attachment, and only the 3D batches (PGXP
-// depth-tested, not HUD, not shader blending, not interlaced) get pipelines that take its rate. VRAM writes,
-// copies, fills, 2D draws and the display shaders stay at full rate.
+// polygons with a w per vertex that isn't the same at every vertex; not HUD, not shader blending, not interlaced)
+// get pipelines that take its rate. VRAM writes, copies, fills, 2D draws and the display shaders stay at full rate.
 //
 // The rings are Azahar VR's (vk_foveation.h RateForDistance): ellipses of each eye's picture, radius 1 = half its
 // size. PS1's picture is a rectangle of VRAM, and a game draws into the buffer it shows next, not the one shown

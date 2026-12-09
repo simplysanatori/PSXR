@@ -1005,6 +1005,8 @@ void GPU_HW::PSXRFovNotePicture()
   r.w = static_cast<float>(view_w) * kx;
   r.h = static_cast<float>(view_h) * ky;
   m_psxr_fov_kx = kx;
+  if (!m_stereo_active)
+    PSXRFoveation::SetEyeShift(0.0f, 0.0f); // 3D Convergence moves pictures only in Geometry 3D's side by side
   PSXRFoveation::NotePicture(m_vram_texture->GetWidth(), m_vram_texture->GetHeight(), r);
 }
 
@@ -2419,8 +2421,9 @@ void GPU_HW::SetBatchPSXRFlatNear(bool enabled)
 
 void GPU_HW::SetBatchPSXRFov3D(bool enabled)
 {
-  // PSXR foveation: a batch is all 3D or all not. Without the foveation pipelines nothing changes (no extra flushes).
-  enabled = enabled && m_psxr_fov;
+  // PSXR foveation: a batch is all 3D or all not. Without the foveation pipelines, or while the level is Off, nothing
+  // changes (no extra flushes).
+  enabled = enabled && m_psxr_fov && PSXRFoveation::Active();
   if (m_batch.psxr_fov_3d == enabled)
     return;
 
