@@ -505,35 +505,7 @@ void FPU_SUB(int regd, int regt)
 
 void FPU_MUL(int regd, int regt, bool reverseOperands)
 {
-	u8 *endMul = nullptr;
-
-	if (CHECK_FPUMULHACK)
-	{
-		// 	if ((s == 0x3e800000) && (t == 0x40490fdb))
-		// 		return 0x3f490fda; // needed for Tales of Destiny Remake (only in a very specific room late-game)
-		// 	else
-		// 		return 0;
-
-		alignas(16) static constexpr const u32 result[4] = { 0x3f490fda };
-
-		xMOVD(ecx, xRegisterSSE(reverseOperands ? regt : regd));
-		xMOVD(edx, xRegisterSSE(reverseOperands ? regd : regt));
-
-		// if (((s ^ 0x3e800000) | (t ^ 0x40490fdb)) != 0) { hack; }
-		xXOR(ecx, 0x3e800000);
-		xXOR(edx, 0x40490fdb);
-		xOR(edx, ecx);
-
-		u8* noHack = JNZ8(0);
-			xMOVAPS(xRegisterSSE(regd), ptr128[result]);
-			endMul = JMP8(0);
-		x86SetJ8(noHack);
-	}
-
 	xMUL.SS(xRegisterSSE(regd), xRegisterSSE(regt));
-
-	if (CHECK_FPUMULHACK)
-		x86SetJ8(endMul);
 }
 
 void FPU_MUL(int regd, int regt) { FPU_MUL(regd, regt, false); }

@@ -72,7 +72,12 @@ bool g_eeFprSlotsRelocated = false;
 
 void eeFprSyncSlotFormat()
 {
+#if defined(_M_X86)
+	// The x86 EE recompiler reads and writes the low 32-bit word of each slot, so the slots stay in the plain format.
+	const bool want = false;
+#else
 	const bool want = CHECK_FPU_FULL;
+#endif
 	if (want == g_eeFprSlotsRelocated)
 		return;
 

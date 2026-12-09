@@ -160,6 +160,11 @@ union GPR_reg64 {
 union FPRreg {
 	double d;
 	u64 UD;
+#if defined(_M_X86)
+	// The x86 recompilers address the 32-bit slot directly. They never see a relocated file (see eeFprSyncSlotFormat).
+	float f;
+	u32 UL;
+#endif
 
 	u32 Word() const { return g_eeFprSlotsRelocated ? eeFprNarrowBits(UD) : static_cast<u32>(UD); }
 	void SetWord(u32 word) { UD = g_eeFprSlotsRelocated ? eeFprWidenBits(word) : word; }
