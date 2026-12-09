@@ -155,6 +155,9 @@ static const retro_variable s_core_variables[] = {
   {"psxr_depth", "Depth Layer; disabled|enabled"},
   // Read back: the core sets it (SET_VARIABLE) once the game draws 3D, so the frontend can offer 2D modes instead.
   {"psxr_ps1_has_3d", "Game Has 3D (set by the core); false|true"},
+  // PSXR settings entries (the mods lane's catalogue): free text from the frontend, "Section/Key=value" pairs
+  // separated by ';' (e.g. "GPU/WidescreenHack=true;Display/AspectRatio=16:9"), set on DuckStation's settings.
+  {"psxr_ps1_ini", "Extra Settings (set by the frontend); "},
   {nullptr, nullptr},
 };
 
@@ -166,8 +169,69 @@ static const char* GetCoreVariable(const char* key)
   return nullptr;
 }
 
+// psxr_ps1_ini: the pairs set last, taken off again (back to the defaults) when the value changes.
+static std::string s_ini_value;
+static std::vector<std::pair<std::string, std::string>> s_ini_keys;
+
+/// psxr_ps1_ini's "Section/Key=value;..." on `si`, after the core options (it wins over them). Pairs without a '/'
+/// or '=' are skipped; DuckStation reads what it knows and ignores the rest.
+static bool ApplyIniOption(SettingsInterface& si)
+{
+  const char* v = GetCoreVariable("psxr_ps1_ini");
+  const std::string value = v ? v : "";
+  bool changed = false;
+  if (value != s_ini_value)
+  {
+    for (const auto& [section, key] : s_ini_keys)
+      si.DeleteValue(section.c_str(), key.c_str());
+    changed = !s_ini_keys.empty();
+    s_ini_keys.clear();
+    s_ini_value = value;
+  }
+  std::string_view rest = value;
+  while (!rest.empty())
+  {
+    const size_t semi = rest.find(';');
+    std::string_view pair = StringUtil::StripWhitespace(rest.substr(0, semi));
+    rest = semi == std::string_view::npos ? std::string_view() : rest.substr(semi + 1);
+    const size_t slash = pair.find('/');
+    const size_t eq = pair.find('=');
+    if (slash == std::string_view::npos || eq == std::string_view::npos || slash > eq)
+    {
+      if (!pair.empty())
+        WARNING_LOG("psxr_ps1_ini: '{}' is no Section/Key=value", pair);
+      continue;
+    }
+    const std::string section(StringUtil::StripWhitespace(pair.substr(0, slash)));
+    const std::string key(StringUtil::StripWhitespace(pair.substr(slash + 1, eq - slash - 1)));
+    const std::string val(StringUtil::StripWhitespace(pair.substr(eq + 1)));
+    if (section.empty() || key.empty())
+      continue;
+    if (std::find(s_ini_keys.begin(), s_ini_keys.end(), std::make_pair(section, key)) == s_ini_keys.end())
+    {
+      s_ini_keys.emplace_back(section, key);
+      INFO_LOG("psxr_ps1_ini: {}/{} = {}", section, key, val);
+    }
+    if (si.GetStringValue(section.c_str(), key.c_str()) != val || !si.ContainsValue(section.c_str(), key.c_str()))
+    {
+      si.SetStringValue(section.c_str(), key.c_str(), val.c_str());
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+static bool ApplyCoreOptionsOnly();
+
 /// Core options -> DuckStation settings. Returns true if anything changed.
 static bool ApplyCoreOptions()
+{
+  const bool options = ApplyCoreOptionsOnly();
+  const bool ini = ApplyIniOption(*s_core.settings);
+  return options || ini;
+}
+
+static bool ApplyCoreOptionsOnly()
 {
   SettingsInterface& si = *s_core.settings;
   bool changed = false;
