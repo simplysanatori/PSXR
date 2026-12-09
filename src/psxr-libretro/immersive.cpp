@@ -13,6 +13,7 @@
 
 #include "core/gpu.h"
 #include "core/gte.h"
+#include "core/psxr_stereo.h"
 #include "core/settings.h"
 
 #include "common/log.h"
@@ -65,8 +66,19 @@ struct State
 
   // What the GTE has
   bool active = false;  // camera on (enabled, ok, headset pose)
-  bool views_sent = false;
+  bool gte_ok = false;  // the GTE vertex count says 3D (before the has_3d check)
   float fov_tan[4] = {}; // left, right, up, down the frame was drawn for (log)
+  u32 serial = 0;        // last view handed to the GTE
+  // The poses and field of view each recent view was drawn for, by serial (the shown picture is a few views
+  // behind at most: the GTE takes a new one at the game's buffer swap).
+  static constexpr u32 kDrawn = 8;
+  struct Drawn
+  {
+    u32 serial = 0;
+    retro_vr_frame_state fs = {};
+    float ipd = 0.0f;
+    float parallax_px = 0.0f; // native pixels at w = 1 (log)
+  } drawn[kDrawn];
   bool have_shape = false;
   float shape[2] = {1.0f, 1.0f}; // the game's camera space: x and y units over z units (GTE::TakeCameraShape)
   u32 frames = 0;
@@ -110,6 +122,14 @@ float YawOf(const double m[3][3])
 
 void SetOk(retro_environment_t env, bool ok)
 {
+  // With PGXP on the hardware renderer, Geometry 3D's has_3d (psxr_ps1_has_3d: 15 PGXP polygons with depth a
+  // frame) has to agree: a game that only sends flat 2D pieces through the GTE isn't 3D for either. Without PGXP
+  // there is no has_3d to ask (it stays false), so the GTE count alone decides.
+  if (ok && g_settings.gpu_pgxp_enable && g_settings.gpu_renderer != GPURenderer::Software &&
+      !PSXRStereo::GetStatus().has_3d)
+  {
+    ok = false;
+  }
   s.ok = ok;
   if (s.ok_sent && s.ok_reported == ok)
     return;
@@ -126,14 +146,9 @@ void Deactivate(retro_environment_t env)
   if (s.active)
     INFO_LOG("Immersive camera off");
   s.active = false;
-  GTE::SetImmersiveView(GTE::ImmersiveView{}); // now, not at the next swap: the game's own picture at once
-  if (s.views_sent && env)
-  {
-    // No views: the host goes back to its flat screen (until a stereo mode sends its own views).
-    retro_video_views views = {};
-    env(RETRO_ENVIRONMENT_SET_VIDEO_VIEWS, &views);
-    s.views_sent = false;
-  }
+  // Now, not at the next swap: the game's own picture at once, and the next presented frame isn't tracked
+  // (libretro_core.cpp sends the views).
+  GTE::SetImmersiveView(GTE::ImmersiveView{});
 }
 
 } // namespace
@@ -233,13 +248,29 @@ void BeforeFrame(retro_environment_t env)
     view.trans[i] = static_cast<s64>(std::llround(A[i] * S[i] * t[i] * units_per_metre * 4096.0));
   }
 
-  if (s.fov_headset && g_gpu)
+  // The game's picture size in native (VRAM) pixels, the unit of the GTE's screen coordinates.
+  float w = 0.0f, hpx = 0.0f;
+  if (g_gpu)
   {
-    // The headset's field of view (both eyes averaged: one mono picture for now), over the game's picture size.
     const s32 scale = (g_settings.gpu_renderer == GPURenderer::Software) ? 1 :
                                                                           std::max<s32>(g_settings.gpu_resolution_scale, 1);
-    const float w = static_cast<float>(g_gpu->GetDisplayTextureViewWidth() / scale);
-    const float hpx = static_cast<float>(g_gpu->GetDisplayTextureViewHeight() / scale);
+    w = static_cast<float>(g_gpu->GetDisplayTextureViewWidth() / scale);
+    hpx = static_cast<float>(g_gpu->GetDisplayTextureViewHeight() / scale);
+  }
+  // The field of view the picture is drawn with: the game's own (H over the picture, in the square camera space)
+  // unless the headset's is used below.
+  float drawn_tan[4] = {};
+  if (w > 0.0f && hpx > 0.0f)
+  {
+    const double hh = h ? h : 256;
+    drawn_tan[0] = drawn_tan[1] = static_cast<float>((0.5 * w) / (hh * s.shape[0]));
+    drawn_tan[2] = drawn_tan[3] = static_cast<float>((0.5 * hpx) / (hh * s.shape[1]));
+  }
+
+  if (s.fov_headset && g_gpu)
+  {
+    // The headset's field of view (both eyes averaged: both eyes are drawn with one projection), over the game's
+    // picture size.
     float tan[4];
     for (int i = 0; i < 4; i++)
       tan[i] = 0.5f * (fs.eyes[0].fov_tan[i] + fs.eyes[1].fov_tan[i]);
@@ -259,14 +290,49 @@ void BeforeFrame(retro_environment_t env)
       view.fov_offset[0] = static_cast<s32>(std::lround(view.fov_offset_f[0] * 65536.0f));
       view.fov_offset[1] = static_cast<s32>(std::lround(view.fov_offset_f[1] * 65536.0f));
       std::memcpy(s.fov_tan, tan, sizeof(tan));
+      std::memcpy(drawn_tan, tan, sizeof(tan));
     }
   }
   view.cull_fix = s.cull_fix;
 
+  // Geometry 3D on top (psxr_stereo.h): each eye is this camera moved sideways by half the IPD. In the game's
+  // camera space that is d = (IPD / 2) * units_per_metre * shape x units along x (the head's x is the camera's x,
+  // stretched like the translation above), and a vertex at camera depth z then lands Px * d / z screen pixels
+  // across, where Px is the projection distance in pixels for camera x (the headset's fov_hf[0] or the game's
+  // H). PGXP's w is z / 32768 and VRAM NDC is native pixels / 512, so the shift is eye_parallax / w with
+  // eye_parallax = Px * d / (32768 * 512); 0 at infinity (no screen plane, the eyes look parallel). With the
+  // headset's field of view Px * shape x is the headset's pixels per unit of tangent, so the separation in the
+  // picture is the headset's own, at the world scale psxr_ps1_immersive_scale sets. The 3D Depth percentage
+  // (psxr_ps1_stereo_separation) is not used: the eyes are where the headset says.
+  float ipd = 0.0f;
+  for (int i = 0; i < 3; i++)
+    ipd += (fs.eyes[1].position[i] - fs.eyes[0].position[i]) * (fs.eyes[1].position[i] - fs.eyes[0].position[i]);
+  ipd = std::sqrt(ipd);
+  const double px = view.fov ? static_cast<double>(view.fov_hf[0]) : static_cast<double>(h ? h : 256);
+  const double parallax_px = 0.5 * ipd * units_per_metre * s.shape[0] * px / 32768.0;
+  view.eye_parallax = static_cast<float>(parallax_px / 512.0);
+
+  // What this view is drawn for, kept until its picture is shown (SET_VIEW_POSES).
+  if (++s.serial == 0)
+    ++s.serial;
+  view.serial = s.serial;
+  State::Drawn& drawn = s.drawn[view.serial % State::kDrawn];
+  drawn.serial = view.serial;
+  drawn.fs = fs;
+  drawn.fs.flags = 0;
+  for (int e = 0; e < 2; e++)
+  {
+    std::memcpy(drawn.fs.eyes[e].orientation, fs.eyes[0].orientation, sizeof(fs.eyes[0].orientation)); // as drawn
+    std::memcpy(drawn.fs.eyes[e].fov_tan, drawn_tan, sizeof(drawn_tan));
+  }
+  drawn.ipd = ipd;
+  drawn.parallax_px = static_cast<float>(parallax_px);
+
   if (!s.active)
   {
-    INFO_LOG("Immersive camera on: {:.0f} units per metre (H {}), camera shape x {:.3f} y {:.3f}, field of view {}",
-             units_per_metre, h, s.shape[0], s.shape[1], view.fov ? "headset" : "game");
+    INFO_LOG("Immersive camera on: {:.0f} units per metre (H {}), camera shape x {:.3f} y {:.3f}, field of view {}, "
+             "IPD {:.1f} mm, eye shift {:.3f} px at w 1",
+             units_per_metre, h, s.shape[0], s.shape[1], view.fov ? "headset" : "game", ipd * 1000.0f, parallax_px);
     GTE::SetImmersiveView(view); // first frame: at once
   }
   else
@@ -276,7 +342,7 @@ void BeforeFrame(retro_environment_t env)
   s.active = true;
 }
 
-void AfterFrame(retro_environment_t env, unsigned width, unsigned height)
+void AfterFrame(retro_environment_t env)
 {
   // The game's camera shape this frame, for the next pose (smoothed: objects with their own scale move it a bit).
   float shape_x, shape_y;
@@ -317,41 +383,49 @@ void AfterFrame(retro_environment_t env, unsigned width, unsigned height)
     {
       s.bad_windows = 0;
       if (++s.good_windows >= kWindowsToGain)
-        SetOk(env, true);
+        s.gte_ok = true;
     }
     else
     {
       s.good_windows = 0;
       if (++s.bad_windows >= kWindowsToLose)
-        SetOk(env, false);
+        s.gte_ok = false;
     }
     s.window_frames = 0;
     s.window_vertices = 0;
   }
+  if (s.grace == 0)
+    SetOk(env, s.gte_ok); // every frame: has_3d can change between windows (sent only on a change)
 
-  if (!s.active || !width || !height)
-    return;
+}
 
-  // Tracked: drawn for the head pose the host gave. One picture for both eyes for now (the ps1-3d lane's
-  // per-eye drawing takes over the rectangles when the two merge; this keeps only the TRACKED flag).
-  retro_video_view v[2] = {};
-  for (int e = 0; e < 2; e++)
+bool ShownPoses(retro_vr_frame_state* out, bool stereo)
+{
+  const u32 serial = GTE::GetShownImmersiveSerial();
+  if (serial == 0)
+    return false;
+  const State::Drawn& d = s.drawn[serial % State::kDrawn];
+  if (d.serial != serial)
+    return false; // too old to know: shouldn't happen (the GTE is at most a swap behind)
+  *out = d.fs;
+  if (!stereo)
   {
-    v[e].x = 0;
-    v[e].y = 0;
-    v[e].width = width;
-    v[e].height = height;
-    v[e].screen = 0;
-    v[e].eye = e == 0 ? RETRO_VIDEO_VIEW_EYE_LEFT : RETRO_VIDEO_VIEW_EYE_RIGHT;
-    v[e].aspect_ratio = static_cast<float>(width) / static_cast<float>(height);
+    // One picture for both eyes, drawn from between them.
+    for (int i = 0; i < 3; i++)
+    {
+      const float mid = 0.5f * (d.fs.eyes[0].position[i] + d.fs.eyes[1].position[i]);
+      out->eyes[0].position[i] = out->eyes[1].position[i] = mid;
+    }
   }
-  retro_video_views views = {};
-  views.views = v;
-  views.num_views = 2;
-  views.flags = RETRO_VIDEO_VIEWS_FLAG_TRACKED;
-  views.reference_space = RETRO_VR_REFERENCE_SPACE_LOCAL;
-  env(RETRO_ENVIRONMENT_SET_VIDEO_VIEWS, &views);
-  s.views_sent = true;
+  static u32 s_logged = 0;
+  if (s_logged != serial && (serial % 120) == 1)
+  {
+    s_logged = serial;
+    INFO_LOG("Shown view {}: {}, IPD {:.1f} mm, eye shift {:.3f} px at w 1, fov tan {:.3f} {:.3f} {:.3f} {:.3f}", serial,
+             stereo ? "stereo" : "mono", d.ipd * 1000.0f, d.parallax_px, d.fs.eyes[0].fov_tan[0],
+             d.fs.eyes[0].fov_tan[1], d.fs.eyes[0].fov_tan[2], d.fs.eyes[0].fov_tan[3]);
+  }
+  return true;
 }
 
 void OnStateLoaded()
@@ -371,11 +445,13 @@ void Reset(retro_environment_t env)
   Deactivate(env);
   const bool enabled = s.enabled, fov = s.fov_headset, cull = s.cull_fix;
   const float scale = s.scale;
+  const u32 serial = s.serial;
   s = State{};
   s.enabled = enabled;
   s.fov_headset = fov;
   s.cull_fix = cull;
   s.scale = scale;
+  s.serial = serial; // serials stay unique: a picture of an old view is never mistaken for a new one
   GTE::TakeRTPSCount();
 }
 

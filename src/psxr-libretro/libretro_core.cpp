@@ -78,8 +78,11 @@ struct CoreState
   std::unique_ptr<GPUTexture> depth_texture; // PSXR: the shown frame's depth (R32F), same size as output_texture
 
   // PSXR Geometry 3D / depth: what the frontend was last told.
+  bool views_sent = false; // views (any) sent since the last "none"
   bool views_sbs = false;
+  bool views_tracked = false;
   unsigned views_eye_width = 0, views_height = 0;
+  bool poses_refused = false; // the frontend said no to PSXR_SET_VIEW_POSES: not again this session
   unsigned geometry_width = 0, geometry_height = 0;
   float geometry_aspect = 0.0f;
   bool depth_refused = false;  // the frontend said no to PSXR_SET_DEPTH_IMAGE: not again this session
@@ -492,24 +495,35 @@ static bool EnsureTexture(std::unique_ptr<GPUTexture>& tex, u32 width, u32 heigh
   return static_cast<bool>(tex);
 }
 
-// PSXR: each eye's half of a side-by-side frame (SET_VIDEO_VIEWS), sent when it changes; none for a flat frame.
-static void SendViews(bool sbs, unsigned eye_width, unsigned height)
+// PSXR: the one place SET_VIDEO_VIEWS is sent (Geometry 3D and Immersive together), when anything changes:
+// - side by side (Geometry 3D): each eye's half;
+// - one picture drawn by the head camera (Immersive, no Geometry 3D): the whole frame for both eyes;
+// - neither: no views (a flat frame).
+// RETRO_VIDEO_VIEWS_FLAG_TRACKED when the frame was drawn for the head pose (Immersive), either layout.
+static void SendViews(bool sbs, bool tracked, unsigned eye_width, unsigned height)
 {
-  if (sbs == s_core.views_sbs && (!sbs || (eye_width == s_core.views_eye_width && height == s_core.views_height)))
+  const bool any = sbs || tracked;
+  if (any == s_core.views_sent && (!any || (sbs == s_core.views_sbs && tracked == s_core.views_tracked &&
+                                            eye_width == s_core.views_eye_width && height == s_core.views_height)))
     return;
+  s_core.views_sent = any;
   s_core.views_sbs = sbs;
+  s_core.views_tracked = tracked;
   s_core.views_eye_width = eye_width;
   s_core.views_height = height;
 
   static retro_video_view views[2];
   const float aspect = height ? static_cast<float>(eye_width) / static_cast<float>(height) : 0.0f;
   views[0] = {0, 0, eye_width, height, 0, RETRO_VIDEO_VIEW_EYE_LEFT, aspect};
-  views[1] = {eye_width, 0, eye_width, height, 0, RETRO_VIDEO_VIEW_EYE_RIGHT, aspect};
+  views[1] = {sbs ? eye_width : 0, 0, eye_width, height, 0, RETRO_VIDEO_VIEW_EYE_RIGHT, aspect};
   retro_video_views info = {};
-  info.views = sbs ? views : nullptr;
-  info.num_views = sbs ? 2 : 0;
+  info.views = any ? views : nullptr;
+  info.num_views = any ? 2 : 0;
+  info.flags = tracked ? RETRO_VIDEO_VIEWS_FLAG_TRACKED : 0;
   info.reference_space = RETRO_VR_REFERENCE_SPACE_LOCAL;
   s_core.environment(RETRO_ENVIRONMENT_SET_VIDEO_VIEWS, &info);
+  INFO_LOG("Views: {}{}", sbs ? "side by side" : (tracked ? "one picture for both eyes" : "none"),
+           tracked ? ", tracked" : "");
 }
 
 // The frame's size and aspect: a side-by-side frame is twice as wide, so its aspect is twice the game's (the
@@ -588,8 +602,22 @@ static void PresentFrame()
     return;
   }
 
-  SendViews(sbs, static_cast<unsigned>(width), static_cast<unsigned>(height));
+  // Immersive: was the shown picture drawn by the head camera, and for which poses (contract: "Poses of the shown
+  // frame"). Two eyes of their own only when the right half really is a right eye.
+  retro_vr_frame_state poses = {};
+  const bool tracked =
+    PSXRImmersive::ShownPoses(&poses, sbs && PSXRStereo::GetStatus().right_shown);
+  SendViews(sbs, tracked, static_cast<unsigned>(width), static_cast<unsigned>(height));
   SendGeometry(out_width, static_cast<unsigned>(height), sbs);
+  if (tracked && !s_core.poses_refused)
+  {
+    // Before the frame is handed over. A host without it uses its latest GET_VR_FRAME_STATE answer.
+    if (!s_core.environment(RETRO_ENVIRONMENT_PSXR_SET_VIEW_POSES, &poses))
+    {
+      INFO_LOG("The frontend takes no view poses: not sending them again this session");
+      s_core.poses_refused = true;
+    }
+  }
 
   VulkanTexture* vtex = static_cast<VulkanTexture*>(s_core.output_texture.get());
   VulkanTexture* dtex = want_depth ? static_cast<VulkanTexture*>(s_core.depth_texture.get()) : nullptr;
@@ -783,9 +811,8 @@ RETRO_EXPORT void retro_run(void)
   System::ExecuteFrame();
 
   PresentFrame();
-  // PSXR Immersive: tracked views, psxr_ps1_immersive_ok
-  PSXRImmersive::AfterFrame(s_core.environment, g_gpu ? g_gpu->GetDisplayTextureViewWidth() : 0,
-                            g_gpu ? g_gpu->GetDisplayTextureViewHeight() : 0);
+  // PSXR Immersive: psxr_ps1_immersive_ok, the camera shape (the views went with the frame)
+  PSXRImmersive::AfterFrame(s_core.environment);
   OutputAudio();
 }
 
@@ -880,7 +907,9 @@ RETRO_EXPORT void retro_unload_game(void)
     System::ShutdownSystem(false);
   s_core.booted = false;
   s_core.game_path.clear();
-  s_core.views_sbs = false;
+  if (s_core.views_sent)
+    SendViews(false, false, 0, 0); // back to a flat frame
+  s_core.poses_refused = false;
   s_core.geometry_width = s_core.geometry_height = 0;
   s_core.geometry_aspect = 0.0f;
   s_core.depth_refused = false;
