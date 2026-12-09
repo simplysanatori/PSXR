@@ -77,7 +77,15 @@ target_precompile_headers(util PRIVATE "pch.h")
 target_include_directories(util PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_include_directories(util PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_link_libraries(util PUBLIC common simpleini imgui)
-target_link_libraries(util PRIVATE libchdr JPEG::JPEG PNG::PNG WebP::libwebp ZLIB::ZLIB SoundTouch::SoundTouchDLL xxhash Zstd::Zstd reshadefx)
+target_link_libraries(util PRIVATE libchdr JPEG::JPEG PNG::PNG WebP::libwebp ZLIB::ZLIB xxhash Zstd::Zstd reshadefx)
+if(BUILD_LIBRETRO_CORE)
+  # No time stretching in a libretro core (the frontend paces audio), so SoundTouch is a no-op shim.
+  # spirv-cross is only needed for non-Vulkan APIs; just its C header for the declarations.
+  target_include_directories(util PUBLIC "${CMAKE_SOURCE_DIR}/src/psxr-libretro/shim")
+  target_include_directories(util PRIVATE "${CMAKE_SOURCE_DIR}/dep/spirv-cross/include")
+else()
+  target_link_libraries(util PRIVATE SoundTouch::SoundTouchDLL)
+endif()
 
 if(ENABLE_X11)
   target_compile_definitions(util PRIVATE "-DENABLE_X11=1")
@@ -175,7 +183,11 @@ if(ENABLE_VULKAN OR APPLE)
   target_include_directories(util PUBLIC ${SHADERC_INCLUDE_DIR})
 endif()
 
-if(NOT ANDROID)
+if(BUILD_LIBRETRO_CORE)
+  # Host audio/input/HTTP/platform backends come from the core (src/psxr-libretro).
+  target_link_libraries(util PUBLIC freesurround)
+  target_include_directories(util PUBLIC ${FFMPEG_INCLUDE_DIRS})
+elseif(NOT ANDROID)
   target_sources(util PRIVATE
     cubeb_audio_stream.cpp
     sdl_audio_stream.cpp
@@ -252,7 +264,7 @@ elseif(APPLE)
   find_library(QUARTZCORE_LIBRARY QuartzCore)
   target_link_libraries(util PRIVATE ${METAL_LIBRARY} ${QUARTZCORE_LIBRARY} ${IOK_LIBRARY})
   set_source_files_properties(${MAC_SOURCES} PROPERTIES SKIP_PRECOMPILE_HEADERS TRUE)
-elseif(NOT ANDROID)
+elseif(NOT ANDROID AND NOT BUILD_LIBRETRO_CORE)
   target_sources(util PRIVATE
     platform_misc_unix.cpp
   )
@@ -266,7 +278,7 @@ elseif(NOT ANDROID)
   endif()
 endif()
 
-if(NOT WIN32 AND NOT ANDROID)
+if(NOT WIN32 AND NOT ANDROID AND NOT BUILD_LIBRETRO_CORE)
   target_sources(util PRIVATE
     http_downloader_curl.cpp
     http_downloader_curl.h

@@ -24,6 +24,7 @@
 //#include "llvm/Support/Compiler.h"
 //#include "llvm/Support/type_traits.h"
 #include <algorithm>
+#include <cstdint>
 #include <cassert>
 #include <cstddef>
 #include <cstdlib>

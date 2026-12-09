@@ -19,4 +19,7 @@ set(SRCS
 add_library(imgui ${SRCS})
 target_include_directories(imgui PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_include_directories(imgui INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(imgui PUBLIC Freetype::Freetype lunasvg::lunasvg)
+target_link_libraries(imgui PUBLIC Freetype::Freetype)
+if(NOT BUILD_LIBRETRO_CORE)
+  target_link_libraries(imgui PUBLIC lunasvg::lunasvg)
+endif()

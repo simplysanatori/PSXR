@@ -1243,7 +1243,6 @@ std::unique_ptr<GPUDevice> GPUDevice::CreateDeviceForAPI(RenderAPI api)
   X(shaderc_compile_options_set_generate_debug_info)                                                                   \
   X(shaderc_compile_options_set_optimization_level)                                                                    \
   X(shaderc_compile_options_set_target_env)                                                                            \
-  X(shaderc_compilation_status_to_string)                                                                              \
   X(shaderc_compile_into_spv)                                                                                          \
   X(shaderc_result_release)                                                                                            \
   X(shaderc_result_get_length)                                                                                         \
@@ -1302,6 +1301,34 @@ SPIRV_CROSS_MSL_FUNCTIONS(ADD_FUNC)
 #undef ADD_FUNC
 
 } // namespace dyn_libs
+
+// shaderc_compilation_status_to_string() only exists in DuckStation's shaderc fork; stock shaderc lacks it.
+static const char* ShadercStatusToString(shaderc_compilation_status status)
+{
+  switch (status)
+  {
+    case shaderc_compilation_status_success:
+      return "success";
+    case shaderc_compilation_status_invalid_stage:
+      return "invalid_stage";
+    case shaderc_compilation_status_compilation_error:
+      return "compilation_error";
+    case shaderc_compilation_status_internal_error:
+      return "internal_error";
+    case shaderc_compilation_status_null_result_object:
+      return "null_result_object";
+    case shaderc_compilation_status_invalid_assembly:
+      return "invalid_assembly";
+    case shaderc_compilation_status_validation_error:
+      return "validation_error";
+    case shaderc_compilation_status_transformation_error:
+      return "transformation_error";
+    case shaderc_compilation_status_configuration_error:
+      return "configuration_error";
+    default:
+      return "unknown";
+  }
+}
 
 bool dyn_libs::OpenShaderc(Error* error)
 {
@@ -1446,8 +1473,14 @@ bool GPUDevice::CompileGLSLShaderToVulkanSpv(GPUShaderStage stage, GPUShaderLang
 
   dyn_libs::shaderc_compile_options_set_source_language(options, shaderc_source_language_glsl);
   dyn_libs::shaderc_compile_options_set_target_env(options, shaderc_target_env_vulkan, 0);
+#ifdef PSXR_LIBRETRO
+  // The core loads the system's stock shaderc, whose debug-info call takes only the options.
+  if (m_debug_device)
+    dyn_libs::shaderc_compile_options_set_generate_debug_info(options);
+#else
   dyn_libs::shaderc_compile_options_set_generate_debug_info(options, m_debug_device,
                                                             m_debug_device && nonsemantic_debug_info);
+#endif
   dyn_libs::shaderc_compile_options_set_optimization_level(
     options, optimization ? shaderc_optimization_level_performance : shaderc_optimization_level_zero);
 
@@ -1460,8 +1493,8 @@ bool GPUDevice::CompileGLSLShaderToVulkanSpv(GPUShaderStage stage, GPUShaderLang
   {
     const std::string_view errors(result ? dyn_libs::shaderc_result_get_error_message(result) : "null result object");
     Error::SetStringFmt(error, "Failed to compile shader to SPIR-V: {}\n{}",
-                        dyn_libs::shaderc_compilation_status_to_string(status), errors);
-    ERROR_LOG("Failed to compile shader to SPIR-V: {}\n{}", dyn_libs::shaderc_compilation_status_to_string(status),
+                        ShadercStatusToString(status), errors);
+    ERROR_LOG("Failed to compile shader to SPIR-V: {}\n{}", ShadercStatusToString(status),
               errors);
     DumpBadShader(source, errors);
   }
