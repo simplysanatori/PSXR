@@ -4,6 +4,7 @@
 #pragma once
 
 #include "gpu.h"
+#include "psxr_stereo.h"
 #include "texture_replacements.h"
 
 #include "util/gpu_device.h"
@@ -71,6 +72,9 @@ public:
 
   void UpdateDisplay() override;
 
+  // PSXR Geometry 3D and depth hand-over.
+  bool PSXRRenderEyes(GPUTexture* color, GPUTexture* depth, bool sbs) override;
+
 private:
   enum : u32
   {
@@ -115,6 +119,7 @@ private:
     bool check_mask_before_draw = false;
     bool use_depth_buffer = false;
     bool sprite_mode = false;
+    bool psxr_flat_near = false; // PSXR Geometry 3D: a flat PGXP piece past the near limit, kept as HUD
 
     // Returns the render mode for this batch.
     BatchRenderMode GetRenderMode() const;
@@ -127,6 +132,15 @@ private:
     float u_dst_alpha_factor;
     u32 u_interlaced_displayed_field;
     u32 u_set_mask_while_drawing;
+
+    // PSXR Geometry 3D (core/psxr_stereo.h): this draw's eye. All zero: nothing moves.
+    float u_eye_shift;         // NDC of VRAM, signed by eye
+    float u_eye_conv;          // convergence w, 0: everything far
+    float u_hud_shift;         // HUD Depth, NDC of VRAM, signed by eye (2D batches only)
+    float u_camera_zoom;       // 3D Field of View, 1: off
+    float u_eye_view_rect[4];  // the picture in VRAM NDC, pre-flip (left, bottom, right, top), inset a pixel
+    float u_eye_view_center[2];
+    float u_eye_pad[2];
   };
 
   struct RendererStats
@@ -234,6 +248,21 @@ private:
 
   void UpdateDownsamplingLevels();
 
+  // PSXR Geometry 3D (core/psxr_stereo.h).
+  void UpdateDisplayForCurrentEye();
+  bool CreateRightEyeBuffers();
+  void DestroyRightEyeBuffers();
+  void SwapEyes();
+  void SetEyeLeft();
+  void SyncRightEyeFromLeft();
+  void PSXRBeginFrame();
+  void PSXRTagDraw(u8 primitive, bool textured, bool semi_transparent, bool has_depth);
+  void PSXRProbeConvergence(const BatchVertex* vertices, u32 num_vertices);
+  void PSXRSetEyeUniforms(int eye);
+  void SetBatchPSXRFlatNear(bool enabled);
+  template<typename F>
+  void ForEachEye(const F& f);
+
   void DownsampleFramebuffer();
   void DownsampleFramebufferAdaptive(GPUTexture* source, u32 left, u32 top, u32 width, u32 height);
   void DownsampleFramebufferBoxFilter(GPUTexture* source, u32 left, u32 top, u32 width, u32 height);
@@ -329,4 +358,38 @@ private:
 
   // [depth_test][transparency_mode][render_mode][texture_mode][dithering][interlacing][check_mask]
   DimensionalArray<std::unique_ptr<GPUPipeline>, 2, 2, 2, NUM_TEXTURE_MODES, 5, 5, 2> m_batch_pipelines{};
+
+  // PSXR Geometry 3D: the other eye's VRAM (the right eye's while m_eye_swapped is false). Swapped with the
+  // members above by SwapEyes().
+  std::unique_ptr<GPUTexture> m_eye_vram_texture;
+  std::unique_ptr<GPUTexture> m_eye_vram_depth_texture;
+  std::unique_ptr<GPUTexture> m_eye_vram_depth_copy_texture;
+  std::unique_ptr<GPUTexture> m_eye_vram_read_texture;
+  std::unique_ptr<GPUTexture> m_eye_vram_extract_texture;
+  std::unique_ptr<GPUTexture> m_eye_vram_extract_depth_texture;
+  bool m_eye_swapped = false;        // the members hold the right eye's textures
+  bool m_stereo_active = false;      // both eyes drawn this frame
+  bool m_stereo_wanted = false;      // Geometry 3D asked for and possible
+  bool m_right_eye_stale = true;     // the right VRAM must be copied from the left before it is drawn
+  bool m_psxr_want_depth = false;    // keep the shown frame's depth for the host
+  bool m_right_display_valid = false;
+  float m_eye_shift_ndc = 0.0f;      // per eye, VRAM NDC
+  float m_hud_shift_ndc = 0.0f;
+  float m_camera_zoom = 1.0f;
+  float m_eye_view_rect[4] = {};
+  float m_eye_view_center[2] = {};
+  PSXRStereo::ConvergenceEase m_convergence;
+  float m_probe_w[25] = {};          // nearest w at each of the 5x5 probe points this frame (0: none)
+  float m_frame_probe_w = 0.0f;      // this frame's convergence depth from them
+  bool m_frame_probe_found = false;
+  u32 m_frame_draws = 0;
+  u32 m_frame_draws_3d = 0;
+  u32 m_frames_without_3d = 0;
+  PSXRStereo::DrawTag m_last_draw_tag = {};
+
+  // The right eye's display (UpdateDisplay), shown in the right half.
+  GPUTexture* m_right_display_texture = nullptr;
+  GPUTexture* m_right_display_depth = nullptr;
+  s32 m_right_display_view[4] = {};
+  GPUTexture* m_left_display_depth = nullptr;
 };

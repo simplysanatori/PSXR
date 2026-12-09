@@ -34,6 +34,33 @@
 
 Log_SetChannel(GPU_HW);
 
+PSXRStereo::Config& PSXRStereo::GetConfig()
+{
+  static Config config;
+  return config;
+}
+
+PSXRStereo::Status& PSXRStereo::GetStatus()
+{
+  static Status status;
+  return status;
+}
+
+// PSXR Geometry 3D: runs f for the eye whose textures are bound, then (in stereo) for the other one, which stays
+// bound afterwards. f only records GPU work; bookkeeping is done once, outside.
+template<typename F>
+void GPU_HW::ForEachEye(const F& f)
+{
+  f();
+  if (!m_stereo_active)
+    return;
+
+  DeactivateROV();
+  SwapEyes();
+  RestoreDeviceContext();
+  f();
+}
+
 // TODO: instead of full state restore, only restore what changed
 
 static constexpr GPUTexture::Format VRAM_RT_FORMAT = GPUTexture::Format::RGBA8;
@@ -303,6 +330,9 @@ void GPU_HW::Reset(bool clear_vram)
 
 bool GPU_HW::DoState(StateWrapper& sw, GPUTexture** host_texture, bool update_display)
 {
+  // Save states hold the left eye; the right one is copied from it again after a load.
+  SetEyeLeft();
+
   // Need to download local VRAM copy before calling the base class, because it serializes this.
   if (m_sw_renderer)
   {
@@ -370,6 +400,9 @@ bool GPU_HW::DoState(StateWrapper& sw, GPUTexture** host_texture, bool update_di
     ClearVRAMDirtyRectangle();
     SetFullVRAMDirtyRectangle();
     ResetBatchVertexDepth();
+    m_right_eye_stale = true;
+    if (m_stereo_active)
+      SyncRightEyeFromLeft();
   }
 
   return true;
@@ -877,13 +910,19 @@ bool GPU_HW::CreateBuffers()
 
 void GPU_HW::ClearFramebuffer()
 {
-  g_gpu_device->ClearRenderTarget(m_vram_texture.get(), 0);
-  if (m_vram_depth_texture)
+  for (GPUTexture* vram : {m_vram_texture.get(), m_eye_vram_texture.get()})
   {
+    if (vram)
+      g_gpu_device->ClearRenderTarget(vram, 0);
+  }
+  for (GPUTexture* depth : {m_vram_depth_texture.get(), m_eye_vram_depth_texture.get()})
+  {
+    if (!depth)
+      continue;
     if (m_use_rov_for_shader_blend)
-      g_gpu_device->ClearRenderTarget(m_vram_depth_texture.get(), 0xFF);
+      g_gpu_device->ClearRenderTarget(depth, 0xFF);
     else
-      g_gpu_device->ClearDepth(m_vram_depth_texture.get(), m_pgxp_depth_buffer ? 1.0f : 0.0f);
+      g_gpu_device->ClearDepth(depth, m_pgxp_depth_buffer ? 1.0f : 0.0f);
   }
   ClearVRAMDirtyRectangle();
   m_last_depth_z = 1.0f;
@@ -920,6 +959,9 @@ void GPU_HW::DeactivateROV()
 void GPU_HW::DestroyBuffers()
 {
   ClearDisplayTexture();
+  if (m_eye_swapped)
+    SwapEyes();
+  DestroyRightEyeBuffers();
 
   DebugAssert((m_batch_vertex_ptr != nullptr) == (m_batch_index_ptr != nullptr));
   if (m_batch_vertex_ptr)
@@ -1695,6 +1737,22 @@ void GPU_HW::UpdateVRAMReadTexture(bool drawn, bool written)
                                       scaled_rect.width(), scaled_rect.height());
     }
 
+    // PSXR Geometry 3D: the other eye reads its own VRAM.
+    if (m_stereo_active)
+    {
+      if (m_eye_vram_texture->IsMultisampled())
+      {
+        g_gpu_device->ResolveTextureRegion(m_eye_vram_read_texture.get(), 0, 0, 0, 0, m_eye_vram_texture.get(), 0, 0,
+                                           m_eye_vram_texture->GetWidth(), m_eye_vram_texture->GetHeight());
+      }
+      else
+      {
+        g_gpu_device->CopyTextureRegion(m_eye_vram_read_texture.get(), scaled_rect.left, scaled_rect.top, 0, 0,
+                                        m_eye_vram_texture.get(), scaled_rect.left, scaled_rect.top, 0, 0,
+                                        scaled_rect.width(), scaled_rect.height());
+      }
+    }
+
     // m_counters.num_read_texture_updates++;
     rect = INVALID_RECT;
   };
@@ -1748,22 +1806,25 @@ void GPU_HW::CopyAndClearDepthBuffer()
   {
     // Take a copy of the current depth buffer so it can be used when the previous frame/buffer gets scanned out.
     // Don't bother when we're not postprocessing, it'd just be a wasted copy.
-    if (PostProcessing::InternalChain.NeedsDepthBuffer())
+    if (PostProcessing::InternalChain.NeedsDepthBuffer() || m_psxr_want_depth)
     {
       // TODO: Shrink this to only the active area.
       GL_SCOPE("Copy Depth Buffer");
 
-      m_vram_texture->MakeReadyForSampling();
-      g_gpu_device->InvalidateRenderTarget(m_vram_depth_copy_texture.get());
-      g_gpu_device->SetRenderTarget(m_vram_depth_copy_texture.get());
-      g_gpu_device->SetViewportAndScissor(0, 0, m_vram_depth_texture->GetWidth(), m_vram_depth_texture->GetHeight());
-      g_gpu_device->SetTextureSampler(0, m_vram_depth_texture.get(), g_gpu_device->GetNearestSampler());
-      g_gpu_device->SetPipeline(m_copy_depth_pipeline.get());
+      ForEachEye([this]() {
+        m_vram_texture->MakeReadyForSampling();
+        g_gpu_device->InvalidateRenderTarget(m_vram_depth_copy_texture.get());
+        g_gpu_device->SetRenderTarget(m_vram_depth_copy_texture.get());
+        g_gpu_device->SetViewportAndScissor(0, 0, m_vram_depth_texture->GetWidth(),
+                                            m_vram_depth_texture->GetHeight());
+        g_gpu_device->SetTextureSampler(0, m_vram_depth_texture.get(), g_gpu_device->GetNearestSampler());
+        g_gpu_device->SetPipeline(m_copy_depth_pipeline.get());
 
-      const float uniforms[4] = {0.0f, 0.0f, 1.0f, 1.0f};
-      g_gpu_device->PushUniformBuffer(uniforms, sizeof(uniforms));
-      g_gpu_device->Draw(3, 0);
-      RestoreDeviceContext();
+        const float uniforms[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+        g_gpu_device->PushUniformBuffer(uniforms, sizeof(uniforms));
+        g_gpu_device->Draw(3, 0);
+        RestoreDeviceContext();
+      });
     }
 
     m_depth_was_copied = true;
@@ -1776,10 +1837,15 @@ void GPU_HW::ClearDepthBuffer()
 {
   GL_SCOPE("GPU_HW::ClearDepthBuffer()");
   DebugAssert(m_pgxp_depth_buffer);
-  if (m_use_rov_for_shader_blend)
-    g_gpu_device->ClearRenderTarget(m_vram_depth_texture.get(), 0xFF);
-  else
-    g_gpu_device->ClearDepth(m_vram_depth_texture.get(), 1.0f);
+  for (GPUTexture* depth : {m_vram_depth_texture.get(), m_stereo_active ? m_eye_vram_depth_texture.get() : nullptr})
+  {
+    if (!depth)
+      continue;
+    if (m_use_rov_for_shader_blend)
+      g_gpu_device->ClearRenderTarget(depth, 0xFF);
+    else
+      g_gpu_device->ClearDepth(depth, 1.0f);
+  }
   m_last_depth_z = 1.0f;
 }
 
@@ -2217,6 +2283,20 @@ void GPU_HW::CheckForDepthClear(const BatchVertex* vertices, u32 num_vertices)
   m_last_depth_z = average_z;
 }
 
+void GPU_HW::SetBatchPSXRFlatNear(bool enabled)
+{
+  if (m_batch.psxr_flat_near == enabled)
+    return;
+
+  if (m_batch_index_count > 0)
+  {
+    FlushRender();
+    EnsureVertexBufferSpaceForCurrentCommand();
+  }
+
+  m_batch.psxr_flat_near = enabled;
+}
+
 void GPU_HW::SetBatchSpriteMode(bool enabled)
 {
   if (m_batch.sprite_mode == enabled)
@@ -2404,6 +2484,20 @@ void GPU_HW::LoadVertices()
         }
       }
 
+      // PSXR: one draw for has_3d and the layer split; 3D ones probe the convergence depth.
+      PSXRTagDraw(1, textured, rc.transparency_enable, pgxp && valid_w);
+      if (pgxp && valid_w && m_stereo_wanted)
+        PSXRProbeConvergence(vertices.data(), num_vertices);
+      if (pgxp && valid_w && m_stereo_active)
+      {
+        // A HUD the game draws through the GTE (Crash's map title): a piece facing the screen (one w at every
+        // vertex) nearer than the near limit would put it. It stays at the screen like a 2D piece.
+        const float w0 = vertices[0].w;
+        bool flat = (vertices[1].w == w0 && vertices[2].w == w0 && (num_vertices < 4 || vertices[3].w == w0));
+        const float conv = m_convergence.value;
+        SetBatchPSXRFlatNear(flat && conv > 0.0f && w0 * (1.0f + PSXRStereo::kNearLimit) < conv);
+      }
+
       // Use PGXP to exclude primitives that are definitely 3D.
       const bool is_3d = (vertices[0].w != vertices[1].w || vertices[0].w != vertices[2].w);
       if (m_resolution_scale > 1 && !is_3d && rc.quad_polygon)
@@ -2579,6 +2673,7 @@ void GPU_HW::LoadVertices()
 
       // we can split the rectangle up into potentially 8 quads
       SetBatchDepthBuffer(false);
+      PSXRTagDraw(3, rc.texture_enable, rc.transparency_enable, false);
       SetBatchSpriteMode(m_allow_sprite_mode);
       DebugAssert(m_batch_vertex_space >= MAX_VERTICES_FOR_RECTANGLE &&
                   m_batch_index_space >= MAX_VERTICES_FOR_RECTANGLE);
@@ -2661,6 +2756,7 @@ void GPU_HW::LoadVertices()
     case GPUPrimitive::Line:
     {
       SetBatchDepthBuffer(false);
+      PSXRTagDraw(2, rc.texture_enable, rc.transparency_enable, false);
 
       if (!rc.polyline)
       {
@@ -2813,11 +2909,13 @@ bool GPU_HW::BlitVRAMReplacementTexture(const TextureReplacements::ReplacementIm
     0.0f, 0.0f, static_cast<float>(tex->GetWidth()) / static_cast<float>(m_vram_replacement_texture->GetWidth()),
     static_cast<float>(tex->GetHeight()) / static_cast<float>(m_vram_replacement_texture->GetHeight())};
 
-  g_gpu_device->SetTextureSampler(0, m_vram_replacement_texture.get(), g_gpu_device->GetLinearSampler());
-  g_gpu_device->SetPipeline(m_vram_write_replacement_pipeline.get());
-  g_gpu_device->SetViewportAndScissor(dst_x, dst_y, width, height);
-  g_gpu_device->PushUniformBuffer(src_rect, sizeof(src_rect));
-  g_gpu_device->Draw(3, 0);
+  ForEachEye([&]() {
+    g_gpu_device->SetTextureSampler(0, m_vram_replacement_texture.get(), g_gpu_device->GetLinearSampler());
+    g_gpu_device->SetPipeline(m_vram_write_replacement_pipeline.get());
+    g_gpu_device->SetViewportAndScissor(dst_x, dst_y, width, height);
+    g_gpu_device->PushUniformBuffer(src_rect, sizeof(src_rect));
+    g_gpu_device->Draw(3, 0);
+  });
 
   RestoreDeviceContext();
   return true;
@@ -3066,11 +3164,7 @@ void GPU_HW::FillVRAM(u32 x, u32 y, u32 width, u32 height, u32 color)
   GL_INS_FMT("Dirty draw area after: {}", m_vram_dirty_draw_rect);
 
   const bool is_oversized = (((x + width) > VRAM_WIDTH || (y + height) > VRAM_HEIGHT));
-  g_gpu_device->SetPipeline(
-    m_vram_fill_pipelines[BoolToUInt8(is_oversized)][BoolToUInt8(IsInterlacedRenderingEnabled())].get());
-
   const GSVector4i scaled_bounds = bounds.mul32l(GSVector4i(m_resolution_scale));
-  g_gpu_device->SetViewportAndScissor(scaled_bounds);
 
   struct VRAMFillUBOData
   {
@@ -3090,8 +3184,13 @@ void GPU_HW::FillVRAM(u32 x, u32 y, u32 width, u32 height, u32 color)
   uniforms.u_fill_color =
     GPUDevice::RGBA8ToFloat(m_true_color ? color : VRAMRGBA5551ToRGBA8888(VRAMRGBA8888ToRGBA5551(color)));
   uniforms.u_interlaced_displayed_field = GetActiveLineLSB();
-  g_gpu_device->PushUniformBuffer(&uniforms, sizeof(uniforms));
-  g_gpu_device->Draw(3, 0);
+  ForEachEye([&]() {
+    g_gpu_device->SetPipeline(
+      m_vram_fill_pipelines[BoolToUInt8(is_oversized)][BoolToUInt8(IsInterlacedRenderingEnabled())].get());
+    g_gpu_device->SetViewportAndScissor(scaled_bounds);
+    g_gpu_device->PushUniformBuffer(&uniforms, sizeof(uniforms));
+    g_gpu_device->Draw(3, 0);
+  });
 
   RestoreDeviceContext();
 }
@@ -3126,7 +3225,9 @@ void GPU_HW::ReadVRAM(u32 x, u32 y, u32 width, u32 height)
   const s32 uniforms[4] = {copy_rect.left, copy_rect.top, copy_rect.width(), copy_rect.height()};
   g_gpu_device->SetRenderTarget(m_vram_readback_texture.get());
   g_gpu_device->SetPipeline(m_vram_readback_pipeline.get());
-  g_gpu_device->SetTextureSampler(0, m_vram_texture.get(), g_gpu_device->GetNearestSampler());
+  // PSXR Geometry 3D: the CPU sees the left eye.
+  g_gpu_device->SetTextureSampler(0, m_eye_swapped ? m_eye_vram_texture.get() : m_vram_texture.get(),
+                                  g_gpu_device->GetNearestSampler());
   g_gpu_device->SetViewportAndScissor(0, 0, encoded_width, encoded_height);
   g_gpu_device->PushUniformBuffer(uniforms, sizeof(uniforms));
   g_gpu_device->Draw(3, 0);
@@ -3242,20 +3343,23 @@ void GPU_HW::UpdateVRAMOnGPU(u32 x, u32 y, u32 width, u32 height, const void* da
 
   // the viewport should already be set to the full vram, so just adjust the scissor
   const GSVector4i scaled_bounds = bounds.mul32l(GSVector4i(m_resolution_scale));
-  g_gpu_device->SetScissor(scaled_bounds.left, scaled_bounds.top, scaled_bounds.width(), scaled_bounds.height());
-  g_gpu_device->SetPipeline(m_vram_write_pipelines[BoolToUInt8(check_mask && m_write_mask_as_depth)].get());
-  g_gpu_device->PushUniformBuffer(&uniforms, sizeof(uniforms));
+  ForEachEye([&]() {
+    g_gpu_device->SetScissor(scaled_bounds.left, scaled_bounds.top, scaled_bounds.width(), scaled_bounds.height());
+    g_gpu_device->SetPipeline(m_vram_write_pipelines[BoolToUInt8(check_mask && m_write_mask_as_depth)].get());
+    g_gpu_device->PushUniformBuffer(&uniforms, sizeof(uniforms));
+    if (upload_texture)
+    {
+      g_gpu_device->SetTextureSampler(0, upload_texture.get(), g_gpu_device->GetNearestSampler());
+      g_gpu_device->Draw(3, 0);
+    }
+    else
+    {
+      g_gpu_device->SetTextureBuffer(0, m_vram_upload_buffer.get());
+      g_gpu_device->Draw(3, 0);
+    }
+  });
   if (upload_texture)
-  {
-    g_gpu_device->SetTextureSampler(0, upload_texture.get(), g_gpu_device->GetNearestSampler());
-    g_gpu_device->Draw(3, 0);
     g_gpu_device->RecycleTexture(std::move(upload_texture));
-  }
-  else
-  {
-    g_gpu_device->SetTextureBuffer(0, m_vram_upload_buffer.get());
-    g_gpu_device->Draw(3, 0);
-  }
 
   RestoreDeviceContext();
 }
@@ -3321,11 +3425,13 @@ void GPU_HW::CopyVRAM(u32 src_x, u32 src_y, u32 dst_x, u32 dst_y, u32 width, u32
 
     // VRAM read texture should already be bound.
     const GSVector4i dst_bounds_scaled = dst_bounds.mul32l(GSVector4i(m_resolution_scale));
-    g_gpu_device->SetViewportAndScissor(dst_bounds_scaled);
-    g_gpu_device->SetPipeline(
-      m_vram_copy_pipelines[BoolToUInt8(m_GPUSTAT.check_mask_before_draw && m_write_mask_as_depth)].get());
-    g_gpu_device->PushUniformBuffer(&uniforms, sizeof(uniforms));
-    g_gpu_device->Draw(3, 0);
+    ForEachEye([&]() {
+      g_gpu_device->SetViewportAndScissor(dst_bounds_scaled);
+      g_gpu_device->SetPipeline(
+        m_vram_copy_pipelines[BoolToUInt8(m_GPUSTAT.check_mask_before_draw && m_write_mask_as_depth)].get());
+      g_gpu_device->PushUniformBuffer(&uniforms, sizeof(uniforms));
+      g_gpu_device->Draw(3, 0);
+    });
     RestoreDeviceContext();
 
     if (m_GPUSTAT.check_mask_before_draw && !m_pgxp_depth_buffer)
@@ -3334,11 +3440,10 @@ void GPU_HW::CopyVRAM(u32 src_x, u32 src_y, u32 dst_x, u32 dst_y, u32 width, u32
     return;
   }
 
-  GPUTexture* src_tex = m_vram_texture.get();
   const bool overlaps_with_self = src_bounds.rintersects(dst_bounds);
-  if (!g_gpu_device->GetFeatures().texture_copy_to_self || overlaps_with_self)
+  const bool copy_from_read_texture = (!g_gpu_device->GetFeatures().texture_copy_to_self || overlaps_with_self);
+  if (copy_from_read_texture)
   {
-    src_tex = m_vram_read_texture.get();
     if (intersect_with_draw || intersect_with_write)
       UpdateVRAMReadTexture(intersect_with_draw, intersect_with_write);
   }
@@ -3368,11 +3473,20 @@ void GPU_HW::CopyVRAM(u32 src_x, u32 src_y, u32 dst_x, u32 dst_y, u32 width, u32
     m_current_depth++;
   }
 
-  g_gpu_device->CopyTextureRegion(m_vram_texture.get(), dst_x * m_resolution_scale, dst_y * m_resolution_scale, 0, 0,
-                                  src_tex, src_x * m_resolution_scale, src_y * m_resolution_scale, 0, 0,
-                                  width * m_resolution_scale, height * m_resolution_scale);
-  if (src_tex != m_vram_texture.get())
-    m_vram_read_texture->MakeReadyForSampling();
+  // PSXR Geometry 3D: each eye copies within its own VRAM (no render target needed).
+  for (const bool other_eye : {false, true})
+  {
+    if (other_eye && !m_stereo_active)
+      break;
+    GPUTexture* vram = other_eye ? m_eye_vram_texture.get() : m_vram_texture.get();
+    GPUTexture* read = other_eye ? m_eye_vram_read_texture.get() : m_vram_read_texture.get();
+    GPUTexture* src_tex = copy_from_read_texture ? read : vram;
+    g_gpu_device->CopyTextureRegion(vram, dst_x * m_resolution_scale, dst_y * m_resolution_scale, 0, 0, src_tex,
+                                    src_x * m_resolution_scale, src_y * m_resolution_scale, 0, 0,
+                                    width * m_resolution_scale, height * m_resolution_scale);
+    if (src_tex != vram)
+      read->MakeReadyForSampling();
+  }
 }
 
 void GPU_HW::DispatchRenderCommand()
@@ -3563,38 +3677,43 @@ void GPU_HW::FlushRender()
 
   GL_INS_FMT("Dirty draw area: {}", m_vram_dirty_draw_rect);
 
-  if (m_batch_ubo_dirty)
-  {
-    g_gpu_device->UploadUniformBuffer(&m_batch_ubo_data, sizeof(m_batch_ubo_data));
-    // m_counters.num_ubo_updates++;
-    m_batch_ubo_dirty = false;
-  }
+  // PSXR Geometry 3D: the batch is drawn for each eye, the eye already bound first (one target change a flush).
+  const auto draw_batch = [&]() {
+    PSXRSetEyeUniforms(m_stereo_active ? (m_eye_swapped ? 1 : -1) : 0);
+    if (m_batch_ubo_dirty)
+    {
+      g_gpu_device->UploadUniformBuffer(&m_batch_ubo_data, sizeof(m_batch_ubo_data));
+      // m_counters.num_ubo_updates++;
+      m_batch_ubo_dirty = false;
+    }
 
-  if (m_wireframe_mode != GPUWireframeMode::OnlyWireframe)
-  {
-    if (NeedsShaderBlending(m_batch.transparency_mode, m_batch.texture_mode, m_batch.check_mask_before_draw) ||
-        m_rov_active || (m_use_rov_for_shader_blend && m_pgxp_depth_buffer))
+    if (m_wireframe_mode != GPUWireframeMode::OnlyWireframe)
     {
-      DrawBatchVertices(BatchRenderMode::ShaderBlend, index_count, base_index, base_vertex);
+      if (NeedsShaderBlending(m_batch.transparency_mode, m_batch.texture_mode, m_batch.check_mask_before_draw) ||
+          m_rov_active || (m_use_rov_for_shader_blend && m_pgxp_depth_buffer))
+      {
+        DrawBatchVertices(BatchRenderMode::ShaderBlend, index_count, base_index, base_vertex);
+      }
+      else if (NeedsTwoPassRendering())
+      {
+        DrawBatchVertices(BatchRenderMode::OnlyOpaque, index_count, base_index, base_vertex);
+        DrawBatchVertices(BatchRenderMode::OnlyTransparent, index_count, base_index, base_vertex);
+      }
+      else
+      {
+        DrawBatchVertices(m_batch.GetRenderMode(), index_count, base_index, base_vertex);
+      }
     }
-    else if (NeedsTwoPassRendering())
-    {
-      DrawBatchVertices(BatchRenderMode::OnlyOpaque, index_count, base_index, base_vertex);
-      DrawBatchVertices(BatchRenderMode::OnlyTransparent, index_count, base_index, base_vertex);
-    }
-    else
-    {
-      DrawBatchVertices(m_batch.GetRenderMode(), index_count, base_index, base_vertex);
-    }
-  }
 
-  if (m_wireframe_mode != GPUWireframeMode::Disabled)
-  {
-    // This'll be less than ideal, but wireframe is for debugging, so take the perf hit.
-    DeactivateROV();
-    g_gpu_device->SetPipeline(m_wireframe_pipeline.get());
-    g_gpu_device->DrawIndexed(index_count, base_index, base_vertex);
-  }
+    if (m_wireframe_mode != GPUWireframeMode::Disabled)
+    {
+      // This'll be less than ideal, but wireframe is for debugging, so take the perf hit.
+      DeactivateROV();
+      g_gpu_device->SetPipeline(m_wireframe_pipeline.get());
+      g_gpu_device->DrawIndexed(index_count, base_index, base_vertex);
+    }
+  };
+  ForEachEye(draw_batch);
 }
 
 void GPU_HW::UpdateDisplay()
@@ -3602,6 +3721,42 @@ void GPU_HW::UpdateDisplay()
   FlushRender();
   DeactivateROV();
 
+  // PSXR Geometry 3D: the left eye is the game's display as ever; the right eye's is made the same way from its
+  // VRAM and kept for PSXRRenderEyes(). Interlaced, 24-bit and downsampled output show the left eye in both.
+  SetEyeLeft();
+  UpdateDisplayForCurrentEye();
+  m_left_display_depth = m_display_depth_buffer;
+  m_right_display_valid = false;
+  if (m_stereo_active && m_display_texture && !g_settings.debugging.show_vram && !IsInterlacedDisplayEnabled() &&
+      !m_GPUSTAT.display_area_color_depth_24 && m_downsample_mode == GPUDownsampleMode::Disabled)
+  {
+    GPUTexture* const left_texture = m_display_texture;
+    GPUTexture* const left_depth = m_display_depth_buffer;
+    const s32 left_view[4] = {m_display_texture_view_x, m_display_texture_view_y, m_display_texture_view_width,
+                              m_display_texture_view_height};
+    SwapEyes();
+    RestoreDeviceContext();
+    UpdateDisplayForCurrentEye();
+    if (m_display_texture)
+    {
+      m_right_display_texture = m_display_texture;
+      m_right_display_depth = m_display_depth_buffer;
+      m_right_display_view[0] = m_display_texture_view_x;
+      m_right_display_view[1] = m_display_texture_view_y;
+      m_right_display_view[2] = m_display_texture_view_width;
+      m_right_display_view[3] = m_display_texture_view_height;
+      m_right_display_valid = true;
+    }
+    SwapEyes();
+    RestoreDeviceContext();
+    SetDisplayTexture(left_texture, left_depth, left_view[0], left_view[1], left_view[2], left_view[3]);
+  }
+
+  PSXRBeginFrame();
+}
+
+void GPU_HW::UpdateDisplayForCurrentEye()
+{
   GL_SCOPE("UpdateDisplay()");
 
   if (g_settings.debugging.show_vram)
@@ -3632,9 +3787,9 @@ void GPU_HW::UpdateDisplay()
   const u32 line_skip = BoolToUInt32(interlaced && m_GPUSTAT.vertical_resolution);
   bool drew_anything = false;
 
-  // Don't bother grabbing depth if postfx doesn't need it.
+  // Don't bother grabbing depth if postfx (or the PSXR host) doesn't need it.
   GPUTexture* depth_source = (!m_GPUSTAT.display_area_color_depth_24 && m_pgxp_depth_buffer &&
-                              PostProcessing::InternalChain.NeedsDepthBuffer()) ?
+                              (PostProcessing::InternalChain.NeedsDepthBuffer() || m_psxr_want_depth)) ?
                                (m_depth_was_copied ? m_vram_depth_copy_texture.get() : m_vram_depth_texture.get()) :
                                nullptr;
 
@@ -4024,4 +4179,354 @@ std::unique_ptr<GPU> GPU::CreateHardwareRenderer()
     return nullptr;
 
   return gpu;
+}
+
+//////////////////////////////////////////////////////////////////////////
+// PSXR Geometry 3D (core/psxr_stereo.h)
+//////////////////////////////////////////////////////////////////////////
+
+void GPU_HW::SwapEyes()
+{
+  std::swap(m_vram_texture, m_eye_vram_texture);
+  std::swap(m_vram_depth_texture, m_eye_vram_depth_texture);
+  std::swap(m_vram_depth_copy_texture, m_eye_vram_depth_copy_texture);
+  std::swap(m_vram_read_texture, m_eye_vram_read_texture);
+  std::swap(m_vram_extract_texture, m_eye_vram_extract_texture);
+  std::swap(m_vram_extract_depth_texture, m_eye_vram_extract_depth_texture);
+  m_eye_swapped = !m_eye_swapped;
+}
+
+void GPU_HW::SetEyeLeft()
+{
+  if (!m_eye_swapped)
+    return;
+
+  DeactivateROV();
+  SwapEyes();
+  RestoreDeviceContext();
+}
+
+bool GPU_HW::CreateRightEyeBuffers()
+{
+  DebugAssert(!m_eye_swapped);
+  if (m_eye_vram_texture && m_eye_vram_texture->GetWidth() == m_vram_texture->GetWidth() &&
+      m_eye_vram_texture->GetHeight() == m_vram_texture->GetHeight() &&
+      m_eye_vram_texture->GetSamples() == m_vram_texture->GetSamples() &&
+      (m_eye_vram_depth_texture != nullptr) == (m_vram_depth_texture != nullptr) &&
+      (m_eye_vram_depth_copy_texture != nullptr) == (m_vram_depth_copy_texture != nullptr))
+  {
+    return true;
+  }
+
+  DestroyRightEyeBuffers();
+
+  const auto same_as = [](const GPUTexture* tex) {
+    return g_gpu_device->FetchTexture(tex->GetWidth(), tex->GetHeight(), 1, 1, tex->GetSamples(), tex->GetType(),
+                                      tex->GetFormat());
+  };
+  if (!(m_eye_vram_texture = same_as(m_vram_texture.get())) ||
+      (m_vram_depth_texture && !(m_eye_vram_depth_texture = same_as(m_vram_depth_texture.get()))) ||
+      (m_vram_depth_copy_texture && !(m_eye_vram_depth_copy_texture = same_as(m_vram_depth_copy_texture.get()))) ||
+      !(m_eye_vram_read_texture = same_as(m_vram_read_texture.get())))
+  {
+    ERROR_LOG("PSXR: no memory for the right eye's VRAM, staying mono");
+    DestroyRightEyeBuffers();
+    return false;
+  }
+
+  GL_OBJECT_NAME(m_eye_vram_texture, "VRAM Texture (right eye)");
+  INFO_LOG("PSXR: right eye VRAM {}x{}", m_eye_vram_texture->GetWidth(), m_eye_vram_texture->GetHeight());
+  m_right_eye_stale = true;
+  return true;
+}
+
+void GPU_HW::DestroyRightEyeBuffers()
+{
+  DebugAssert(!m_eye_swapped);
+  m_stereo_active = false;
+  m_right_display_valid = false;
+  m_right_display_texture = nullptr;
+  m_right_display_depth = nullptr;
+  g_gpu_device->RecycleTexture(std::move(m_eye_vram_extract_depth_texture));
+  g_gpu_device->RecycleTexture(std::move(m_eye_vram_extract_texture));
+  g_gpu_device->RecycleTexture(std::move(m_eye_vram_read_texture));
+  g_gpu_device->RecycleTexture(std::move(m_eye_vram_depth_copy_texture));
+  g_gpu_device->RecycleTexture(std::move(m_eye_vram_depth_texture));
+  g_gpu_device->RecycleTexture(std::move(m_eye_vram_texture));
+  m_right_eye_stale = true;
+}
+
+void GPU_HW::SyncRightEyeFromLeft()
+{
+  SetEyeLeft();
+  if (!m_eye_vram_texture)
+    return;
+
+  GL_SCOPE("PSXR: right eye VRAM from the left");
+  const auto copy = [](GPUTexture* dst, GPUTexture* src) {
+    if (dst && src)
+      g_gpu_device->CopyTextureRegion(dst, 0, 0, 0, 0, src, 0, 0, 0, 0, src->GetWidth(), src->GetHeight());
+  };
+  copy(m_eye_vram_texture.get(), m_vram_texture.get());
+  copy(m_eye_vram_depth_texture.get(), m_vram_depth_texture.get());
+  copy(m_eye_vram_depth_copy_texture.get(), m_vram_depth_copy_texture.get());
+  copy(m_eye_vram_read_texture.get(), m_vram_read_texture.get());
+  m_right_eye_stale = false;
+  RestoreDeviceContext();
+}
+
+void GPU_HW::PSXRTagDraw(u8 primitive, bool textured, bool semi_transparent, bool has_depth)
+{
+  // The 2D layer split (Diorama) will bucket draws from this; for now it feeds has_3d.
+  m_last_draw_tag = {m_frame_draws,
+                     primitive,
+                     textured,
+                     semi_transparent,
+                     has_depth,
+                     m_draw_mode.mode_reg.bits,
+                     m_draw_mode.palette_reg.bits};
+  m_frame_draws++;
+  m_frame_draws_3d += BoolToUInt32(has_depth);
+}
+
+void GPU_HW::PSXRProbeConvergence(const BatchVertex* vertices, u32 num_vertices)
+{
+  // Azahar's convergence probe (vk_depth_shift.cpp PROBE_FRAG, W-buffer case) reads the depth at 25 points (5x5)
+  // of the middle of the picture, 20% to 80% on both axes. Here each 3D polygon is tested against those points
+  // and the nearest w at each point is kept (the visible one, with the depth test), interpolated as 1/w (linear
+  // on the screen). PSXRBeginFrame turns them into the convergence depth.
+  const GSVector4i area = m_clamped_drawing_area;
+  const float ax = static_cast<float>(area.left), ay = static_cast<float>(area.top);
+  const float aw = static_cast<float>(area.width()), ah = static_cast<float>(area.height());
+
+  const auto probe_triangle = [&](const BatchVertex& v0, const BatchVertex& v1, const BatchVertex& v2) {
+    const float det = (v1.y - v2.y) * (v0.x - v2.x) + (v2.x - v1.x) * (v0.y - v2.y);
+    if (std::abs(det) < 1e-6f || !(v0.w > PSXRStereo::kWBufferLayerEps) || !(v1.w > PSXRStereo::kWBufferLayerEps) ||
+        !(v2.w > PSXRStereo::kWBufferLayerEps))
+    {
+      return;
+    }
+    const float min_x = std::min({v0.x, v1.x, v2.x}), max_x = std::max({v0.x, v1.x, v2.x});
+    const float min_y = std::min({v0.y, v1.y, v2.y}), max_y = std::max({v0.y, v1.y, v2.y});
+    for (u32 j = 0; j < 5; j++)
+    {
+      const float py = ay + (0.2f + 0.15f * static_cast<float>(j)) * ah;
+      if (py < min_y || py > max_y)
+        continue;
+      for (u32 i = 0; i < 5; i++)
+      {
+        const float px = ax + (0.2f + 0.15f * static_cast<float>(i)) * aw;
+        if (px < min_x || px > max_x)
+          continue;
+        const float b0 = ((v1.y - v2.y) * (px - v2.x) + (v2.x - v1.x) * (py - v2.y)) / det;
+        const float b1 = ((v2.y - v0.y) * (px - v2.x) + (v0.x - v2.x) * (py - v2.y)) / det;
+        const float b2 = 1.0f - b0 - b1;
+        if (b0 < 0.0f || b1 < 0.0f || b2 < 0.0f)
+          continue;
+        const float w = 1.0f / (b0 / v0.w + b1 / v1.w + b2 / v2.w);
+        float& slot = m_probe_w[j * 5 + i];
+        if (slot <= 0.0f || w < slot)
+          slot = w;
+      }
+    }
+  };
+
+  probe_triangle(vertices[0], vertices[1], vertices[2]);
+  if (num_vertices == 4)
+    probe_triangle(vertices[1], vertices[2], vertices[3]);
+}
+
+void GPU_HW::PSXRSetEyeUniforms(int eye)
+{
+  const bool is_3d = (eye != 0 && m_batch.use_depth_buffer && !m_batch.psxr_flat_near);
+  const float eye_f = static_cast<float>(eye);
+  const float shift = is_3d ? eye_f * m_eye_shift_ndc : 0.0f;
+  const float hud = (eye != 0 && !is_3d) ? eye_f * m_hud_shift_ndc : 0.0f;
+  const float zoom = is_3d ? m_camera_zoom : 1.0f;
+  const float conv = m_convergence.value;
+
+  // The batch's drawing area, in the shader's pre-flip VRAM NDC, inset a native pixel: HUD Depth leaves vertices
+  // on its edges (full-screen passes) alone, 3D Field of View zooms around its middle.
+  const GSVector4i area = m_clamped_drawing_area;
+  const float rect[4] = {static_cast<float>(area.left + 1) / 512.0f - 1.0f,
+                         1.0f - static_cast<float>(area.bottom - 1) / 256.0f,
+                         static_cast<float>(area.right - 1) / 512.0f - 1.0f,
+                         1.0f - static_cast<float>(area.top + 1) / 256.0f};
+  const float center[2] = {(rect[0] + rect[2]) * 0.5f, (rect[1] + rect[3]) * 0.5f};
+
+  BatchUBOData& u = m_batch_ubo_data;
+  if (u.u_eye_shift != shift || u.u_eye_conv != conv || u.u_hud_shift != hud || u.u_camera_zoom != zoom ||
+      std::memcmp(u.u_eye_view_rect, rect, sizeof(rect)) != 0 ||
+      std::memcmp(u.u_eye_view_center, center, sizeof(center)) != 0)
+  {
+    u.u_eye_shift = shift;
+    u.u_eye_conv = conv;
+    u.u_hud_shift = hud;
+    u.u_camera_zoom = zoom;
+    std::memcpy(u.u_eye_view_rect, rect, sizeof(rect));
+    std::memcpy(u.u_eye_view_center, center, sizeof(center));
+    m_batch_ubo_dirty = true;
+  }
+}
+
+void GPU_HW::PSXRBeginFrame()
+{
+  // Called at the end of UpdateDisplay (v-blank): the frame just shown is counted, the next one set up.
+  const PSXRStereo::Config& cfg = PSXRStereo::GetConfig();
+  PSXRStereo::Status& status = PSXRStereo::GetStatus();
+
+  status.draws = m_frame_draws;
+  status.draws_3d = m_frame_draws_3d;
+  if (m_frame_draws_3d >= PSXRStereo::kHas3DDraws)
+  {
+    m_frames_without_3d = 0;
+    status.has_3d = true;
+  }
+  else if (status.has_3d && ++m_frames_without_3d >= PSXRStereo::kHas3DOffFrames)
+  {
+    status.has_3d = false;
+  }
+  status.stereo_drawn = m_stereo_active;
+
+  m_psxr_want_depth = cfg.depth || cfg.mode == PSXRStereo::Mode::ZBuffer;
+  const bool wanted = (cfg.mode == PSXRStereo::Mode::Geometry);
+  if (wanted && !m_pgxp_depth_buffer && !m_stereo_wanted)
+    WARNING_LOG("PSXR: Geometry 3D needs the PGXP depth buffer, which this GPU/renderer lacks: staying mono");
+  m_stereo_wanted = wanted && m_pgxp_depth_buffer;
+
+  const bool active = m_stereo_wanted && status.has_3d;
+  if (active && !m_stereo_active)
+  {
+    SetEyeLeft();
+    if (CreateRightEyeBuffers())
+    {
+      SyncRightEyeFromLeft();
+      m_stereo_active = true;
+      INFO_LOG("PSXR: Geometry 3D on ({} 3D draws last frame)", m_frame_draws_3d);
+    }
+  }
+  else if (!active && m_stereo_active)
+  {
+    SetEyeLeft();
+    m_stereo_active = false;
+    m_right_display_valid = false;
+    INFO_LOG("PSXR: Geometry 3D off ({})", m_stereo_wanted ? "no 3D for a while" : "mode changed");
+  }
+  if (!m_stereo_wanted && m_eye_vram_texture)
+  {
+    SetEyeLeft();
+    DestroyRightEyeBuffers();
+  }
+
+  // Per eye: a share of the picture's width (display_vram_width native pixels) in VRAM NDC (1024 pixels = 2).
+  const float picture_ndc = static_cast<float>(std::max<u16>(m_crtc_state.display_vram_width, 1)) / 512.0f;
+  m_eye_shift_ndc = PSXRStereo::ShiftPerEye(cfg.separation_pct) * picture_ndc;
+  m_hud_shift_ndc = PSXRStereo::HudDepthNdc(cfg.hud_depth) * 0.5f * picture_ndc;
+  m_camera_zoom = static_cast<float>(std::clamp<u32>(cfg.fov_pct, 100, 160)) / 100.0f;
+  // Azahar's balanced convergence: 1 / mix(mean of 1/w, largest 1/w, 0.25) over the points that hit 3D; a frame
+  // whose points are all at one depth (a flat full-screen pass) gives none.
+  {
+    float sum_inv = 0.0f, max_inv = 0.0f, min_w = 2.0f, max_w = -1.0f;
+    u32 n = 0;
+    for (float& w : m_probe_w)
+    {
+      if (w > PSXRStereo::kWBufferLayerEps)
+      {
+        sum_inv += 1.0f / w;
+        max_inv = std::max(max_inv, 1.0f / w);
+        min_w = std::min(min_w, w);
+        max_w = std::max(max_w, w);
+        n++;
+      }
+      w = 0.0f;
+    }
+    m_frame_probe_found = (n > 0 && (max_w - min_w) > 1e-4f);
+    const float mid_inv = n ? (sum_inv / static_cast<float>(n)) * 0.75f + max_inv * 0.25f : 0.0f;
+    m_frame_probe_w = mid_inv > 0.0f ? std::clamp(1.0f / mid_inv, 0.0f, 2.0f) : 0.0f;
+  }
+  status.convergence_w = m_convergence.Add(m_frame_probe_w, m_frame_probe_found);
+  static u32 s_log_frames = 0;
+  if (m_stereo_active && (++s_log_frames % 300) == 1)
+  {
+    INFO_LOG("PSXR: {} 3D of {} draws, probe {} ({}), convergence w {:.4f}, shift {:.4f} NDC per eye",
+             m_frame_draws_3d, m_frame_draws, m_frame_probe_w, m_frame_probe_found ? "found" : "none",
+             status.convergence_w, m_eye_shift_ndc);
+  }
+
+  m_frame_probe_found = false;
+  m_frame_probe_w = 0.0f;
+  m_frame_draws = 0;
+  m_frame_draws_3d = 0;
+}
+
+bool GPU_HW::PSXRRenderEyes(GPUTexture* color, GPUTexture* depth, bool sbs)
+{
+  FlushRender();
+  DeactivateROV();
+
+  const s32 eye_width = static_cast<s32>(sbs ? color->GetWidth() / 2 : color->GetWidth());
+  const s32 eye_height = static_cast<s32>(color->GetHeight());
+  GSVector4i display_rect, draw_rect;
+  CalculateDrawRect(eye_width, eye_height, true, false, &display_rect, &draw_rect);
+
+  // 3D Convergence: each eye's picture moves sideways (Azahar's ConvergenceOffset), clipped to its half.
+  const s32 conv_px =
+    sbs ? static_cast<s32>(std::lround(PSXRStereo::ConvergenceShare(PSXRStereo::GetConfig().convergence) *
+                                       static_cast<float>(draw_rect.width()))) :
+          0;
+
+  g_gpu_device->ClearRenderTarget(color, GPUDevice::DEFAULT_CLEAR_COLOR);
+  if (depth)
+    g_gpu_device->ClearRenderTarget(depth, 0xFFFFFFFFu); // R32F 1.0: far, nothing drawn
+
+  GPUTexture* const left_texture = m_display_texture;
+  GPUTexture* const left_depth = m_left_display_depth;
+  const s32 left_view[4] = {m_display_texture_view_x, m_display_texture_view_y, m_display_texture_view_width,
+                            m_display_texture_view_height};
+  const bool right_valid = m_right_display_valid && m_stereo_active;
+
+  bool ok = true;
+  for (u32 eye = 0; eye < (sbs ? 2u : 1u); eye++)
+  {
+    const s32 half_x = static_cast<s32>(eye) * eye_width;
+    const s32 dx = half_x + (sbs ? (eye ? conv_px : -conv_px) : 0);
+    const GSVector4i eye_rect = draw_rect.add32(GSVector4i(dx, 0, dx, 0));
+    const GSVector4i clip = GSVector4i(half_x, 0, half_x + eye_width, eye_height);
+
+    GPUTexture* tex = left_texture;
+    GPUTexture* dep = left_depth;
+    const s32* view = left_view;
+    if (eye == 1 && right_valid)
+    {
+      tex = m_right_display_texture;
+      dep = m_right_display_depth;
+      view = m_right_display_view;
+    }
+    if (!tex)
+      continue;
+
+    SetDisplayTexture(tex, dep, view[0], view[1], view[2], view[3]);
+    ok &= RenderDisplay(color, display_rect, eye_rect, false, &clip);
+
+    if (depth && dep && m_copy_depth_pipeline)
+    {
+      dep->MakeReadyForSampling();
+      g_gpu_device->SetRenderTarget(depth);
+      g_gpu_device->SetPipeline(m_copy_depth_pipeline.get());
+      g_gpu_device->SetTextureSampler(0, dep, g_gpu_device->GetNearestSampler());
+      const float rcp_w = 1.0f / static_cast<float>(dep->GetWidth());
+      const float rcp_h = 1.0f / static_cast<float>(dep->GetHeight());
+      const float uniforms[4] = {static_cast<float>(view[0]) * rcp_w, static_cast<float>(view[1]) * rcp_h,
+                                 static_cast<float>(view[2]) * rcp_w, static_cast<float>(view[3]) * rcp_h};
+      g_gpu_device->PushUniformBuffer(uniforms, sizeof(uniforms));
+      g_gpu_device->SetViewport(eye_rect);
+      g_gpu_device->SetScissor(eye_rect.rintersect(clip));
+      g_gpu_device->Draw(3, 0);
+    }
+  }
+
+  if (left_texture)
+    SetDisplayTexture(left_texture, left_depth, left_view[0], left_view[1], left_view[2], left_view[3]);
+  RestoreDeviceContext();
+  return ok;
 }

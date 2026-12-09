@@ -1985,7 +1985,8 @@ bool GPU::PresentDisplay()
   return RenderDisplay(nullptr, display_rect, draw_rect, !g_settings.debugging.show_vram);
 }
 
-bool GPU::RenderDisplay(GPUTexture* target, const GSVector4i display_rect, const GSVector4i draw_rect, bool postfx)
+bool GPU::RenderDisplay(GPUTexture* target, const GSVector4i display_rect, const GSVector4i draw_rect, bool postfx,
+                        const GSVector4i* clip)
 {
   GL_SCOPE_FMT("RenderDisplay: {}", draw_rect);
 
@@ -2125,7 +2126,15 @@ bool GPU::RenderDisplay(GPUTexture* target, const GSVector4i display_rect, const
 
     g_gpu_device->PushUniformBuffer(&uniforms, sizeof(uniforms));
 
-    g_gpu_device->SetViewportAndScissor(real_draw_rect);
+    if (clip)
+    {
+      g_gpu_device->SetViewport(real_draw_rect);
+      g_gpu_device->SetScissor(real_draw_rect.rintersect(*clip));
+    }
+    else
+    {
+      g_gpu_device->SetViewportAndScissor(real_draw_rect);
+    }
     g_gpu_device->Draw(3, 0);
   }
 
