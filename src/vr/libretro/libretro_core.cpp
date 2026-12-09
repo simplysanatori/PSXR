@@ -918,7 +918,7 @@ void PresentToHeadset(unsigned width, unsigned height)
   // host3d test fixture: PSXR_TEST_TRACKED=1 takes every frame as drawn for the eyes the XR thread located last
   // (a fake tracked core frame: the projection layer path without an Immersive core).
   static const bool test_tracked = std::getenv("PSXR_TEST_TRACKED") != nullptr;
-  if (test_tracked)
+  if (test_tracked && s_xr)
   {
     PSXR::VR::CoreFrame::EyeView eyes[2];
     if (s_xr->LatestViews(eyes, nullptr))
@@ -965,6 +965,15 @@ void PresentToHeadset(unsigned width, unsigned height)
   // carries the upscale).
   if (s_core)
     f.color.scale = f.right.scale = PSXR::VR::Post::NativeScale(s_core->Console(), f.eye_rect[0].width, f.eye_rect[0].height);
+  // PSXR qt-cores: no headset, the host shows it (pcsx2-qt's Flat: RunHooks::presented).
+  if (!s_xr)
+  {
+    f.wait_semaphores = s.image_semaphores.empty() ? nullptr : s.image_semaphores.data();
+    f.wait_semaphore_count = static_cast<uint32_t>(s.image_semaphores.size());
+    s_core->Presented(f);
+    s.image_semaphores.clear(); // waited once
+    return;
+  }
   // Fast Forward: the core runs on while the headset shows what it can; a frame the headset isn't
   // ready for is skipped, not waited for.
   if (s_core && s_core->FastForward() && s_xr->FrameInFlight())
@@ -989,7 +998,7 @@ void VideoRefresh(const void* data, unsigned width, unsigned height, size_t pitc
     s.frame_width = width;
     s.frame_height = height;
     s.frames_presented++;
-    if (s_xr)
+    if (s_xr || (s_core && s_core->HasPresented()))
       PresentToHeadset(width, height);
     s.have_depth = false; // the depth is this frame's only
   }
