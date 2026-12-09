@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "libretro.h"
+#include "PSXRImmersive.h" // PSXR Immersive
 
 // PSXR: the experimental view calls (95-96) as PPSSPP's libretro.h has them (and PSXR's host,
 // src/vr/libretro/psxr_libretro_vr.h); 3rdparty/libretro/libretro.h predates them. Stereo 3D tells
@@ -45,6 +46,7 @@
 #define RETRO_ENVIRONMENT_SET_VIDEO_VIEWS (95 | RETRO_ENVIRONMENT_EXPERIMENTAL)
 #define RETRO_VIDEO_VIEW_EYE_LEFT 1
 #define RETRO_VIDEO_VIEW_EYE_RIGHT 2
+#define RETRO_VIDEO_VIEWS_FLAG_TRACKED (1 << 0)
 enum retro_vr_reference_space
 {
 	RETRO_VR_REFERENCE_SPACE_LOCAL = 0,
@@ -1099,6 +1101,15 @@ static struct retro_core_option_v2_definition kOptionDefinitions[] = {
 		"Draws the game once for each eye, side by side in one frame.",
 		nullptr, "video",
 		{{"disabled", nullptr}, {"enabled", nullptr}, {nullptr, nullptr}}, "disabled"},
+	// PSXR Immersive: the head moves the game's camera (games with a VR camera profile).
+	{"armsx2_immersive", "Immersive", "Immersive",
+		"The headset turns the game's own camera, for games with a VR camera profile.",
+		nullptr, "video",
+		{{"disabled", nullptr}, {"enabled", nullptr}, {nullptr, nullptr}}, "disabled"},
+	// PSXR: read back by the frontend (the core sets it with RETRO_ENVIRONMENT_SET_VARIABLE); not a setting.
+	{"armsx2_immersive_ok", "Immersive Available (read only)", "Immersive Available (read only)",
+		nullptr, nullptr, "video",
+		{{"false", nullptr}, {"true", nullptr}, {nullptr, nullptr}}, "false"},
 	{"armsx2_texture_filtering", "Texture Filtering", "Texture Filtering",
 		"Bilinear (PS2) filters as the game requests. Forced filters everything, which smooths textures "
 		"but can blur 2D elements; the sprite-excluding variant protects UI sprites.",
@@ -1168,7 +1179,8 @@ static struct retro_core_option_v2_definition kOptionDefinitions[] = {
 };
 
 // PSXR: the eyes last sent with SET_VIDEO_VIEWS (retro_run); a new game starts flat.
-static bool s_views_stereo = false;
+static bool s_views_stereo = false;  // views were sent (stereo, or Immersive's tracked mono)
+static bool s_views_tracked = false; // PSXR Immersive: the last views carried RETRO_VIDEO_VIEWS_FLAG_TRACKED
 static u32 s_views_eye[2][4] = {};
 
 static struct retro_core_options_v2 kOptionsV2 = {kOptionCategories, kOptionDefinitions};
@@ -1196,6 +1208,8 @@ static struct retro_variable kCoreVariables[] = {
 	{"armsx2_mipmapping", "Hardware mipmapping; enabled|disabled"},
 	{"armsx2_fxaa", "FXAA; disabled|enabled"},
 	{"armsx2_stereo", "Stereo 3D; disabled|enabled"},
+	{"armsx2_immersive", "Immersive; disabled|enabled"},                       // PSXR Immersive
+	{"armsx2_immersive_ok", "Immersive Available (read only); false|true"},    // PSXR: read back
 	{"armsx2_texture_filtering", "Texture filtering; Bilinear (PS2)|Nearest|Bilinear (Forced)|Bilinear (Forced excluding sprites)"},
 	{"armsx2_anisotropic_filtering", "Anisotropic filtering; 0|2|4|8|16"},
 	{"armsx2_sw_threads", "Software renderer threads; 2|0|1|3|4"},
@@ -1403,6 +1417,8 @@ static void ApplyCoreOptions(bool startup)
 		const bool stereo = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && !std::strcmp(var.value, "enabled");
 		s_base_settings->SetStringValue("EmuCore/GS", "StereoMode",
 			Pcsx2Config::GSOptions::StereoModeNames[static_cast<int>(stereo ? GSStereoMode::FullSideBySide : GSStereoMode::Off)]);
+
+		PSXRImmersive::ApplyOptions(environ_cb); // PSXR Immersive
 
 		var = {"armsx2_ee_cycle_rate", nullptr};
 		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
@@ -2274,6 +2290,8 @@ RETRO_API void retro_unload_game(void)
 	GLLibretro::AbortPacing(); // same, for the GL handoff
 #endif
 	s_views_stereo = false; // the next game's first frame says again
+	s_views_tracked = false;
+	PSXRImmersive::Reset(); // PSXR Immersive
 	std::memset(s_views_eye, 0, sizeof(s_views_eye));
 	s_shutdown_requested.store(true, std::memory_order_release);
 	if (VMManager::HasValidVM())
@@ -2312,6 +2330,8 @@ RETRO_API void retro_run(void)
 	bool options_updated = false;
 	if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &options_updated) && options_updated)
 		ApplyCoreOptions(false);
+
+	PSXRImmersive::BeforeFrame(environ_cb); // PSXR Immersive: the head for the EE's next vsync
 
 	// M3 input: forward the libretro joypads straight into the DualShock2
 	// bind slots (bypasses InputManager entirely).
@@ -2404,21 +2424,40 @@ RETRO_API void retro_run(void)
 				environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &geometry);
 			}
 			// PSXR: each eye's part of the frame, sent when it changes (none: a flat frame again).
-			if (frame.stereo != s_views_stereo || (frame.stereo && std::memcmp(frame.eye, s_views_eye, sizeof(s_views_eye)) != 0))
+			// PSXR Immersive: a frame the head's pose went into is TRACKED; without stereo both eyes get the
+			// whole (mono) frame, so a tracked frame always has its two views.
+			const bool tracked = PSXRImmersive::Tracked();
+			u32 eye[2][4];
+			std::memcpy(eye, frame.eye, sizeof(eye));
+			if (!frame.stereo && tracked)
 			{
-				s_views_stereo = frame.stereo;
-				std::memcpy(s_views_eye, frame.eye, sizeof(s_views_eye));
+				for (unsigned i = 0; i < 2; i++)
+				{
+					eye[i][0] = 0;
+					eye[i][1] = 0;
+					eye[i][2] = frame.width;
+					eye[i][3] = frame.height;
+				}
+			}
+			const bool has_views = frame.stereo || tracked;
+			if (has_views != s_views_stereo || tracked != s_views_tracked ||
+				(has_views && std::memcmp(eye, s_views_eye, sizeof(s_views_eye)) != 0))
+			{
+				s_views_stereo = has_views;
+				s_views_tracked = tracked;
+				std::memcpy(s_views_eye, eye, sizeof(s_views_eye));
 				static retro_video_view views[2];
 				for (unsigned i = 0; i < 2; i++)
 				{
-					views[i] = {frame.eye[i][0], frame.eye[i][1], frame.eye[i][2], frame.eye[i][3], 0,
+					views[i] = {eye[i][0], eye[i][1], eye[i][2], eye[i][3], 0,
 						i == 0 ? static_cast<unsigned>(RETRO_VIDEO_VIEW_EYE_LEFT) : static_cast<unsigned>(RETRO_VIDEO_VIEW_EYE_RIGHT),
-						frame.eye[i][3] ? static_cast<float>(frame.eye[i][2]) / static_cast<float>(frame.eye[i][3]) : 0.0f};
+						eye[i][3] ? static_cast<float>(eye[i][2]) / static_cast<float>(eye[i][3]) : 0.0f};
 				}
 				static retro_video_views info;
 				info = {};
-				info.views = frame.stereo ? views : nullptr;
-				info.num_views = frame.stereo ? 2 : 0;
+				info.views = has_views ? views : nullptr;
+				info.num_views = has_views ? 2 : 0;
+				info.flags = tracked ? RETRO_VIDEO_VIEWS_FLAG_TRACKED : 0;
 				info.reference_space = RETRO_VR_REFERENCE_SPACE_LOCAL;
 				environ_cb(RETRO_ENVIRONMENT_SET_VIDEO_VIEWS, &info);
 			}
@@ -2523,6 +2562,8 @@ RETRO_API void retro_run(void)
 			environ_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &av);
 		}
 	}
+
+	PSXRImmersive::AfterFrame(environ_cb); // PSXR Immersive: the armsx2_immersive_ok read-back
 
 	// M3 audio: drain whatever SPU2 mixed since the last retro_run out of the
 	// (null-backend) stream ring and hand it to the frontend.
@@ -2641,6 +2682,8 @@ RETRO_API bool retro_unserialize(const void* data, size_t size)
 		ok = SaveState_UnzipFromBuffer(zip_data, static_cast<size_t>(zip_size), &error);
 		if (!ok)
 			Console.ErrorFmt("retro_unserialize failed: {}", error.GetDescription());
+		else
+			PSXRImmersive::OnStateLoaded(); // PSXR Immersive
 	}, true);
 
 #ifdef ENABLE_VULKAN
