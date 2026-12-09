@@ -119,7 +119,10 @@ if [[ "$FLAVOR" == xrelite ]]; then
 fi
 
 echo "[4/5] Packaging"
-"$BUILD_TOOLS/aapt2" link -o "$STAGE/unaligned.apk" -I "$ANDROID_JAR" --manifest "$MANIFEST" \
+# Debug-key builds are debuggable (run-as for the app's files); release and CI builds are not.
+DEBUG_MODE=()
+[[ -n "${PSXR_RELEASE:-}${PSXR_UNSIGNED:-}" ]] || DEBUG_MODE=(--debug-mode)
+"$BUILD_TOOLS/aapt2" link -o "$STAGE/unaligned.apk" -I "$ANDROID_JAR" --manifest "$MANIFEST" "${DEBUG_MODE[@]}" \
     -A "$STAGE/assets" --min-sdk-version "$MIN_SDK" --target-sdk-version 34 \
     --version-code "$VERSION_CODE" --version-name "$VERSION" --replace-version
 cp "$STAGE/dex/classes.dex" "$STAGE/apk/"
