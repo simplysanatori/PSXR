@@ -9,6 +9,8 @@ add_test(NAME psxr_layer_buckets_test COMMAND psxr_layer_buckets_test)
 add_library(psxr-libretro SHARED
   host_backends.cpp
   libretro_core.cpp
+  disc_control.cpp
+  disc_control.h
   immersive.cpp
   immersive.h
   layers.cpp

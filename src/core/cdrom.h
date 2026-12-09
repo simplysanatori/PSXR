@@ -20,6 +20,9 @@ bool DoState(StateWrapper& sw);
 bool HasMedia();
 const std::string& GetMediaFileName();
 const CDImage* GetMedia();
+/// PSXR disc control: replies the game got with the shell-open bit set, and commands it sent (counts since boot).
+u32 PSXRShellOpenReplies();
+u32 PSXRCommands();
 DiscRegion GetDiscRegion();
 bool IsMediaPS1Disc();
 bool IsMediaAudioCD();

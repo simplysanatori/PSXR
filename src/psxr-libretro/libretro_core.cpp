@@ -46,6 +46,7 @@
 #include "psxr_libretro_foveation.h"
 #include "test_host/psxr_libretro_vr.h"
 
+#include "disc_control.h" // PSXR disc control
 #include "immersive.h" // PSXR Immersive (ps1-immersive lane)
 #include "layers.h"    // PSXR layers (ps1-layers lane)
 
@@ -387,6 +388,7 @@ static bool BootSystem()
 
   Error error;
   SystemBootParameters params(s_core.game_path);
+  params.media_playlist_index = PSXRDisc::BootIndex();
   if (!System::BootSystem(std::move(params), &error))
   {
     ERROR_LOG("Failed to boot '{}': {}", s_core.game_path, error.GetDescription());
@@ -396,6 +398,7 @@ static bool BootSystem()
   }
 
   s_core.booted = true;
+  PSXRDisc::OnBooted();
   return true;
 }
 
@@ -890,21 +893,29 @@ RETRO_EXPORT void retro_run(void)
 
   PresentFrame();
   PerfTick();
+  PSXRDisc::AfterFrame();
   // PSXR Immersive: psxr_ps1_immersive_ok, the camera shape (the views went with the frame)
   PSXRImmersive::AfterFrame(s_core.environment);
   OutputAudio();
 }
 
+// A libretro state is DuckStation's raw state behind PSXR's disc header (which disc of an .m3u, tray open or shut):
+// the raw state has no media, its file header does (PSXRDisc).
 RETRO_EXPORT size_t retro_serialize_size(void)
 {
-  return System::GetMaxRawStateSize();
+  const size_t raw = System::GetMaxRawStateSize();
+  return raw ? (PSXRDisc::StateHeaderSize() + raw) : 0;
 }
 
 RETRO_EXPORT bool retro_serialize(void* data, size_t size)
 {
   Error error;
   size_t written = 0;
-  if (!System::SaveRawState(std::span<u8>(static_cast<u8*>(data), size), &written, &error))
+  const size_t header = PSXRDisc::StateHeaderSize();
+  if (size < header)
+    return false;
+  PSXRDisc::WriteStateHeader(static_cast<u8*>(data));
+  if (!System::SaveRawState(std::span<u8>(static_cast<u8*>(data) + header, size - header), &written, &error))
   {
     ERROR_LOG("retro_serialize failed: {}", error.GetDescription());
     return false;
@@ -916,12 +927,15 @@ RETRO_EXPORT bool retro_serialize(void* data, size_t size)
 RETRO_EXPORT bool retro_unserialize(const void* data, size_t size)
 {
   Error error;
-  if (!System::LoadRawState(std::span<const u8>(static_cast<const u8*>(data), size), &error))
+  // The state's disc first (DoState restores the drive around it); a state without the header loads as it is.
+  const size_t skip = PSXRDisc::ReadStateHeader(static_cast<const u8*>(data), size);
+  if (!System::LoadRawState(std::span<const u8>(static_cast<const u8*>(data) + skip, size - skip), &error))
   {
     ERROR_LOG("retro_unserialize failed: {}", error.GetDescription());
     return false;
   }
   PSXRImmersive::OnStateLoaded(); // PSXR Immersive
+  PSXRDisc::OnStateLoaded();      // PSXR disc control: the state's disc is in
   PSXRStereo::GetStatus().boot_grace = 0;
 
   return true;
@@ -942,11 +956,12 @@ RETRO_EXPORT bool retro_load_game(const retro_game_info* game)
 
   // The disc must open now: the system boots later (context_reset), and a boot that fails there leaves the frontend
   // showing black. A broken .m3u (an entry that doesn't resolve), a missing or bad image: no game, and the reason.
+  std::unique_ptr<CDImage> disc;
   {
     Error error;
     const char* path = game->path;
     const bool program = System::IsExeFileName(path) || System::IsPsfFileName(path);
-    if (program ? !FileSystem::FileExists(path) : !CDImage::Open(path, false, &error))
+    if (program ? !FileSystem::FileExists(path) : !(disc = CDImage::Open(path, false, &error)))
     {
       ERROR_LOG("Can't load '{}': {}", path, program ? "the file doesn't exist" : error.GetDescription());
       return false;
@@ -954,6 +969,7 @@ RETRO_EXPORT bool retro_load_game(const retro_game_info* game)
   }
 
   s_core.game_path = game->path;
+  PSXRDisc::OnLoadGame(s_core.environment, s_core.game_path, std::move(disc)); // the discs of an .m3u
 
   retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
   s_core.environment(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format);
@@ -1019,6 +1035,7 @@ RETRO_EXPORT void retro_unload_game(void)
   PSXRStereo::GetStatus() = {};
   PSXRImmersive::Reset(s_core.environment); // PSXR Immersive
   PSXRLayers::Reset();                      // PSXR layers (ps1-layers lane)
+  PSXRDisc::Reset();
 }
 
 RETRO_EXPORT unsigned retro_get_region(void)
