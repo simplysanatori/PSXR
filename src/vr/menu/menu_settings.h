@@ -46,6 +46,11 @@ enum class SettingId : int {
     // Edit Controls
     ShareButtons,
     Geometry3D, ///< PSXR vr-stereo: Settings, Display (PS2)
+    // PSXR shaders: Settings, Display (Azahar VR's rows, vr/post)
+    Shader,
+    CustomShader, ///< a file name in the store, a number on the row (vr/post/shader_files.h)
+    ShaderStrength,
+    CrtCurvature,
     Count,
 };
 
@@ -97,6 +102,8 @@ struct SettingOption {
     std::string tooltip; ///< Azahar's ExplainOption; empty: the row's
 };
 
+struct SettingState;
+
 struct SettingRow {
     SettingId id = SettingId::None;
     std::string key; ///< in the settings store ("VR/screen_distance")
@@ -121,6 +128,8 @@ struct SettingRow {
     /// Shown only while this setting has this value (Key Colour under Chroma Key).
     SettingId shown_with = SettingId::None;
     double shown_value = 0.0;
+    /// PSXR shaders: shown only while this says so (Shader Strength while a curated shader is on).
+    bool (*shown_if)(const SettingState& state) = nullptr;
 };
 
 /// Every row, in menu order.
@@ -160,7 +169,7 @@ struct SettingState {
 };
 
 /// Why a row can't be changed.
-enum class Lock { None, GlobalOnly, NoGame, CannotCurve, NoImmersive };
+enum class Lock { None, GlobalOnly, NoGame, CannotCurve, NoImmersive, NoScreen };
 
 /// Whether the row is on the menu at all (console, controllers, shown_with).
 bool IsShown(const SettingRow& row, const SettingState& state);

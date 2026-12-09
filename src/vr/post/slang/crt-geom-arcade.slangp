@@ -1,0 +1,8 @@
+shaders = 1
+shader0 = crt-geom.slang
+filter_linear0 = true
+parameters = "CURVATURE;CORNERS;SCANLINE;BRIGHT"
+CURVATURE = "0.22"
+CORNERS = "0.11"
+SCANLINE = "0.85"
+BRIGHT = "1.14"

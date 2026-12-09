@@ -45,8 +45,12 @@ if(NOT MSVC)
 	target_compile_options(psxr_vr PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 endif()
 
-# The VR menu (no XR or Vulkan): the canvas, the Material 3 kit and the menu itself.
 enable_testing()
+
+# PSXR shaders: the post-process pass (in psxr_vr) and its CPU half (the menu's Shader rows).
+add_subdirectory(post)
+
+# The VR menu (no XR or Vulkan): the canvas, the Material 3 kit and the menu itself.
 add_subdirectory(ui)
 add_subdirectory(menu)
 
