@@ -224,7 +224,17 @@ void PageFaultHandler::SignalHandler(int sig, siginfo_t* info, void* ctx)
 bool PageFaultHandler::Install(Error* error)
 {
   std::unique_lock lock(s_exception_handler_mutex);
-  AssertMsg(!s_installed, "Page fault handler has already been installed.");
+
+  // PSXR: the libretro core can be initialised again in the same process, and the host puts its own handlers back
+  // between cores. Already ours: nothing to do. Replaced since: take SIGSEGV again.
+  if (s_installed)
+  {
+    struct sigaction current;
+    if (sigaction(SIGSEGV, nullptr, &current) == 0 && (current.sa_flags & SA_SIGINFO) &&
+        current.sa_sigaction == SignalHandler)
+      return true;
+    s_installed = false;
+  }
 
   struct sigaction sa;
 
