@@ -49,7 +49,7 @@ add_subdirectory(menu)
 enable_testing()
 
 # The controller drawings (PadArt) and the input layer between OpenXR actions and the cores.
-foreach(dir padart input libretro)
+foreach(dir padart input pointer libretro)
 	if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${dir}/CMakeLists.txt")
 		add_subdirectory(${dir})
 	endif()
