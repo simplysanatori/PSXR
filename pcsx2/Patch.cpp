@@ -131,6 +131,7 @@ namespace Patch
 	static std::vector<PatchGroup> s_gamedb_patches;
 	static std::vector<PatchGroup> s_game_patches;
 	static std::vector<PatchGroup> s_cheat_patches;
+	static std::vector<PatchGroup> s_frontend_cheats; // PSXR: SetFrontendCheats
 
 	static u32 s_gamedb_counts = 0;
 	static u32 s_patches_counts = 0;
@@ -954,6 +955,9 @@ void Patch::UpdateActivePatches(bool reload_enabled_list, bool verbose, bool ver
 	if (EmuConfig.EnableCheats)
 		c_count = EnablePatches(
 			&s_cheat_patches, s_enabled_cheats, apply_new_patches ? &s_just_enabled_cheats : nullptr);
+	// PSXR: a libretro frontend's cheats, unlabelled (always on); none under Hardcore.
+	if (!s_frontend_cheats.empty() && !Achievements::IsHardcoreModeActive())
+		c_count += EnablePatches(&s_frontend_cheats, std::vector<std::string>(), nullptr);
 	s_cheats_counts = c_count;
 	if (c_count > 0)
 		message.append_format("{}{}", message.empty() ? "" : "\n",
@@ -1036,6 +1040,20 @@ bool Patch::ReloadPatchAffectingOptions()
 
 	// Return true if any config setting changed
 	return current_ar != EmuConfig.GS.AspectRatio || custom_aspect_ratio != EmuConfig.CurrentCustomAspectRatio || current_interlace != EmuConfig.GS.InterlaceMode;
+}
+
+void Patch::SetFrontendCheats(const std::vector<std::string>& pnach_texts)
+{
+	// s_active_patches points into the groups: the old ones go only after the active list is made again.
+	std::vector<PatchGroup> old;
+	old.swap(s_frontend_cheats);
+	u32 count = 0;
+	for (const std::string& text : pnach_texts)
+		count += LoadPatchesFromString(&s_frontend_cheats, text);
+	for (PatchGroup& group : s_frontend_cheats)
+		group.name.clear(); // a [name] header makes no difference here: on
+	Console.WriteLnFmt("Patch: {} frontend cheat line(s) from {} code(s).", count, pnach_texts.size());
+	UpdateActivePatches(false, false, false, false);
 }
 
 void Patch::UnloadPatches()

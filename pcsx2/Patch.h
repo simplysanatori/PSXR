@@ -176,6 +176,11 @@ namespace Patch
 	extern bool ReloadPatchAffectingOptions();
 	extern void UnloadPatches();
 
+	/// PSXR: the cheats a libretro frontend hands over (retro_cheat_set), each pnach text ("patch=1,EE,..." lines).
+	/// Always on (the frontend chose them), not under Hardcore; patch=1 lines apply from the next vsync, patch=0
+	/// at the next boot. Kept across boots until set again. CPU thread.
+	extern void SetFrontendCheats(const std::vector<std::string>& pnach_texts);
+
 	/// Functions for Dynamic EE patching.
 	extern void LoadDynamicPatches(const std::vector<DynamicPatch>& patches);
 	extern void ApplyDynamicPatches(u32 pc);

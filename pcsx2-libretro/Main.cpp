@@ -171,6 +171,7 @@ struct retro_psxr_foveation {
 #include "pcsx2/PerformanceMetrics.h"
 #include "pcsx2/SaveState.h"
 #include "pcsx2/Memory.h"
+#include "pcsx2/Patch.h"
 #include "pcsx2/SIO/Pad/Pad.h"
 #include "pcsx2/SIO/Pad/PadBase.h"
 #include "pcsx2/SIO/Pad/PadDualshock2.h"
@@ -375,13 +376,22 @@ bool LibretroCore::InitializeConfig()
 // no clipboard, no native file picker)
 //////////////////////////////////////////////////////////////////////////
 
+// PSXR settings entries (armsx2_ini), below ApplyCoreOptions.
+static std::string s_ini_value;
+static void RestoreIniPairs();
+static void SetIniPairs(const std::string& value);
+
 void Host::CommitBaseSettingChanges()
 {
 	if (!s_base_settings)
 		return;
+	// PSXR: armsx2_ini's pairs are the frontend's for this run, not the user's settings.
+	const std::string ini = s_ini_value;
+	RestoreIniPairs();
 	Error err;
 	if (!s_base_settings->Save(&err))
 		Console.ErrorFmt("Failed to save settings: {}", err.GetDescription());
+	SetIniPairs(ini);
 }
 
 void Host::LoadSettings(SettingsInterface& si, std::unique_lock<std::mutex>& lock)
@@ -1236,6 +1246,10 @@ static struct retro_core_option_v2_definition kOptionDefinitions[] = {
 		"Hands the shown frame's depth to the frontend (PSXR's Z-Buffer 3D).", nullptr, "video",
 		{{"disabled", nullptr}, {"enabled", nullptr}, {nullptr, nullptr}}, "disabled"},
 	// ---- end PSXR depth ----
+	// PSXR settings entries: free text the frontend sets ("Section/Key=value;...").
+	{"armsx2_ini", "Extra Settings", "Extra Settings",
+		"Settings the frontend sets for this game, \"Section/Key=value\" pairs separated by ';'.", nullptr, "system",
+		{{"", nullptr}, {nullptr, nullptr}}, ""},
 	{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, {{nullptr, nullptr}}, nullptr},
 };
 
@@ -1256,6 +1270,9 @@ static struct retro_variable kCoreVariables[] = {
 	{"armsx2_renderer", "GS renderer (restart); Software"},
 #endif
 	{"armsx2_upscale", "Internal resolution; 1x|2x|3x|4x|5x|6x|7x|8x"},
+	// PSXR settings entries (the mods lane's catalogue): free text from the frontend, "Section/Key=value" pairs
+	// separated by ';' (e.g. "EmuCore/GS/AspectRatio=16:9" is section "EmuCore/GS": the last '/' before '=' ends it).
+	{"armsx2_ini", "Extra settings (set by the frontend); "},
 	{"armsx2_aspect_ratio", "Aspect ratio; Auto 4:3/3:2|4:3|16:9|Stretch"},
 	{"armsx2_deinterlacing", "Deinterlacing; Automatic|Off|Weave TFF|Weave BFF|Bob TFF|Bob BFF|Blend TFF|Blend BFF|Adaptive TFF|Adaptive BFF"},
 	{"armsx2_no_interlacing_patches", "No-interlacing patches (restart); disabled|enabled"},
@@ -1346,6 +1363,64 @@ static void PopulateBiosOptions(retro_environment_t cb)
 	}
 }
 
+// PSXR settings entries (armsx2_ini): each pair set on the base layer, with what the layer had before, put back
+// before the next value is set and around every save (the pairs never reach armsx2-libretro.ini).
+struct IniPair
+{
+	std::string section, key;
+	bool had = false;
+	std::string before;
+};
+static std::vector<IniPair> s_ini_pairs;
+
+static void RestoreIniPairs()
+{
+	for (auto it = s_ini_pairs.rbegin(); it != s_ini_pairs.rend(); ++it)
+	{
+		if (it->had)
+			s_base_settings->SetStringValue(it->section.c_str(), it->key.c_str(), it->before.c_str());
+		else
+			s_base_settings->DeleteValue(it->section.c_str(), it->key.c_str());
+	}
+	s_ini_pairs.clear();
+}
+
+static void SetIniPairs(const std::string& value)
+{
+	std::string_view rest = value;
+	while (!rest.empty())
+	{
+		const size_t semi = rest.find(';');
+		const std::string_view pair = StringUtil::StripWhitespace(rest.substr(0, semi));
+		rest = semi == std::string_view::npos ? std::string_view() : rest.substr(semi + 1);
+		const size_t eq = pair.find('=');
+		const size_t slash = eq == std::string_view::npos ? std::string_view::npos : pair.rfind('/', eq);
+		if (eq == std::string_view::npos || slash == std::string_view::npos || slash == 0)
+		{
+			if (!pair.empty())
+				Console.WarningFmt("armsx2_ini: '{}' is no Section/Key=value", pair);
+			continue;
+		}
+		IniPair p;
+		p.section = std::string(StringUtil::StripWhitespace(pair.substr(0, slash)));
+		p.key = std::string(StringUtil::StripWhitespace(pair.substr(slash + 1, eq - slash - 1)));
+		const std::string val(StringUtil::StripWhitespace(pair.substr(eq + 1)));
+		if (p.section.empty() || p.key.empty())
+			continue;
+		const bool seen = std::any_of(s_ini_pairs.begin(), s_ini_pairs.end(),
+			[&p](const IniPair& q) { return q.section == p.section && q.key == p.key; });
+		if (!seen)
+		{
+			p.had = s_base_settings->GetStringValue(p.section.c_str(), p.key.c_str(), &p.before);
+			s_ini_pairs.push_back(p);
+		}
+		s_base_settings->SetStringValue(p.section.c_str(), p.key.c_str(), val.c_str());
+		if (value != s_ini_value)
+			Console.WriteLnFmt("armsx2_ini: {}/{} = {}", p.section, p.key, val);
+	}
+	s_ini_value = value;
+}
+
 static void ApplyCoreOptions(bool startup)
 {
 	if (!s_base_settings)
@@ -1354,6 +1429,7 @@ static void ApplyCoreOptions(bool startup)
 	struct retro_variable var;
 	{
 		auto lock = Host::GetSettingsLock();
+		RestoreIniPairs(); // the options below, then this value's pairs over them
 
 		var = {"armsx2_renderer", nullptr};
 		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && startup)
@@ -1622,6 +1698,9 @@ static void ApplyCoreOptions(bool startup)
 				multitap == 0 ? "off" : multitap == 1 ? "in port 1" : multitap == 2 ? "in port 2" : "in ports 1 and 2",
 				s_lr_count);
 		}
+
+		var = {"armsx2_ini", nullptr};
+		SetIniPairs(environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value ? var.value : "");
 	}
 
 	if (startup)
@@ -2778,12 +2857,38 @@ RETRO_API bool retro_unserialize(const void* data, size_t size)
 	return ok;
 }
 
+// PSXR cheats: the frontend's codes by index, each pnach text (one or more "patch=1,EE,0x00123456,word,0x00000001"
+// lines); the enabled ones go to PCSX2's patches (Patch::SetFrontendCheats) on the CPU thread.
+static std::vector<std::pair<bool, std::string>> s_frontend_cheats;
+
+static void SendFrontendCheats()
+{
+	std::vector<std::string> texts;
+	for (const auto& [enabled, code] : s_frontend_cheats)
+		if (enabled && !code.empty())
+			texts.push_back(code);
+	Host::RunOnCPUThread([texts = std::move(texts)]() { Patch::SetFrontendCheats(texts); });
+}
+
 RETRO_API void retro_cheat_reset(void)
 {
+	s_frontend_cheats.clear();
+	SendFrontendCheats();
 }
 
 RETRO_API void retro_cheat_set(unsigned index, bool enabled, const char* code)
 {
+	if (index >= 4096)
+		return;
+	if (s_frontend_cheats.size() <= index)
+		s_frontend_cheats.resize(index + 1);
+	std::string text = code ? code : "";
+	// One line a patch: "\r\n" and ';' (a frontend's one-line form) split as '\n' does.
+	for (char& ch : text)
+		if (ch == '\r' || ch == ';')
+			ch = '\n';
+	s_frontend_cheats[index] = {enabled, std::move(text)};
+	SendFrontendCheats();
 }
 
 RETRO_API unsigned retro_get_region(void)
@@ -2791,12 +2896,13 @@ RETRO_API unsigned retro_get_region(void)
 	return RETRO_REGION_NTSC;
 }
 
+// PSXR: EE RAM as system RAM (cheat tools, the test host's peek=).
 RETRO_API void* retro_get_memory_data(unsigned id)
 {
-	return nullptr;
+	return (id == RETRO_MEMORY_SYSTEM_RAM && eeMem && VMManager::HasValidVM()) ? eeMem->Main : nullptr;
 }
 
 RETRO_API size_t retro_get_memory_size(unsigned id)
 {
-	return 0;
+	return (id == RETRO_MEMORY_SYSTEM_RAM && eeMem && VMManager::HasValidVM()) ? Ps2MemSize::MainRam : 0;
 }
