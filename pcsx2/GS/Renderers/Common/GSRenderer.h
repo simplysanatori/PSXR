@@ -7,6 +7,7 @@
 #include "GS/GS.h"
 #include "GS/MultiISA.h"
 #include "GS/Renderers/Common/GSFieldShiftDetector.h"
+#include "GS/Renderers/Common/GSPsxrDepth.h"
 #include <memory>
 #include <string>
 
@@ -101,6 +102,11 @@ private:
 
 protected:
 	GSVector2i m_real_size{0, 0};
+
+	// PSXR depth (GSPsxrDepth.h): what GetOutput found for each circuit while psxr_depth is on,
+	// and the merged circuits the present maps onto the canvas. GS thread only.
+	GSPsxrDepth::Source m_psxr_src[2];
+	std::vector<GSPsxrDepth::Circuit> m_psxr_circuits;
 
 	virtual GSTexture* GetOutput(int i, float& scale, int& y_offset) = 0;
 	virtual GSTexture* GetFeedbackOutput(float& scale) { return nullptr; }

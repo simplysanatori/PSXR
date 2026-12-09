@@ -716,6 +716,9 @@ private:
 	std::array<VkPipeline, static_cast<int>(PresentShader::Count)> m_present{};
 	std::array<VkPipeline, static_cast<int>(PresentShader::Count)> m_dxr_present{};
 	std::array<VkPipeline, 2> m_merge{};
+	// PSXR depth: the depth canvas pass (PsxrDepthDraw), built the first time it runs.
+	VkPipeline m_psxr_depth_pipeline = VK_NULL_HANDLE;
+	bool m_psxr_depth_drawn = false; ///< this present drew a depth canvas (EndPresent hands it over)
 	std::array<VkPipeline, NUM_INTERLACE_SHADERS> m_interlace{};
 	VkPipeline m_colclip_setup_pipelines[3][2] = {}; // [depth slot][feedback_loop]
 	VkPipeline m_colclip_finish_pipelines[3][2] = {}; // [depth slot][feedback_loop]
@@ -999,6 +1002,7 @@ public:
 
 	PresentResult DoBeginPresent(bool frame_skip) override;
 	void EndPresent() override;
+	void PsxrDepthDraw(const std::vector<GSPsxrDepth::Quad>& quads) override;
 	bool IsDisplayXRCapturing() const override { return m_dxr_capturing; }
 	bool IsPresenting() const;
 

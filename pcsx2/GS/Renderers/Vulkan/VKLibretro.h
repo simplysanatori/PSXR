@@ -80,6 +80,11 @@ namespace VKLibretro
 		// pixels (x, y, width, height); swapped eyes are already swapped here.
 		bool stereo = false;
 		u32 eye[2][4] = {};
+		// PSXR depth: the frame's depth canvas (GSPsxrDepth.h; R32F, the frame's size and
+		// rectangles, 0 far, 1 near), shader-readable. Null: none for this frame.
+		VkImage depth_image = VK_NULL_HANDLE;
+		VkImageView depth_view = VK_NULL_HANDLE;
+		VkFormat depth_format = VK_FORMAT_UNDEFINED;
 	};
 	void PublishFrame(const Frame& frame);
 	bool ConsumeFrame(Frame* out_frame); // true if a new frame arrived since the last consume

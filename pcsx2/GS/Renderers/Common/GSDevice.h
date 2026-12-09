@@ -11,6 +11,7 @@
 #include "GS/Renderers/Common/GSFastList.h"
 #include "GS/Renderers/Common/GSGPUProfile.h"
 #include "GS/Renderers/Common/GSInterlaceModePolicy.h"
+#include "GS/Renderers/Common/GSPsxrDepth.h"
 #include "GS/Renderers/Common/GSShaderEnums.h"
 #include "GS/Renderers/Common/GSTexture.h"
 #include "GS/Renderers/Common/GSVertex.h"
@@ -2477,6 +2478,11 @@ public:
 	/// Otherwise: lets go of whatever an earlier capture allocated. A renderer that cannot capture
 	/// keeps this no-op and never sets GSRemotePlay::g_renderer_captures.
 	virtual void RemotePlayVSync(GSTexture* src, const GSVector4& src_uv, const GSVector4& area) {}
+
+	/// PSXR depth (GSPsxrDepth.h): draws this present's depth canvas, the presentation's size, from
+	/// `quads` (outside a render pass, before the present opens), for EndPresent to hand to the
+	/// libretro frontend with the frame. A device without it keeps this no-op: no depth is sent.
+	virtual void PsxrDepthDraw(const std::vector<GSPsxrDepth::Quad>& quads) {}
 
 	bool ResizeRenderTarget(GSTexture** t, int w, int h, bool preserve_contents, bool recycle);
 
