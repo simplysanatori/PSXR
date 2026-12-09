@@ -15,6 +15,8 @@
 #include <fstream>
 #include <string>
 #include <thread>
+#include <utility>
+#include <algorithm>
 #include <chrono>
 #include <vector>
 
@@ -371,10 +373,259 @@ void Placement() {
     CHECK(even >= total * 99 / 100);
 }
 
+// ---- Azahar VR 596945f91 (src/tests/frame_xr/steam_frame_features.cpp "Frame Generation:"),
+// without Catch2. Plus PSXR's: the XR thread missing a refresh.
+
+/// A small fixed jitter source (record times wobble around the refresh), the same every run.
+struct Jitter {
+    uint32_t state = 12345u;
+    int64_t Next(int64_t amp_ns) {
+        if (amp_ns <= 0) {
+            return 0;
+        }
+        state = state * 1664525u + 1013904223u;
+        return static_cast<int64_t>((state >> 8) % static_cast<uint32_t>(2 * amp_ns + 1)) -
+               amp_ns;
+    }
+};
+
+struct FrameGenRun {
+    double bad_pct = 0.0;    ///< refreshes (show refreshes) that showed a frame twice or skipped
+    double placed_pct = 0.0; ///< refreshes on the placed path
+};
+
+/// Frame Generation as frame_gen.cpp runs it, for `secs` seconds: game frames every
+/// 1e9 / game_fps from `phase` refreshes in, taken at the next refresh (a show refresh, when
+/// placed at every k-th), recorded with up to `jitter_ns` of wobble. `placement` off: the pacer
+/// alone, its slot picked at the refresh's start (`half` off) or middle. Counted from 5 s in:
+/// a refresh whose shown content moved by less or more than half a step off the even step
+/// (game_fps / out_fps game frames).
+/// PSXR: `miss_every` > 0: every that many refreshes the XR thread misses one (xrWaitFrame skips
+/// it: no call, nothing shown); `by_count`: the show refresh picked by counting calls (PSXR's
+/// 6a0404748) instead of by time.
+FrameGenRun RunFrameGen(double game_fps, float hz, uint32_t mode, double out_fps, double phase,
+                        int64_t jitter_ns, bool placement, bool half = true, int secs = 15,
+                        int miss_every = 0, bool by_count = false) {
+    const double interval = 1e9 / game_fps;
+    const double refresh_ns = 1e9 / hz;
+    FrameGenPacer pacer;
+    FrameGenPlacement place;
+    Jitter jit;
+    double next_game = phase * refresh_ns;
+    bool waiting = false;
+    uint64_t n = 0;
+    uint64_t calls = 0;
+    std::vector<std::pair<int, double>> shown; // (refresh, content)
+    int placed_refreshes = 0, called_refreshes = 0;
+    const int from = static_cast<int>(hz) * 5;
+    for (int r = 0; r < static_cast<int>(hz) * secs; r++) {
+        const int64_t now = static_cast<int64_t>(1e9 + r * refresh_ns) + jit.Next(jitter_ns);
+        if (static_cast<double>(now) - 1e9 >= next_game) {
+            waiting = true;
+            next_game += interval;
+        }
+        if (miss_every > 0 && r % miss_every == miss_every / 2) {
+            continue; // missed: this refresh repeats what the one before showed
+        }
+        const bool show = by_count ? (!place.placed || place.show_k <= 1 ||
+                                      calls % static_cast<uint64_t>(place.show_k) == 0)
+                                   : place.ShowRefresh(now, hz);
+        calls++;
+        if (waiting && (show || n == 0)) {
+            waiting = false;
+            n++;
+            pacer.OnGameFrame(now, mode, hz);
+            if (placement) {
+                place.OnGameFrame(now, mode, static_cast<double>(pacer.interval_ns), hz);
+            }
+        }
+        const double nd = static_cast<double>(n);
+        called_refreshes += r >= from ? 1 : 0;
+        if (place.placed) {
+            placed_refreshes += r >= from ? 1 : 0;
+            const int pick = place.Pick(now, hz, show, n >= 2);
+            shown.push_back({r, pick < place.ngen ? nd - 1.0 + place.alpha[pick] : nd});
+        } else {
+            const int g = pacer.cur_ngen;
+            const int slot = pacer.PickSlot(
+                now + (half ? static_cast<int64_t>(FrameGenPlacement::HalfRefreshNs(hz)) : 0),
+                n >= 2 && g > 0);
+            shown.push_back({r, slot < g ? nd - 1.0 + (slot + 1.0) / (g + 1.0) : nd});
+        }
+    }
+    // What each refresh showed (a missed one: the one before's), then Azahar's count over every
+    // k-th refresh.
+    const int total_r = static_cast<int>(hz) * secs;
+    std::vector<double> by_refresh(static_cast<std::size_t>(total_r), 0.0);
+    std::size_t j = 0;
+    double last = 0.0;
+    for (int r = 0; r < total_r; r++) {
+        if (j < shown.size() && shown[j].first == r) {
+            last = shown[j++].second;
+        }
+        by_refresh[static_cast<std::size_t>(r)] = last;
+    }
+    const int k = std::max(1, static_cast<int>(std::lround(hz / out_fps)));
+    const double step = game_fps / out_fps;
+    int bad = 0, total = 0;
+    for (std::size_t i = static_cast<std::size_t>(from); i + k < by_refresh.size(); i += k) {
+        total++;
+        bad += std::fabs((by_refresh[i + k] - by_refresh[i]) - step) > 0.5 * step ? 1 : 0;
+    }
+    return {100.0 * bad / std::max(1, total), 100.0 * placed_refreshes / std::max(1, called_refreshes)};
+}
+
+void FrameGenWholePath() {
+    g_name = "Frame Generation: 60 -> 120 shows each frame once (the slot for mid-refresh)";
+    {
+        constexpr double kRefresh = 1e9 / 120.0;
+        const auto doubles = [&](int64_t offset) {
+            FrameGenPacer p;
+            Jitter jit;
+            int twice = 0;
+            for (int f = 0; f < 600; f++) {
+                const int64_t t0 =
+                    static_cast<int64_t>(1e9 + 2 * f * kRefresh) + jit.Next(300'000);
+                const int64_t t1 =
+                    static_cast<int64_t>(1e9 + (2 * f + 1) * kRefresh) + jit.Next(300'000);
+                p.OnGameFrame(t0, 1, 120.0f);
+                const int a = p.PickSlot(t0 + offset, f >= 2);
+                const int b = p.PickSlot(t1 + offset, f >= 2);
+                if (f >= 20 && p.cur_ngen > 0 && a == b) {
+                    twice++;
+                }
+            }
+            return twice;
+        };
+        CHECK(doubles(0) > 100); // the old pick: shown twice, often
+        CHECK(doubles(static_cast<int64_t>(FrameGenPlacement::HalfRefreshNs(120.0f))) == 0);
+    }
+
+    g_name = "Frame Generation: even cadences keep the pacer, uneven ones are placed";
+    CHECK(EvenCadence(59.8261, OutputHz(1, 59.8261, 120), 120));
+    CHECK(!EvenCadence(60, OutputHz(4, 60, 90), 90));   // 60 -> 90
+    CHECK(!EvenCadence(60, OutputHz(1, 60, 90), 90));   // 2x at 90 Hz (capped at 90)
+    CHECK(!EvenCadence(25, OutputHz(3, 25, 120), 120)); // 25 -> 60 at 120 Hz
+    {
+        // Even: never placed, a hitch included.
+        FrameGenPlacement pl;
+        int64_t t = 1'000'000'000;
+        for (int i = 0; i < 300; i++) {
+            const int64_t interval = i == 150 ? 50'000'000 : 16'666'667;
+            t += interval;
+            pl.OnGameFrame(t, 1, static_cast<double>(interval), 120.0f);
+            CHECK_FALSE(pl.placed);
+        }
+    }
+    {
+        // Uneven: placed after 20 game frames; back to the pacer when the game turns even.
+        FrameGenPlacement pl;
+        int64_t t = 1'000'000'000;
+        int switched_at = -1;
+        for (int i = 0; i < 60; i++) {
+            t += 16'666'667;
+            pl.OnGameFrame(t, 4, 16'666'667.0, 90.0f);
+            if (pl.placed && switched_at < 0) {
+                switched_at = i;
+            }
+        }
+        CHECK(switched_at == 19);
+        for (int i = 0; i < 120; i++) { // 30 -> 90 is even
+            t += 33'333'333;
+            pl.OnGameFrame(t, 4, 33'333'333.0, 90.0f);
+        }
+        CHECK_FALSE(pl.placed);
+        CHECK(pl.ngen == 0);
+    }
+    // An even game whose frames land right on a refresh boundary is seen a refresh early or
+    // late: the pacer's quick average wobbles, the window's doesn't. Never placed.
+    CHECK(RunFrameGen(60, 120.0f, 1, 120, 0.0, 0, true).placed_pct == 0.0);
+    CHECK(RunFrameGen(60, 120.0f, 1, 120, 0.0, 300'000, true).placed_pct == 0.0);
+    // PSXR 6a0404748's input (the pacer's quick average for the switch): the same game is
+    // placed much of the time. Kept as the reason for the window.
+    {
+        FrameGenPacer pacer;
+        int score = 0, placed = 0, frames = 0;
+        Jitter jit;
+        for (int r = 0; r < 1800; r += 2) {
+            // On the boundary: each frame seen at its refresh or the next, as the jitter falls.
+            const int64_t now = static_cast<int64_t>(1e9 + r * (1e9 / 120.0)) +
+                                (jit.Next(1'000'000) > 0 ? static_cast<int64_t>(1e9 / 120.0) : 0);
+            pacer.OnGameFrame(now, 1, 120.0f);
+            const double fps = 1e9 / static_cast<double>(pacer.interval_ns);
+            const bool uneven = !EvenCadence(fps, OutputHz(1, fps, 120), 120, 0.12);
+            score = std::clamp(score + (uneven ? 1 : -1), -30, 30);
+            frames++;
+            placed += score >= 20 ? 1 : 0;
+        }
+        std::printf("frame gen: the quick average called 60 -> 120 on a boundary uneven %d of %d "
+                    "game frames\n", placed, frames);
+        CHECK(placed * 3 >= frames); // what the window fixes
+    }
+
+    g_name = "Frame Generation: uneven cadences placed beat the pacer";
+    struct Case {
+        double fps;
+        float hz;
+        uint32_t mode;
+        double out;
+    };
+    const Case cases[] = {
+        {60, 90.0f, 4, 90},      // 60 -> 90
+        {59.8261, 90.0f, 1, 90}, // 2x at 90 Hz
+        {30, 120.0f, 2, 120},    // 3x at 120 Hz: one a refresh
+        {29.9, 120.0f, 2, 120},
+        {50, 120.0f, 5, 120}, // PAL 50 -> 120
+        {25, 120.0f, 3, 60},  // PAL 25 -> 60 at 120 Hz: every other refresh
+        {50, 90.0f, 4, 90},   // PAL 50 -> 90 (PSXR)
+    };
+    for (const Case& c : cases) {
+        for (const int64_t jitter : {int64_t{0}, int64_t{300'000}}) {
+            const FrameGenRun placed = RunFrameGen(c.fps, c.hz, c.mode, c.out, 0.37, jitter, true);
+            const FrameGenRun pacer = RunFrameGen(c.fps, c.hz, c.mode, c.out, 0.37, jitter, false);
+            const FrameGenRun tie = RunFrameGen(c.fps, c.hz, c.mode, c.out, 0.0, jitter, true);
+            const FrameGenRun tie_pacer =
+                RunFrameGen(c.fps, c.hz, c.mode, c.out, 0.0, jitter, false);
+            std::printf("frame gen %.4g fps at %.0f Hz, jitter %lld: placed %.1f%% bad (%.1f%% "
+                        "placed), the pacer %.1f%%; on the boundary placed %.1f%%, the pacer "
+                        "%.1f%%\n",
+                        c.fps, static_cast<double>(c.hz), static_cast<long long>(jitter),
+                        placed.bad_pct, placed.placed_pct, pacer.bad_pct, tie.bad_pct,
+                        tie_pacer.bad_pct);
+            CHECK(placed.placed_pct > 99.0);
+            CHECK(placed.bad_pct <= 1.0);
+            CHECK(pacer.bad_pct >= 15.0);
+            CHECK(tie.bad_pct <= 20.0);
+            CHECK(tie.bad_pct * 2.0 <= tie_pacer.bad_pct);
+        }
+    }
+
+    // PSXR: Refresh() is called once a FrameLoop pass, and the XR thread can miss a refresh
+    // (xrWaitFrame skips it; the Frame's log counts them). Picked by time (Azahar's) the show
+    // refreshes stay where the clock puts them; counted calls (PSXR's 6a0404748) shift by one at
+    // each miss. Both cost about one uneven step a miss here (the missed refresh itself): by time
+    // is kept for the clock, not for a measured gain.
+    g_name = "PSXR: a missed refresh keeps placed frames on the show refreshes";
+    for (const int64_t jitter : {int64_t{0}, int64_t{300'000}}) {
+        const FrameGenRun by_time =
+            RunFrameGen(25, 120.0f, 3, 60, 0.37, jitter, true, true, 15, 97, false);
+        const FrameGenRun by_count =
+            RunFrameGen(25, 120.0f, 3, 60, 0.37, jitter, true, true, 15, 97, true);
+        std::printf("frame gen 25 -> 60 at 120 Hz, a refresh missed every 97, jitter %lld: by time "
+                    "%.1f%% bad, by count %.1f%%\n",
+                    static_cast<long long>(jitter), by_time.bad_pct, by_count.bad_pct);
+        CHECK(by_time.placed_pct > 99.0);
+        CHECK(by_time.bad_pct <= 5.0);
+        CHECK(by_count.placed_pct > 99.0);
+        CHECK(by_time.bad_pct <= by_count.bad_pct + 1.0);
+    }
+}
+
 } // namespace
 
 int main() {
     Placement();
+    FrameGenWholePath();
     PacerAndPaths();
     Import();
     StandIn();
