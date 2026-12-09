@@ -68,6 +68,7 @@
 #ifdef PSXR_DESKTOP
 #include "PSXR/PsxrCoreHost.h"
 #include "PSXR/PsxrDesktop.h"
+#include "PSXR/PsxrGameList.h"
 #endif
 
 static constexpr u32 SETTINGS_SAVE_DELAY = 1000;
@@ -2605,6 +2606,23 @@ int main(int argc, char* argv[])
 		g_main_window->openDebugger();
 #endif
 	}
+
+#ifdef PSXR_DESKTOP
+	// PSXR: a PS1 or PSP game on the command line goes to its core's slot (detected as the Games tab
+	// detects it), with -statefile as that core's state; a PS2 game boots PCSX2's VM as before.
+	if (autoboot && !autoboot->filename.empty() && autoboot->elf_override.empty() &&
+		autoboot->source_type.value_or(CDVD_SourceType::Iso) == CDVD_SourceType::Iso)
+	{
+		const std::string console = PsxrGameList::DetectConsole(autoboot->filename);
+		if (console == "PS1" || console == "PSP")
+		{
+			Console.WriteLnFmt("PSXR: command line: {} game {}{}{}", console, autoboot->filename,
+				autoboot->save_state.empty() ? "" : ", state ", autoboot->save_state);
+			g_main_window->startPsxrCoreGame(autoboot->filename, console, autoboot->save_state);
+			autoboot.reset();
+		}
+	}
+#endif
 
 	// Skip the update check if we're booting a game directly.
 	if (autoboot)

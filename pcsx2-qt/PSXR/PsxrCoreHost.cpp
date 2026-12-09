@@ -577,7 +577,7 @@ namespace PsxrCoreHost
 		s_hooks = std::move(hooks);
 	}
 
-	bool Start(const std::string& path, const std::string& console)
+	bool Start(const std::string& path, const std::string& console, const std::string& state)
 	{
 		if (s_running)
 			Stop();
@@ -590,7 +590,7 @@ namespace PsxrCoreHost
 		s_path = path;
 		s_console = console;
 		s_running = true;
-		if (!Launch(!PsxrDesktop::IsFlat(), {}))
+		if (!Launch(!PsxrDesktop::IsFlat(), state)) // a state of the core's own format (-statefile), tried for 30 s
 		{
 			s_running = false;
 			TearDown();
@@ -746,6 +746,14 @@ namespace PsxrCoreHost
 	unsigned DiscIndex()
 	{
 		return s_running && s_game ? s_game->Core().disk_index.load() : 0;
+	}
+
+	std::string DiscLabel(unsigned index)
+	{
+		if (!s_running || !s_game)
+			return {};
+		const std::vector<std::string> labels = s_game->Core().DiskLabels();
+		return index < labels.size() ? labels[index] : std::string();
 	}
 
 	void ChangeDisc(unsigned index)

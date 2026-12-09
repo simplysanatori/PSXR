@@ -2016,7 +2016,8 @@ void MainWindow::onChangeDiscMenuAboutToShow()
 		}
 		for (unsigned i = 0; i < count; i++)
 		{
-			QAction* a = m_ui.menuChangeDisc->addAction(tr("Disc %1").arg(i + 1));
+			const std::string label = PsxrCoreHost::DiscLabel(i); // the core's name for it, else its number
+			QAction* a = m_ui.menuChangeDisc->addAction(label.empty() ? tr("Disc %1").arg(i + 1) : QString::fromStdString(label));
 			a->setCheckable(true);
 			a->setChecked(i == PsxrCoreHost::DiscIndex());
 			connect(a, &QAction::triggered, this, [i]() { PsxrCoreHost::ChangeDisc(i); });
@@ -3552,9 +3553,9 @@ void MainWindow::startGameListEntry(const GameList::Entry& entry, std::optional<
 }
 
 #ifdef PSXR_DESKTOP
-void MainWindow::startPsxrCoreGame(const std::string& path, const std::string& console)
+void MainWindow::startPsxrCoreGame(const std::string& path, const std::string& console, const std::string& state)
 {
-	afterPsxrVmStops(true, [path, console]() { PsxrCoreHost::Start(path, console); });
+	afterPsxrVmStops(true, [path, console, state]() { PsxrCoreHost::Start(path, console, state); });
 }
 
 void MainWindow::afterPsxrVmStops(bool allow_confirm, std::function<void()> start)

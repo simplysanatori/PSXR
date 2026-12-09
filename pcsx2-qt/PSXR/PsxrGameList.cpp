@@ -117,6 +117,18 @@ namespace PsxrGameList
 		return {};
 	}
 
+	std::string DetectConsole(const std::string& path)
+	{
+		using FrameXr::Menu::GameSystem;
+		switch (PSXR::VR::Games::SystemOf(path, PSXR::VR::Games::ReadDiscId(path)))
+		{
+			case GameSystem::PS1: return "PS1";
+			case GameSystem::PS2: return "PS2";
+			case GameSystem::PSP: return "PSP";
+			default: return {};
+		}
+	}
+
 	const char* SystemName(System system)
 	{
 		switch (system)

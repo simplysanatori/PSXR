@@ -43,7 +43,7 @@ namespace PsxrCoreHost
 	/// Starts `path`, a game of `console` ("PS1", "PSP"), VR or Flat as the store says now; a
 	/// game of this slot already running stops first. False: no core for it, or it would not load
 	/// (an OSD message says which).
-	bool Start(const std::string& path, const std::string& console);
+	bool Start(const std::string& path, const std::string& console, const std::string& state = {});
 	/// Stops the game and waits for its core (the Qt thread).
 	void Stop();
 	/// A game of this slot runs (or is starting, or switching between VR and Flat).
@@ -70,6 +70,8 @@ namespace PsxrCoreHost
 	/// The game's discs as its core counts them (0: one disc, or the core doesn't say), the one in.
 	unsigned DiscCount();
 	unsigned DiscIndex();
+	/// The disc's label as the core names it ("Disc 2" in an .m3u's "file|label"); empty: none.
+	std::string DiscLabel(unsigned index);
 	void ChangeDisc(unsigned index);
 	/// The running game's key and its path (Properties).
 	std::string GameKey();
