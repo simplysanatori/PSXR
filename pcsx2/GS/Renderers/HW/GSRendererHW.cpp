@@ -343,8 +343,8 @@ void GSRendererHW::PsxrDepthRelease()
 // frame before it is done, so its depth is copied and tagged with the target that took the most
 // depth-writing draws, with that target's HUD. Between clears: count each target's depth-writing
 // 3D draws (ZTST GEQUAL/GREATER), and keep as HUD the rect of each draw on a target without a
-// depth test (no Z buffer, ZTE off or ZTST ALWAYS) that is not full-screen (fades, full-screen
-// effects). A whole-picture copy of the tagged target into another (the display buffer) shows it.
+// depth test (no Z buffer, ZTE off or ZTST ALWAYS), not full-screen (fades, full-screen
+// effects) and not reading a target (composites). A whole-picture copy of the tagged target into another (the display buffer) shows it.
 void GSRendererHW::PsxrDepthNoteDraw(GSTextureCache::Target* rt, GSTextureCache::Target* ds, GSTextureCache::Source* src)
 {
 	if (!rt)
@@ -406,7 +406,9 @@ void GSRendererHW::PsxrDepthNoteDraw(GSTextureCache::Target* rt, GSTextureCache:
 	}
 
 	const bool scene = z_write && (ztst == ZTST_GEQUAL || ztst == ZTST_GREATER);
-	const bool flat = !z_on || ztst == ZTST_ALWAYS;
+	// A flat draw that reads a target is a composite or an effect (DQ8 draws its characters
+	// aside and lays them on the scene this way), not HUD: their depth is in the buffer already.
+	const bool flat = (!z_on || ztst == ZTST_ALWAYS) && !(src && src->m_from_target);
 	if (!scene && (!flat || full))
 		return;
 	if (scene && m_psxr_ds_bp == ~0u)
