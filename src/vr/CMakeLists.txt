@@ -93,7 +93,7 @@ add_subdirectory(menu)
 
 # The controller drawings (PadArt), the input layer between OpenXR actions and the cores, the
 # Controls tab's bindings half (controls), the Qt pages and the 3D on the screen (stereo).
-foreach(dir audio padart input controls qt pointer stereo shell libretro diorama pcsx2 flat)
+foreach(dir audio padart input controls qt pointer stereo shell libretro diorama pcsx2 flat mods)
 	if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${dir}/CMakeLists.txt")
 		add_subdirectory(${dir})
 	endif()

@@ -17,6 +17,7 @@
 #include "vr/menu/list_scroll.h"
 #include "vr/menu/md3.h"
 #include "vr/menu/menu_settings.h"
+#include "vr/mods/mods_view.h"
 
 // The VR menu: what is on it for a state, and its drawing, in Azahar VR's menu style (its size,
 // rail and Material 3 parts). Laying out and drawing are apart so the pointer's thread can find
@@ -30,6 +31,7 @@ enum class MenuItem
   TabGames,
   TabPosition,
   TabControls,
+  TabMods,
   TabSettings,
   Resume,
   SaveState,
@@ -75,6 +77,7 @@ enum class MenuItem
   Scrollbar,
   Popup,
   PopupOption,
+  Mods,  // the Mods tab's (vr/mods/mods_menu.h): the index is its target
 };
 
 // Main's pages.
@@ -233,6 +236,7 @@ struct MenuState
   int hover_index = 0;
   int hover_option = -1;
   bool show_tooltip = false;  // of what is under the pointer
+  PSXR::VR::Mods::ModsView mods;  // the Mods tab (vr/mods)
 
   bool operator==(const MenuState&) const = default;
 };
@@ -278,6 +282,7 @@ struct MenuWidget
     Key,
     Question,
     Action,  // a row that does something
+    Mods,    // the Mods tab (vr/mods/mods_menu.h): the whole tab, or one of its hits
   };
 
   Kind kind = Kind::Text;

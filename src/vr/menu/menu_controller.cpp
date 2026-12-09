@@ -9,6 +9,7 @@
 #include "vr/settings_keys.h"
 #include "vr/diorama/core_layers_state.h"
 #include "vr/foveation/foveation_state.h" // PSXR foveation
+#include "vr/mods/mods_menu.h"
 
 #include <algorithm>
 #include <array>
@@ -20,7 +21,7 @@ namespace {
 using Kind = MenuWidget::Kind;
 
 constexpr std::array kTabs{MenuTab::Main, MenuTab::Games, MenuTab::Position, MenuTab::Controls,
-                           MenuTab::Settings};
+                           MenuTab::Mods, MenuTab::Settings};
 
 bool HasPopup(const std::vector<MenuWidget>& widgets) {
     return std::any_of(widgets.begin(), widgets.end(),
@@ -236,6 +237,11 @@ std::vector<MenuEvent> MenuController::Activate(const MenuWidget& w, float x) {
     case MenuItem::TabSettings:
         GoTo(MenuTab::Settings);
         break;
+    case MenuItem::TabMods:
+        GoTo(MenuTab::Mods);
+        break;
+    case MenuItem::Mods:
+        return Mods::Activate(&m_state, w);
     case MenuItem::Resume:
         events.push_back({MenuAction::Close});
         break;
@@ -456,6 +462,7 @@ void MenuController::Back(std::vector<MenuEvent>* events) {
         m_state.open_setting = SettingId::None;
         m_state.open_scope = m_state.open_pad_scope = false;
         m_state.games.popup = MenuGames::Popup::None;
+    } else if (m_state.tab == MenuTab::Mods && Mods::Back(&m_state)) {
     } else if (m_state.games.typing && m_state.tab == MenuTab::Games) {
         m_state.games.typing = false;
     } else if (m_state.page != MenuPage::Main) {

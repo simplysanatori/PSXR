@@ -15,6 +15,7 @@
 
 #include "vr/menu/games_tab.h"
 #include "vr/menu/md3_fonts.h"
+#include "vr/mods/mods_menu.h"
 #include "vr/ui/ui_ttf.h"
 
 namespace PSXR::VR::UI
@@ -143,6 +144,7 @@ void AddRail(Builder* builder, const MenuState& state)
       {MenuTab::Games, MenuItem::TabGames, 0, "Games"},
       {MenuTab::Position, MenuItem::TabPosition, Icon::kOpenWith, "Position"},
       {MenuTab::Controls, MenuItem::TabControls, Icon::kStadiaController, "Controls"},
+      {MenuTab::Mods, MenuItem::TabMods, Icon::kExtension, "Mods"},
       {MenuTab::Settings, MenuItem::TabSettings, Icon::kSettings, "Settings"},
   };
   float y = (VrMenu::HEIGHT - RAIL_ITEM_H * std::size(ITEMS)) * 0.5f;
@@ -990,6 +992,7 @@ bool ShowsGame(MenuTab tab, MenuSection section)
   case MenuTab::Main:
   case MenuTab::Games:
   case MenuTab::Controls:
+  case MenuTab::Mods:
     break;
   }
   return false;
@@ -1069,6 +1072,12 @@ std::vector<MenuWidget> VrMenu::Layout(const MenuState& state)
   case MenuTab::Settings:
     AddSettings(&builder, state);
     break;
+  case MenuTab::Mods:
+  {
+    std::vector<MenuWidget> widgets = builder.Take();
+    Mods::AddWidgets(state, &widgets);
+    return widgets;
+  }
   }
   return builder.Take();
 }
@@ -1310,6 +1319,10 @@ void VrMenu::Draw(Kit* kit, Canvas* canvas, const MenuState& state, const GetPic
                    kit->Fit(Type::Label, "Autosave \u00b7 " + newest.ago, room));
       break;
     }
+    case Kind::Mods:
+      if (w.item == MenuItem::None)
+        Mods::Draw(kit, state);
+      break;
     case Kind::Popup:
       kit->Fill(w.rect, 16.0f, Tok::kSurfaceContainerHigh);
       kit->Stroke(w.rect, 16.0f, 1.0f, Tok::kOutlineVariant);
