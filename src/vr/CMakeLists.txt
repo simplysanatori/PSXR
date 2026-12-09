@@ -12,6 +12,11 @@ if(CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
 	set(PSXR_VR_STANDALONE ON)
 endif()
 get_filename_component(PSXR_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+# PSXR desktop: in the PCSX2 tree (pcsx2-qt links the VR module) PCSX2's -fno-exceptions applies
+# here too; the shader preset reader catches its own (vr/post), so this directory turns them on.
+if(NOT PSXR_VR_STANDALONE AND NOT MSVC)
+	add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fexceptions>")
+endif()
 
 find_package(Threads REQUIRED)
 find_package(ZLIB REQUIRED)
@@ -66,7 +71,7 @@ add_subdirectory(menu)
 
 # The controller drawings (PadArt), the input layer between OpenXR actions and the cores, the
 # Controls tab's bindings half (controls), the Qt pages and the 3D on the screen (stereo).
-foreach(dir padart input controls qt pointer stereo shell libretro diorama)
+foreach(dir padart input controls qt pointer stereo shell libretro diorama pcsx2)
 	if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${dir}/CMakeLists.txt")
 		add_subdirectory(${dir})
 	endif()
