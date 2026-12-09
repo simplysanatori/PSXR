@@ -35,7 +35,8 @@ mkdir -p "$STAGE/bin" "$STAGE/lib" "$STAGE/art" "$STAGE/licenses"
 
 need() { [ -e "$1" ] || { echo "make-tarball: missing $1" >&2; exit 1; }; }
 for f in "$HOST/host/psxr-vrhost" "$PS2/bin/armsx2_libretro.so" "$PS1/bin/psxr_ps1_libretro.so" "$PS1/bin/resources" \
-         "$PSP/lib/ppsspp_libretro.so" "$PPSSPP_SRC/assets" "$TREE/bin/resources"; do need "$f"; done
+         "$PSP/lib/ppsspp_libretro.so" "$PPSSPP_SRC/assets" "$TREE/bin/resources" \
+         "$HOST/host/shaders/LICENSES.txt"; do need "$f"; done
 file -L "$HOST/host/psxr-vrhost" | grep -q aarch64 || { echo "make-tarball: $HOST/host/psxr-vrhost is not aarch64" >&2; exit 1; }
 
 # The program, stripped (llvm-strip reads any architecture).
@@ -44,8 +45,9 @@ STRIP=$(command -v llvm-strip || command -v strip)
 for so in "$PS2/bin/armsx2_libretro.so" "$PS1/bin/psxr_ps1_libretro.so" "$PSP/lib/ppsspp_libretro.so"; do
   "$STRIP" --strip-unneeded -o "$STAGE/lib/$(basename "$so")" "$so"
 done
-# What the cores load that SteamOS doesn't have (S3/S5: shaderc and its parts, plutosvg); the rest is the system's.
-for l in libshaderc_shared.so.1 libglslang.so.16 libSPIRV-Tools-opt.so libSPIRV-Tools.so libplutosvg.so.0 libplutovg.so.1; do
+# What the cores and the host load that SteamOS doesn't have (S3/S5: shaderc and its parts, plutosvg; the host's
+# Shader pass: glslang and its default limits); the rest is the system's.
+for l in libshaderc_shared.so.1 libglslang.so.16 libglslang-default-resource-limits.so.16 libSPIRV-Tools-opt.so libSPIRV-Tools.so libplutosvg.so.0 libplutovg.so.1; do
   src=
   for d in "$B/deps-aarch64/lib" "$SYSROOT/usr/lib"; do [ -e "$d/$l" ] && { src=$d/$l; break; }; done
   [ -n "$src" ] || { echo "make-tarball: no $l in deps-aarch64 or the sysroot" >&2; exit 1; }
@@ -53,6 +55,7 @@ for l in libshaderc_shared.so.1 libglslang.so.16 libSPIRV-Tools-opt.so libSPIRV-
 done
 cp -a "$PS1/bin/resources" "$STAGE/lib/resources"     # DuckStation: resources next to the core
 cp -a "$TREE/bin/resources" "$STAGE/pcsx2-resources"   # ARMSX2: <system>/pcsx2/resources
+cp -a "$HOST/host/shaders" "$STAGE/bin/shaders"        # Custom Shader's starter set and LICENSES.txt, next to the host
 cp -a "$PPSSPP_SRC/assets" "$STAGE/ppsspp-assets"      # PPSSPP: <system>/PPSSPP
 for f in psxr.sh install.sh steam-cef.py set-art.py; do cp "$TREE/steam-frame/$f" "$STAGE/$f"; done
 chmod +x "$STAGE/psxr.sh" "$STAGE/install.sh"
