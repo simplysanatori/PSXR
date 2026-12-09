@@ -10,21 +10,28 @@
 //   EFB). At the shown frame it looks each pixel's group up in GroupTable() and puts the pixel in that layer.
 //   Pixels keep the group of whatever drew them last, so double buffering and repeated frames just work.
 // - A group is one kind of draw: same texture key (page + palette), same shape (sprite or polygon), same
-//   blending, and the same run of it in the frame (a tileset drawn for the far plane, then sprites, then the
-//   same tileset for the near plane gives two groups). Groups live across frames, so a group's layer is the
-//   draw's bucket, and it only changes after kHysteresisFrames frames that all want the same new one.
+//   blending, and the same run of it in the frame. A new run starts when something other than tiles was drawn
+//   since that kind's last draw (the tileset, then sprites, then the tileset again for the near plane: two
+//   groups; tiles of one picture with their palettes mixed: one run each). Groups live across frames, so a
+//   group's layer is the draw's bucket; after its first kSettleFrames frames it only changes after
+//   kHysteresisFrames frames that all want the same new one.
 // - EndFrame (at the game's flip) looks at each group's frame: where it was drawn, how much of the screen it
 //   covered, where in the draw order it started, whether it held still.
-//     backdrop: the earliest group that covers nearly the whole screen early in the frame;
-//     HUD: drawn late (in group order or draw order), small or held to an edge band, and holding still (or
-//       inside a late semi-transparent box, which is how text boxes are drawn). Wide planes are never HUD:
-//       that was Azahar's By Role mistake (it marked wide static planes as HUD);
-//     sprites: small textured pieces that aren't tiled across the screen; they stand on the last plane drawn
-//       before them and get its depth plus kSpriteLift;
-//     planes: everything else, far to near by draw order (or by depth when the console gives one, or by
-//       scroll speed when every plane has one: slower is farther), in three tiers.
-// - Full-screen semi-transparent draws (fades, glows, fog) make no claim (kNoClaim): their pixels keep the
-//   group below them, or one fade would flatten the whole picture into one layer.
+//     backdrop: the leading groups that make up the whole screen (a clear, a sky, a picture in big tiles);
+//     planes: groups in tiles or big pieces covering a good part of the screen (a run of such groups whose draws
+//       interleave is one plane), and anything else that isn't a sprite; far to near by draw order (or by depth
+//       when the console gives one, or by scroll speed when every plane has one: slower is farther), in three
+//       tiers;
+//     sprites: textured pieces that aren't tiled across the screen; they stand on the last plane drawn before
+//       them and get its depth plus kSpriteLift; a piece inside a sprite drawn before it is part of it;
+//     HUD: held to an edge (in the band along it, not reaching far in) and holding still: semi-transparent or
+//       untextured boxes, pieces drawn in small bits (glyphs, icons; still scenery at an edge is drawn in big
+//       ones), anything inside a HUD box, and the window a HUD piece sits in. And only what comes after the whole
+//       scene: a candidate with an opaque piece of the middle of the scene drawn after it is the scene. Wide
+//       planes are never HUD: Azahar's By Role mistake (it marked wide static planes as HUD).
+// - Semi-transparent draws over most of the screen (fades, glows, fog) make no claim (kNoClaim): their pixels
+//   keep the group below them, or one fade would flatten the whole picture into one layer. A fade drawn in
+//   pieces makes no claim from its second frame on.
 // - Decisions are made in integers (pixels, permille), so x86_64 and aarch64 give the same buckets.
 //
 // Layer ids are fixed by role, back to front, and are what the host's router indexes by:
@@ -96,7 +103,7 @@ struct Draw
   uint64_t texture_key = 0;           // 0: untextured
   bool semi_transparent = false;      // blended with what is below
   bool offscreen = false;             // drawn somewhere not shown (render to texture): no claim, not counted
-  Rect rect;                          // clipped to the drawing area, in screen pixels
+  Rect rect;                          // screen pixels, not clipped (the buckets clip it; a tile's size counts)
   bool has_scroll = false;            // scroll since the last frame is known (a background layer's scroll)
   int32_t scroll_dx = 0, scroll_dy = 0;
 };
