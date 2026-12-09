@@ -27,6 +27,20 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
+/// The screen's placement moved from LOCAL's origin to `anchor` (Reset Position).
+Screen::Placement Anchored(const XrPosef& anchor, Screen::Placement place) {
+    const XrQuaternionf& a = anchor.orientation;
+    const XrQuaternionf& b = place.pose.orientation;
+    const XrVector3f p = Screen::Rotate(a, place.pose.position);
+    place.pose.position = {anchor.position.x + p.x, anchor.position.y + p.y,
+                           anchor.position.z + p.z};
+    place.pose.orientation = {a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+                              a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+                              a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+                              a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z};
+    return place;
+}
+
 // Azahar's preference: sRGB first (the screen pass writes linear values into it).
 constexpr VkFormat kFormatPreference[] = {VK_FORMAT_R8G8B8A8_SRGB, VK_FORMAT_B8G8R8A8_SRGB,
                                           VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_B8G8R8A8_UNORM};
@@ -645,6 +659,7 @@ void Runtime::ReleaseLoop() {
                 chain.aspect = job.aspect;
                 chain.serial = ++release_serial;
                 s_releases++;
+                screen_live = !core_stopped.load();
             }
         }
         std::scoped_lock lock{handoff_mutex};
@@ -715,6 +730,9 @@ void Runtime::FrameLoop() {
                             .count();
             in.frame = xr_frame;
             options.hooks->OnFrame(in, &overlay);
+            if (overlay.recentre_screen) {
+                recentre = true;
+            }
             for (int i = 0; i < kOverlayImages; i++) {
                 if (overlay.upload[i].pixels) {
                     overlays.Upload(session, swapchain_format, static_cast<OverlayImage>(i),
@@ -723,6 +741,9 @@ void Runtime::FrameLoop() {
             }
         }
 
+        if (recentre.exchange(false)) {
+            Recentre(fs.predictedDisplayTime);
+        }
         // The screen's place and shape: the game's own values (Per-Game), else the global ones.
         {
             std::scoped_lock lock{game_mutex};
@@ -753,9 +774,9 @@ void Runtime::FrameLoop() {
             // The newest chain with a picture; the one before while the new one has none.
             const Chain* c = chain.has_image ? &chain : (old_chain.has_image ? &old_chain : nullptr);
             screen_layers.clear();
-            if (c && fs.shouldRender) {
-                const Screen::Placement place =
-                    Screen::PlaceScreen(distance, offset_y, height, c->aspect);
+            if (c && fs.shouldRender && screen_live.load()) {
+                const Screen::Placement place = Anchored(
+                    anchor, Screen::PlaceScreen(distance, offset_y, height, c->aspect));
                 const float radius = cylinder_ok ? Screen::CurveRadius(place.size.width, curve_deg)
                                                  : 0.0f;
                 const int eyes = c->stereo ? 2 : 1;
@@ -857,7 +878,43 @@ void Runtime::SetGame(const std::string& key) {
 void Runtime::CoreStopped() {
     core_stopped = true;
     WaitReleased();
-    presenter.Idle(); // lets go of the views of the core's images
+    screen_live = false; // the last picture of this game goes with it
+    presenter.Idle();    // lets go of the views of the core's images
+}
+
+void Runtime::CoreStarting() {
+    WaitReleased();
+    screen_live = false;
+    core_stopped = false;
+    VR_LOG_INFO("xr: a core starts: its frames are shown from its first picture");
+}
+
+bool Runtime::FrameInFlight() {
+    std::scoped_lock lock{handoff_mutex};
+    return pending.set;
+}
+
+void Runtime::RecentreScreen() {
+    recentre = true;
+}
+
+// The XR thread: the head's place and its yaw alone (the screen stays upright).
+void Runtime::Recentre(XrTime time) {
+    XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+    const XrResult r = Xr().xrLocateSpace(view_space, local_space, time, &loc);
+    constexpr XrSpaceLocationFlags kValid =
+        XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+    if (XR_FAILED(r) || (loc.locationFlags & kValid) != kValid) {
+        VR_LOG_WARNING("xr: Reset Position: the head isn't tracked (%s)", ResultName(r));
+        return;
+    }
+    const XrVector3f f = Screen::Rotate(loc.pose.orientation, XrVector3f{0.0f, 0.0f, -1.0f});
+    const float yaw = std::hypot(f.x, f.z) > 0.1f ? std::atan2(-f.x, -f.z) : 0.0f;
+    anchor.orientation = {0.0f, std::sin(yaw * 0.5f), 0.0f, std::cos(yaw * 0.5f)};
+    anchor.position = loc.pose.position;
+    VR_LOG_INFO("xr: Reset Position: the screen faces yaw %.1f degrees from %.2f, %.2f, %.2f",
+                yaw * 180.0f / 3.14159265f, anchor.position.x, anchor.position.y,
+                anchor.position.z);
 }
 
 void Runtime::RequestExit() {

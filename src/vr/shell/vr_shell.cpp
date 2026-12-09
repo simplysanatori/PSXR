@@ -4,6 +4,7 @@
 #include "vr/shell/vr_shell.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -11,6 +12,7 @@
 #include <ctime>
 #include <filesystem>
 #include <set>
+#include <utility>
 #include <vector>
 
 #include "vr/input/pad_filter.h"
@@ -22,6 +24,8 @@
 #include "vr/pointer/beam.h"
 #include "vr/pointer/geometry.h"
 #include "vr/settings_keys.h"
+#include "vr/shell/disc_id.h"
+#include "vr/shell/game_scan.h"
 #include "vr/ui/png_write.h"
 #ifdef PSXR_HAVE_PADART
 #include "vr/padart/pad_art.h"
@@ -70,6 +74,10 @@ const char* CommandName(CoreCommand c) {
         return "load state";
     case CoreCommand::Unload:
         return "unload";
+    case CoreCommand::Screenshot:
+        return "screenshot";
+    case CoreCommand::Analog:
+        return "analog";
     }
     return "?";
 }
@@ -237,6 +245,19 @@ struct VrShell::State {
     bool on_panel = false;
     int flick_x = 0, flick_y = 0;
 
+    // The Games tab's list (SetGames, any thread).
+    std::mutex games_mutex;
+    FrameXr::Menu::GamesList games;
+    bool games_new = false;
+    /// Close Game: the menu opens on the Games tab once the core is gone (SetCore(null)).
+    bool user_stop = false, playing_next = false, open_games = false;
+    bool recentre = false; ///< Reset Position, sent with this frame's overlay
+    /// A Display value changed somewhere (the menu, the Qt pages, the command line): checked on
+    /// the XR thread for an Immersive no core has.
+    std::atomic<bool> display_check{true};
+    int display_subscription = 0;
+
+    UI::MenuGames::Popup logged_popup = UI::MenuGames::Popup::None;
     int sweep_step = -1; ///< -1: not begun; past the pages: done
     uint64_t sweep_next = 0;
     double draw_ms_max = 0.0;
@@ -252,6 +273,137 @@ struct VrShell::State {
         const std::vector<uint8_t> art = FrameXr::Vis::BeamArt();
         beam_art.resize(art.size() / 4);
         std::memcpy(beam_art.data(), art.data(), beam_art.size() * 4);
+        display_subscription = opt.settings->Subscribe(
+            "", [this](const std::string& key, const SettingValue&) {
+                const std::string tail = std::string("/") + Keys::kDisplay;
+                if (key == Keys::kDisplay ||
+                    (key.size() > tail.size() &&
+                     key.compare(key.size() - tail.size(), tail.size(), tail) == 0)) {
+                    display_check = true;
+                }
+            });
+    }
+
+    ~State() {
+        opt.settings->Unsubscribe(display_subscription);
+    }
+
+    /// No core has Immersive yet: a Display of Immersive (global or this game's) goes back to
+    /// Stereo Screen, and the menu shows it so (the option's tooltip says why).
+    void RefuseImmersive() {
+        SettingsStore& store = *opt.settings;
+        bool refused = false;
+        const auto check = [&](const std::string& key) {
+            if (store.GetInt(key, Keys::kDisplayStereoScreen) == Keys::kDisplayImmersive) {
+                store.Set(key, static_cast<int64_t>(Keys::kDisplayStereoScreen));
+                refused = true;
+            }
+        };
+        check(Keys::kDisplay);
+        if (!game.key.empty()) {
+            check(PerGameKey(Keys::kDisplay, game.key));
+        }
+        if (refused) {
+            VR_LOG_INFO("shell: Display: Immersive refused, back to Stereo Screen (%s)",
+                        UI::ExplainLock(UI::Lock::NoImmersive).c_str());
+            if (open) {
+                menu.Refresh();
+            }
+        }
+    }
+
+    FrameXr::Menu::GamesList CurrentGames() {
+        std::scoped_lock lock{games_mutex};
+        return games;
+    }
+
+    void Screenshot() {
+        if (!core || game.key.empty()) {
+            VR_LOG_WARNING("shell: screenshot: no game runs");
+            return;
+        }
+        const std::time_t now = std::time(nullptr);
+        std::tm tm{};
+        localtime_r(&now, &tm);
+        char stamp[32];
+        std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm);
+        const std::string dir = opt.screenshots_dir.empty() ? game.states_dir + "/../screenshots"
+                                                            : opt.screenshots_dir;
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        std::string path = dir + "/" + game.key + "-" + stamp + ".png";
+        for (int i = 2; std::filesystem::exists(path) && i < 100; i++) {
+            path = dir + "/" + game.key + "-" + stamp + "-" + std::to_string(i) + ".png";
+        }
+        Request(CoreCommand::Screenshot, path);
+    }
+
+    void Analog() {
+        const UI::Console console = GameConsole();
+        if (console != UI::Console::PS1 && console != UI::Console::PS2) {
+            VR_LOG_WARNING("shell: analog: no PS1 or PS2 game runs");
+            return;
+        }
+        // libretro_frontend.h: PSXR_DEVICE_ID_JOYPAD_ANALOG, which no core reads yet.
+        Request(CoreCommand::Analog);
+    }
+
+    void ToggleFastForward() {
+        if (!core) {
+            VR_LOG_WARNING("shell: fast forward: no game runs");
+            return;
+        }
+        core->SetFastForward(!core->FastForward());
+        VR_LOG_INFO("shell: fast forward %s", core->FastForward() ? "on" : "off");
+        menu.MutableState().fast_forward = core->FastForward();
+    }
+
+    /// Close Game (and View held 1.5 s): the core unloads; the menu opens on the Games tab.
+    void Stop() {
+        if (!core) {
+            VR_LOG_WARNING("shell: close game: no game runs");
+            return;
+        }
+        user_stop = true;
+        Request(CoreCommand::Unload);
+    }
+
+    void Play(const std::string& path) {
+        const FrameXr::Menu::GamesList list = CurrentGames();
+        const FrameXr::Menu::GameEntry* entry = nullptr;
+        if (list) {
+            for (const FrameXr::Menu::GameEntry& g : list->games) {
+                if (g.path == path) {
+                    entry = &g;
+                }
+            }
+        }
+        if (!entry || !opt.play) {
+            VR_LOG_WARNING("shell: play %s: %s", path.c_str(),
+                           entry ? "the host starts no games" : "not in the list");
+            return;
+        }
+        if (!std::filesystem::exists(path)) {
+            VR_LOG_WARNING("shell: play %s: the file isn't there", path.c_str());
+            return;
+        }
+        const char* console = FrameXr::Menu::SystemName(entry->system);
+        VR_LOG_INFO("shell: play %s (%s)", path.c_str(), console);
+        playing_next = true;
+        Close();
+        opt.play(path, console);
+        if (core) {
+            Request(CoreCommand::Unload);
+        }
+    }
+
+    /// View then L3 / Menu then B.
+    void StereoToggle() {
+        if (opt.stereo_toggle) {
+            opt.stereo_toggle();
+        } else {
+            VR_LOG_INFO("shell: Stereo Screen or Immersive: nothing to switch yet");
+        }
     }
 
     UI::Console GameConsole() const {
@@ -335,7 +487,10 @@ struct VrShell::State {
         ctx.console = GameConsole();
         ctx.profile = profile;
         ctx.can_curve = true;
+        ctx.games = CurrentGames();
+        ctx.running = game.path;
         menu.Open(ctx);
+        menu.MutableState().fast_forward = core && core->FastForward();
         FillSaves();
         // In front of the head, level, facing it (the head's yaw only).
         Fx::Vec3f head{0.0f, 0.0f, 0.0f};
@@ -395,11 +550,37 @@ struct VrShell::State {
             case UI::MenuAction::Restart:
                 Request(CoreCommand::Reset);
                 break;
+            case UI::MenuAction::Screenshot:
+                Screenshot();
+                break;
+            case UI::MenuAction::Analog:
+                Analog();
+                break;
+            case UI::MenuAction::Home:
+                // TODO: PPSSPP's libretro core maps 12 PSP buttons and no Home (libretro.cpp),
+                // and there is no HOME screen to open without the PSP's firmware.
+                VR_LOG_WARNING("shell: Home: PPSSPP's libretro core has no Home button yet");
+                break;
+            case UI::MenuAction::FastForward:
+                ToggleFastForward();
+                break;
+            case UI::MenuAction::Stop:
+                Stop();
+                break;
+            case UI::MenuAction::ResetPosition:
+                VR_LOG_INFO("shell: Reset Position");
+                recentre = true;
+                break;
+            case UI::MenuAction::PlayGame:
+                Play(e.path);
+                break;
             case UI::MenuAction::SettingChanged: {
                 const auto id = static_cast<UI::SettingId>(e.index);
                 VR_LOG_INFO("shell: setting %s changed", UI::GetSettingRow(id).key.c_str());
                 if (id == UI::SettingId::MenuPausesGame) {
                     ApplyPause();
+                } else if (id == UI::SettingId::Display) {
+                    RefuseImmersive();
                 } else if (id == UI::SettingId::FaceButtons || id == UI::SettingId::Shoulders ||
                            id == UI::SettingId::LeftStick) {
                     filter.SetConfig(PadConfigFor());
@@ -511,6 +692,23 @@ struct VrShell::State {
         }
     }
 
+    /// Where a scripted beam has to point (panel dp, from the top left): the rail, the tiles and
+    /// buttons, the games and a popup's options.
+    static void LogPlaces(const char* what, const std::vector<UI::MenuWidget>& widgets,
+                          bool popup_only = false) {
+        using Kind = UI::MenuWidget::Kind;
+        for (const UI::MenuWidget& w : widgets) {
+            const bool popup = w.item == UI::MenuItem::PopupOption;
+            if (popup || (!popup_only && (w.kind == Kind::Rail || w.kind == Kind::Tile ||
+                                          w.kind == Kind::Button || w.kind == Kind::GameTile))) {
+                VR_LOG_INFO("shell: menu %s: \"%s\" (item %d, %d) at %.0f,%.0f dp", what,
+                            w.label.empty() ? w.value.c_str() : w.label.c_str(),
+                            static_cast<int>(w.item), w.index, w.rect.Cx(),
+                            (w.rect.y0 + w.rect.y1) * 0.5f);
+            }
+        }
+    }
+
     void SweepPicture(uint64_t frame) {
         const SweepPage& page = kSweep[sweep_step];
         const std::string path = opt.sweep_dir + "/menu-" + page.name + ".png";
@@ -522,14 +720,7 @@ struct VrShell::State {
                     page.name, static_cast<unsigned long long>(frame), ok ? "" : "can't write ",
                     path.c_str(), widgets.size(), reached, total, missed.empty() ? "" : " (MISSES ",
                     missed.empty() ? "" : (missed + ")").c_str());
-        // Where a scripted beam has to point (panel dp, from the top left).
-        for (const UI::MenuWidget& w : widgets) {
-            if (w.item == UI::MenuItem::QuickSave || w.item == UI::MenuItem::QuickLoad ||
-                w.item == UI::MenuItem::SaveState || w.item == UI::MenuItem::LoadState) {
-                VR_LOG_INFO("shell: menu sweep %s: \"%s\" at %.0f,%.0f dp", page.name,
-                            w.label.c_str(), w.rect.Cx(), (w.rect.y0 + w.rect.y1) * 0.5f);
-            }
-        }
+        LogPlaces(page.name, widgets);
     }
 
     /// Test: opens the menu at opt.sweep_at and takes each page's picture kSweepFrames later.
@@ -564,16 +755,50 @@ VrShell::VrShell(ShellOptions options) : s{std::make_unique<State>(this, std::mo
 
 VrShell::~VrShell() = default;
 
+ShellGame GameFor(const std::string& path, const std::string& states_dir) {
+    ShellGame g;
+    g.path = Games::NormalPath(path);
+    g.states_dir = states_dir;
+    const Games::DiscId id = Games::ReadDiscId(path);
+    g.title = Games::EntryFor(path, id).title;
+    if (!id.serial.empty()) {
+        g.key = id.serial;
+        VR_LOG_INFO("shell: %s is %s %s (%s)", path.c_str(), Games::DiscSystemName(id.system),
+                    id.serial.c_str(), id.how.c_str());
+    } else {
+        g.key = Games::FileStem(path);
+        VR_LOG_INFO("shell: no serial for %s (%s): per-game settings and states go by its file "
+                    "name, \"%s\"",
+                    path.c_str(), id.how.c_str(), g.key.c_str());
+    }
+    return g;
+}
+
 void VrShell::SetCore(CoreControl* core, const ShellGame& game) {
     std::scoped_lock lock{core_mutex};
-    s->core = core;
-    s->game = game;
-    s->paused_by_menu = false;
+    State& st = *s;
+    st.core = core;
+    st.game = game;
+    st.paused_by_menu = false;
     if (core) {
-        s->filter.SetConfig(s->PadConfigFor());
+        st.user_stop = st.playing_next = st.open_games = false;
+        st.filter.SetConfig(st.PadConfigFor());
+        st.display_check = true;
         VR_LOG_INFO("shell: %s \"%s\", states in %s", core->Console(), game.key.c_str(),
                     game.states_dir.c_str());
+    } else {
+        // Close Game: the Games tab, to pick the next one (not when one is on its way).
+        st.open_games = st.user_stop && !st.playing_next;
+        st.user_stop = st.playing_next = false;
+        st.menu.MutableState().fast_forward = false;
     }
+}
+
+void VrShell::SetGames(FrameXr::Menu::GamesList games) {
+    std::scoped_lock lock{s->games_mutex};
+    VR_LOG_INFO("shell: the Games tab lists %zu games", games ? games->games.size() : size_t{0});
+    s->games = std::move(games);
+    s->games_new = true;
 }
 
 ShellPad VrShell::Pad() const {
@@ -632,6 +857,33 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
             st.Request(CoreCommand::SaveState, st.StatePath("quick"));
         } else if (!st.open && o.events.quick_load) {
             st.Request(CoreCommand::LoadState, st.StatePath("quick"));
+        } else if (!st.open && o.events.stop) {
+            VR_LOG_INFO("shell: View held: close game");
+            st.Stop();
+        } else if (!st.open && o.events.fast_forward) {
+            st.ToggleFastForward();
+        } else if (!st.open && o.events.reset_view) {
+            VR_LOG_INFO("shell: reset the screen (pad)");
+            st.recentre = true;
+        } else if (!st.open && o.events.stereo_or_immersive) {
+            st.StereoToggle();
+        }
+    }
+    if (st.display_check.exchange(false)) {
+        st.RefuseImmersive();
+    }
+    out->recentre_screen = std::exchange(st.recentre, false);
+    if (st.open_games && !st.open && in.have_input) {
+        st.open_games = false;
+        st.Open(input, true);
+        st.menu.GoTo(UI::MenuTab::Games);
+    }
+    {
+        std::scoped_lock games_lock{st.games_mutex};
+        if (st.games_new && st.open) {
+            st.games_new = false;
+            st.menu.MutableState().games.list = st.games;
+            st.menu.MutableState().games.UpdateShown();
         }
     }
     {
@@ -646,6 +898,14 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
             st.Pad(input);
         }
         st.prev = input;
+        // Test aid: where a popup's options are, once each time one opens.
+        const auto popup = st.menu.State().games.popup;
+        if (popup != st.logged_popup) {
+            st.logged_popup = popup;
+            if (popup != UI::MenuGames::Popup::None) {
+                State::LogPlaces("popup", UI::VrMenu::Layout(st.menu.State()), true);
+            }
+        }
     }
     if (!st.open) {
         out->quads = {}; // a click that closed it: no beams either

@@ -68,3 +68,11 @@ struct retro_vr_frame_state
   uint32_t flags;
 };
 #endif
+
+// PSXR's own input id: the DualShock's Analog button (the mode switch on PS1 and PS2 pads), read
+// as input_state(port, RETRO_DEVICE_JOYPAD, 0, PSXR_DEVICE_ID_JOYPAD_ANALOG). libretro has no id
+// for it. TODO: neither PS1 nor PS2 core reads it yet: the DuckStation wrapper's button_map needs
+// AnalogController::Button::Analog, ARMSX2's bmap PadDualshock2::Inputs::PAD_ANALOG.
+#ifndef PSXR_DEVICE_ID_JOYPAD_ANALOG
+#define PSXR_DEVICE_ID_JOYPAD_ANALOG 16
+#endif

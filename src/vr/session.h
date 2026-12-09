@@ -50,7 +50,8 @@ struct RuntimeOptions {
 
 /// One XR session showing one core's picture on a floating screen. Start order: CreateInstance,
 /// then the host makes its Vulkan instance and device through Vulkan() (VulkanHooks), then
-/// Start(queue). Stop order: the core stops (CoreStopped), RequestExit + WaitEnded, Shutdown
+/// Start(queue). Stop order: the core stops (CoreStopped), RequestExit + WaitEnded, Shutdown. Between games
+/// the session stays: CoreStopped, then CoreStarting for the next core
 /// (session, then the Vulkan device and instance, then the XR instance).
 class Runtime final : public CoreFrameSink {
 public:
@@ -87,6 +88,16 @@ public:
     /// The running game's per-game key (menu_settings.h): the screen reads its own values first.
     /// Empty: the global ones.
     void SetGame(const std::string& key);
+    /// A core starts (any thread, before its first frame): frames are wanted again after a
+    /// CoreStopped. The screen stays off until the new core's first picture is released, so the
+    /// game before never shows again.
+    void CoreStarting();
+    /// Reset Position: the screen goes in front of the head as it is at the next frame (its yaw
+    /// and place; Distance, Height and Size stay). Any thread.
+    void RecentreScreen();
+    /// A frame is still on its way to the headset (the core's thread): Fast Forward skips the
+    /// frame instead of waiting for it.
+    bool FrameInFlight();
 
     // CoreFrameSink (the core's thread).
     bool WantsFrames() const override;
@@ -125,6 +136,7 @@ private:
     void DestroyChain(Chain& chain);                       ///< under screens_mutex
     void WaitReleased();                                   ///< the core's thread
     void LogSummary(double seconds);
+    void Recentre(XrTime time); ///< the XR thread
     bool HasExtension(const char* name) const;
 
     RuntimeOptions options;
@@ -158,6 +170,13 @@ private:
     std::atomic<bool> lost{false};
     std::atomic<bool> quit{false};          ///< the threads end
     std::atomic<bool> core_stopped{false};
+    /// The chain holds a picture of the running core (false from CoreStopped to its next
+    /// release): the screen's layers are left out while false.
+    std::atomic<bool> screen_live{false};
+    std::atomic<bool> recentre{false};
+    /// Where the screen is placed from (LOCAL): the head's yaw and place at the last Reset
+    /// Position; LOCAL's origin until then. The XR thread.
+    XrPosef anchor{{0, 0, 0, 1}, {0, 0, 0}};
 
     // The screen. Order: screens_mutex, then the queue lock (as in Azahar's EndFrame).
     std::mutex screens_mutex;

@@ -42,9 +42,12 @@ struct RunSpec
   std::vector<CtlStep> ctl;
 };
 
-/// One --run: the core on its thread, ctl= from this one. True when it passed.
+/// One --run (or a game the menu started): the core on its thread, ctl= from this one. True when it passed.
+/// The XR session stays for the next game.
 /// `shell`: the controllers' pad is added to press=, and the menu works this core (null without --xr). Quick and
 /// slot states go to `states_dir`.
 bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std::string& states_dir);
+/// After the last game: the XR session ends (xrRequestExitSession, then its end within 5 s).
+void EndSession(VR::Runtime* xr);
 
 } // namespace PSXR::Host

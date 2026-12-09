@@ -9,12 +9,14 @@
 
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
 
 #include "vr/core_control.h"
 #include "vr/frame_hooks.h"
+#include "vr/menu/games_snapshot.h"
 #include "vr/settings_store.h"
 
 namespace PSXR::VR {
@@ -26,14 +28,28 @@ struct ShellOptions {
     /// drawn to <sweep_dir>/menu-<page>.png. 0: no sweep.
     uint64_t sweep_at = 0;
     std::string sweep_dir;
+    /// Screenshot: <screenshots_dir>/<game key>-<YYYYMMDD-HHMMSS>.png.
+    std::string screenshots_dir;
+    /// Play on the Games tab: start this game (its path as the list has it; its console "PS1",
+    /// "PS2", "PSP"). Called on the XR thread: post it on. The shell has already asked the running
+    /// core to unload.
+    std::function<void(const std::string& path, const std::string& console)> play;
+    /// View then L3 (Menu then B on Quest): Stereo Screen or Immersive. The XR thread. Empty: the
+    /// shell logs it and nothing changes (the vr-stereo lane fills this).
+    std::function<void()> stereo_toggle;
 };
 
 /// The game the shell works for.
 struct ShellGame {
-    std::string key;        ///< per-game settings and state names (the file's stem)
+    std::string key;        ///< per-game settings, states and screenshots: the serial, else the file's name
     std::string title;
     std::string states_dir; ///< quick and slot states
+    std::string path;       ///< the game's file as the Games list names it (Games::NormalPath)
 };
+
+/// The game a file is: its serial from the disc (disc_id.h) as the key, else its file name, with a
+/// log line saying which and why.
+ShellGame GameFor(const std::string& path, const std::string& states_dir);
 
 /// What the game's pad gets (PadFilter's PadOutput, without the events).
 struct ShellPad {
@@ -50,6 +66,8 @@ public:
     void SetCore(CoreControl* core, const ShellGame& game);
     /// The pad for the game, any thread.
     ShellPad Pad() const;
+    /// The Games tab's list (Games::GameLibrary), any thread.
+    void SetGames(FrameXr::Menu::GamesList games);
 
     void OnFrame(const FrameInput& in, FrameOverlay* out) override;
 

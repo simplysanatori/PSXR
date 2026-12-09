@@ -10,3 +10,4 @@ target_include_directories(psxr_libretro PUBLIC
 	"${PSXR_ROOT}/3rdparty/libretro"
 	"${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(psxr_libretro PUBLIC psxr_vr Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(psxr_libretro PRIVATE psxr_vr_png) # screenshots

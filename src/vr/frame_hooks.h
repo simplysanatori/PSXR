@@ -42,6 +42,8 @@ constexpr int kOverlayQuads = 3; ///< the panel and two beams
 struct FrameOverlay {
     std::array<OverlayPixels, kOverlayImages> upload{};
     std::array<OverlayQuad, kOverlayQuads> quads{}; ///< drawn in this order, after the screen
+    /// The game's screen goes in front of the head as it is now (Reset Position).
+    bool recentre_screen = false;
 };
 
 /// One frame's input.
