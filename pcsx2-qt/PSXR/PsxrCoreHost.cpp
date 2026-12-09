@@ -217,7 +217,8 @@ bool Launch(bool vr, const std::string& state)
 	o.xr = xr;
 	o.shell = shell;
 	o.settings = PsxrDesktop::Store();
-	o.states_dir = EmuFolders::Savestates;
+	o.states_dir = Path::Combine(fo.save_dir, "states"); // psxr-vrhost's <save dir>/states
+	FileSystem::EnsureDirectoryExists(o.states_dir.c_str(), false);
 	o.pad = DesktopPad;
 	o.toggled = [](VR::StereoScreen::Result r) {
 		switch (r)

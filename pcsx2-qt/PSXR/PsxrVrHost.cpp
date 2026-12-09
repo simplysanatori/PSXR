@@ -18,6 +18,8 @@
 #include "pcsx2/VR/PsxrHooks.h"
 
 #include "common/Console.h"
+#include "common/FileSystem.h"
+#include "common/Path.h"
 
 #include "adapter_internal.h" // vr/libretro: the shared Vulkan device
 #include "vr/libretro/libretro_frontend.h"
@@ -683,8 +685,13 @@ namespace PsxrVrHost
 
 	void FillFrontendOptions(PSXR::Libretro::FrontendOptions* fo)
 	{
-		fo->system_dir = EmuFolders::Bios;
-		fo->save_dir = EmuFolders::Savestates;
+		// psxr-vrhost's layout (steam-frame/psxr.sh: system/, saves/) in PCSX2's data folder: the
+		// PS1 and PSP cores' BIOS and resources apart from PCSX2's bios/ (DuckStation takes a PS2
+		// BIOS for a PS1 one when it finds it), their memory cards and saves in saves/.
+		fo->system_dir = Path::Combine(EmuFolders::DataRoot, "system");
+		fo->save_dir = Path::Combine(EmuFolders::DataRoot, "saves");
+		FileSystem::EnsureDirectoryExists(fo->system_dir.c_str(), false);
+		FileSystem::EnsureDirectoryExists(fo->save_dir.c_str(), false);
 		fo->validate = std::getenv("PSXR_VK_VALIDATE") != nullptr;
 		fo->max_api = VK_API_VERSION_1_2;
 	}
