@@ -47,8 +47,11 @@ add_library(psxr_vr STATIC
 	diorama/diorama_renderer.cpp
 	diorama/diorama_settings.cpp
 	diorama/diorama_vk.cpp
-	diorama/layer_intake.cpp)
+	diorama/layer_intake.cpp
+	# PSXR foveation: the eye gaze action and each frame's answer for the cores
+	foveation/foveation_xr.cpp)
 target_link_libraries(psxr_vr PUBLIC psxr_vr_headers psxr_vr_settings Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(psxr_vr PUBLIC psxr_vr_foveation) # PSXR foveation
 # Azahar's own include paths for the ported files ("common/diorama_layers.h").
 target_include_directories(psxr_vr PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/diorama")
 if(NOT MSVC)

@@ -118,3 +118,27 @@ struct retro_psxr_layers {
    unsigned long long serial;               /* new each frame */
 };
 #endif
+
+/* PSXR foveation: where each eye looks and the rings of Foveated Rendering (notes/WAVE2-CONTRACT.md
+ * "Foveation"). Copied verbatim into each core. data: struct retro_psxr_foveation *, version set by
+ * the core; the host fills the rest. Ask once at context_reset (false: this host or its device can
+ * never foveate, don't set anything up, don't ask again) and then once per retro_run (it changes
+ * live; level 0 is Off). */
+#ifndef RETRO_ENVIRONMENT_PSXR_GET_FOVEATION
+#define RETRO_ENVIRONMENT_PSXR_GET_FOVEATION (0x505B | RETRO_ENVIRONMENT_PRIVATE)
+#define RETRO_PSXR_FOVEATION_GAZE (1u << 0) /* the centres follow the eyes; else fixed where the head points */
+struct retro_psxr_foveation_eye {
+   float u, v;                 /* the full rate centre in this eye's picture: 0..1 across, 0..1 down (may be -0.1..1.1) */
+};
+struct retro_psxr_foveation {
+   unsigned version;           /* 1 */
+   unsigned level;             /* 0 Off, 1 Low, 2 Medium, 3 High */
+   float inner_radius;         /* full rate inside this ellipse; 1.0 = half the picture's width and half its height */
+   float middle_radius;        /* the middle ring's outer edge, same units, >= inner_radius */
+   unsigned middle_rate;       /* a shading rate attachment texel: log2(fragment width) << 2 | log2(fragment height) */
+   unsigned outer_rate;        /* the same, past the middle ring */
+   struct retro_psxr_foveation_eye eye[2]; /* 0 left, 1 right (the eye rectangles of SET_VIDEO_VIEWS); mono: the same */
+   unsigned flags;             /* RETRO_PSXR_FOVEATION_* */
+   unsigned long long serial;  /* new when the host has a new answer */
+};
+#endif

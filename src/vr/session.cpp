@@ -13,6 +13,7 @@
 #include <cstring>
 
 #include "vr/diorama/diorama_host.h"
+#include "vr/foveation/foveation_xr.h" // PSXR foveation
 #include "vr/layer_plan.h"
 #include "vr/log.h"
 #include "vr/platform.h"
@@ -173,6 +174,12 @@ bool Runtime::CreateInstance() {
     if (options.hooks && offers(XrActions::kFrameControllerExtension)) {
         enabled_extensions.emplace_back(XrActions::kFrameControllerExtension);
     }
+    // PSXR foveation: the eye gaze where the runtime offers it (only this one: SteamVR on the
+    // Frame refused the instance with META/FB foveation's). Never a reason to fail: dropped
+    // and asked again below.
+    if (options.hooks && offers(Foveation::kEyeGazeExtension)) {
+        enabled_extensions.emplace_back(Foveation::kEyeGazeExtension);
+    }
     std::vector<const char*> names;
     std::string list;
     for (const auto& n : enabled_extensions) {
@@ -189,6 +196,20 @@ bool Runtime::CreateInstance() {
     ci.enabledExtensionCount = static_cast<uint32_t>(names.size());
     ci.enabledExtensionNames = names.data();
     r = xr.xrCreateInstance(&ci, &instance);
+    if (XR_FAILED(r) && HasExtension(Foveation::kEyeGazeExtension)) { // PSXR foveation
+        VR_LOG_ERROR("xr: xrCreateInstance with eye gaze: %s; again without it", ResultName(r));
+        enabled_extensions.erase(std::find(enabled_extensions.begin(), enabled_extensions.end(),
+                                           std::string{Foveation::kEyeGazeExtension}));
+        names.clear();
+        list.clear();
+        for (const auto& n : enabled_extensions) {
+            names.push_back(n.c_str());
+            list += " " + n;
+        }
+        ci.enabledExtensionCount = static_cast<uint32_t>(names.size());
+        ci.enabledExtensionNames = names.data();
+        r = xr.xrCreateInstance(&ci, &instance);
+    }
     if (XR_FAILED(r)) {
         VR_LOG_ERROR("xr: xrCreateInstance: %s", ResultName(r));
         instance = XR_NULL_HANDLE;
@@ -204,6 +225,8 @@ bool Runtime::CreateInstance() {
         if (!actions_ok) {
             VR_LOG_ERROR("xr: no controller actions: the menu and the pad get no input");
         }
+        Foveation::XrInstanceMade(instance, actions_ok ? actions.Set() : XR_NULL_HANDLE,
+                                  HasExtension(Foveation::kEyeGazeExtension)); // PSXR foveation
     }
     XrInstanceProperties props{XR_TYPE_INSTANCE_PROPERTIES};
     xr.xrGetInstanceProperties(instance, &props);
@@ -326,6 +349,9 @@ bool Runtime::CreateSession() {
     }
     if (actions_ok && !actions.Attach(session)) {
         actions_ok = false;
+    }
+    if (actions_ok) {
+        Foveation::XrSessionMade(session); // PSXR foveation: the gaze's space
     }
     uint32_t format_count = 0;
     xr.xrEnumerateSwapchainFormats(session, 0, &format_count, nullptr);
@@ -942,6 +968,23 @@ void Runtime::FrameLoop() {
                 const float radius = cylinder_ok ? Screen::CurveRadius(place.size.width, curve_deg)
                                                  : 0.0f;
                 UpdateWindowParallax(place, located, located_ok);
+                { // PSXR foveation: where each eye looks in this picture, for the cores
+                    Foveation::FramePicture fp;
+                    fp.screen = !c->tracked && !diorama_layer;
+                    fp.pose = place.pose;
+                    fp.size = place.size;
+                    fp.stereo = c->stereo;
+                    fp.tracked = c->tracked;
+                    fp.one_picture = c->one_picture;
+                    for (int e = 0; e < 2; e++) {
+                        for (int i = 0; i < 4; i++) {
+                            fp.fov_tan[e][i] = c->view[e].fov_tan[i];
+                        }
+                    }
+                    Foveation::XrFrame(session, local_space, fs.predictedDisplayTime,
+                                       actions_ok && state.load() == XR_SESSION_STATE_FOCUSED,
+                                       located, located_ok, fp, settings, game.c_str());
+                }
                 // The one projection layer replaces the screen's quad: a tracked frame's (Immersive) or
                 // the Diorama's (a 2D game's layers). Never both: the Diorama is offered only
                 // where the core says has_3d false, Immersive only where it says immersive_ok.
@@ -1263,6 +1306,7 @@ void Runtime::DestroySession() {
         diorama->DestroySwapchain(); // PSXR diorama
     }
     actions.DetachSession();
+    Foveation::XrSessionEnding(); // PSXR foveation
     if (view_space) {
         xr.xrDestroySpace(view_space);
         view_space = XR_NULL_HANDLE;
@@ -1301,6 +1345,7 @@ void Runtime::Shutdown() {
         vulkan->Destroy(); // after the session, before the XR instance
         vulkan.reset();
     }
+    Foveation::XrInstanceEnding(); // PSXR foveation
     actions.Destroy();
     actions_ok = false;
     if (instance) {
