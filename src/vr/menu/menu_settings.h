@@ -68,6 +68,10 @@ enum class SettingId : int {
     CustomShader, ///< a file name in the store, a number on the row (vr/post/shader_files.h)
     ShaderStrength,
     CrtCurvature,
+    // PSXR desktop: the Qt VR page's own rows (MenuSection::Desktop), never on the VR menu
+    Flat,
+    Flat3D,
+    FlatSwapEyes,
     Count,
 };
 
@@ -77,8 +81,9 @@ constexpr std::size_t NUM_SETTINGS = static_cast<std::size_t>(SettingId::Count);
 enum class MenuTab { Main, Games, Position, Controls, Settings };
 
 /// A list of rows: the Position tab's, the Controls tab's Buttons page, a section of Settings, or
-/// Edit Controls' own (on its page, not in a list).
-enum class MenuSection { Screen, Buttons, General, Display, Immersive, EditControls, Count };
+/// Edit Controls' own (on its page, not in a list). Desktop: pcsx2-qt's VR page only (Flat, Flat 3D,
+/// Swap Eyes), on no tab of the VR menu.
+enum class MenuSection { Screen, Buttons, General, Display, Immersive, EditControls, Desktop, Count };
 
 constexpr std::size_t NUM_SECTIONS = static_cast<std::size_t>(MenuSection::Count);
 

@@ -275,6 +275,30 @@ std::vector<SettingRow> MakeRows() {
                        "Lets one button press several controls instead of swapping them.",
                        Stored::Bool, Keys::kShareButtonsDefault ? 1.0 : 0.0, Scope::Global));
 
+    // ---- PSXR desktop: the Qt VR page's top rows (owner 2026-12-09; Flat 3D's wording a draft) ----
+    rows.push_back(Row(Flat, Keys::kFlat, MenuSection::Desktop, RowKind::Switch, "Flat",
+                       "Shows the game in the window, without the headset.", Stored::Bool,
+                       Keys::kFlatDefault ? 1.0 : 0.0, Scope::Global));
+    rows.push_back(Choice(
+        Flat3D, Keys::kFlat3D, MenuSection::Desktop, RowKind::Segmented, "Flat 3D",
+        "Shows both eyes' pictures side by side in the window, for 3D TVs, 3D glasses or "
+        "cross-eyed viewing.",
+        Keys::kFlat3DDefault, Scope::Global,
+        {{"Off", Keys::kFlat3DOff, {}},
+         {"Side-by-Side", Keys::kFlat3DSideBySide, "Each eye's picture at full width."},
+         {"Half Side-by-Side", Keys::kFlat3DHalfSideBySide,
+          "Each eye's picture squeezed to half width, for 3D TVs."}}));
+    {
+        SettingRow swap = Row(FlatSwapEyes, Keys::kFlatSwapEyes, MenuSection::Desktop,
+                              RowKind::Switch, "Swap Eyes",
+                              "Puts the left eye's picture on the right, for cross-eyed viewing.",
+                              Stored::Bool, Keys::kFlatSwapEyesDefault ? 1.0 : 0.0, Scope::Global);
+        swap.shown_with = Flat3D; // shown while Flat 3D is on
+        swap.shown_value = Keys::kFlat3DOff;
+        swap.shown_unless = true;
+        rows.push_back(std::move(swap));
+    }
+
     return rows;
 }
 
@@ -370,6 +394,8 @@ MenuTab TabOf(MenuSection section) {
     case MenuSection::Buttons:
     case MenuSection::EditControls:
         return MenuTab::Controls;
+    case MenuSection::Desktop:
+        return MenuTab::Main; // PSXR desktop: Main has no settings list, so the VR menu never shows it
     case MenuSection::General:
     case MenuSection::Display:
     case MenuSection::Immersive:
@@ -403,6 +429,8 @@ const char* SectionName(MenuSection section) {
         return "Immersive";
     case MenuSection::EditControls:
         return "Edit Controls";
+    case MenuSection::Desktop:
+        return "Flat";
     case MenuSection::Count:
         break;
     }
