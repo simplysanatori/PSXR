@@ -291,7 +291,7 @@ struct VrShell::State {
             toast_pose = ToXr({Fx::FaceViewer(at, head, {0.0f, 1.0f, 0.0f}), at});
             toast_placed = true;
         }
-        OverlayQuad& q = out->quads[kOverlayQuads - 1];
+        OverlayQuad& q = out->quads[kQuadToast];
         q.visible = true;
         q.image = OverlayImage::Toast;
         q.pose = toast_pose;
@@ -789,7 +789,7 @@ struct VrShell::State {
             if (!beam || !level) {
                 continue;
             }
-            OverlayQuad& q = out->quads[static_cast<size_t>(1 + h)];
+            OverlayQuad& q = out->quads[static_cast<size_t>(kQuadBeam + h)];
             q.visible = true;
             q.image = OverlayImage::Beam;
             q.pose = ToXr(beam->pose);
@@ -1179,7 +1179,7 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
                         static_cast<unsigned long long>(stats.draws), stats.last_ms, stats.max_ms);
         }
     }
-    OverlayQuad& q = out->quads[0];
+    OverlayQuad& q = out->quads[kQuadPanel];
     q.visible = st.renderer->Taken() >= st.open_seq; // not the picture of an earlier opening
     q.image = OverlayImage::Panel;
     q.pose = st.panel;

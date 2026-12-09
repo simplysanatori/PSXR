@@ -208,14 +208,12 @@ void Runtime::FollowRefreshRate(uint32_t mode) {
         return;
     }
     if (want == 0.0f) {
-        // Back to the session's own: 120 on the Steam Frame, else what the runtime chose.
-        const bool frame = Platform::kMaySteamFrame &&
-                           Platform::IsSteamFrameRuntime(runtime_name, system_name);
+        // Back to the session's own: Refresh Rate's (PSXR display: FollowRefreshRate asks
+        // again, as for a new setting).
         fg_asked_hz = 0.0f;
-        if (frame && options.frame_120hz) {
-            const XrResult r = xr.xrRequestDisplayRefreshRateFB(session, 120.0f);
-            VR_LOG_INFO("lsfg: refresh rate back to 120 Hz: %s", ResultName(r));
-        }
+        chosen_hz = 0;
+        VR_LOG_INFO("lsfg: refresh rate back to Refresh Rate's");
+        FollowRefreshRate(false, 0.0);
         return;
     }
     uint32_t n = 0;

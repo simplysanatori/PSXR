@@ -210,12 +210,18 @@ inline constexpr bool kFlatSwapEyesDefault = false;
 
 // PSXR display: Azahar VR's display, stats and controller settings (common/settings.h vr_*; the
 // rows are the menu lane's, the values these). Stored as Azahar stores them.
-/// Refresh Rate in Hz (Azahar's vr_refresh_rate, 72 / 90 / 120): the highest rate the headset
-/// offers up to it (vr/refresh_rate.h). Per game. Shown only where the runtime offers two rates
-/// or more; SteamVR on the Frame offers its per-app one only (the launcher sets it). Azahar's
-/// default is 90 for standalone headsets; PSXR's is 120 (owner, Frame test 1).
+/// Refresh Rate (Azahar's vr_refresh_rate, RC3): 0 Off (the system's rate), 1 Auto (follows the
+/// game's FPS: 120 Hz for 60 FPS, 90 or 120 for 30; vr/refresh_rate.h AutoSelector), else Hz
+/// (72 / 90 / 120 / 144: the highest offered up to it). Per game. Shown only where the runtime
+/// offers two rates or more; SteamVR on the Frame offers its per-app one only (the launcher sets
+/// it). Azahar's default is Off on the Frame and 90 on the Quest; PSXR's is 120 on the Frame and
+/// PC VR (owner, Frame test 1) and Azahar's 90 on the standalone headsets (Quest, XR Elite).
 inline constexpr const char* kRefreshRate = "VR/refresh_rate";
+#if defined(__ANDROID__)
+inline constexpr int kRefreshRateDefault = 90;
+#else
 inline constexpr int kRefreshRateDefault = 120;
+#endif
 /// Dynamic Resolution (Azahar's vr_dynamic_resolution): the internal resolution goes down a step
 /// while the GPU misses frames and back up when it holds them, never under the Internal
 /// Resolution setting (vr/dynamic_resolution.h). Per game.
