@@ -1,0 +1,8 @@
+[submodule "cores/ps1"]
+	path = cores/ps1
+	url = https://github.com/simplysanatori/PSXR.git
+	branch = ps1-core
+[submodule "cores/psp"]
+	path = cores/psp
+	url = https://github.com/simplysanatori/ppsspp.git
+	branch = psxr
