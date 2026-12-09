@@ -88,6 +88,7 @@ public:
     uint64_t Presented() const { return presented; }
 
 private:
+    bool PresentLocked(const CoreFrame& frame, bool* waited); ///< under the window's mutex
     struct Impl;
     std::unique_ptr<Impl> d;
     uint64_t presented = 0;

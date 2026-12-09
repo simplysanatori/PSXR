@@ -440,6 +440,26 @@ bool FlatPresenter::Present(const CoreFrame& frame) {
         return false;
     }
     std::scoped_lock lock{s.present_mutex};
+    bool waited = false;
+    if (!PresentLocked(frame, &waited)) {
+        // Not shown: the frame's semaphores are still waited, so the core may signal them again.
+        if (!waited && frame.wait_semaphore_count > 0) {
+            std::vector<VkPipelineStageFlags> stages(frame.wait_semaphore_count,
+                                                     VK_PIPELINE_STAGE_ALL_COMMANDS_BIT);
+            VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+            si.waitSemaphoreCount = frame.wait_semaphore_count;
+            si.pWaitSemaphores = frame.wait_semaphores;
+            si.pWaitDstStageMask = stages.data();
+            LockGuard guard{*s.queue_lock};
+            s.vkQueueSubmit(s.queue, 1, &si, VK_NULL_HANDLE);
+        }
+        return false;
+    }
+    return true;
+}
+
+bool FlatPresenter::PresentLocked(const CoreFrame& frame, bool* waited) {
+    Impl& s = *d;
     if (s.window.type == Window::Type::NoWindow) {
         return false;
     }
@@ -463,6 +483,8 @@ bool FlatPresenter::Present(const CoreFrame& frame) {
     }
     CoreFrame shaded;
     const CoreFrame& shown = s.passes_ok && s.passes.Shade(eyes, s.settings, game, &shaded) ? shaded : eyes;
+    // A pass that drew waited on the frame's semaphores (its output has none).
+    *waited = shown.color.image != frame.color.image;
 
     uint32_t index = 0;
     VkResult r = s.vkAcquireNextImageKHR(s.device, s.swapchain, kWait, VK_NULL_HANDLE, s.acquire_fence, &index);
@@ -499,6 +521,7 @@ bool FlatPresenter::Present(const CoreFrame& frame) {
     bool ok = s.Transition(s.before, target, VK_IMAGE_LAYOUT_UNDEFINED,
                            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_NULL_HANDLE);
     ok = ok && s.screen.Draw(shown, target, regions, n == 2);
+    *waited = *waited || ok;
     ok = ok && s.Transition(s.after, target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                             VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, s.done_fence);
     if (!ok) {

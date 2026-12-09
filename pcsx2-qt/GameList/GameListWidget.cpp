@@ -63,7 +63,9 @@ static constexpr std::array<int, GameListModel::Column_Count> DEFAULT_COLUMN_WID
 	90, // last played
 	80, // size
 	60, // region
-	120 // compatibility
+	120, // compatibility
+	-1, // cover (hidden)
+	70 // PSXR qt-cores: system
 }};
 static_assert(static_cast<int>(DEFAULT_COLUMN_WIDTHS.size()) <= GameListModel::Column_Count,
 	"Game List: More default column widths than column types.");
