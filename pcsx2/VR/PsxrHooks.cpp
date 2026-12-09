@@ -8,4 +8,5 @@ namespace PsxrHooks
 	void (*AdjustConfig)(Pcsx2Config& config) = nullptr;
 	void (*VSync)() = nullptr;
 	void (*StateLoaded)() = nullptr;
+	bool (*Hotkey)(const char* name, int pressed) = nullptr;
 } // namespace PsxrHooks

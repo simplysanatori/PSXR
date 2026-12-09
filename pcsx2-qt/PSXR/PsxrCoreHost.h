@@ -28,13 +28,15 @@ namespace PsxrCoreHost
 	struct WindowHooks
 	{
 		/// The display window for Flat, made as for a PS2 game (null: none could be made).
-		std::function<DisplaySurface*()> acquire;
+		std::function<DisplaySurface*(bool fullscreen)> acquire;
 		/// The display window goes, the list comes back.
 		std::function<void()> release;
 		/// A game started (`title`) or stopped (empty): the window's actions and title.
 		std::function<void(bool running, const std::string& title)> state;
 		/// A line for the player in the window (a game that could not start, and why).
 		std::function<void(const std::string& text)> notice;
+		/// Play on the VR menu's Games tab: any console's game, as from the list.
+		std::function<void(const std::string& path, const std::string& console)> play;
 	};
 	void SetWindowHooks(WindowHooks hooks);
 
@@ -51,6 +53,27 @@ namespace PsxrCoreHost
 	void Reset();
 	/// Loads a save state of the running game (a file its core made).
 	void LoadState(const std::string& path);
+
+	// PCSX2's own actions for a game of this slot (the Qt thread). The states are the VR menu's:
+	// <saves>/states/<game key>.slot<N>.state, slots 1 to 10.
+	static constexpr int kSlots = 10;
+	std::string SlotPath(int slot);
+	void SaveSlot(int slot);
+	void LoadSlot(int slot);
+	/// Flat: the window as shown (Flat 3D's layout); VR: the core's picture. In PCSX2's
+	/// Snapshots folder, <game key>-<date and time>.png.
+	void Screenshot();
+	bool Fullscreen();
+	void SetFullscreen(bool fullscreen);
+	void SetFastForward(bool on);
+	bool FastForward();
+	/// The game's discs as its core counts them (0: one disc, or the core doesn't say), the one in.
+	unsigned DiscCount();
+	unsigned DiscIndex();
+	void ChangeDisc(unsigned index);
+	/// The running game's key and its path (Properties).
+	std::string GameKey();
+	std::string GamePath();
 	/// "PS1" or "PSP" while Running, else empty.
 	std::string Console();
 	/// The running game's 3D (null: none), for the Qt pages and the Immersive hotkey. The Qt thread.
@@ -61,6 +84,8 @@ namespace PsxrCoreHost
 	void FollowFlat();
 	/// The test driver: the core's pad from PCSX2's controller 1 now (1 << RETRO_DEVICE_ID_JOYPAD_*).
 	unsigned DesktopPadButtons();
+	/// The VR menu's Play (the Qt thread): the window's start path for the game.
+	void PlayFromMenu(const std::string& path, const std::string& console);
 	/// Before pcsx2-qt goes: the game stops.
 	void Shutdown();
 } // namespace PsxrCoreHost

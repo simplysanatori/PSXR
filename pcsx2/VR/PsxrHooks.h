@@ -18,4 +18,7 @@ namespace PsxrHooks
 	/// A save state was loaded (VMManager::DoLoadState, the CPU thread): Immersive repairs and
 	/// re-arms a hooked game camera, as the libretro core does after retro_unserialize.
 	extern void (*StateLoaded)();
+	/// PSXR qt-cores: a hotkey (its name, as Hotkeys.cpp lists it) while no VM runs: pcsx2-qt's
+	/// PS1/PSP slot takes it when a game of its own plays. True: taken, PCSX2's handler not run.
+	extern bool (*Hotkey)(const char* name, int pressed);
 } // namespace PsxrHooks

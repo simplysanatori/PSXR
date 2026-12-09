@@ -90,6 +90,8 @@ struct Core
 struct Session
 {
   Core core;
+  // PSXR qt-cores: the core's disc control (SET_DISK_CONTROL_(EXT_)INTERFACE), a game of several discs.
+  retro_disk_control_ext_callback disk = {};
   retro_hw_render_callback hw = {};
   bool hw_requested = false;
   const retro_hw_render_context_negotiation_interface_vulkan* negotiation = nullptr;
@@ -461,6 +463,29 @@ bool Environment(unsigned cmd, void* data)
     return result;
   switch (cmd)
   {
+    // PSXR qt-cores: the discs of a multi-disc game (the .m3u), for pcsx2-qt's Change Disc.
+    case RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION:
+      *static_cast<unsigned*>(data) = 1;
+      return true;
+    case RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE:
+    {
+      const auto* d = static_cast<const retro_disk_control_callback*>(data);
+      s.disk = {};
+      s.disk.set_eject_state = d->set_eject_state;
+      s.disk.get_eject_state = d->get_eject_state;
+      s.disk.get_image_index = d->get_image_index;
+      s.disk.set_image_index = d->set_image_index;
+      s.disk.get_num_images = d->get_num_images;
+      s.disk.replace_image_index = d->replace_image_index;
+      s.disk.add_image_index = d->add_image_index;
+      Log("the core controls its discs");
+      return true;
+    }
+    case RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE:
+      s.disk = *static_cast<const retro_disk_control_ext_callback*>(data);
+      Log("the core controls its discs (ext)");
+      return true;
+
     case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
       static_cast<retro_log_callback*>(data)->log = CoreLog;
       return true;
@@ -947,6 +972,8 @@ const char* CommandName(VR::CoreCommand command)
       return "screenshot";
     case VR::CoreCommand::Analog:
       return "analog";
+    case VR::CoreCommand::ChangeDisc:
+      return "change disc";
   }
   return "?";
 }
@@ -1102,6 +1129,17 @@ bool LibretroCore::RunCommands()
         unsigned w = 0, h = 0;
         r.ok = !c.path.empty() && ReadLastImage(&rgba, &w, &h) && VR::Png::Write(c.path, rgba, w, h);
         r.detail = r.ok ? c.path + ", " + std::to_string(w) + "x" + std::to_string(h) : c.path;
+        break;
+      }
+      case VR::CoreCommand::ChangeDisc:
+      {
+        // PSXR qt-cores: the tray opens, the disc changes, the tray shuts (RetroArch's order).
+        Session& ds = *session;
+        const unsigned index = static_cast<unsigned>(std::strtoul(c.path.c_str(), nullptr, 10));
+        r.ok = ds.disk.set_eject_state && ds.disk.set_image_index && ds.disk.get_num_images &&
+               index < ds.disk.get_num_images() && ds.disk.set_eject_state(true) &&
+               ds.disk.set_image_index(index) && ds.disk.set_eject_state(false);
+        r.detail = "disc " + std::to_string(index + 1);
         break;
       }
       case VR::CoreCommand::Analog:
@@ -1463,6 +1501,11 @@ bool LibretroCore::Run()
           window_start = now;
           window_presented = session.frames_presented;
         }
+      }
+      if (session.disk.get_num_images) // PSXR qt-cores: Change Disc's menu
+      {
+        disk_count = session.disk.get_num_images();
+        disk_index = session.disk.get_image_index ? session.disk.get_image_index() : 0;
       }
       if (hooks.after_frame)
         hooks.after_frame(*this);

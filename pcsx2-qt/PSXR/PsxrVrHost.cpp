@@ -38,6 +38,7 @@
 #include "vr/post/post_shaders.h"
 #include "vr/session.h"
 #include "vr/settings_keys.h"
+#include "vr/shell/game_scan.h"
 #include "vr/shell/vr_shell.h"
 #include "vr/stereo/stereo_screen.h"
 
@@ -63,6 +64,7 @@ namespace Keys = PSXR::VR::Keys;
 
 VR::SettingsStore* s_store = nullptr;
 std::unique_ptr<VR::VrShell> s_shell;
+std::unique_ptr<VR::Games::GameLibrary> s_library; // PSXR qt-cores: the Games tab's list
 std::unique_ptr<VR::Runtime> s_xr;
 std::atomic<VR::Runtime*> s_xr_frames{nullptr}; // the GS thread's view of s_xr while VR draws
 std::atomic<bool> s_available{true};
@@ -373,6 +375,9 @@ public:
 					Pad::SetControllerState(0, PadDualshock2::PAD_ANALOG, 1.0f);
 					s_analog_frames = 6;
 					break;
+				case VR::CoreCommand::ChangeDisc:
+					r.ok = false; // PCSX2's own Change Disc menu
+					break;
 			}
 			if (done)
 				done(r);
@@ -472,7 +477,17 @@ bool StartXr()
 	so.settings = s_store;
 	so.screenshots_dir = EmuFolders::Snapshots;
 	so.switch_to_flat = [] { OnQtThread([] { PsxrDesktop::SetFlat(true); }); };
+	// PSXR qt-cores: Play on the Games tab starts the game as the list does (any console).
+	so.play = [](const std::string& path, const std::string& console) {
+		OnQtThread([path, console] { PsxrCoreHost::PlayFromMenu(path, console); });
+	};
 	s_shell = std::make_unique<VR::VrShell>(so);
+	// The Games tab's list from the same folders (psxr-vrhost's GameLibrary).
+	s_library = std::make_unique<VR::Games::GameLibrary>(*s_store, [](FrameXr::Menu::GamesList list) {
+		if (VR::VrShell* shell = s_shell.get())
+			shell->SetGames(std::move(list));
+	});
+	s_library->Start();
 	VR::RuntimeOptions xo;
 	xo.app_name = "PSXR";
 	xo.settings = s_store;
@@ -486,6 +501,7 @@ bool StartXr()
 		Console.Error("PSXR: no OpenXR runtime or headset; Flat");
 		if (instance)
 			PSXR::Libretro::StopVulkan(s_xr); // the bridge made what there is
+		s_library.reset();
 		s_xr.reset();
 		s_shell.reset();
 		s_available = false;
@@ -505,6 +521,7 @@ void StopXr()
 {
 	if (!s_xr)
 		return;
+	s_library.reset(); // its scan thread publishes to the shell
 	s_shell->SetCore(nullptr, {});
 	s_xr->RequestExit();
 	s_xr->WaitEnded(5000);

@@ -11,6 +11,7 @@
 #include "pcsx2/Config.h"
 #include "pcsx2/Host.h"
 #include "pcsx2/VMManager.h"
+#include "pcsx2/VR/PsxrHooks.h"
 #include "pcsx2/Host/AudioStream.h"
 #include "pcsx2/SIO/Pad/Pad.h"
 #include "pcsx2/SIO/Pad/PadDualshock2.h"
@@ -34,6 +35,9 @@
 #include <QtCore/QTimer>
 
 #include <atomic>
+#include <chrono>
+#include <cstring>
+#include <ctime>
 #include <climits>
 #include <cmath>
 #include <cstdlib>
@@ -59,6 +63,8 @@ bool s_switching = false;
 std::string s_path, s_console; // the Qt thread
 QTimer* s_watch = nullptr;
 std::atomic<bool> s_paused{false};
+bool s_fullscreen = false;
+int s_slot = 1; // the hotkeys' selected slot
 
 void OnQtThread(std::function<void()> job)
 {
@@ -165,6 +171,8 @@ public:
 			was_fast_forward = ff;
 			stream->SetOutputVolume(Volume());
 		}
+		written += count;
+		LogFlow();
 		for (size_t i = 0; i < count; i++)
 		{
 			chunk[fill * 2] = frames[i * 2] / 32768.0f;
@@ -215,10 +223,40 @@ private:
 		}
 		stream_rate = hz;
 		fill = 0;
+		written = 0;
+		log_at = std::chrono::steady_clock::now();
+		log_written = log_read = log_silent = 0;
+		log_underruns = 0;
 		stream->SetOutputVolume(Volume());
 		stream->SetPaused(paused);
 		::Console.WriteLn("PSXR: the game's sound at %u Hz through PCSX2's audio output", hz);
 	}
+
+	// Every 5 s: the core's frames in, the device's frames out (and silence), underruns since the
+	// stream started (the first fill's silence is not one), what is buffered (the core's thread).
+	void LogFlow()
+	{
+		const auto now = std::chrono::steady_clock::now();
+		const double s = std::chrono::duration<double>(now - log_at).count();
+		if (s < 5.0 || !stream)
+			return;
+		const u64 read = stream->GetReadFrames(), silent = stream->GetSilentFrames();
+		const u32 underruns = stream->GetUnderruns();
+		::Console.WriteLn("PSXR: sound %.0f frames/s in (the core's rate %u), %.0f/s out, %llu silent, %u underruns "
+						  "in %.1f s, %u frames buffered",
+			(written - log_written) / s, stream_rate, (read - log_read) / s,
+			static_cast<unsigned long long>(silent - log_silent), underruns - log_underruns, s,
+			stream->GetBufferedFramesRelaxed());
+		log_at = now;
+		log_written = written;
+		log_read = read;
+		log_silent = silent;
+		log_underruns = underruns;
+	}
+	u64 written = 0;
+	std::chrono::steady_clock::time_point log_at{};
+	u64 log_written = 0, log_read = 0, log_silent = 0;
+	u32 log_underruns = 0;
 
 	std::mutex mutex; // stream's making and going, against SetPaused
 	std::unique_ptr<AudioStream> stream;
@@ -289,7 +327,7 @@ bool Launch(bool vr, const std::string& state)
 		{
 			Console.Error("PSXR: no Flat presenter: the game runs unseen");
 		}
-		s_surface = s_hooks.acquire ? s_hooks.acquire() : nullptr;
+		s_surface = s_hooks.acquire ? s_hooks.acquire(s_fullscreen) : nullptr;
 		if (s_surface)
 		{
 			if (const std::optional<WindowInfo> wi = s_surface->getWindowInfo())
@@ -417,6 +455,8 @@ void Finish()
 	s_console.clear();
 	if (s_watch)
 		s_watch->stop();
+	PsxrHooks::Hotkey = nullptr;
+	s_fullscreen = false;
 	PsxrVrHost::CoreEnded();
 	RestartPadPoll();
 	Console.WriteLn("PSXR: the game stopped");
@@ -435,8 +475,75 @@ void RestartPadPoll()
 	}, Qt::QueuedConnection);
 }
 
+// PCSX2's hotkeys while a game of this slot plays (InputManager's thread): those that mean
+// something for it go to the Qt thread. True: taken.
+bool OnHotkey(const char* name, int pressed)
+{
+	const std::string n = name;
+	static const char* const kTaken[] = {"TogglePause", "ToggleFullscreen", "ToggleTurbo", "HoldTurbo",
+		"ToggleFrameLimit", "ShutdownVM", "ResetVM", "SaveStateToSlot", "LoadStateFromSlot", "PreviousSaveStateSlot",
+		"NextSaveStateSlot", "SaveStateAndSelectNextSlot", "SelectNextSlotAndSaveState", "Screenshot"};
+	bool taken = n.rfind("SaveStateToSlot", 0) == 0 || n.rfind("LoadStateFromSlot", 0) == 0;
+	for (const char* k : kTaken)
+		taken |= n == k;
+	if (!taken || !s_running)
+		return false;
+	OnQtThread([n, pressed] {
+		if (!s_running)
+			return;
+		if (n == "HoldTurbo")
+		{
+			if (pressed >= 0)
+				PsxrCoreHost::SetFastForward(pressed > 0);
+			return;
+		}
+		if (pressed)
+			return; // on release, as PCSX2's
+		const auto slot_of = [&n](const char* prefix) {
+			return std::atoi(n.c_str() + std::strlen(prefix));
+		};
+		if (n == "TogglePause")
+			PsxrCoreHost::SetPaused(!PsxrCoreHost::Paused());
+		else if (n == "ToggleFullscreen")
+			PsxrCoreHost::SetFullscreen(!PsxrCoreHost::Fullscreen());
+		else if (n == "ToggleTurbo" || n == "ToggleFrameLimit")
+			PsxrCoreHost::SetFastForward(!PsxrCoreHost::FastForward());
+		else if (n == "ShutdownVM")
+			PsxrCoreHost::Stop();
+		else if (n == "ResetVM")
+			PsxrCoreHost::Reset();
+		else if (n == "Screenshot")
+			PsxrCoreHost::Screenshot();
+		else if (n == "PreviousSaveStateSlot" || n == "NextSaveStateSlot")
+		{
+			s_slot = (s_slot - 1 + (n == "NextSaveStateSlot" ? 1 : PsxrCoreHost::kSlots - 1)) % PsxrCoreHost::kSlots + 1;
+			ShowToast("Save slot " + std::to_string(s_slot)); // draft
+		}
+		else if (n == "SaveStateToSlot")
+			PsxrCoreHost::SaveSlot(s_slot);
+		else if (n == "LoadStateFromSlot")
+			PsxrCoreHost::LoadSlot(s_slot);
+		else if (n == "SaveStateAndSelectNextSlot")
+		{
+			PsxrCoreHost::SaveSlot(s_slot);
+			s_slot = s_slot % PsxrCoreHost::kSlots + 1;
+		}
+		else if (n == "SelectNextSlotAndSaveState")
+		{
+			s_slot = s_slot % PsxrCoreHost::kSlots + 1;
+			PsxrCoreHost::SaveSlot(s_slot);
+		}
+		else if (n.rfind("SaveStateToSlot", 0) == 0)
+			PsxrCoreHost::SaveSlot(slot_of("SaveStateToSlot"));
+		else if (n.rfind("LoadStateFromSlot", 0) == 0)
+			PsxrCoreHost::LoadSlot(slot_of("LoadStateFromSlot"));
+	});
+	return true;
+}
+
 void Watch()
 {
+	PsxrHooks::Hotkey = OnHotkey;
 	RestartPadPoll();
 	if (!s_watch)
 	{
@@ -519,6 +626,132 @@ namespace PsxrCoreHost
 			s_game->Core().Request(VR::CoreCommand::Reset);
 	}
 
+	std::string SlotPath(int slot)
+	{
+		if (!s_game)
+			return {};
+		const VR::ShellGame& g = s_game->Game();
+		return g.states_dir + "/" + g.key + ".slot" + std::to_string(slot) + ".state"; // the VR menu's names
+	}
+
+	void SaveSlot(int slot)
+	{
+		if (!s_running || !s_game || slot < 1 || slot > kSlots)
+			return;
+		const std::string path = SlotPath(slot);
+		s_game->Core().Request(VR::CoreCommand::SaveState, path, [slot](const VR::CoreCommandResult& r) {
+			::Console.WriteLn("PSXR: save slot %d: %s (%s)", slot, r.ok ? "saved" : "NOT saved", r.detail.c_str());
+			OnQtThread([slot, ok = r.ok] {
+				ShowToast(ok ? "State saved to slot " + std::to_string(slot) : "The state was not saved."); // draft
+			});
+		});
+	}
+
+	void LoadSlot(int slot)
+	{
+		if (!s_running || !s_game || slot < 1 || slot > kSlots)
+			return;
+		const std::string path = SlotPath(slot);
+		if (!FileSystem::FileExists(path.c_str()))
+		{
+			ShowToast("Slot " + std::to_string(slot) + " is empty."); // draft
+			return;
+		}
+		s_game->Core().Request(VR::CoreCommand::LoadState, path, [slot](const VR::CoreCommandResult& r) {
+			::Console.WriteLn("PSXR: load slot %d: %s", slot, r.ok ? "loaded" : "NOT loaded");
+			OnQtThread([slot, ok = r.ok] {
+				ShowToast(ok ? "State loaded from slot " + std::to_string(slot) : "The state was not loaded."); // draft
+			});
+		});
+	}
+
+	void Screenshot()
+	{
+		if (!s_running || !s_game)
+			return;
+		FileSystem::EnsureDirectoryExists(EmuFolders::Snapshots.c_str(), false);
+		const std::time_t now = std::time(nullptr);
+		char when[32];
+		std::strftime(when, sizeof(when), "%Y%m%d-%H%M%S", std::localtime(&now));
+		const std::string path = Path::Combine(EmuFolders::Snapshots, s_game->Game().key + "-" + when + ".png");
+		const auto done = [path](bool ok) {
+			::Console.WriteLn("PSXR: screenshot %s: %s", path.c_str(), ok ? "written" : "NOT written");
+			OnQtThread([path, ok] { ShowToast(ok ? "Screenshot saved." : "The screenshot was not saved."); }); // draft
+		};
+		if (s_flat && s_surface)
+			s_flat->RequestScreenshot(path, done); // the window as the player sees it
+		else
+			s_game->Core().Request(VR::CoreCommand::Screenshot, path,
+				[done](const VR::CoreCommandResult& r) { done(r.ok); });
+	}
+
+	bool Fullscreen()
+	{
+		return s_fullscreen;
+	}
+
+	void SetFullscreen(bool fullscreen)
+	{
+		if (!s_running || !s_flat || fullscreen == s_fullscreen || !s_hooks.acquire)
+			return;
+		// The display window is made again for full screen: the presenter lets go of the old one first.
+		s_fullscreen = fullscreen;
+		QObject::disconnect(s_resize);
+		s_flat->ClearWindow();
+		s_surface = s_hooks.acquire(fullscreen);
+		if (!s_surface)
+			return;
+		if (const std::optional<WindowInfo> wi = s_surface->getWindowInfo())
+			s_flat->SetWindow(FlatWindowOf(*wi));
+		s_resize = QObject::connect(s_surface, &DisplaySurface::windowResizedEvent, qApp, [](u32, u32, float) {
+			if (s_surface && s_flat)
+				if (const std::optional<WindowInfo> wi = s_surface->getWindowInfo())
+					s_flat->SetWindow(FlatWindowOf(*wi));
+		});
+		::Console.WriteLn("PSXR: %s", fullscreen ? "full screen" : "windowed");
+	}
+
+	void SetFastForward(bool on)
+	{
+		if (s_running && s_game)
+			s_game->Core().SetFastForward(on);
+	}
+
+	bool FastForward()
+	{
+		return s_running && s_game && s_game->Core().FastForward();
+	}
+
+	unsigned DiscCount()
+	{
+		return s_running && s_game ? s_game->Core().disk_count.load() : 0;
+	}
+
+	unsigned DiscIndex()
+	{
+		return s_running && s_game ? s_game->Core().disk_index.load() : 0;
+	}
+
+	void ChangeDisc(unsigned index)
+	{
+		if (!s_running || !s_game)
+			return;
+		s_game->Core().Request(VR::CoreCommand::ChangeDisc, std::to_string(index), [](const VR::CoreCommandResult& r) {
+			::Console.WriteLn("PSXR: change disc: %s %s", r.detail.c_str(), r.ok ? "in" : "NOT changed");
+			OnQtThread([ok = r.ok, d = r.detail] { ShowToast(ok ? "Disc changed: " + d : "The disc was not changed."); }); // draft
+		});
+	}
+
+	std::string GameKey()
+	{
+		return s_game ? s_game->Game().key : std::string();
+	}
+
+	std::string GamePath()
+	{
+		return s_running ? s_path : std::string();
+	}
+
 	void LoadState(const std::string& path)
 	{
 		if (!s_running || !s_game)
@@ -563,6 +796,13 @@ namespace PsxrCoreHost
 		}
 		// A change while switching.
 		OnQtThread([] { FollowFlat(); });
+	}
+
+	void PlayFromMenu(const std::string& path, const std::string& console)
+	{
+		::Console.WriteLn("PSXR: the VR menu plays %s (%s)", path.c_str(), console.c_str());
+		if (s_hooks.play)
+			s_hooks.play(path, console);
 	}
 
 	unsigned DesktopPadButtons()
