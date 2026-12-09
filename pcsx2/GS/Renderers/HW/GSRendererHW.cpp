@@ -451,6 +451,7 @@ void GSRendererHW::PsxrDepthNoteDraw(GSTextureCache::Target* rt, GSTextureCache:
 			{
 				if (k.shown < k.shown_bp.size())
 					k.shown_bp[k.shown++] = rt->m_TEX0.TBP0;
+				k.open = false; // shown: what's drawn on the target now is the next frame's
 				return;
 			}
 		}
@@ -479,9 +480,10 @@ void GSRendererHW::PsxrDepthNoteDraw(GSTextureCache::Target* rt, GSTextureCache:
 		t = &m_psxr_targets.emplace_back();
 		t->bp = rt->m_TEX0.TBP0;
 	}
+	// HUD only over a target's 3D: a 2D backdrop drawn before it is not.
 	if (scene)
 		t->z_draws++;
-	else if (t->hud.size() < GSPsxrDepth::kMaxHudRects)
+	else if (t->z_draws > 0 && t->hud.size() < GSPsxrDepth::kMaxHudRects)
 		t->hud.push_back(m_r);
 
 	// HUD drawn after the clear, before the target's next 3D, is the kept frame's (Budokai
@@ -533,8 +535,19 @@ GSTexture* GSRendererHW::GetOutput(int i, float& scale, int& y_offset)
 		t = rt->m_texture;
 		scale = rt->m_scale;
 
+		const int delta = bp_adj - rt->m_TEX0.TBP0;
+		if (delta > 0 && curFramebuffer.FBW != 0)
+		{
+			const int pages = delta >> 5u;
+			int y_pages = pages / curFramebuffer.FBW;
+			y_offset = y_pages * GSLocalMemory::m_psm[curFramebuffer.PSM].pgs.y;
+			GL_CACHE("HW: Frame y offset %d pixels, unit %d", y_offset, i);
+		}
+
 		// PSXR depth: the kept depth, when this target is the one it was kept for or a copy of it.
-		if (const PsxrDepthKept* kept = GSPsxrDepth::Enabled() ? PsxrDepthFind(rt->m_TEX0.TBP0) : nullptr)
+		// Not for a display read lower in a taller target (two buffers in one target: its tag is
+		// both's): that goes flat rather than wrong.
+		if (const PsxrDepthKept* kept = GSPsxrDepth::Enabled() && delta <= 0 ? PsxrDepthFind(rt->m_TEX0.TBP0) : nullptr)
 		{
 			GSPsxrDepth::Source& out = m_psxr_src[index];
 			out.depth = kept->depth;
@@ -544,15 +557,6 @@ GSTexture* GSRendererHW::GetOutput(int i, float& scale, int& y_offset)
 			out.hud = &kept->hud;
 			if (i < 0)
 				m_psxr_src[0] = out;
-		}
-
-		const int delta = bp_adj - rt->m_TEX0.TBP0;
-		if (delta > 0 && curFramebuffer.FBW != 0)
-		{
-			const int pages = delta >> 5u;
-			int y_pages = pages / curFramebuffer.FBW;
-			y_offset = y_pages * GSLocalMemory::m_psm[curFramebuffer.PSM].pgs.y;
-			GL_CACHE("HW: Frame y offset %d pixels, unit %d", y_offset, i);
 		}
 
 		if (GSConfig.SaveFrame && GSConfig.ShouldDump(s_n, g_perfmon.GetFrame()))
