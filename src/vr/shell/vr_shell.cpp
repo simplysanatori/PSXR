@@ -4,7 +4,9 @@
 #include "vr/shell/vr_shell.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -13,6 +15,7 @@
 #include <set>
 #include <vector>
 
+#include "vr/controls/controls_page.h"
 #include "vr/input/pad_filter.h"
 #include "vr/log.h"
 #include "vr/menu/md3.h"
@@ -191,18 +194,6 @@ constexpr SweepPage kSweep[] = {
     {"settings", UI::MenuTab::Settings, UI::MenuPage::Main},
 };
 
-#ifdef PSXR_HAVE_PADART
-void DrawPadArt(FrameXr::Menu::Kit* kit, FrameXr::Menu::Canvas* canvas,
-                const FrameXr::Menu::Rect& area, const UI::MenuState& state, int lit) {
-    const UI::PadKind kind =
-        state.settings.console == UI::Console::PSP ? UI::PadKind::Psp : UI::PadKind::DualShock;
-    const UI::PadProfile profile = state.settings.profile == UI::Profile::Quest
-                                       ? UI::PadProfile::Quest
-                                       : UI::PadProfile::Frame;
-    UI::DrawPad(kit, canvas, area, kind, UI::DefaultPadLabels(kind, profile), lit);
-}
-#endif
-
 } // namespace
 
 struct VrShell::State {
@@ -210,6 +201,12 @@ struct VrShell::State {
     ShellOptions opt;
     In::PadFilter filter;
     UI::MenuController menu;
+    // controls-qt: Edit Controls and the bindings PadFilter reads.
+    Controls::ControlsPage controls;
+    std::atomic<bool> store_changed{false}; ///< from any thread (the Qt pages)
+    int store_subscription = 0;
+    int64_t last_ns = 0;
+    uint32_t logged_joypad = 0; ///< PSXR_PAD_LOG
     FrameXr::Menu::Kit kit;
     FrameXr::Menu::Canvas canvas;
     UI::VrMenu::DrawExtras extras;
@@ -243,15 +240,21 @@ struct VrShell::State {
     unsigned draws = 0;
 
     State(VrShell* owner_, ShellOptions o)
-        : owner{owner_}, opt{std::move(o)}, menu{*opt.settings}, kit{opt.px_per_dp} {
+        : owner{owner_}, opt{std::move(o)}, menu{*opt.settings}, controls{*opt.settings},
+          kit{opt.px_per_dp} {
         canvas.Init(static_cast<int>(std::lround(UI::VrMenu::WIDTH * opt.px_per_dp)),
                     static_cast<int>(std::lround(UI::VrMenu::HEIGHT * opt.px_per_dp)));
-#ifdef PSXR_HAVE_PADART
-        extras.draw_pad = DrawPadArt;
-#endif
+        extras.draw_pad = Controls::ControlsPage::DrawPad;
+        // A change from the Qt pages (or the menu itself) is read on the next XR frame.
+        store_subscription = opt.settings->Subscribe(
+            {}, [this](const std::string&, const SettingValue&) { store_changed = true; });
         const std::vector<uint8_t> art = FrameXr::Vis::BeamArt();
         beam_art.resize(art.size() / 4);
         std::memcpy(beam_art.data(), art.data(), beam_art.size() * 4);
+    }
+
+    ~State() {
+        opt.settings->Unsubscribe(store_subscription);
     }
 
     UI::Console GameConsole() const {
@@ -279,6 +282,7 @@ struct VrShell::State {
         c.left_stick = stick == Keys::kLeftStickStick  ? In::LeftStickMode::Stick
                        : stick == Keys::kLeftStickDPad ? In::LeftStickMode::DPad
                                                        : In::LeftStickMode::Auto;
+        c.bindings = Controls::CurrentBindings(*opt.settings, profile, console, game.key);
         return c;
     }
 
@@ -336,6 +340,7 @@ struct VrShell::State {
         ctx.profile = profile;
         ctx.can_curve = true;
         menu.Open(ctx);
+        controls.Open(ctx, &menu.MutableState());
         FillSaves();
         // In front of the head, level, facing it (the head's yaw only).
         Fx::Vec3f head{0.0f, 0.0f, 0.0f};
@@ -376,6 +381,13 @@ struct VrShell::State {
 
     void Handle(const std::vector<UI::MenuEvent>& events) {
         for (const UI::MenuEvent& e : events) {
+            bool changed = false;
+            if (controls.Handle(e, &menu.MutableState(), &changed)) {
+                if (changed) {
+                    filter.SetConfig(PadConfigFor());
+                }
+                continue;
+            }
             switch (e.action) {
             case UI::MenuAction::Close:
                 Close();
@@ -598,6 +610,17 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
             }
         }
     }
+    // The store changed (the Qt pages, or the menu): the pad's config and the menu's values again.
+    if (st.store_changed.exchange(false)) {
+        st.filter.SetConfig(st.PadConfigFor());
+        if (st.open) {
+            st.menu.Refresh();
+            st.controls.Refresh(&st.menu.MutableState());
+        }
+    }
+    const float seconds =
+        st.last_ns != 0 ? static_cast<float>(in.now_ns - st.last_ns) * 1e-9f : 0.0f;
+    st.last_ns = in.now_ns;
     // The core names its console once it loaded the game.
     const std::string console = st.core ? st.core->Console() : "";
     if (in.profile != st.profile_path || console != st.console) {
@@ -618,6 +641,24 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
         const In::PadOutput o =
             st.filter.Update(Controllers(input, st.profile), in.now_ns, st.open);
         game_pad.joypad = o.joypad;
+        // PSXR_PAD_LOG=1: every change of the game's buttons and every shortcut, for scripted
+        // mock runs.
+        static const bool pad_log = std::getenv("PSXR_PAD_LOG") != nullptr;
+        if (pad_log) {
+            const In::PadEvents& e = o.events;
+            if (o.joypad != st.logged_joypad || e.open_menu || e.stop || e.quick_save ||
+                e.quick_load || e.fast_forward || e.stereo_or_immersive || e.reset_view ||
+                e.vr_or_flat || e.left_stick_mode_toggle) {
+                VR_LOG_INFO("shell: pad %04x%s%s%s%s%s%s%s%s%s", o.joypad,
+                            e.open_menu ? " open_menu" : "", e.stop ? " stop" : "",
+                            e.quick_save ? " quick_save" : "", e.quick_load ? " quick_load" : "",
+                            e.fast_forward ? " fast_forward" : "",
+                            e.stereo_or_immersive ? " stereo_or_immersive" : "",
+                            e.reset_view ? " reset_view" : "", e.vr_or_flat ? " vr_or_flat" : "",
+                            e.left_stick_mode_toggle ? " left_stick" : "");
+                st.logged_joypad = o.joypad;
+            }
+        }
         game_pad.analog[0][0] = o.left_x;
         game_pad.analog[0][1] = o.left_y;
         game_pad.analog[1][0] = o.right_x;
@@ -644,6 +685,20 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
         st.Pointer(input, out);
         if (st.open) {
             st.Pad(input);
+        }
+        // Edit Controls: a control listens for a press on the controllers; that press is its
+        // answer, not the menu's.
+        if (st.open && st.controls.IsListening()) {
+            bool changed = false;
+            const bool on_cancel = st.menu.State().hover == UI::MenuItem::EditCancel;
+            if (st.controls.Update(Controllers(input, st.profile), seconds, on_cancel,
+                                   &st.menu.MutableState(), &changed)) {
+                st.menu.SwallowPress();
+                st.a_armed = false;
+            }
+            if (changed) {
+                st.filter.SetConfig(st.PadConfigFor());
+            }
         }
         st.prev = input;
     }
