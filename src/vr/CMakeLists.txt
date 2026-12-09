@@ -29,10 +29,13 @@ add_library(psxr_vr_settings STATIC settings_store.cpp)
 target_include_directories(psxr_vr_settings PUBLIC "${PSXR_ROOT}/src")
 target_compile_features(psxr_vr_settings PUBLIC cxx_std_20)
 
+# The log on its own (PSXR frame gen: the DLL reader logs without the XR side).
+add_library(psxr_vr_log STATIC log.cpp)
+target_include_directories(psxr_vr_log PUBLIC "${PSXR_ROOT}/src")
+
 # The module: OpenXR session, the screen pass, pacing, the settings store. Platform split in
 # platform.h (Linux x86_64 and aarch64; Windows meant to compile).
 add_library(psxr_vr STATIC
-	log.cpp
 	overlay_images.cpp
 	pacing.cpp
 	screen_present.cpp
@@ -40,7 +43,7 @@ add_library(psxr_vr STATIC
 	vulkan_bridge.cpp
 	xr_actions.cpp
 	xr_loader.cpp)
-target_link_libraries(psxr_vr PUBLIC psxr_vr_headers psxr_vr_settings Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(psxr_vr PUBLIC psxr_vr_headers psxr_vr_settings psxr_vr_log Threads::Threads ${CMAKE_DL_LIBS})
 if(NOT MSVC)
 	target_compile_options(psxr_vr PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 endif()
@@ -49,6 +52,8 @@ enable_testing()
 
 # PSXR shaders: the post-process pass (in psxr_vr) and its CPU half (the menu's Shader rows).
 add_subdirectory(post)
+# PSXR frame gen: Lossless Scaling Frame Generation from the player's own Lossless.dll.
+add_subdirectory(framegen)
 
 # The VR menu (no XR or Vulkan): the canvas, the Material 3 kit and the menu itself.
 add_subdirectory(ui)
