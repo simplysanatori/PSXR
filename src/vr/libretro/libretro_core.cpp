@@ -667,7 +667,16 @@ bool Environment(unsigned cmd, void* data)
         return true;
       PSXR::VR::Foveation::Answer a = PSXR::VR::Foveation::Latest();
       if (a.serial == 0) // no headset frame yet (or no headset): the test switch, fixed in the middle
+      {
         a.params = PSXR::VR::Foveation::EffectiveParams(0, true, 40, 70, 2, 4);
+        // A test: PSXR_FOVEATION_CENTRE=U,V puts both eyes' centre there (a gaze without a headset).
+        if (const char* c = std::getenv("PSXR_FOVEATION_CENTRE"); c && std::sscanf(c, "%f,%f", &a.u[0], &a.v[0]) == 2)
+        {
+          a.u[1] = a.u[0];
+          a.v[1] = a.v[0];
+          a.gaze = true;
+        }
+      }
       const PSXR::VR::Foveation::Params& p = a.params;
       out->version = 1;
       out->level = static_cast<unsigned>(std::max(p.level, 0));
