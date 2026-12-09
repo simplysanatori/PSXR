@@ -299,6 +299,17 @@ void Rows() {
     st.console = Console::PS1;
     CHECK(!IsShown(level, st)); // PS2 only until the PS1 and PSP cores answer
 
+    // The ring rows show what the cores get at the default level (Low's rings on the Frame).
+    {
+        PSXR::VR::MemorySettingsStore empty;
+        const F::Params got = F::ReadParams(empty, "", true);
+        CHECK(got.level == F::kLevelDefault);
+        CHECK(GetSettingRow(SettingId::FoveationInnerRing).default_value == got.inner_pct || got.level == 0);
+        CHECK(GetSettingRow(SettingId::FoveationMiddleRing).default_value == got.middle_pct || got.level == 0);
+        CHECK(GetSettingRow(SettingId::FoveationMiddleRate).default_value == got.middle_rate || got.level == 0);
+        CHECK(GetSettingRow(SettingId::FoveationOuterRate).default_value == got.outer_rate || got.level == 0);
+        CHECK(F::kRingDefaults == F::PresetParams(F::kLevelDefault > 0 ? F::kLevelDefault : 2));
+    }
     // Picking a level brings its rings, in the same scope; the cores get them.
     PSXR::VR::MemorySettingsStore store;
     WriteSetting(store, SettingId::FoveatedRendering, 3, Scope::PerGame, "SLUS-21207");

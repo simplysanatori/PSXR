@@ -24,6 +24,9 @@ inline constexpr int kLevelDefault = 1;
 #else
 inline constexpr int kLevelDefault = 0;
 #endif
+/// The ring rows' defaults: the default level's preset (Low's on the Frame), so the menu shows the rings the cores
+/// get; where the default is Off, Medium's (Azahar's settings' defaults; a level picked writes its own).
+inline constexpr Params kRingDefaults = PresetParams(kLevelDefault > 0 ? kLevelDefault : 2);
 
 /// The rings the store holds for a game (its own values, else the global ones), as the cores get
 /// them (EffectiveParams: the test switch, Low's own rings).

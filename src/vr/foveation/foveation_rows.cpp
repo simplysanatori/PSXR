@@ -51,7 +51,7 @@ bool IsRow(SettingId id) {
 } // namespace
 
 void AddRows(std::vector<SettingRow>& rows) {
-    const Params medium = PresetParams(2); // Azahar's ring defaults are Medium's
+    const Params& medium = kRingDefaults; // the default level's rings (foveation_settings.h)
     rows.push_back(Base(SettingId::FoveatedRendering, kLevelKey, RowKind::Segmented,
                         "Foveated Rendering",
                         "Lowers resolution outside where you look to save GPU time.",

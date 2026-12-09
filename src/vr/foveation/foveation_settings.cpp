@@ -18,7 +18,7 @@ double Number(const SettingsStore& store, const char* key, const std::string& ga
 } // namespace
 
 Params ReadParams(const SettingsStore& store, const std::string& game, bool can_foveate) {
-    const Params medium = PresetParams(2);
+    const Params& medium = kRingDefaults;
     const auto u = [&](const char* key, double fallback) {
         const double v = Number(store, key, game, fallback);
         return v > 0.0 ? static_cast<std::uint32_t>(std::lround(v)) : 0u;
