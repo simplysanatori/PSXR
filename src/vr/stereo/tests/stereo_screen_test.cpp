@@ -63,6 +63,15 @@ struct FakeCore {
         c.options["armsx2_stereo"] = {"disabled", "enabled"};
         return c;
     }
+    /// PS2 since ps2-depth: Geometry 3D's tuning and psxr_depth (pcsx2-libretro/Main.cpp).
+    static FakeCore Ps2Depth() {
+        FakeCore c = Ps2();
+        c.options["armsx2_stereo_separation"] = Steps(0, 200);
+        c.options["armsx2_stereo_convergence"] = Steps(-100, 100);
+        c.options["armsx2_dominant_eye"] = {"both", "left", "right"};
+        c.options["psxr_depth"] = {"disabled", "enabled"};
+        return c;
+    }
     static FakeCore Psp() {
         FakeCore c;
         c.options["psxr_psp_vr"] = {"disabled", "stereo", "immersive"};
@@ -246,13 +255,31 @@ void ConsolesOptions() {
         s.Attach(StereoScreen::CoreAccess{});
     }
     {
-        // PS2: Geometry 3D only too.
+        // PS2 without psxr_depth (an older core): Geometry 3D only too.
         FakeCore core = FakeCore::Ps2();
         StereoScreen s(store, kDq8, "PS2");
         s.Attach(core.Access());
         CHECK(core.values["armsx2_stereo"] == "disabled");
         UI::WriteSetting(store, UI::SettingId::ThreeDDepth, 50, UI::Scope::PerGame, kDq8);
         CHECK(core.values["armsx2_stereo"] == "enabled");
+        s.Attach(StereoScreen::CoreAccess{});
+    }
+    {
+        // PS2 with psxr_depth (ps2-depth): both kinds, 3D Conversion picks.
+        FakeCore core = FakeCore::Ps2Depth();
+        StereoScreen s(store, "SLUS-21207", "PS2");
+        s.Attach(core.Access());
+        CHECK(s.Caps().geometry && s.Caps().zbuffer);
+        UI::WriteSetting(store, UI::SettingId::ThreeDDepth, 50, UI::Scope::PerGame, "SLUS-21207");
+        UI::WriteSetting(store, UI::SettingId::ThreeDConversion, Keys::kThreeDZBuffer, UI::Scope::PerGame,
+                         "SLUS-21207");
+        CHECK(s.Chosen() == StereoScreen::Mode::ZBuffer);
+        CHECK(core.values["armsx2_stereo"] == "disabled");
+        CHECK(core.values["psxr_depth"] == "enabled");
+        UI::WriteSetting(store, UI::SettingId::ThreeDConversion, Keys::kThreeDGeometry, UI::Scope::PerGame,
+                         "SLUS-21207");
+        CHECK(core.values["armsx2_stereo"] == "enabled");
+        CHECK(core.values["psxr_depth"] == "disabled");
         s.Attach(StereoScreen::CoreAccess{});
     }
 }
