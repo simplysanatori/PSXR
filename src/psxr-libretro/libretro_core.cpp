@@ -183,8 +183,12 @@ static bool InitializeConfig()
   EmuFolders::DataRoot = Path::Combine(s_core.save_directory.empty() ? EmuFolders::AppRoot : s_core.save_directory,
                                        "psxr_ps1");
 
-  s_core.settings = std::make_unique<MemorySettingsInterface>();
-  Host::Internal::SetBaseSettingsLayer(s_core.settings.get());
+  // DuckStation's base settings layer can only be set once per process, so it outlives retro_deinit.
+  if (!s_core.settings)
+  {
+    s_core.settings = std::make_unique<MemorySettingsInterface>();
+    Host::Internal::SetBaseSettingsLayer(s_core.settings.get());
+  }
 
   SettingsInterface& si = *s_core.settings;
   g_settings.Save(si, false);
@@ -220,6 +224,7 @@ static bool InitializeConfig()
   ApplyCoreOptions();
 
   EmuFolders::LoadConfig(si);
+  FileSystem::EnsureDirectoryExists(EmuFolders::DataRoot.c_str(), true);
   EmuFolders::EnsureFoldersExist();
 
   // No OSD font needed; keep ImGui from looking for one.
@@ -572,9 +577,8 @@ RETRO_EXPORT void retro_deinit(void)
     s_core.process_started = false;
   }
 
+  // The base settings layer stays registered (DuckStation can't unset it); retro_init replaces it.
   Log::UnregisterCallback(LibretroLogCallback, nullptr);
-  Host::Internal::SetBaseSettingsLayer(nullptr);
-  s_core.settings.reset();
 }
 
 RETRO_EXPORT void retro_set_controller_port_device(unsigned port, unsigned device)
