@@ -63,7 +63,7 @@ inline constexpr const char* kBackground = "VR/background";
 inline constexpr int kBackgroundBlack = 0;
 inline constexpr int kBackgroundPassthrough = 1;
 inline constexpr int kBackgroundChromaKey = 2;
-/// Key Color, while the Background is Chroma Key (global).
+/// Key Colour, while the Background is Chroma Key (global).
 inline constexpr const char* kKeyColor = "VR/chroma_key_color";
 inline constexpr int kKeyColorGreen = 0;
 inline constexpr int kKeyColorBlue = 1;

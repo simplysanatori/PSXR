@@ -137,7 +137,7 @@ std::vector<SettingRow> MakeRows() {
                            {"Chroma Key", Keys::kBackgroundChromaKey, {}}}));
     {
         SettingRow key = Choice(KeyColor, Keys::kKeyColor, MenuSection::Display,
-                                RowKind::Segmented, "Key Color",
+                                RowKind::Segmented, "Key Colour",
                                 "The colour Virtual Desktop or OBS removes to show your room.",
                                 Keys::kKeyColorGreen, Scope::Global,
                                 {{"Green", Keys::kKeyColorGreen, {}},

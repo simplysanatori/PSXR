@@ -114,7 +114,7 @@ struct SettingRow {
     double step = 1.0;
     std::string unit; ///< after the number: " m", "°"
     int decimals = 0;
-    /// Shown only while this setting has this value (Key Color under Chroma Key).
+    /// Shown only while this setting has this value (Key Colour under Chroma Key).
     SettingId shown_with = SettingId::None;
     double shown_value = 0.0;
 };
