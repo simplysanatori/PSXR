@@ -261,6 +261,9 @@ bool Runtime::Start(VkQueue queue_) {
     // PSXR frame gen: the same (without it Frame Generation stays off).
     frame_gen.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
                    vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock);
+    fg_presenter_ok = fg_presenter.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(),
+                                        vulkan->PhysicalDevice(), vulkan->Device(),
+                                        vulkan->QueueFamily(), queue, &queue_lock);
     if (options.hooks &&
         !overlays.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
                        vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock)) {
@@ -582,25 +585,14 @@ void Runtime::SubmitFrame(const CoreFrame& core_frame) {
     CoreFrame shaded;
     const CoreFrame& shown = ShadeFrame(core_frame, &shaded) ? shaded : core_frame;
     // ==== end PSXR shaders ====
-    // ==== PSXR frame gen: the generated frames first, each handed off on its own, then the real
-    // one (the release thread holds each until its time, then the pacing gate). ====
-    FrameGen::Output generated[FrameGen::kMaxOutputs];
-    const int outputs = GenerateFrames(shown, generated);
-    for (int i = 0; i + 1 < outputs; i++) {
-        PresentFrame(generated[i].frame, generated[i].not_before_ns);
-        WaitReleased();
-        if (!WantsFrames()) {
-            return;
-        }
-    }
-    if (outputs > 0) {
-        PresentFrame(generated[outputs - 1].frame, generated[outputs - 1].not_before_ns);
-    } else {
-        PresentFrame(shown, 0);
+    // ==== PSXR frame gen: the screen as always, then the picture to Frame Generation (after the
+    // screen pass's submit, which waited on the core's semaphores). ====
+    if (PresentFrame(shown)) {
+        StageFrame(shown);
     }
 }
 
-void Runtime::PresentFrame(const CoreFrame& frame, int64_t not_before_ns) {
+bool Runtime::PresentFrame(const CoreFrame& frame) {
     // ==== end PSXR frame gen ====
     const PixelRect left = frame.RectOf(Eye::Left);
     const PixelRect right = frame.RectOf(Eye::Right);
@@ -609,7 +601,7 @@ void Runtime::PresentFrame(const CoreFrame& frame, int64_t not_before_ns) {
     const uint32_t eye_h = std::max(left.height, stereo ? right.height : 0u);
     if (!EnsureSwapchain(eye_w, stereo ? eye_h * 2 : eye_h)) {
         s_dropped++;
-        return;
+        return false;
     }
     // Acquire and wait (Azahar's Acquire): the acquire under the queue lock, the wait without.
     auto& xr = Xr();
@@ -620,7 +612,7 @@ void Runtime::PresentFrame(const CoreFrame& frame, int64_t not_before_ns) {
         if (XR_FAILED(r)) {
             VR_LOG_ERROR("xr: xrAcquireSwapchainImage: %s", ResultName(r));
             s_dropped++;
-            return;
+            return false;
         }
         chain.acquired = true;
     }
@@ -629,12 +621,12 @@ void Runtime::PresentFrame(const CoreFrame& frame, int64_t not_before_ns) {
     const XrResult wr = xr.xrWaitSwapchainImage(chain.handle, &wi);
     if (wr == XR_TIMEOUT_EXPIRED) {
         s_timeouts++; // kept acquired: the next frame waits for the same image again
-        return;
+        return false;
     }
     if (XR_FAILED(wr)) {
         VR_LOG_ERROR("xr: xrWaitSwapchainImage: %s", ResultName(wr));
         s_dropped++;
-        return;
+        return false;
     }
     chain.acquired = false;
     chain.waited = true;
@@ -645,9 +637,11 @@ void Runtime::PresentFrame(const CoreFrame& frame, int64_t not_before_ns) {
         regions[0] = {0.0f, 0.0f, 1.0f, 0.5f};
         regions[1] = {0.0f, 0.5f, 1.0f, 0.5f};
     }
+    bool drawn = true; // PSXR frame gen
     if (!presenter.Draw(frame, chain.images[chain.index], regions, stereo)) {
         // Nothing drawn: released as it is (it still holds an older picture or nothing).
         s_dropped++;
+        drawn = false;
     } else {
         s_draws++;
     }
@@ -656,8 +650,8 @@ void Runtime::PresentFrame(const CoreFrame& frame, int64_t not_before_ns) {
     pending.stereo = stereo;
     pending.aspect = frame.aspect > 0.1f ? frame.aspect : 4.0f / 3.0f;
     pending.picture = frame.picture;
-    pending.not_before_ns = not_before_ns; // PSXR frame gen
     handoff_cv.notify_all();
+    return drawn; // PSXR frame gen
 }
 
 // Azahar's handoff thread: an image goes to the runtime only once the GPU finished it, and then
@@ -676,9 +670,6 @@ void Runtime::ReleaseLoop() {
         const bool finished = presenter.Wait();
         if (!finished) {
             s_unfinished++;
-        }
-        if (job.not_before_ns > 0) { // PSXR frame gen: a frame's place between two game frames
-            std::this_thread::sleep_until(Clock::time_point(std::chrono::nanoseconds(job.not_before_ns)));
         }
         // The gate keeps a ~60 (30, 20) picture game's pictures 2 (4, 6) refreshes each at 120 Hz;
         // PAL's 50 has no such cadence, so its pictures go at once (todo, xr_pacer.h).
@@ -822,13 +813,17 @@ void Runtime::FrameLoop() {
             std::max(0.0, std::round(number(Keys::kScreenCurve, Keys::kScreenCurveDefault))));
         const bool cylinder_ok = HasExtension(XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
 
+        // PSXR frame gen: Azahar's runner, each refresh (its swapchain shows instead of the screen's).
+        const bool fg_shown = FrameGenRefresh(game, fs.predictedDisplayPeriod, fs.shouldRender);
         uint64_t shown_serial = 0;
         bool shown = false;
         {
             std::scoped_lock lock{screens_mutex};
             pacing.NoteLatchTime();
             // The newest chain with a picture; the one before while the new one has none.
-            const Chain* c = chain.has_image ? &chain : (old_chain.has_image ? &old_chain : nullptr);
+            const Chain* c = fg_shown ? &fg_chain // PSXR frame gen
+                             : chain.has_image ? &chain
+                                               : (old_chain.has_image ? &old_chain : nullptr);
             screen_layers.clear();
             if (c && fs.shouldRender && screen_live.load()) {
                 const Screen::Placement place = Anchored(
@@ -852,7 +847,7 @@ void Runtime::FrameLoop() {
                         screen_layers.emplace_back(MakeQuad(local_space, q));
                     }
                 }
-                shown_serial = c->serial;
+                shown_serial = fg_shown ? chain.serial : c->serial; // PSXR frame gen: the gate's
                 shown = true;
             }
             // The menu and the beams, over the screen.
@@ -894,7 +889,7 @@ void Runtime::FrameLoop() {
             pacing.NoteLatch(shown_serial, fs.predictedDisplayPeriod, shown);
             // Azahar's DropOldScreens: the one before goes once the new one was on view (on the
             // core's thread, SubmitFrame).
-            if (old_chain.handle && shown && c == &chain && r == XR_SUCCESS) {
+            if (old_chain.handle && shown && (c == &chain || fg_shown) && r == XR_SUCCESS) {
                 old_chain_done = true;
             }
         }
@@ -1010,7 +1005,12 @@ void Runtime::CoreStopped() {
     presenter.Idle();    // lets go of the views of the core's images
     post.Idle();         // PSXR shaders: the same
     super_res.Idle();    // PSXR super resolution: the same, and its history starts again
-    frame_gen.Reset();   // PSXR frame gen: the chains' history is of this game
+    {
+        // PSXR frame gen: the chains' history is of this game; not while a refresh draws from them.
+        std::scoped_lock fg_lock{fg_mutex};
+        fg_presenter.Idle();
+        frame_gen.Reset();
+    }
     super_res.ResetHistory();
 }
 
@@ -1080,6 +1080,7 @@ void Runtime::DestroySession() {
         DestroyChain(old_chain);
         DestroyChain(chain);
     }
+    DestroyFgChain(); // PSXR frame gen
     overlays.DestroySwapchains();
     actions.DetachSession();
     if (view_space) {
@@ -1114,6 +1115,7 @@ void Runtime::Shutdown() {
     post.Shutdown(); // PSXR shaders
     super_res.Shutdown(); // PSXR super resolution
     frame_gen.Destroy();  // PSXR frame gen
+    fg_presenter.Shutdown();
     presenter.Shutdown();
     overlays.Shutdown();
     if (vulkan) {
