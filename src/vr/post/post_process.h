@@ -24,6 +24,7 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
+#include <future>
 #include <memory>
 #include <string>
 #include <thread>
@@ -78,6 +79,17 @@ private:
     bool EnsureTargets(uint32_t width, uint32_t height, uint32_t src_w, uint32_t src_h,
                        bool custom);
     VkPipeline BuiltinPipeline(PostShaderId shader);
+    struct CompiledPass {
+        SlangSplitResult meta;
+        bool filter_linear = true;
+        std::vector<uint32_t> vert, frag;
+    };
+    struct CompiledChain {
+        std::vector<CompiledPass> passes;
+        bool ok = false;
+    };
+    static CompiledChain CompileChain(const std::filesystem::path& path);
+    /// False until the file's chain is compiled (on its own thread) and made.
     bool LoadCustomChain(const std::filesystem::path& path);
     void FreeChain(CustomChain* chain);
     bool MakeImage(Image& img, uint32_t width, uint32_t height);
@@ -133,6 +145,7 @@ private:
 
     std::filesystem::path loaded_custom_path;
     bool custom_failed = false;
+    std::future<CompiledChain> custom_pending;
     CustomChain* custom_chain = nullptr; ///< FreeChain
     std::vector<VkImageView> frame_views;
 };

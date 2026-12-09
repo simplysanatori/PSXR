@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <sstream>
 #include <utility>
 
@@ -320,6 +321,9 @@ void PostProcess::Shutdown() {
     if (spv_thread.joinable()) {
         spv_thread.join();
     }
+    if (custom_pending.valid()) {
+        custom_pending.wait();
+    }
     if (!vk) {
         return;
     }
@@ -600,24 +604,65 @@ void PostProcess::FreeChain(CustomChain* chain) {
     delete chain;
 }
 
-bool PostProcess::LoadCustomChain(const std::filesystem::path& path) {
-    if (path == loaded_custom_path) {
-        return !custom_failed && custom_chain != nullptr;
-    }
-    loaded_custom_path = path;
-    custom_failed = false;
-    if (custom_chain) {
-        Idle();
-        FreeChain(std::exchange(custom_chain, nullptr));
-    }
-    if (path.empty()) {
-        custom_failed = true;
-        return false;
-    }
-
+// PSXR: the CPU half of Azahar's LoadCustomChain (read, split, glslang), on a thread of its own.
+PostProcess::CompiledChain PostProcess::CompileChain(const std::filesystem::path& path) {
+    CompiledChain out;
     const SlangPresetSpec preset = ParseSlangPresetFile(path);
     if (preset.passes.empty()) {
         VR_LOG_WARNING("post: no shader passes found in %s", path.string().c_str());
+        return out;
+    }
+    for (const SlangPassSpec& pass_spec : preset.passes) {
+        const std::filesystem::path sp = pass_spec.shader_path;
+        const std::string src = ReadTextFile(sp);
+        if (src.empty()) {
+            VR_LOG_WARNING("post: could not read %s", pass_spec.shader_path.c_str());
+            return {};
+        }
+        CompiledPass pass;
+        pass.filter_linear = pass_spec.filter_linear;
+        pass.meta = SplitSlangSource(src, preset.param_overrides);
+        std::string err;
+        const std::string inc_dir = sp.parent_path().string();
+        pass.vert = CompileGLSLWithInclude(pass.meta.vertex_glsl, ShaderStage::Vertex, inc_dir, &err);
+        pass.frag =
+            CompileGLSLWithInclude(pass.meta.fragment_glsl, ShaderStage::Fragment, inc_dir, &err);
+        if (pass.vert.empty() || pass.frag.empty()) {
+            VR_LOG_WARNING("post: failed to compile %s", pass_spec.shader_path.c_str());
+            return {};
+        }
+        out.passes.push_back(std::move(pass));
+    }
+    out.ok = true;
+    return out;
+}
+
+bool PostProcess::LoadCustomChain(const std::filesystem::path& path) {
+    if (path != loaded_custom_path) {
+        loaded_custom_path = path;
+        custom_failed = false;
+        if (custom_chain) {
+            Idle();
+            FreeChain(std::exchange(custom_chain, nullptr));
+        }
+        if (path.empty()) {
+            custom_failed = true;
+            return false;
+        }
+        // A compile still running for another file is waited for here (rare: a new pick while
+        // the last one compiles).
+        custom_pending = std::async(std::launch::async, &PostProcess::CompileChain, path);
+        return false;
+    }
+    if (custom_failed || custom_chain) {
+        return !custom_failed && custom_chain != nullptr;
+    }
+    if (!custom_pending.valid() ||
+        custom_pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        return false; // the picture as it is until the chain is compiled
+    }
+    CompiledChain compiled = custom_pending.get();
+    if (!compiled.ok) {
         custom_failed = true;
         return false;
     }
@@ -642,36 +687,16 @@ bool PostProcess::LoadCustomChain(const std::filesystem::path& path) {
         std::memcpy(mapped, kSlangQuad.data(), sizeof(kSlangQuad));
     }
 
-    for (const SlangPassSpec& pass_spec : preset.passes) {
-        const std::filesystem::path sp = pass_spec.shader_path;
-        const std::string src = ReadTextFile(sp);
-        if (src.empty()) {
-            VR_LOG_WARNING("post: could not read %s", pass_spec.shader_path.c_str());
-            custom_failed = true;
-            return false;
-        }
-        SlangSplitResult split = SplitSlangSource(src, preset.param_overrides);
-        std::string err;
-        const std::string inc_dir = sp.parent_path().string();
-        const auto vert_spv =
-            CompileGLSLWithInclude(split.vertex_glsl, ShaderStage::Vertex, inc_dir, &err);
-        const auto frag_spv =
-            CompileGLSLWithInclude(split.fragment_glsl, ShaderStage::Fragment, inc_dir, &err);
-        if (vert_spv.empty() || frag_spv.empty()) {
-            VR_LOG_WARNING("post: failed to compile %s", pass_spec.shader_path.c_str());
-            custom_failed = true;
-            return false;
-        }
-
+    for (CompiledPass& compiled_pass : compiled.passes) {
         chain->passes.emplace_back();
         CustomPass& pass = chain->passes.back();
-        pass.filter_linear = pass_spec.filter_linear;
-        for (const auto& [k, v] : split.params) {
+        pass.filter_linear = compiled_pass.filter_linear;
+        for (const auto& [k, v] : compiled_pass.meta.params) {
             pass.param_map[k] = v;
         }
-        pass.meta = std::move(split);
-        pass.vert = Module(vert_spv);
-        pass.frag = Module(frag_spv);
+        pass.meta = std::move(compiled_pass.meta);
+        pass.vert = Module(compiled_pass.vert);
+        pass.frag = Module(compiled_pass.frag);
         if (!pass.vert || !pass.frag) {
             custom_failed = true;
             return false;
@@ -745,7 +770,7 @@ bool PostProcess::LoadCustomChain(const std::filesystem::path& path) {
         }
     }
 
-    VR_LOG_INFO("post: loaded custom shader %s (%zu pass%s)", path.string().c_str(),
+    VR_LOG_INFO("post: loaded custom shader %s (%zu pass%s)", loaded_custom_path.string().c_str(),
                 chain->passes.size(), chain->passes.size() == 1 ? "" : "es");
     custom_chain = chain.release();
     return true;
