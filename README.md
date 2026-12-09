@@ -44,7 +44,7 @@ L3 and R3 always go to the game. Shortcuts sit behind **View** on the Frame and 
 | **View**, then right bumper | **Menu**, then right grip | Quick Save |
 | **View**, then left bumper held | **Menu**, then left grip held | Quick Load |
 | **View**, then right trigger | **Menu**, then right trigger | Fast Forward on or off |
-| **View**, then **L3** | **Menu**, then **B** | Stereoscopic 3D or Immersive |
+| **View**, then **L3** | **Menu**, then **B** | Immersive Mode on or off |
 | **View**, then **R3** | **Menu**, then **R3** | Reset the screen or view |
 | D-Pad | Left stick on **Auto** or **D-Pad** | D-Pad |
 | Hold **View** for 1.5 seconds | VR menu | Stop the game |
