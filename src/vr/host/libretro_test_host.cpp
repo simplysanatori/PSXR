@@ -98,6 +98,7 @@ struct Options
   bool probe = false;
   bool keep_loaded = false;
   bool restore_signals = true;
+  uint32_t max_api = VK_API_VERSION_1_4; // --api 1.2: what OpenXR runtimes take (SteamVR, xrmock)
 };
 Options s_opt;
 
@@ -224,7 +225,7 @@ bool CreateInstance()
   uint32_t loader_version = VK_API_VERSION_1_0;
   if (vk.EnumerateInstanceVersion)
     vk.EnumerateInstanceVersion(&loader_version);
-  vk.api_version = std::min<uint32_t>(loader_version & 0xFFFFF000u, VK_API_VERSION_1_4);
+  vk.api_version = std::min<uint32_t>(loader_version & 0xFFFFF000u, s_opt.max_api);
 
   VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
   app.pApplicationName = "psxr_test_host";
@@ -921,8 +922,17 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL HostGetDeviceProcAddr(VkDevice device, 
   return s_vk.GetDeviceProcAddr(device, name);
 }
 
+// The instance's version, not the loader's: a core that adopts the instance (PPSSPP) sizes its feature use by it.
+VKAPI_ATTR VkResult VKAPI_CALL HostEnumerateInstanceVersion(uint32_t* version)
+{
+  *version = s_vk.api_version;
+  return VK_SUCCESS;
+}
+
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL HostGetInstanceProcAddr(VkInstance instance, const char* name)
 {
+  if (!std::strcmp(name, "vkEnumerateInstanceVersion"))
+    return reinterpret_cast<PFN_vkVoidFunction>(HostEnumerateInstanceVersion);
   if (!std::strcmp(name, "vkGetInstanceProcAddr"))
     return reinterpret_cast<PFN_vkVoidFunction>(HostGetInstanceProcAddr);
   if (!std::strcmp(name, "vkGetDeviceProcAddr"))
@@ -2209,6 +2219,11 @@ int main(int argc, char* argv[])
         s_opt.probe = true;
       else if (a == "--keep-loaded")
         s_opt.keep_loaded = true;
+      else if (a == "--api" && i + 1 < argc)
+      {
+        const std::string v = argv[++i];
+        s_opt.max_api = v == "1.2" ? VK_API_VERSION_1_2 : v == "1.3" ? VK_API_VERSION_1_3 : VK_API_VERSION_1_4;
+      }
       else if (a == "--no-restore-signals")
         s_opt.restore_signals = false;
       else if (a == "--run")
