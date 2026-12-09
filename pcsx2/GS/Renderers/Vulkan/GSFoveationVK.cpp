@@ -13,7 +13,10 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <string>
 #include <mutex>
 #include <vector>
 
@@ -105,10 +108,11 @@ namespace GSFoveation
 		const float rw = static_cast<float>(d.rect.width()), rh = static_cast<float>(d.rect.height());
 		if (d.packed)
 		{
-			// GSPackedStereo: x of the unpacked picture halves; eye 1 from the target's middle.
+			// A packed target is two eyes wide: the picture's rectangle (one eye's pixels) in the left half, and again
+			// from the middle for eye 1 (GSPackedStereo::NativeReadPixels).
 			count = 2;
 			for (int e = 0; e < 2; e++)
-				eyes[e] = {rx * 0.5f + e * width * 0.5f, ry, rw * 0.5f, rh, f.u[e], f.v[e]};
+				eyes[e] = {rx + e * (width / 2), ry, rw, rh, f.u[e], f.v[e]};
 		}
 		else
 		{
@@ -513,6 +517,23 @@ namespace GSFoveationVK
 			VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, r->image, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
 		vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
 			VK_PIPELINE_STAGE_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR, 0, 0, nullptr, 0, nullptr, 1, &to_rate);
+		// A test: PSXR_FOVEATION_DUMP=PREFIX writes the first uploads' rate images as PREFIX-WxH-N.pgm (one byte a
+		// texel: 0 full rate, up to 255 for 4x4).
+		if (const char* dump = std::getenv("PSXR_FOVEATION_DUMP"); dump && *dump && s_uploads <= 8)
+		{
+			const std::string path = std::string(dump) + "-" + std::to_string(width) + "x" + std::to_string(height) + "-" +
+			                         std::to_string(s_uploads) + ".pgm";
+			if (std::FILE* fp = std::fopen(path.c_str(), "wb"))
+			{
+				std::fprintf(fp, "P5\n%u %u\n255\n", w, h);
+				for (size_t i = 0; i < static_cast<size_t>(w) * h; i++)
+				{
+					const u8 r = s_scratch[i];
+					std::fputc(static_cast<int>(((r >> 2) + (r & 3)) * 63), fp); // log2 w + log2 h: 0..4
+				}
+				std::fclose(fp);
+			}
+		}
 		if (s_uploads <= 3 || (s_uploads % 600) == 0)
 		{
 			Console.WriteLn("VK: foveation: rate image %ux%u: level %u, rings %.2f/%.2f, rates %s/%s, centre %.2f,%.2f "
@@ -525,6 +546,8 @@ namespace GSFoveationVK
 
 	void NotePass()
 	{
-		s_passes++;
+		// A line every 20000 passes with the rate attachment (a few seconds of a 3D game).
+		if ((++s_passes % 20000) == 0)
+			Console.WriteLn("VK: foveation: %u passes with the rate attachment, %u rate uploads", s_passes, s_uploads);
 	}
 } // namespace GSFoveationVK
