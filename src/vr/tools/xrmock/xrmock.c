@@ -1067,6 +1067,7 @@ static XrResult XRAPI_CALL mEnumFormats(XrSession s, uint32_t cap, uint32_t* cou
 #define MAXSC 256
 typedef struct {
     int w, h, mips, count;
+    int layers;  // PSXR picture-fix: array layers (1, or 2: an eye a layer)
     int64_t format;
     void* images;
     int acquired, next;
@@ -1100,9 +1101,9 @@ static XrResult XRAPI_CALL mCreateSwapchain(XrSession s, const XrSwapchainCreate
         mock_error("createSwapchain with format 0x%llx, which the runtime does not offer", (long long)ci->format);
         return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
     }
-    if (ci->arraySize > 1 || ci->faceCount > 1 || ci->sampleCount > 1) {
+    if (ci->arraySize < 1 || ci->arraySize > 2 || ci->faceCount > 1 || ci->sampleCount > 1) {
         UNLOCK();
-        mock_error("createSwapchain with arraySize %u faceCount %u sampleCount %u (the mock makes plain images)", ci->arraySize, ci->faceCount,
+        mock_error("createSwapchain with arraySize %u faceCount %u sampleCount %u (the mock makes plain images, 2 layers at most)", ci->arraySize, ci->faceCount,
                    ci->sampleCount);
         return XR_ERROR_FEATURE_UNSUPPORTED;
     }
@@ -1110,12 +1111,13 @@ static XrResult XRAPI_CALL mCreateSwapchain(XrSession s, const XrSwapchainCreate
     memset(c, 0, sizeof(*c));
     c->w = (int)ci->width;
     c->h = (int)ci->height;
+    c->layers = (int)ci->arraySize;
     c->mips = (int)ci->mipCount;
     c->format = ci->format;
     c->count = 3;
     c->live = 1;
     c->lastRel = -1;
-    c->images = gGfx->create_images(c->format, ci->usageFlags, c->w, c->h, c->mips, c->count);
+    c->images = gGfx->create_images(c->format, ci->usageFlags, c->w, c->h, c->mips, c->count, c->layers);
     trace("createSwapchain sc%d %dx%d mips=%d format=0x%llx usage=0x%llx", gChainCount, c->w, c->h, c->mips, (long long)c->format,
           (unsigned long long)ci->usageFlags);
     if (ci->mipCount > 1) {
@@ -1479,12 +1481,14 @@ static int writePng(const char* path, const uint8_t* rgba, int w, int h) {
 static void dumpImage(int id, int index, const char* tag) {
     Chain* c = &gChains[id];
     if (!gDumpDir || !gGfx->read_image || index < 0 || !c->images) return;
-    uint8_t* px = (uint8_t*)malloc((size_t)c->w * (size_t)c->h * 4);
+    // PSXR picture-fix: an array swapchain's layers one below the other.
+    const int hl = c->h * (c->layers > 1 ? c->layers : 1);
+    uint8_t* px = (uint8_t*)malloc((size_t)c->w * (size_t)hl * 4);
     if (!px) return;
     char path[512];
     snprintf(path, sizeof(path), "%s/sc%d_%s.png", gDumpDir, id, tag);
-    if (gGfx->read_image(c->images, index, c->w, c->h, c->format, px) == 0 && writePng(path, px, c->w, c->h) == 0)
-        trace("dump sc%d image %d %dx%d -> %s", id, index, c->w, c->h, path);
+    if (gGfx->read_image(c->images, index, c->w, c->h, c->layers, c->format, px) == 0 && writePng(path, px, c->w, hl) == 0)
+        trace("dump sc%d image %d %dx%d%s -> %s", id, index, c->w, c->h, c->layers > 1 ? " (2 layers, one below the other)" : "", path);
     else
         trace("dump sc%d not written (format 0x%llx)", id, (long long)c->format);
     free(px);
@@ -1886,7 +1890,7 @@ static XrResult XRAPI_CALL mEndFrame(XrSession s, const XrFrameEndInfo* ei) {
                            r->extent.height, chainId(q->subImage.swapchain), c->w, c->h);
                 res = XR_ERROR_VALIDATION_FAILURE;
             }
-            if (q->subImage.imageArrayIndex != 0) mock_error("endFrame quad layer %u with array index %u", i, q->subImage.imageArrayIndex);
+            if ((int)q->subImage.imageArrayIndex >= c->layers) mock_error("endFrame quad layer %u with array index %u", i, q->subImage.imageArrayIndex);
             if (!sp) {
                 mock_error("endFrame quad layer %u with an unknown space", i);
                 res = XR_ERROR_LAYER_INVALID;

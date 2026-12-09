@@ -152,7 +152,8 @@ private:
     struct Chain {
         XrSwapchain handle = XR_NULL_HANDLE;
         std::vector<VkImage> images;
-        uint32_t width = 0, height = 0;
+        uint32_t width = 0, height = 0; ///< of a layer
+        uint32_t layers = 1;    ///< 2: a stereo picture, an eye a layer (else stacked, left on top)
         uint32_t index = 0;     ///< the image acquired and waited
         bool acquired = false;  ///< acquired, not waited yet (a wait timed out)
         bool waited = false;    ///< waited, not released yet
@@ -182,7 +183,9 @@ private:
     bool PollEvents();
     void OnState(XrSessionState new_state);
     void RequestRefreshRate();
-    bool EnsureSwapchain(uint32_t width, uint32_t height); ///< the core's thread
+    /// `layers` 2: an eye a layer, each up to the runtime's largest image (stacked eyes got half of
+    /// its height each: 1728 on the Frame). The core's thread.
+    bool EnsureSwapchain(uint32_t width, uint32_t height, uint32_t layers);
     void DestroyChain(Chain& chain);                       ///< under screens_mutex
     void WaitReleased();                                   ///< the core's thread
     void LogSummary(double seconds);

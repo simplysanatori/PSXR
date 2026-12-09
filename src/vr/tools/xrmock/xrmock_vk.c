@@ -121,7 +121,7 @@ static int64_t formatOf(MockFormatKind kind) {
     return VK_FORMAT_R8G8B8A8_SRGB;
 }
 
-static void* createImages(int64_t format, uint64_t usage, int width, int height, int mips, int count) {
+static void* createImages(int64_t format, uint64_t usage, int width, int height, int mips, int count, int layers) {
     if (!gDevice) return NULL;
     if (!gGdpa) gGdpa = (PFN_vkGetDeviceProcAddr)gGipa(gInstance, "vkGetDeviceProcAddr");
     // PSXR vr-menu: the images, then their memory (destroyImages).
@@ -148,7 +148,7 @@ static void* createImages(int64_t format, uint64_t usage, int width, int height,
         ci.extent.height = (uint32_t)height;
         ci.extent.depth = 1;
         ci.mipLevels = (uint32_t)mips;
-        ci.arrayLayers = 1;
+        ci.arrayLayers = (uint32_t)(layers > 1 ? layers : 1);
         ci.samples = VK_SAMPLE_COUNT_1_BIT;
         ci.tiling = VK_IMAGE_TILING_OPTIMAL;
         ci.usage = u;
@@ -217,7 +217,7 @@ static void* createImages(int64_t format, uint64_t usage, int width, int height,
             b.image = images[i];
             b.subresourceRange.aspectMask = depth ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
             b.subresourceRange.levelCount = (uint32_t)mips;
-            b.subresourceRange.layerCount = 1;
+            b.subresourceRange.layerCount = VK_REMAINING_ARRAY_LAYERS; // every layer handed out in COLOR_ATTACHMENT_OPTIMAL
             DEV(vkCmdPipelineBarrier)(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &b);
         }
         DEV(vkEndCommandBuffer)(cb);
@@ -267,11 +267,12 @@ static double releaseWaitMs(void) {
 // Copies image `index` to a host buffer on the app's queue.  The image is in
 // COLOR_ATTACHMENT_OPTIMAL (the layout an app releases it in).  Debug only:
 // it submits on the app's queue from the caller's thread.
-static int readImage(void* images, int index, int w, int h, int64_t format, uint8_t* rgba) {
+static int readImage(void* images, int index, int w, int h, int layers, int64_t format, uint8_t* rgba) {
+    if (layers < 1) layers = 1;
     int bgra = format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_B8G8R8A8_UNORM;
     if (!gQueue || !images || !(bgra || format == VK_FORMAT_R8G8B8A8_SRGB || format == VK_FORMAT_R8G8B8A8_UNORM)) return -1;
     VkImage image = ((const VkImage*)images)[index];
-    VkDeviceSize size = (VkDeviceSize)w * (VkDeviceSize)h * 4;
+    VkDeviceSize size = (VkDeviceSize)w * (VkDeviceSize)h * 4 * (VkDeviceSize)layers;
     VkBufferCreateInfo bci;
     memset(&bci, 0, sizeof(bci));
     bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
@@ -331,12 +332,12 @@ static int readImage(void* images, int index, int w, int h, int64_t format, uint
             b.image = image;
             b.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
             b.subresourceRange.levelCount = 1;
-            b.subresourceRange.layerCount = 1;
+            b.subresourceRange.layerCount = (uint32_t)layers;
             DEV(vkCmdPipelineBarrier)(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
             VkBufferImageCopy cp;
             memset(&cp, 0, sizeof(cp));
             cp.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-            cp.imageSubresource.layerCount = 1;
+            cp.imageSubresource.layerCount = (uint32_t)layers; // layer after layer: one below the other
             cp.imageExtent.width = (uint32_t)w;
             cp.imageExtent.height = (uint32_t)h;
             cp.imageExtent.depth = 1;

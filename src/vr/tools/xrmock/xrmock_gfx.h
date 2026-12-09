@@ -26,17 +26,18 @@ typedef struct MockGfx {
     // The swapchain formats of the API, and the one for each kind.
     int (*formats)(const int64_t** list);
     int64_t (*format_of)(MockFormatKind kind);
-    // Images of a swapchain: `count` of them, `mips` levels.
-    void* (*create_images)(int64_t format, uint64_t usage, int width, int height, int mips, int count);
+    // Images of a swapchain: `count` of them, `mips` levels, `layers` array layers (PSXR picture-fix).
+    void* (*create_images)(int64_t format, uint64_t usage, int width, int height, int mips, int count, int layers);
     // Fills `count` XrSwapchainImage* structures (type-checked) with the images.
     XrResult (*fill_images)(void* images, int count, XrSwapchainImageBaseHeader* out);
     // At a release: how long the app's GPU work took to finish (ms; 0 when it
     // already had).  Null: not checked.
     double (*release_wait_ms)(void);
-    // Reads image `index` back as tightly packed RGBA8 (w*h*4 bytes) for a
-    // PNG dump.  The image is in its released layout (color attachment).
-    // 0 on success, -1 when the format or the state does not allow it.
-    int (*read_image)(void* images, int index, int w, int h, int64_t format, uint8_t* rgba);
+    // Reads image `index` back as tightly packed RGBA8 (w*h*4 bytes a layer, the
+    // `layers` layers one below the other) for a PNG dump.  The image is in its
+    // released layout (color attachment).  0 on success, -1 when the format or
+    // the state does not allow it.
+    int (*read_image)(void* images, int index, int w, int h, int layers, int64_t format, uint8_t* rgba);
     // AzaharFrame projscreen (MOCK_XR_PROJ_SCAN): copies `n` rectangles (x, y, w, h each) of
     // image `index` into a host buffer on the app's queue, without waiting: in queue order, so the
     // app may go on using the image. NULL when the format does not allow it.

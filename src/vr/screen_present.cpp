@@ -152,8 +152,7 @@ void ScreenPresenter::Shutdown() {
     if (device) {
         Idle();
         for (auto& [image, t] : targets) {
-            vk->vkDestroyFramebuffer(device, t.framebuffer, nullptr);
-            vk->vkDestroyImageView(device, t.view, nullptr);
+            DestroyTarget(t);
         }
         targets.clear();
         for (auto& [format, p] : pipelines) {
@@ -296,38 +295,56 @@ VkPipeline ScreenPresenter::PipelineFor(VkFormat format) {
 }
 
 bool ScreenPresenter::AddTargets(const std::vector<VkImage>& images, VkFormat format,
-                                 uint32_t width, uint32_t height) {
+                                 uint32_t width, uint32_t height, uint32_t layers) {
     const VkRenderPass rp = RenderPassFor(format);
     if (!rp) {
         return false;
     }
+    layers = std::clamp(layers, 1u, 2u);
     for (VkImage image : images) {
         Target t;
         t.format = format;
         t.width = width;
         t.height = height;
-        VkImageViewCreateInfo ivci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-        ivci.image = image;
-        ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        ivci.format = format;
-        ivci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        if (vk->vkCreateImageView(device, &ivci, nullptr, &t.view) != VK_SUCCESS) {
-            return false;
-        }
-        VkFramebufferCreateInfo fbci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-        fbci.renderPass = rp;
-        fbci.attachmentCount = 1;
-        fbci.pAttachments = &t.view;
-        fbci.width = width;
-        fbci.height = height;
-        fbci.layers = 1;
-        if (vk->vkCreateFramebuffer(device, &fbci, nullptr, &t.framebuffer) != VK_SUCCESS) {
-            vk->vkDestroyImageView(device, t.view, nullptr);
-            return false;
+        t.layers = layers;
+        for (uint32_t l = 0; l < layers; l++) {
+            VkImageViewCreateInfo ivci{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            ivci.image = image;
+            ivci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            ivci.format = format;
+            ivci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, l, 1};
+            if (vk->vkCreateImageView(device, &ivci, nullptr, &t.view[l]) != VK_SUCCESS) {
+                DestroyTarget(t);
+                return false;
+            }
+            VkFramebufferCreateInfo fbci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+            fbci.renderPass = rp;
+            fbci.attachmentCount = 1;
+            fbci.pAttachments = &t.view[l];
+            fbci.width = width;
+            fbci.height = height;
+            fbci.layers = 1;
+            if (vk->vkCreateFramebuffer(device, &fbci, nullptr, &t.framebuffer[l]) != VK_SUCCESS) {
+                DestroyTarget(t);
+                return false;
+            }
         }
         targets[image] = t;
     }
     return true;
+}
+
+void ScreenPresenter::DestroyTarget(Target& t) {
+    for (uint32_t l = 0; l < 2; l++) {
+        if (t.framebuffer[l]) {
+            vk->vkDestroyFramebuffer(device, t.framebuffer[l], nullptr);
+        }
+        if (t.view[l]) {
+            vk->vkDestroyImageView(device, t.view[l], nullptr);
+        }
+        t.framebuffer[l] = VK_NULL_HANDLE;
+        t.view[l] = VK_NULL_HANDLE;
+    }
 }
 
 void ScreenPresenter::ForgetTargets(const std::vector<VkImage>& images) {
@@ -337,8 +354,7 @@ void ScreenPresenter::ForgetTargets(const std::vector<VkImage>& images) {
         if (it == targets.end()) {
             continue;
         }
-        vk->vkDestroyFramebuffer(device, it->second.framebuffer, nullptr);
-        vk->vkDestroyImageView(device, it->second.view, nullptr);
+        DestroyTarget(it->second);
         targets.erase(it);
     }
 }
@@ -469,14 +485,23 @@ bool ScreenPresenter::Draw(const CoreFrame& frame, VkImage target_image, const R
     clear.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
     VkRenderPassBeginInfo rpbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rpbi.renderPass = RenderPassFor(target.format);
-    rpbi.framebuffer = target.framebuffer;
+    rpbi.framebuffer = target.framebuffer[0];
     rpbi.renderArea = {{0, 0}, {target.width, target.height}};
     rpbi.clearValueCount = 1;
     rpbi.pClearValues = &clear;
+    // A layered target: an eye a layer, each a render pass of its own over the whole layer.
+    const bool layered = target.layers == 2;
+    static const Region kWhole{};
     vk->vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     for (int e = 0; e < eyes; e++) {
-        const Region& r = regions[e];
+        if (layered && e == 1) {
+            vk->vkCmdEndRenderPass(cmd);
+            rpbi.framebuffer = target.framebuffer[1];
+            vk->vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+            vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        }
+        const Region& r = layered ? kWhole : regions[e];
         VkViewport vp{r.x * target.width, r.y * target.height, r.w * target.width,
                       r.h * target.height, 0.0f, 1.0f};
         VkRect2D sc{{static_cast<int32_t>(vp.x), static_cast<int32_t>(vp.y)},
