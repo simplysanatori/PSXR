@@ -83,6 +83,23 @@ struct retro_video_views
 #ifdef ENABLE_VULKAN
 #include "pcsx2/GS/Renderers/Vulkan/VKLoader.h"
 #include "libretro_vulkan.h"
+
+// ---- PSXR depth (ps2-depth lane) ----
+// The shown frame's depth for the VR host's Z-Buffer 3D: PSXR notes/WAVE2-CONTRACT.md "Depth",
+// copied verbatim from PSXR's src/vr/libretro/psxr_libretro_vr.h (layouts must match).
+#ifndef RETRO_ENVIRONMENT_PSXR_SET_DEPTH_IMAGE
+#define RETRO_ENVIRONMENT_PSXR_SET_DEPTH_IMAGE (0x5058 | RETRO_ENVIRONMENT_PRIVATE)
+#define RETRO_PSXR_DEPTH_REVERSED (1u << 0) /* 1 near, 0 far */
+#define RETRO_PSXR_DEPTH_LINEAR   (1u << 1) /* already linear 0..1 eye distance */
+struct retro_psxr_depth_image {
+   unsigned version;                        /* 1 */
+   const struct retro_vulkan_image *image;  /* sampled view of the depth (or a colour copy, R16/R32F), same size and rectangles as the colour image */
+   float near_z, far_z;                     /* 0, 0: unknown */
+   unsigned flags;
+};
+#endif
+#include "pcsx2/GS/Renderers/Common/GSPsxrDepth.h"
+// ---- end PSXR depth ----
 #endif
 
 #include "fmt/format.h"
@@ -1174,6 +1191,12 @@ static struct retro_core_option_v2_definition kOptionDefinitions[] = {
 		nullptr, "input",
 		{{"disabled", nullptr}, {"port1", "Port 1"}, {"port2", "Port 2"}, {"both", "Ports 1 and 2"},
 			{nullptr, nullptr}}, "disabled"},
+	// ---- PSXR depth (ps2-depth lane) ----
+	// The VR host sets it while Z-Buffer 3D is chosen; the shown frame's depth then goes with it.
+	{"psxr_depth", "Depth for VR", "Depth for VR",
+		"Hands the shown frame's depth to the frontend (PSXR's Z-Buffer 3D).", nullptr, "video",
+		{{"disabled", nullptr}, {"enabled", nullptr}, {nullptr, nullptr}}, "disabled"},
+	// ---- end PSXR depth ----
 	{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, {{nullptr, nullptr}}, nullptr},
 };
 
@@ -1222,6 +1245,7 @@ static struct retro_variable kCoreVariables[] = {
 	{"armsx2_fast_boot", "Fast boot; enabled|disabled"},
 	{"armsx2_cheats", "Enable cheats; disabled|enabled"},
 	{"armsx2_multitap", "Multitap (restart); disabled|port1|port2|both"},
+	{"psxr_depth", "Depth for VR; disabled|enabled"}, // PSXR depth (ps2-depth lane)
 	{nullptr, nullptr},
 };
 
@@ -1435,6 +1459,12 @@ static void ApplyCoreOptions(bool startup)
 			s_base_settings->SetStringValue("EmuCore/GS", "StereoDominantEye",
 				Pcsx2Config::GSOptions::StereoDominantEyeNames[static_cast<int>(eye)]);
 		}
+
+		// ---- PSXR depth (ps2-depth lane) ----
+		var = {"psxr_depth", nullptr};
+		GSPsxrDepth::s_enabled.store(environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value &&
+			!std::strcmp(var.value, "enabled"), std::memory_order_relaxed);
+		// ---- end PSXR depth ----
 
 		var = {"armsx2_ee_cycle_rate", nullptr};
 		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
@@ -2465,6 +2495,30 @@ RETRO_API void retro_run(void)
 					VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY},
 				{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
 			vulkan->set_image(vulkan->handle, &vkimage, 0, nullptr, vulkan->queue_index);
+			// ---- PSXR depth (ps2-depth lane) ----
+			// After set_image, before video_cb: the host takes it for this frame only. A frame
+			// without kept depth (FMVs, 2D screens) sends none and is shown flat.
+			static bool s_depth_refused = false;
+			if (frame.depth_view && !s_depth_refused)
+			{
+				static retro_vulkan_image depth_image;
+				depth_image = {};
+				depth_image.image_view = frame.depth_view;
+				depth_image.image_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+				depth_image.create_info = {
+					VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, nullptr, 0,
+					frame.depth_image, VK_IMAGE_VIEW_TYPE_2D, frame.depth_format,
+					{VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
+						VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY},
+					{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+				retro_psxr_depth_image depth = {};
+				depth.version = 1;
+				depth.image = &depth_image;
+				depth.flags = RETRO_PSXR_DEPTH_REVERSED;
+				if (!environ_cb(RETRO_ENVIRONMENT_PSXR_SET_DEPTH_IMAGE, &depth))
+					s_depth_refused = true;
+			}
+			// ---- end PSXR depth ----
 			last_frame_width = frame.width;
 			last_frame_height = frame.height;
 			video_cb(RETRO_HW_FRAME_BUFFER_VALID, frame.width, frame.height, 0);
