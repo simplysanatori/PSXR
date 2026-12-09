@@ -121,6 +121,9 @@ struct Session
   unsigned vr_status_calls = 0, vr_frame_state_calls = 0, vr_head_pose_calls = 0, views_calls = 0;
   std::vector<retro_video_view> views;
   unsigned views_flags = 0;
+  // PSXR ps2-immersive: the options a core sets itself (SET_VARIABLE), read back by the host, e.g.
+  // <prefix>_immersive_ok. Under options_mutex.
+  std::map<std::string, std::string> readback;
 };
 Session* s_session = nullptr;
 LibretroCore* s_core = nullptr; // the one running
@@ -668,6 +671,22 @@ bool Environment(unsigned cmd, void* data)
       {
         out->recommended_view_width = out->recommended_view_height = 0;
       }
+      return true;
+    }
+
+    case RETRO_ENVIRONMENT_SET_VARIABLE:
+    {
+      // PSXR ps2-immersive: a core setting one of its own options (the <prefix>_immersive_ok read-back).
+      // NULL: "supported?".
+      const retro_variable* var = static_cast<const retro_variable*>(data);
+      if (!var)
+        return true;
+      if (!var->key || !var->value)
+        return false;
+      std::lock_guard lock(s.options_mutex);
+      if (s.readback[var->key] != var->value)
+        Log("frame %u: core sets %s = %s", s.frame, var->key, var->value);
+      s.readback[var->key] = var->value;
       return true;
     }
 
@@ -1313,6 +1332,13 @@ const std::vector<retro_video_view>& LibretroCore::Views() const
 unsigned LibretroCore::ViewsFlags() const
 {
   return session->views_flags;
+}
+
+std::string LibretroCore::ReadBack(const std::string& key) const
+{
+  std::lock_guard lock(session->options_mutex);
+  const auto it = session->readback.find(key);
+  return it == session->readback.end() ? std::string() : it->second;
 }
 
 VRCalls LibretroCore::Calls() const

@@ -191,6 +191,8 @@ public:
   const std::vector<retro_video_view>& Views() const;
   unsigned ViewsFlags() const;
   VRCalls Calls() const;
+  /// An option the core set itself (SET_VARIABLE), e.g. armsx2_immersive_ok; empty: never set. Any thread.
+  std::string ReadBack(const std::string& key) const;
 
 private:
   struct Command

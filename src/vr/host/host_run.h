@@ -40,6 +40,18 @@ struct RunSpec
   unsigned shots = 0; // PNG every N frames: <png without .png>-<frame>.png
   std::vector<Press> presses;
   std::vector<CtlStep> ctl;
+  // PSXR ps2-immersive: immtest=PREFIX (Immersive off/on with head poses at the end, PNGs PREFIX-*.png),
+  // hud=X:Y:W:H (a rectangle of the left eye that must not change), immtest_frames=N, immtest_option=KEY.
+  std::string immtest, immtest_option;
+  unsigned immtest_hud[4] = {};
+  unsigned immtest_frames = 45;
+  // PSXR ps2-immersive: pose=FRAME:YAW:PITCH (degrees; the head the host hands out from FRAME on; needs vr=hmd).
+  struct PoseStep
+  {
+    unsigned frame = 0;
+    Libretro::Pose pose;
+  };
+  std::vector<PoseStep> poses;
 };
 
 /// One --run (or a game the menu started): the core on its thread, ctl= from this one. True when it passed.
