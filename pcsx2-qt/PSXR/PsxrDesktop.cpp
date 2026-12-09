@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "PsxrDesktop.h"
+#include "PsxrCoreHost.h"
+#include "PsxrGameList.h"
 #include "PsxrVrHost.h"
 
 #include "QtHost.h"
@@ -15,6 +17,7 @@
 
 #include "common/Console.h"
 #include "common/FileSystem.h"
+#include "common/Path.h"
 
 #include "vr/menu/menu_settings.h"
 #include "vr/pcsx2/ini_settings_store.h"
@@ -31,6 +34,7 @@
 #include <QtCore/QTimer>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QImage>
+#include <QtGui/QKeyEvent>
 #include <QtGui/QScreen>
 #include <QtGui/QWindow>
 #include <QtWidgets/QApplication>
@@ -38,6 +42,8 @@
 #include <QtGui/QAction>
 #include <QtWidgets/QAbstractButton>
 #include <QtWidgets/QMenu>
+#include <QtWidgets/QTableView>
+#include <QtWidgets/QToolButton>
 
 #include <atomic>
 #include <optional>
@@ -46,10 +52,6 @@
 #include <memory>
 #include <mutex>
 
-namespace PsxrDesktop
-{
-	PSXR::VR::SettingsStore* Store();
-}
 
 namespace
 {
@@ -77,12 +79,21 @@ std::string GameIniPath(const std::string& serial)
 		return static_cast<INISettingsInterface*>(sif)->GetFileName();
 	if (VMManager::HasValidVM() && VMManager::GetDiscSerial() == serial)
 		return VMManager::GetGameSettingsPath(serial, VMManager::GetDiscCRC());
-	auto lock = GameList::GetLock();
-	for (u32 i = 0; i < GameList::GetEntryCount(); i++)
 	{
-		const GameList::Entry* entry = GameList::GetEntryByIndex(i);
-		if (entry && entry->serial == serial)
-			return VMManager::GetGameSettingsPath(serial, entry->crc);
+		auto lock = GameList::GetLock();
+		for (u32 i = 0; i < GameList::GetEntryCount(); i++)
+		{
+			const GameList::Entry* entry = GameList::GetEntryByIndex(i);
+			if (entry && entry->serial == serial && entry->type != GameList::EntryType::PS1Disc)
+				return VMManager::GetGameSettingsPath(serial, entry->crc);
+		}
+	}
+	// PSXR qt-cores: a PS1 or PSP game's key (its serial, else its file's name, as the VR shell
+	// makes it): an INI of that name.
+	for (const PsxrGameList::Game& g : PsxrGameList::Games())
+	{
+		if (g.entry.serial == serial || std::string(Path::GetFileTitle(g.entry.path)) == serial)
+			return VMManager::GetGameSettingsPath(serial, 0);
 	}
 	return {};
 }
@@ -164,7 +175,9 @@ bool QtWindowHasPad()
 	QWidget* active = QApplication::activeWindow();
 	if (!active && !QApplication::activeModalWidget() && !QApplication::activePopupWidget())
 		return false;
-	if (!VMManager::HasValidVM() || VMManager::GetState() == VMState::Paused)
+	// PSXR qt-cores: a PS1 or PSP game being played keeps the pad as a PS2 one does.
+	const bool core_plays = PsxrCoreHost::Running() && !PsxrCoreHost::Paused();
+	if (!core_plays && (!VMManager::HasValidVM() || VMManager::GetState() == VMState::Paused))
 		return true;
 	// A game runs: only a window without the game's picture in it (settings, a dialog).
 	for (QWindow* w : QGuiApplication::allWindows())
@@ -341,6 +354,113 @@ void RunScript(const QString& path)
 					}
 				});
 			}
+			else if (action == QLatin1String("vrset"))
+			{
+				// A VR setting: "vrset VR/3d_conversion 2" (a number, true or false).
+				const QString key = arg.section(QLatin1Char(' '), 0, 0);
+				const QString value = arg.section(QLatin1Char(' '), 1);
+				if (value == QLatin1String("true") || value == QLatin1String("false"))
+					PsxrDesktop::Store()->Set(key.toStdString(), value == QLatin1String("true"));
+				else
+					PsxrDesktop::Store()->Set(key.toStdString(), static_cast<int64_t>(value.toLongLong()));
+			}
+			else if (action == QLatin1String("key"))
+			{
+				// A key pressed and let go on the game's window ("key Return"), as the window
+				// system hands it over: PCSX2's bindings take it (InputManager).
+				static const std::map<QString, int> keys = {{QStringLiteral("Return"), Qt::Key_Return},
+					{QStringLiteral("K"), Qt::Key_K}, {QStringLiteral("Up"), Qt::Key_Up}, {QStringLiteral("Down"), Qt::Key_Down},
+					{QStringLiteral("Left"), Qt::Key_Left}, {QStringLiteral("Right"), Qt::Key_Right}};
+				const auto it = keys.find(arg);
+				QWindow* target = nullptr;
+				for (QWindow* w : QGuiApplication::allWindows())
+					if (w->inherits("DisplaySurface") && w->isExposed())
+						target = w;
+				Console.WriteLn("PSXR script: key %s on %s", arg.toUtf8().constData(), target ? "the game's window" : "NO window");
+				if (target && it != keys.end())
+				{
+					QCoreApplication::postEvent(target, new QKeyEvent(QEvent::KeyPress, it->second, Qt::NoModifier));
+					QTimer::singleShot(120, qApp, [] {
+						Console.WriteLn("PSXR script: the core's pad from controller 1: 0x%04x", PsxrCoreHost::DesktopPadButtons());
+					});
+					QTimer::singleShot(200, qApp, [target, k = it->second] {
+						QCoreApplication::postEvent(target, new QKeyEvent(QEvent::KeyRelease, k, Qt::NoModifier));
+					});
+				}
+			}
+			else if (action == QLatin1String("coreload"))
+				PsxrCoreHost::LoadState(arg.toStdString());
+			else if (action == QLatin1String("play"))
+			{
+				// PSXR qt-cores: the game list's row whose file title is `arg`, selected and started
+				// as a double click does.
+				for (QWidget* w : QApplication::topLevelWidgets())
+				{
+					if (!w->inherits("MainWindow"))
+						continue;
+					bool found = false;
+					for (QTableView* view : w->findChildren<QTableView*>())
+					{
+						QAbstractItemModel* m = view->model();
+						if (!m || m->columnCount() < 4)
+							continue;
+						for (int r = 0; r < m->rowCount() && !found; r++)
+						{
+							if (m->index(r, 3).data().toString() != arg) // Column_FileTitle
+								continue;
+							view->setCurrentIndex(m->index(r, 2));
+							view->selectRow(r);
+							found = true;
+						}
+						if (found)
+							break;
+					}
+					Console.WriteLn("PSXR script: play %s: %s", arg.toUtf8().constData(), found ? "in the list" : "NOT in the list");
+					if (found)
+						QMetaObject::invokeMethod(w, "onGameListEntryActivated", Qt::DirectConnection);
+				}
+			}
+			else if (action == QLatin1String("stop"))
+			{
+				for (QWidget* w : QApplication::topLevelWidgets())
+					if (w->inherits("MainWindow"))
+						if (auto* off = w->findChild<QAction*>(QStringLiteral("actionPowerOffWithoutSaving")))
+							off->trigger();
+			}
+			else if (action == QLatin1String("chips"))
+			{
+				// PSXR qt-cores: the system chips as the list shows them; `arg` a chip's label clicks it.
+				for (QWidget* w : QApplication::topLevelWidgets())
+				{
+					QWidget* bar = w->findChild<QWidget*>(QStringLiteral("systemChips"));
+					if (!bar)
+						continue;
+					QString shown;
+					for (QToolButton* chip : bar->findChildren<QToolButton*>())
+					{
+						if (!chip->isVisibleTo(bar))
+							continue;
+						shown += chip->text() + (chip->isChecked() ? QStringLiteral("* ") : QStringLiteral(" "));
+						if (!arg.isEmpty() && chip->text() == arg)
+							chip->click();
+					}
+					int rows = -1;
+					QString systems;
+					for (QTableView* view : w->findChildren<QTableView*>())
+					{
+						QAbstractItemModel* m = view->model();
+						if (!m || m->columnCount() <= 4)
+							continue;
+						rows = m->rowCount();
+						const int last = m->columnCount() - 1; // GameListModel::Column_System
+						for (int r = 0; r < rows; r++)
+							systems += m->index(r, 2).data().toString() + QStringLiteral(" = ") + m->index(r, last).data().toString() +
+								(view->isColumnHidden(last) ? QStringLiteral(" (column hidden)") : QString()) + QStringLiteral("; ");
+					}
+					Console.WriteLn("PSXR script: chips row %s: %s; %d rows listed: %s", bar->isVisible() ? "shown" : "hidden",
+						shown.toUtf8().constData(), rows, systems.toUtf8().constData());
+				}
+			}
 			else if (action == QLatin1String("quit"))
 			{
 				for (QWidget* w : QApplication::topLevelWidgets())
@@ -399,6 +519,7 @@ namespace PsxrDesktop
 
 	void Shutdown()
 	{
+		PsxrCoreHost::Shutdown(); // PSXR qt-cores: a PS1 or PSP game stops before the headset goes
 		InputManager::SetGenericPadCallback({});
 		delete s_pad_nav;
 		s_pad_nav = nullptr;

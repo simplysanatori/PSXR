@@ -4,5 +4,10 @@
 # psxr-vrhost: loads one libretro core on the OpenXR runtime's Vulkan device and shows its picture
 # on a screen in the headset (or the mock runtime, src/vr/tools/xrmock). The frontend itself is
 # psxr_libretro (src/vr/libretro); this is the command line and the test checks.
+# A game's wiring on the frontend (its key, 3D, Diorama, the shell): psxr-vrhost's runs and
+# pcsx2-qt's PS1/PSP slot (pcsx2-qt/PSXR/PsxrCoreHost) alike.
+add_library(psxr_vr_coregame STATIC core_game.cpp core_game.h)
+target_include_directories(psxr_vr_coregame PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(psxr_vr_coregame PUBLIC psxr_libretro psxr_vr_shell psxr_vr_stereo psxr_vr)
 add_executable(psxr-vrhost main.cpp host_run.cpp)
-target_link_libraries(psxr-vrhost PRIVATE psxr_libretro psxr_vr_shell psxr_vr_stereo psxr_vr ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(psxr-vrhost PRIVATE psxr_vr_coregame psxr_libretro psxr_vr_shell psxr_vr_stereo psxr_vr ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})

@@ -1,0 +1,66 @@
+// SPDX-FileCopyrightText: 2026 PSXR contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// PSXR qt-cores: pcsx2-qt's second core slot, as Azahar VR's alt_core_host is beside the 3DS: a PS1
+// or PSP game from the list runs its libretro core (vr/libretro LibretroCore, psxr-vrhost's wiring
+// vr/host/core_game.h) in this process while PCSX2's VM does not run, on the same settings store.
+// VR: the headset's device and screen (PsxrVrHost's runtime and shell), as psxr-vrhost shows it.
+// Flat: a Vulkan device of its own and the picture in pcsx2-qt's display window
+// (vr/flat/flat_presenter.h), Flat 3D from the core's two views. VR and Flat switch live: the
+// game's state goes over to a new core on the other device. The pad: PCSX2's controller 1 (its
+// bindings) and, in VR, the headset's controllers. No Qt keywords and no PSXR headers here.
+
+#pragma once
+
+#include <functional>
+#include <string>
+
+class DisplaySurface;
+
+namespace PSXR::VR
+{
+	class StereoScreen;
+}
+
+namespace PsxrCoreHost
+{
+	/// What pcsx2-qt's main window does for a game of this slot (the Qt thread).
+	struct WindowHooks
+	{
+		/// The display window for Flat, made as for a PS2 game (null: none could be made).
+		std::function<DisplaySurface*()> acquire;
+		/// The display window goes, the list comes back.
+		std::function<void()> release;
+		/// A game started (`title`) or stopped (empty): the window's actions and title.
+		std::function<void(bool running, const std::string& title)> state;
+		/// A line for the player in the window (a game that could not start, and why).
+		std::function<void(const std::string& text)> notice;
+	};
+	void SetWindowHooks(WindowHooks hooks);
+
+	/// Starts `path`, a game of `console` ("PS1", "PSP"), VR or Flat as the store says now; a
+	/// game of this slot already running stops first. False: no core for it, or it would not load
+	/// (an OSD message says which).
+	bool Start(const std::string& path, const std::string& console);
+	/// Stops the game and waits for its core (the Qt thread).
+	void Stop();
+	/// A game of this slot runs (or is starting, or switching between VR and Flat).
+	bool Running();
+	bool Paused();
+	void SetPaused(bool paused);
+	void Reset();
+	/// Loads a save state of the running game (a file its core made).
+	void LoadState(const std::string& path);
+	/// "PS1" or "PSP" while Running, else empty.
+	std::string Console();
+	/// The running game's 3D (null: none), for the Qt pages and the Immersive hotkey. The Qt thread.
+	PSXR::VR::StereoScreen* Stereo();
+
+	/// VR or Flat as PsxrDesktop::IsFlat says now (PsxrVrHost's Follow while a game of this slot
+	/// runs): the game goes over to the other device.
+	void FollowFlat();
+	/// The test driver: the core's pad from PCSX2's controller 1 now (1 << RETRO_DEVICE_ID_JOYPAD_*).
+	unsigned DesktopPadButtons();
+	/// Before pcsx2-qt goes: the game stops.
+	void Shutdown();
+} // namespace PsxrCoreHost

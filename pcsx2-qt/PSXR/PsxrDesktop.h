@@ -13,6 +13,10 @@
 class QMenu;
 class QWidget;
 class SettingsInterface;
+namespace PSXR::VR
+{
+	class SettingsStore;
+}
 
 namespace PsxrDesktop
 {
@@ -20,6 +24,8 @@ namespace PsxrDesktop
 	void Initialize();
 	/// Before pcsx2-qt goes: the VR host stops, the store goes.
 	void Shutdown();
+	/// The one settings store (null before Initialize).
+	PSXR::VR::SettingsStore* Store();
 
 	/// The VR page for the settings window. `serial` empty: the global values; else that game's
 	/// own (its Properties window).

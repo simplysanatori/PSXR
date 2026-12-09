@@ -66,6 +66,7 @@
 #include <csignal>
 
 #ifdef PSXR_DESKTOP
+#include "PSXR/PsxrCoreHost.h"
 #include "PSXR/PsxrDesktop.h"
 #endif
 
@@ -485,8 +486,12 @@ void EmuThread::startBackgroundControllerPollTimer()
 	if (m_background_controller_polling_timer->isActive())
 		return;
 
+	bool fast = FullscreenUI::IsInitialized();
+#ifdef PSXR_DESKTOP
+	fast |= PsxrCoreHost::Running(); // PSXR qt-cores: a PS1 or PSP game reads the pad every frame
+#endif
 	m_background_controller_polling_timer->start(
-		FullscreenUI::IsInitialized() ? FULLSCREEN_UI_CONTROLLER_POLLING_INTERVAL : BACKGROUND_CONTROLLER_POLLING_INTERVAL);
+		fast ? FULLSCREEN_UI_CONTROLLER_POLLING_INTERVAL : BACKGROUND_CONTROLLER_POLLING_INTERVAL);
 }
 
 void EmuThread::stopBackgroundControllerPollTimer()

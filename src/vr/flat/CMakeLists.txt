@@ -1,0 +1,13 @@
+# SPDX-FileCopyrightText: 2026 PSXR contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Flat: a core's frame in a desktop window, through the headset's passes (flat_presenter.h).
+# pcsx2-qt's PS1/PSP slot uses it; the native PS2 can.
+add_library(psxr_vr_flat STATIC flat_presenter.cpp flat_presenter.h)
+target_link_libraries(psxr_vr_flat PUBLIC psxr_vr)
+if(NOT MSVC)
+	target_compile_options(psxr_vr_flat PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+endif()
+add_executable(flat_layout_test tests/flat_layout_test.cpp)
+target_link_libraries(flat_layout_test PRIVATE psxr_vr_flat)
+add_test(NAME flat_layout COMMAND flat_layout_test)

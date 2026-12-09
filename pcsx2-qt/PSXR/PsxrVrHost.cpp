@@ -3,6 +3,7 @@
 
 #include "PsxrVrHost.h"
 #include "PsxrDesktop.h"
+#include "PsxrCoreHost.h"
 
 #include "QtHost.h"
 
@@ -21,6 +22,8 @@
 #include "pcsx2/GS/Renderers/Vulkan/GSFoveationVK.h"
 
 #include "common/Console.h"
+#include "common/FileSystem.h"
+#include "common/Path.h"
 
 #include "adapter_internal.h" // vr/libretro: the shared Vulkan device
 #include "vr_calls.h"          // vr/libretro: the VR calls, answered as for a libretro core
@@ -476,10 +479,7 @@ bool StartXr()
 	xo.hooks = s_shell.get();
 	s_xr = std::make_unique<VR::Runtime>(xo);
 	PSXR::Libretro::FrontendOptions fo;
-	fo.system_dir = EmuFolders::Bios;
-	fo.save_dir = EmuFolders::Savestates;
-	fo.validate = std::getenv("PSXR_VK_VALIDATE") != nullptr;
-	fo.max_api = VK_API_VERSION_1_2;
+	PsxrVrHost::FillFrontendOptions(&fo);
 	const bool instance = s_xr->CreateInstance();
 	if (!instance || !PSXR::Libretro::StartVulkan(fo, s_xr.get()))
 	{
@@ -584,6 +584,12 @@ void AttachGame()
 // VR or Flat as the store says (Qt thread).
 void Follow()
 {
+	// PSXR qt-cores: a PS1 or PSP game moves over to the other device itself.
+	if (PsxrCoreHost::Running())
+	{
+		PsxrCoreHost::FollowFlat();
+		return;
+	}
 	const bool want_vr = !PsxrDesktop::IsFlat();
 	if (want_vr == s_vr || s_switching)
 		return;
@@ -706,6 +712,14 @@ namespace PsxrVrHost
 	{
 		PSXR::VR::UI::SettingState state;
 		state.console = PSXR::VR::UI::Console::PS2;
+		if (const std::string console = PsxrCoreHost::Console(); !console.empty())
+		{
+			// PSXR qt-cores: the PS1 or PSP game of the second slot.
+			state.console = console == "PSP" ? PSXR::VR::UI::Console::PSP : PSXR::VR::UI::Console::PS1;
+			if (PSXR::VR::StereoScreen* stereo = PsxrCoreHost::Stereo())
+				state.three_d = stereo->Caps();
+			return state;
+		}
 		if (const auto stereo = Stereo())
 			state.three_d = stereo->Caps();
 		return state;
@@ -713,8 +727,11 @@ namespace PsxrVrHost
 
 	void ToggleImmersiveMode()
 	{
-		// The game's own value, as the headset's chord (StereoScreen::Toggle).
-		if (const auto stereo = Stereo())
+		// The game's own value, as the headset's chord (StereoScreen::Toggle); a PS1 or PSP game's
+		// in the second slot (PSXR qt-cores).
+		PSXR::VR::StereoScreen* core_stereo = PsxrCoreHost::Running() ? PsxrCoreHost::Stereo() : nullptr;
+		const auto native_stereo = PsxrCoreHost::Running() ? nullptr : Stereo();
+		if (PSXR::VR::StereoScreen* stereo = core_stereo ? core_stereo : native_stereo.get())
 		{
 			switch (stereo->Toggle())
 			{
@@ -753,12 +770,77 @@ namespace PsxrVrHost
 			{"select", PadDualshock2::PAD_SELECT}, {"up", PadDualshock2::PAD_UP}, {"down", PadDualshock2::PAD_DOWN},
 			{"left", PadDualshock2::PAD_LEFT}, {"right", PadDualshock2::PAD_RIGHT}};
 		const auto it = names.find(button);
-		if (it == names.end() || !VMManager::HasValidVM())
+		if (it == names.end())
 			return false;
 		const u32 bind = it->second;
+		if (PsxrCoreHost::Running())
+		{
+			// PSXR qt-cores: controller 1 as PCSX2's bindings set it; the PS1 or PSP core reads it.
+			Pad::SetControllerState(0, bind, 1.0f);
+			QTimer::singleShot(150, qApp, [bind] { Pad::SetControllerState(0, bind, 0.0f); });
+			return Pad::GetPad(0) != nullptr;
+		}
+		if (!VMManager::HasValidVM())
+			return false;
 		Host::RunOnCPUThread([bind] { Pad::SetControllerState(0, bind, 1.0f); });
 		QTimer::singleShot(150, qApp, [bind] { Host::RunOnCPUThread([bind] { Pad::SetControllerState(0, bind, 0.0f); }); });
 		return true;
+	}
+
+	void FillFrontendOptions(PSXR::Libretro::FrontendOptions* fo)
+	{
+		// psxr-vrhost's layout (steam-frame/psxr.sh: system/, saves/) in PCSX2's data folder: the
+		// PS1 and PSP cores' BIOS and resources apart from PCSX2's bios/ (DuckStation takes a PS2
+		// BIOS for a PS1 one when it finds it), their memory cards and saves in saves/.
+		fo->system_dir = Path::Combine(EmuFolders::DataRoot, "system");
+		fo->save_dir = Path::Combine(EmuFolders::DataRoot, "saves");
+		FileSystem::EnsureDirectoryExists(fo->system_dir.c_str(), false);
+		FileSystem::EnsureDirectoryExists(fo->save_dir.c_str(), false);
+		fo->validate = std::getenv("PSXR_VK_VALIDATE") != nullptr;
+		fo->max_api = VK_API_VERSION_1_2;
+	}
+
+	bool StartXrForCore()
+	{
+		if (!StartXr())
+			return false;
+		// As Follow's VR: the GS takes the headset's device for a PS2 game after this one.
+		if (!MTGS::IsOpen())
+			SetGsOnHeadset(true);
+		s_vr = true;
+		return true;
+	}
+
+	void StopXrForCore()
+	{
+		if (!MTGS::IsOpen())
+			SetGsOnHeadset(false);
+		s_xr_frames = nullptr;
+		s_vr = false;
+		StopXr();
+	}
+
+	PSXR::VR::Runtime* Xr()
+	{
+		return s_xr.get();
+	}
+
+	PSXR::VR::VrShell* Shell()
+	{
+		return s_shell.get();
+	}
+
+	void SetCoreMode(bool vr)
+	{
+		s_vr = vr;
+		if (!vr && s_shell)
+			s_shell->CloseMenu();
+	}
+
+	void CoreEnded()
+	{
+		AttachGame(); // PS2's 3D and no game in the menu again
+		Follow();     // the mode the store says, for a PS2 game next
 	}
 
 	void GameChanged(const std::string& serial)

@@ -272,27 +272,15 @@ bool Runtime::Start(VkQueue queue_) {
                         &queue_lock)) {
         return false;
     }
-    if (!depth_pass.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(),
-                         vulkan->PhysicalDevice(), vulkan->Device(), vulkan->QueueFamily(), queue,
-                         &queue_lock)) {
-        VR_LOG_ERROR("xr: no Z-Buffer 3D");
-    }
+    // host3d's Z-Buffer 3D, PSXR's Super Resolution and Shader (vr/frame_passes.h).
+    passes.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
+                vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock);
     // PSXR diorama: 2D games' layers, drawn as Azahar's Diorama instead of the screen's quad.
     diorama = std::make_unique<Diorama::DioramaHost>();
     if (!diorama->Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
                        vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock,
                        options.settings)) {
         diorama.reset();
-    }
-    // PSXR shaders: no pass is no shader, not a failed start.
-    if (!post.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
-                   vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock)) {
-        post.Shutdown();
-    }
-    // PSXR super resolution: the same.
-    if (!super_res.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
-                        vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock)) {
-        super_res.Shutdown();
     }
     // PSXR frame gen: the same (without it Frame Generation stays off).
     frame_gen.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
@@ -599,8 +587,7 @@ void Runtime::WaitReleased() {
 }
 
 void Runtime::SetZBuffer(const ZBufferSettings& settings) {
-    std::scoped_lock lock{zbuffer_mutex};
-    zbuffer = settings;
+    passes.SetZBuffer(settings);
 }
 
 bool Runtime::LatestViews(CoreFrame::EyeView out[2], bool* recentred) {
@@ -637,48 +624,8 @@ void Runtime::SubmitFrame(const CoreFrame& core_frame) {
             old_chain_done = false;
         }
     }
-    // host3d: Z-Buffer 3D makes both eyes of a mono picture from its depth; the frame goes on as
-    // a stereo one of the pass's image.
-    ZBufferSettings zb;
-    {
-        std::scoped_lock lock{zbuffer_mutex};
-        zb = zbuffer;
-    }
-    // Eased in over kZBufferEaseFrames when the core starts sending depth, and out when it stops
-    // (PSP sends none for a 2D menu): the last shift map over the flat picture, fading (Azahar's
-    // eased convergence is the model). A tracked frame or Z-Buffer 3D off: flat at once.
-    const bool can_shift = zb.on && !core_frame.stereo && !core_frame.tracked;
-    const bool has_depth = core_frame.depth.image != VK_NULL_HANDLE;
-    constexpr float kStep = 1.0f / static_cast<float>(kZBufferEaseFrames);
-    if (!can_shift) {
-        zbuffer_ease = 0.0f;
-    } else if (has_depth) {
-        zbuffer_ease = std::min(1.0f, zbuffer_ease + kStep);
-    } else {
-        zbuffer_ease = depth_pass.CanReuseMap(core_frame) ? std::max(0.0f, zbuffer_ease - kStep)
-                                                          : 0.0f;
-    }
-    if ((zbuffer_ease > 0.0f) != zbuffer_was_on) {
-        zbuffer_was_on = zbuffer_ease > 0.0f;
-        VR_LOG_INFO("Z-Buffer 3D: %s", zbuffer_was_on ? "depth again, easing in" : "flat (eased out)");
-    } else if (zbuffer_was_on && !has_depth && can_shift && !zbuffer_ease_out_logged) {
-        zbuffer_ease_out_logged = true;
-        VR_LOG_INFO("Z-Buffer 3D: no depth from the core, easing out");
-    }
-    if (has_depth) {
-        zbuffer_ease_out_logged = false;
-    }
-    // Smoothstep: no sudden start or stop of the move.
-    zb.strength = zbuffer_ease * zbuffer_ease * (3.0f - 2.0f * zbuffer_ease);
-    CoreFrame shifted;
-    const bool made = can_shift && zbuffer_ease > 0.0f &&
-                      depth_pass.Make(core_frame, zb, holo.load(), max_shift.load(), &shifted);
-    if (made) {
-        // The eyes are the picture's own size: the console's grid stays (the Shader pass reads it).
-        shifted.color.scale = core_frame.color.scale;
-        shifted.color.max_scale = core_frame.color.max_scale;
-    }
-    const CoreFrame& eyes_frame = made ? shifted : core_frame;
+    // host3d: Z-Buffer 3D makes both eyes of a mono picture from its depth (vr/frame_passes.h).
+    const CoreFrame eyes_frame = passes.MakeEyes(core_frame, holo.load(), max_shift.load());
     // ==== PSXR shaders: the post-process pass, on each eye's finished picture, after the passes
     // that make the eyes' pictures (Z-Buffer 3D above); the screen pass and the swapchain's size
     // take what it gives (its own images when a shader is on). ====
@@ -1159,64 +1106,14 @@ void Runtime::LogSummary(double seconds) {
     }
 }
 
-// PSXR shaders: the Shader rows (the game's own values, else the global ones). Off, a tracked frame
-// (shown as a projection layer, no screen) and Immersive show the core's picture as it is.
+// PSXR shaders: Super Resolution, then the Shader, for the running game (vr/frame_passes.h).
 bool Runtime::ShadeFrame(const CoreFrame& in, CoreFrame* out) {
-    SettingsStore* settings = options.settings;
-    if (!settings || in.tracked) {
-        return false;
-    }
     std::string game;
     {
         std::scoped_lock lock{game_mutex};
         game = game_key;
     }
-    const auto value = [&](const char* key, double fallback) {
-        const double global = settings->GetDouble(key, fallback);
-        return game.empty() ? global : settings->GetDouble(PerGameKey(key, game), global);
-    };
-    if (value(Keys::kImmersiveMode, Keys::kImmersiveModeDefault ? 1.0 : 0.0) != 0.0) {
-        return false; // Immersive Mode (host3d's key): no screen
-    }
-    // ==== PSXR super resolution: before the Shader, as in Azahar ====
-    CoreFrame upscaled;
-    const bool up = UpscaleFrame(in, game, &upscaled);
-    const CoreFrame& shade_in = up ? upscaled : in;
-    // ==== end PSXR super resolution ====
-    Post::PostParams params;
-    params.shader = static_cast<Post::PostShaderId>(
-        std::lround(value(Keys::kShader, Keys::kShaderDefault)));
-    if (params.shader == Post::PostShaderId::Off) {
-        if (up) { // PSXR super resolution
-            *out = upscaled;
-        }
-        return up;
-    }
-    params.strength =
-        static_cast<float>(value(Keys::kShaderStrength, Keys::kShaderStrengthDefault) / 100.0);
-    params.curvature =
-        static_cast<float>(value(Keys::kCrtCurvature, Keys::kCrtCurvatureDefault) / 100.0);
-    if (params.shader == Post::PostShaderId::Custom) {
-        const std::string global = settings->GetString(Keys::kCustomShader, "");
-        params.custom = Post::ResolveCustomShader(
-            game.empty() ? global : settings->GetString(PerGameKey(Keys::kCustomShader, game), global));
-    }
-    const bool drawn = post.Apply(shade_in, params, out); // PSXR super resolution: shade_in
-    const auto now = std::chrono::steady_clock::now();
-    if (now - post_log_at >= std::chrono::seconds(1)) {
-        post_log_at = now;
-        const double ms = post.TakeGpuMs();
-        if (ms >= 0.0) {
-            VR_LOG_INFO("post: %s %ux%u per eye (%s), GPU %.3f ms a frame", Post::ShaderLabel(params.shader),
-                        out->eye_rect[0].width, out->eye_rect[0].height,
-                        in.stereo ? "stereo" : "mono", ms);
-        }
-    }
-    if (!drawn && up) { // PSXR super resolution: a Shader not ready yet shows the upscaled frame
-        *out = upscaled;
-        return true;
-    }
-    return drawn;
+    return passes.Shade(in, options.settings, game, out);
 }
 
 void Runtime::SetGame(const std::string& key) {
@@ -1229,18 +1126,14 @@ void Runtime::CoreStopped() {
     WaitReleased();
     screen_live = false; // the last picture of this game goes with it
     presenter.Idle();    // lets go of the views of the core's images
-    depth_pass.Forget(); // the next game's first depth frame eases in from flat
-    zbuffer_ease = 0.0f;
-    zbuffer_was_on = false;
-    post.Idle();         // PSXR shaders: the same
-    super_res.Idle();    // PSXR super resolution: the same, and its history starts again
+    passes.CoreStopped(); // Z-Buffer 3D eases in again, the screen passes let go of its images
     {
         // PSXR frame gen: the chains' history is of this game; not while a refresh draws from them.
         std::scoped_lock fg_lock{fg_mutex};
         fg_presenter.Idle();
         frame_gen.Reset();
     }
-    super_res.ResetHistory();
+    passes.ResetHistory(); // PSXR super resolution
     if (diorama) {
         diorama->CoreStopped(); // PSXR diorama
     }
@@ -1365,7 +1258,7 @@ void Runtime::DestroySession() {
     running = false;
     if (vulkan && vulkan->Device()) {
         presenter.Idle();
-        depth_pass.Idle();
+        passes.Idle();
     }
     {
         std::scoped_lock lock{screens_mutex};
@@ -1408,9 +1301,7 @@ void Runtime::Shutdown() {
     if (session) {
         DestroySession();
     }
-    depth_pass.Shutdown();
-    post.Shutdown(); // PSXR shaders
-    super_res.Shutdown(); // PSXR super resolution
+    passes.Shutdown(); // Z-Buffer 3D, PSXR shaders, PSXR super resolution
     frame_gen.Destroy();  // PSXR frame gen
     fg_presenter.Shutdown();
     presenter.Shutdown();

@@ -66,6 +66,8 @@ struct FrontendOptions
   bool keep_loaded = false;
   bool restore_signals = true;
   uint32_t max_api = VK_API_VERSION_1_4; // --api 1.2: what OpenXR runtimes take (SteamVR, xrmock)
+  /// PSXR qt-cores: more instance extensions, each where the loader has it (a window's surface: pcsx2-qt's Flat).
+  std::vector<std::string> instance_extensions;
 };
 
 /// Loads Vulkan, makes the instance and (not in --probe) the shared device; with `xr` through the OpenXR runtime,
@@ -135,6 +137,12 @@ struct RunHooks
   std::function<void(LibretroCore&)> stopped;
   /// After the run's summary lines, before the teardown: the last picture is still there. False fails the run.
   std::function<bool(LibretroCore&)> finished;
+  /// PSXR qt-cores: with no headset (StartVulkan without a runtime), each picture the core presents, as the headset
+  /// would get it (inside video_refresh; its semaphores are waited by whoever draws it, before this returns).
+  std::function<void(LibretroCore&, const VR::CoreFrame&)> presented;
+  /// PSXR qt-cores: the core's sound, interleaved stereo frames at `sample_rate` Hz (audio_sample(_batch), the
+  /// core's thread). Empty: counted only.
+  std::function<void(const int16_t* frames, size_t count, double sample_rate)> audio;
 };
 
 struct Session; // libretro_core.cpp
@@ -173,6 +181,21 @@ public:
   bool FastForward() const override;
   /// Frames left of the Analog press (CoreCommand::Analog), for input_state.
   unsigned AnalogFrames() const { return analog_frames; }
+  /// PSXR qt-cores: the frontend's, inside audio_sample(_batch) (RunHooks::audio).
+  void Audio(const int16_t* frames, size_t count)
+  {
+    if (hooks.audio)
+      hooks.audio(frames, count, sample_rate);
+  }
+  /// The core's sample rate (its av info), for Audio.
+  double sample_rate = 44100.0;
+  /// PSXR qt-cores: the frontend's, inside video_refresh (RunHooks::presented).
+  bool HasPresented() const { return static_cast<bool>(hooks.presented); }
+  void Presented(const VR::CoreFrame& frame)
+  {
+    if (hooks.presented)
+      hooks.presented(*this, frame);
+  }
 
   // Input, from any thread.
   void SetPad(unsigned port, const PadState& state);

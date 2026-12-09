@@ -904,9 +904,13 @@ static XrResult XRAPI_CALL mGetProfile(XrSession s, XrPath p, XrInteractionProfi
 
 static XrResult XRAPI_CALL mCreateSession(XrInstance i, const XrSessionCreateInfo* ci, XrSession* out) {
     (void)i;
-    for (const XrBaseInStructure* n = (const XrBaseInStructure*)ci->next; n && !gGfx; n = n->next) {
+    // Each session's binding, not only the first's: a new session may be on a new device (PSXR
+    // qt-cores: pcsx2-qt's PS1/PSP slot ends the session for Flat and makes a new one for VR).
+    const MockGfx* bound = NULL;
+    for (const XrBaseInStructure* n = (const XrBaseInStructure*)ci->next; n && !bound; n = n->next) {
         for (unsigned t = 0; t < sizeof(kGfxTables) / sizeof(kGfxTables[0]); t++) {
             if (kGfxTables[t]->owns_binding(n->type)) {
+                bound = kGfxTables[t];
                 char desc[256];
                 gGfx = kGfxTables[t];
                 gGfx->describe_binding(n, desc, sizeof(desc));
