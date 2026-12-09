@@ -36,7 +36,9 @@
 #endif
 #include "vr/libretro/libretro_frontend.h"
 #include "vr/flat/flat_presenter.h"
+#include "vr/framegen/dll_files.h"
 #include "vr/post/post_shaders.h"
+#include "vr/post/shader_files.h"
 #include "vr/session.h"
 #include "vr/settings_keys.h"
 #include "vr/shell/vr_shell.h"
@@ -805,6 +807,12 @@ namespace PsxrVrHost
 	void Initialize(PSXR::VR::SettingsStore& store)
 	{
 		s_store = &store;
+		// psxr-vrhost's folders (host/main.cpp), in PCSX2's data folder: Custom Shader's files, the
+		// player's own (saves/shaders) first, then the set that ships next to the program; Import
+		// Lossless.dll copies into saves/lsfg.
+		const std::string saves = Path::Combine(EmuFolders::DataRoot, "saves");
+		PSXR::VR::Post::SetShaderFolders({Path::Combine(saves, "shaders"), Path::Combine(EmuFolders::AppRoot, "shaders")});
+		PSXR::VR::FrameGen::SetUserFolder(saves);
 		PsxrHooks::AdjustConfig = AdjustConfig;
 		PsxrHooks::VSync = VSync;
 		PsxrHooks::StateLoaded = [] { PSXRImmersive::OnStateLoaded(); };
