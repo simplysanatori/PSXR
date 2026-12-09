@@ -59,7 +59,7 @@ inline constexpr bool kShareButtonsDefault = false;
 inline constexpr const char* kMenuPausesGame = "VR/menu_pauses_game";
 inline constexpr bool kMenuPausesGameDefault = true;
 
-/// Display: Stereo Screen or Immersive (no core has Immersive yet).
+/// Display: Stereoscopic 3D or Immersive (no core has Immersive yet).
 inline constexpr const char* kDisplay = "VR/display";
 inline constexpr int kDisplayStereoScreen = 0;
 inline constexpr int kDisplayImmersive = 1;

@@ -333,7 +333,7 @@ struct VrShell::State {
             check(PerGameKey(Keys::kDisplay, game.key));
         }
         if (refused) {
-            VR_LOG_INFO("shell: Display: Immersive refused, back to Stereo Screen (%s)",
+            VR_LOG_INFO("shell: Display: Immersive refused, back to Stereoscopic 3D (%s)",
                         UI::ExplainLock(UI::Lock::NoImmersive).c_str());
             if (open) {
                 menu.Refresh();
@@ -432,7 +432,7 @@ struct VrShell::State {
         if (owner->stereo_toggle) {
             owner->stereo_toggle();
         } else {
-            VR_LOG_INFO("shell: Stereo Screen or Immersive: nothing to switch yet");
+            VR_LOG_INFO("shell: Stereoscopic 3D or Immersive: nothing to switch yet");
         }
     }
 

@@ -123,11 +123,11 @@ std::vector<SettingRow> MakeRows() {
                        "Pauses the game while this menu is open.", Stored::Bool,
                        Keys::kMenuPausesGameDefault ? 1.0 : 0.0, Scope::Global));
 
-    // ---- Settings, Display ----
+    // ---- Settings, Graphics ----
     rows.push_back(Choice(Display, Keys::kDisplay, MenuSection::Display, RowKind::Segmented,
                           "Display", "How the game is shown.", Keys::kDisplayStereoScreen,
                           Scope::PerGame,
-                          {{"Stereo Screen", Keys::kDisplayStereoScreen, {}},
+                          {{"Stereoscopic 3D", Keys::kDisplayStereoScreen, {}},
                            {"Immersive", Keys::kDisplayImmersive, {}}}));
     {
         // PSXR vr-stereo (draft wording): the PS2 core's packed stereo, shown per eye.
@@ -244,7 +244,7 @@ const char* SectionName(MenuSection section) {
     case MenuSection::General:
         return "General";
     case MenuSection::Display:
-        return "Display";
+        return "Graphics";
     case MenuSection::EditControls:
         return "Edit Controls";
     case MenuSection::Count:
