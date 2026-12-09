@@ -10,7 +10,7 @@ Not released yet.
 
 ## Features
 
-- Stereo Screen for PS2 and PSP games
+- Stereoscopic 3D with Geometry 3D for PS2 games
 - VR menu with global and per-game settings
 - Start another game without leaving VR
 - Quick Save and Quick Load
@@ -44,7 +44,7 @@ L3 and R3 always go to the game. Shortcuts sit behind **View** on the Frame and 
 | **View**, then right bumper | **Menu**, then right grip | Quick Save |
 | **View**, then left bumper held | **Menu**, then left grip held | Quick Load |
 | **View**, then right trigger | **Menu**, then right trigger | Fast Forward on or off |
-| **View**, then **L3** | **Menu**, then **B** | Stereo Screen or Immersive |
+| **View**, then **L3** | **Menu**, then **B** | Stereoscopic 3D or Immersive |
 | **View**, then **R3** | **Menu**, then **R3** | Reset the screen or view |
 | D-Pad | Left stick on **Auto** or **D-Pad** | D-Pad |
 | Hold **View** for 1.5 seconds | VR menu | Stop the game |
@@ -54,7 +54,7 @@ These are the defaults. The full list is in [docs/CONTROLS.md](docs/CONTROLS.md)
 
 ## Roadmap (planned)
 
-- Geometry 3D for all three consoles, and Stereo Screen for PS1
+- Geometry 3D and Z-Buffer 3D for PS1 and PSP, and Immersive for all three consoles
 - A **Mods** tab with the patches, cheats and texture packs from [PlayStation Game Fixes](https://github.com/simplysanatori/ps-game-fixes)
 - PC VR, then Meta Quest and Vive XR Elite
 

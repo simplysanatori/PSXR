@@ -33,7 +33,7 @@ The rules I keep to:
 | **View**, then right bumper | Quick Save |
 | **View**, then left bumper held for half a second | Quick Load |
 | **View**, then right trigger | Fast Forward on or off |
-| **View**, then **L3** | Stereo Screen or Immersive |
+| **View**, then **L3** | Stereoscopic 3D or Immersive |
 | **View**, then **R3** | Reset the screen or view |
 | Both bumpers, then **View** and **Menu** | VR or Flat |
 | Grip | Move the screen |
@@ -61,7 +61,7 @@ Both have the same layout: **A** and **B** on the right, **X**, **Y** and **Menu
 | **Menu**, then right grip | Quick Save |
 | **Menu**, then left grip held for half a second | Quick Load |
 | **Menu**, then right trigger | Fast Forward on or off |
-| **Menu**, then **B** | Stereo Screen or Immersive |
+| **Menu**, then **B** | Stereoscopic 3D or Immersive |
 | **Menu**, then **R3** | Reset the screen or view |
 | **Menu**, then **L3** | Left stick as stick or D-Pad |
 | VR menu | Stop the game, Move Screens |
