@@ -1,6 +1,6 @@
 #!/bin/bash
-# Makes the Frame Dev tarball on the desktop from aarch64 builds: psxr-dev-<version>-linux-arm64.tar.gz with
-# install.sh at its top level (frame-dev). Nothing is copied to the Frame.
+# Makes the Frame tarball on the desktop from aarch64 builds: psxr-<version>-linux-arm64.tar.gz with install.sh
+# and uninstall.sh at its top level (frame-dev). Nothing is copied to the Frame.
 #   steam-frame/make-tarball.sh OUTDIR
 # The program is pcsx2-qt (bin/armsx2-qt) with the VR host inside; the PS1 and PSP cores sit in lib/, where it
 # looks for them. psxr-vrhost goes in tools/ as a test tool only (no Steam entry runs it).
@@ -12,10 +12,10 @@
 #   PSXR_PSP_BUILD    PPSSPP psxr/psp-fov (lib/ppsspp_libretro.so)                              default psp-fov-aarch64
 #   PSXR_PPSSPP_SRC   PPSSPP's tree the PSP build is from, for its assets/ (compatvr.ini)
 #                     default worktrees/ppsspp/.claude/worktrees/psp-fov
-#   PSXR_ART          the library art (portrait, wide, hero, logo, icon)    default assets/art/final
+#   PSXR_ART          the official art (portrait, wide, hero, logo, icon, icon-64/128/256), shipped as it is
+#                     default assets/art/final
 #   PSXR_SYSROOT      the Frame sysroot, for the libraries the program needs  default ~/frame-build/sysroot
-#   PSXR_VERSION      default: git describe of this tree
-# Dev art: each picture gets a yellow DEV banner along the bottom (ImageMagick; PSXR_FONT, a bold TTF).
+#   PSXR_VERSION      default: git describe of this tree, without a leading v
 # No BIOS, games, states or keys go in.
 set -euo pipefail
 OUT=${1:?usage: make-tarball.sh OUTDIR}
@@ -29,11 +29,12 @@ PSP=${PSXR_PSP_BUILD:-$B/psp-fov-aarch64}
 PPSSPP_SRC=${PSXR_PPSSPP_SRC:-$P/worktrees/ppsspp/.claude/worktrees/psp-fov}
 ART=${PSXR_ART:-$P/assets/art/final}
 SYSROOT=${PSXR_SYSROOT:-$HOME/frame-build/sysroot}
-FONT=${PSXR_FONT:-/usr/share/fonts/noto/NotoSans-Bold.ttf}
-VERSION=${PSXR_VERSION:-$(git -C "$TREE" describe --tags --always 2> /dev/null || echo dev)}
+VERSION=${PSXR_VERSION:-$(git -C "$TREE" describe --tags --always 2> /dev/null || true)}
+VERSION=${VERSION#v}
 VERSION=${VERSION//\//-}
+[ -n "$VERSION" ] || { echo "make-tarball: no version (set PSXR_VERSION)" >&2; exit 1; }
 STAGE=$OUT/stage
-NAME=psxr-dev-$VERSION-linux-arm64
+NAME=psxr-$VERSION-linux-arm64
 rm -rf "$STAGE"
 mkdir -p "$STAGE/bin" "$STAGE/lib" "$STAGE/tools" "$STAGE/art" "$STAGE/licenses"
 
@@ -59,9 +60,9 @@ cp -a "$APPB/host/shaders" "$STAGE/bin/shaders"         # Custom Shader's starte
 ln -s ../bin/shaders "$STAGE/tools/shaders"             # psxr-vrhost looks next to itself
 cp -a "$PS1/bin/resources" "$STAGE/lib/resources"       # DuckStation: resources next to the core
 cp -a "$PPSSPP_SRC/assets" "$STAGE/ppsspp-assets"       # PPSSPP: <system>/PPSSPP
-for f in psxr.sh psxr-vrhost.sh install.sh steam-cef.py set-art.py; do cp "$TREE/steam-frame/$f" "$STAGE/$f"; done
+for f in psxr.sh psxr-vrhost.sh install.sh uninstall.sh steam-cef.py set-art.py; do cp "$TREE/steam-frame/$f" "$STAGE/$f"; done
 mv "$STAGE/psxr-vrhost.sh" "$STAGE/tools/psxr-vrhost.sh"
-chmod +x "$STAGE/psxr.sh" "$STAGE/install.sh" "$STAGE/tools/psxr-vrhost.sh"
+chmod +x "$STAGE/psxr.sh" "$STAGE/install.sh" "$STAGE/uninstall.sh" "$STAGE/tools/psxr-vrhost.sh"
 cp "$TREE/COPYING.GPLv3" "$STAGE/COPYING"
 cp "$TREE"/src/vr/menu/licenses/* "$STAGE/licenses/"
 # The cores' own licences, from the trees they are built from.
@@ -97,20 +98,11 @@ for pass in 1 2 3; do
   [ "$missing" = 0 ] || exit 1
 done
 
-# Dev art: the owner's art with a yellow DEV band along the bottom (frame-dev: never release art on a Dev entry).
-IM=magick; command -v magick > /dev/null || IM=convert
-banner() { # SRC DST BAND-PERCENT
-  local w h bh
-  read -r w h < <($IM identify -format '%w %h\n' "$1")
-  bh=$((h * $3 / 100))
-  $IM "$1" -fill '#f2c200' -draw "rectangle 0,$((h - bh)) $w,$h" \
-      -font "$FONT" -fill '#101010' -gravity south -pointsize $((bh * 75 / 100)) -annotate +0+$((bh / 10)) 'DEV' "$2"
-}
-banner "$ART/portrait.png" "$STAGE/art/p.png" 10   # 10: clear of the wordmark
-banner "$ART/wide.png" "$STAGE/art/wide.png" 22
-banner "$ART/hero.png" "$STAGE/art/hero.png" 18
-banner "$ART/logo.png" "$STAGE/art/logo.png" 20
-banner "$ART/icon.png" "$STAGE/art/icon.png" 24
+# The official art, as it is: the Steam library pictures and the icon in the sizes the dock needs.
+for f in portrait wide hero logo icon icon-64 icon-128 icon-256; do
+  need "$ART/$f.png"
+  cp "$ART/$f.png" "$STAGE/art/$f.png"
+done
 
 # The cores export only libretro's entry points (retro_*): nothing of their own leaks into the program.
 for so in "$STAGE"/lib/armsx2_libretro.so "$STAGE"/lib/psxr_ps1_libretro.so "$STAGE"/lib/ppsspp_libretro.so; do
