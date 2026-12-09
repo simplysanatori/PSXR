@@ -69,7 +69,7 @@ banner() { # SRC DST BAND-PERCENT
   $IM "$1" -fill '#f2c200' -draw "rectangle 0,$((h - bh)) $w,$h" \
       -font "$FONT" -fill '#101010' -gravity south -pointsize $((bh * 75 / 100)) -annotate +0+$((bh / 10)) 'DEV' "$2"
 }
-banner "$ART/portrait.png" "$STAGE/art/p.png" 14
+banner "$ART/portrait.png" "$STAGE/art/p.png" 10   # 10: clear of the wordmark
 banner "$ART/wide.png" "$STAGE/art/wide.png" 22
 banner "$ART/hero.png" "$STAGE/art/hero.png" 18
 banner "$ART/logo.png" "$STAGE/art/logo.png" 20
