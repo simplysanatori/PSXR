@@ -48,6 +48,10 @@ class LicenseDocsTest {
         assertEquals(22, entries.size)
         assertEquals(entries.size, entries.map { it.id }.toSet().size)
         assertTrue(entries.all { it.preformatted && it.text.isNotBlank() })
+        val displayxr = entries.single { it.id == "displayxr" }
+        assertTrue(displayxr.text.contains("v2.70.6"))
+        assertTrue(displayxr.text.contains("1.1.63"))
+        assertTrue(displayxr.text.contains("PPSSPP"))
         val apache = entries.last()
         assertEquals("Apache License 2.0", apache.name)
         assertTrue(apache.text.contains("TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION"))

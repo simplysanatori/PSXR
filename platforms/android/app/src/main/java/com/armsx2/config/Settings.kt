@@ -963,6 +963,7 @@ data class Settings(
     val network: NetworkSettings = NetworkSettings(),
     val system: SystemSettings = SystemSettings(),
     val graphics: GraphicsSettings = GraphicsSettings(),
+    val stereoscopy: StereoscopySettings = StereoscopySettings(),
     val osd: OsdSettings = OsdSettings(),
 ) {
     val effectiveVu1ClampMode: Int get() = if (cpu.vu1ClampMode < 0) cpu.vuClampMode else cpu.vu1ClampMode
@@ -1334,6 +1335,7 @@ data class Settings(
         }
 
         return this.copy(
+            stereoscopy = StereoscopySettings.fromIni(ini, stereoscopy),
             cpu = this.cpu.copy(
                 // ---- EmuCore/Speedhacks ----
                 eeCycleRate = intAt("EmuCore/Speedhacks/EECycleRate") ?: this.cpu.eeCycleRate,
@@ -1777,6 +1779,7 @@ data class Settings(
      *  pokes, no commit. Called by [applyTo]. Keep the key list in sync with
      *  Pcsx2Config::GSOptions::LoadSave. */
     private fun writeGsToNative() {
+        stereoscopy.emitted { key, type, value -> put("EmuCore/GS", key, type, value) }
         val aspectRatioName = when (output.aspectRatio.coerceIn(0, 8)) {
             0 -> "Stretch"
             2 -> "4:3"
@@ -1993,6 +1996,7 @@ data class Settings(
             hwFixes.skipDrawStart != 0 || hwFixes.skipDrawEnd != 0
 
     fun toJson(): JSONObject = JSONObject().apply {
+        stereoscopy.writeJson(this)
         put("eeCycleRate", cpu.eeCycleRate)
         put("dynamicEeCycleRate", cpu.dynamicEeCycleRate)
         put("eeCycleSkip", cpu.eeCycleSkip)
@@ -2344,6 +2348,7 @@ data class Settings(
         fun fromJson(json: JSONObject): Settings {
             val def = Settings()
             return Settings(
+                stereoscopy = StereoscopySettings.fromJson(json),
                 cpu = CpuSettings(
                     eeCycleRate = json.optInt("eeCycleRate", def.cpu.eeCycleRate),
                     eeCycleSkip = json.optInt("eeCycleSkip", def.cpu.eeCycleSkip),
@@ -2663,6 +2668,10 @@ data class Settings(
          */
         fun diff(base: Settings, current: Settings): JSONObject {
             val j = JSONObject()
+            val stereoBase = JSONObject().also { base.stereoscopy.writeJson(it) }
+            val stereoCurrent = JSONObject().also { current.stereoscopy.writeJson(it) }
+            for (field in StereoscopySettings.fields)
+                if (stereoBase.get(field) != stereoCurrent.get(field)) j.put(field, stereoCurrent.get(field))
             if (current.cpu.eeCycleRate         != base.cpu.eeCycleRate)         j.put("eeCycleRate", current.cpu.eeCycleRate)
             if (current.cpu.dynamicEeCycleRate  != base.cpu.dynamicEeCycleRate)  j.put("dynamicEeCycleRate", current.cpu.dynamicEeCycleRate)
             if (current.cpu.eeCycleSkip         != base.cpu.eeCycleSkip)         j.put("eeCycleSkip", current.cpu.eeCycleSkip)
@@ -2937,6 +2946,7 @@ data class Settings(
         }
 
         fun merge(base: Settings, overrides: JSONObject): Settings = Settings(
+            stereoscopy = StereoscopySettings.fromJson(overrides, base.stereoscopy),
             cpu = CpuSettings(
                 eeCycleRate = if (overrides.has("eeCycleRate")) overrides.getInt("eeCycleRate") else base.cpu.eeCycleRate,
                 dynamicEeCycleRate = if (overrides.has("dynamicEeCycleRate")) overrides.getBoolean("dynamicEeCycleRate") else base.cpu.dynamicEeCycleRate,

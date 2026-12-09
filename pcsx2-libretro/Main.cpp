@@ -481,6 +481,43 @@ void Host::OnGameChanged(const std::string& title, const std::string& elf_overri
 
 void Host::OnPerformanceMetricsUpdated()
 {
+	// PSXR_PERF_SECONDS=N: one speed line on stderr every N seconds, averaged over the metric windows
+	// (about 0.5 s each) it covers. For headless speed runs; off when unset.
+	static const float interval = [] {
+		const char* env = std::getenv("PSXR_PERF_SECONDS");
+		return env ? std::max(0.5f, static_cast<float>(std::atof(env))) : 0.0f;
+	}();
+	if (interval <= 0.0f)
+		return;
+
+	PerformanceMetrics::WindowSnapshot s;
+	if (!PerformanceMetrics::TryGetWindowSnapshot(&s))
+		return;
+
+	static float t = 0.0f, total = 0.0f, ifps = 0.0f;
+	static double speed = 0, ee = 0, gs = 0, gsb = 0, vu = 0, gpu = 0, ee_ms = 0, gs_ms = 0, gpu_ms = 0;
+	static float max_ft = 0.0f;
+	static u64 frame_start = PerformanceMetrics::GetFrameNumber();
+	const double w = s.seconds;
+	t += s.seconds;
+	speed += s.speed * w; ee += s.ee_usage * w; gs += s.gs_usage * w; gsb += s.gs_back_usage * w;
+	vu += s.vu_usage * w; gpu += s.gpu_usage * w; ee_ms += s.ee_ms * w; gs_ms += s.gs_ms * w;
+	gpu_ms += s.gpu_ms * w; ifps += PerformanceMetrics::GetInternalFPS() * s.seconds;
+	max_ft = std::max(max_ft, PerformanceMetrics::GetMaximumFrameTime());
+	if (t < interval)
+		return;
+
+	total += t;
+	const u64 frame = PerformanceMetrics::GetFrameNumber();
+	std::fprintf(stderr,
+		"[psxr-perf] t=%.1fs vsyncs %llu vps %.2f speed %.1f%% game-fps %.2f | EE %.0f%% %.2fms GS %.0f%% "
+		"%.2fms GSB %.0f%% VU %.0f%% | GPU %s %.0f%% %.2fms | worst frame %.1fms\n",
+		total, static_cast<unsigned long long>(frame), static_cast<double>(frame - frame_start) / t, speed / t,
+		ifps / t, ee / t, ee_ms / t, gs / t, gs_ms / t, gsb / t, vu / t, s.has_gpu_timer ? "" : "(no timer)",
+		gpu / t, gpu_ms / t, max_ft);
+	t = 0.0f; ifps = 0.0f; max_ft = 0.0f;
+	speed = ee = gs = gsb = vu = gpu = ee_ms = gs_ms = gpu_ms = 0;
+	frame_start = frame;
 }
 
 void Host::OnSaveStateLoading(const std::string_view filename)

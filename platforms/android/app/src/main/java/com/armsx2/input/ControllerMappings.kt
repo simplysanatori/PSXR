@@ -1202,6 +1202,8 @@ object ControllerMappings {
         // Back) would lose unsaved progress. Appended last for the persisted-by-ordinal reason above.
         CLOSE_GAME_NOW("pad.closegamenow.keycode", "Close Game (no confirm)"),
         QUIT_APP_NOW("pad.quitappnow.keycode", "Close Game & Quit (no confirm)"),
+        STEREO_OVERLAY("pad.stereooverlay.keycode", "Stereoscopy Overlay (toggle)"),
+        STEREO_CONVERGENCE("pad.stereoconvergence.keycode", "Cycle Stereo Convergence"),
     }
 
     /**

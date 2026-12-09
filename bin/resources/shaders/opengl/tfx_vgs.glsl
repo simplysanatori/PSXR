@@ -15,6 +15,8 @@ layout(std140, binding = 1) uniform cb20
 
 	uint  MaxDepth;
 	float LineAA1Width;
+	vec4 StereoParams;
+	vec4 StereoDepth;
 };
 
 #ifdef VERTEX_SHADER
@@ -37,6 +39,10 @@ out SHADER
 	#else
 		flat vec4 c;
 	#endif
+	// GS vertices have w=1, so smooth interpolation is already linear. The
+	// noperspective keyword requires an optional extension on Android GLES.
+	vec2 stereo_pos;
+	flat float stereo_eye;
 	float inv_cov; // We use the inverse to make it simpler to interpolate.
 	flat uint interior; // 1 for triangle interior; 0 for edge.
 } VSout;
@@ -100,6 +106,31 @@ void vs_main()
 	// negligible amount. No-op on any non-Mali GPU (the define is 0 there).
 	if (gl_Position.z == gl_Position.w) gl_Position.z *= 0.999999f;
 #endif
+
+	// Apply stereoscopic 3D offset if enabled
+	// Based on Nvidia 3D Vision Automatic Best Practices Guide
+	int stereo_mode = int(StereoParams.w + 0.5f);
+	int dominant_mode = (stereo_mode > 0) ? (stereo_mode - 1) : 0;
+	if (stereo_mode > 0)
+	{
+		float eye_sign = ((gl_InstanceID & 1) != 0 ? 1.0f : -1.0f);
+		float eye_scale = 1.0f;
+		if (dominant_mode == 1)
+			eye_scale = (eye_sign < 0.0f) ? 0.0f : 2.0f;
+		else if (dominant_mode == 2)
+			eye_scale = (eye_sign > 0.0f) ? 0.0f : 2.0f;
+		float eye_sep = abs(StereoParams.x) * eye_scale * eye_sign;
+		float stereo_z = StereoDepth.z > 0.5f ?
+			(StereoDepth.z > 1.5f ? i_q : float(i_z)) * StereoDepth.x + StereoDepth.y : float(z);
+		float depth = 1.0f - (stereo_z * 0.00000000006f - StereoParams.z * 0.0005f) * StereoParams.y;
+		gl_Position.x += clamp(eye_sep * (StereoDepth.w > 0.5f ? depth : min(depth, 1.0f)), -0.2f, 0.2f);
+
+		gl_Position.x *= 0.5f;
+		gl_Position.x += eye_sign * 0.5f;
+	}
+
+	VSout.stereo_pos = gl_Position.xy;
+	VSout.stereo_eye = (stereo_mode > 0) ? ((gl_InstanceID & 1) != 0 ? 1.0f : -1.0f) : 0.0f;
 
 	texture_coord();
 
@@ -185,6 +216,30 @@ ProcessedVertex load_vertex(uint index)
 
 	vtx.p.w = 1.0f;
 
+	// Apply stereoscopic 3D offset if enabled
+	// Based on Nvidia 3D Vision Automatic Best Practices Guide
+	int stereo_mode = int(StereoParams.w + 0.5f);
+	int dominant_mode = (stereo_mode > 0) ? (stereo_mode - 1) : 0;
+	if (stereo_mode > 0)
+	{
+		float eye_sign = ((gl_InstanceID & 1) != 0 ? 1.0f : -1.0f);
+		float eye_scale = 1.0f;
+		if (dominant_mode == 1)
+			eye_scale = (eye_sign < 0.0f) ? 0.0f : 2.0f;
+		else if (dominant_mode == 2)
+			eye_scale = (eye_sign > 0.0f) ? 0.0f : 2.0f;
+		float eye_sep = abs(StereoParams.x) * eye_scale * eye_sign;
+		float stereo_z = StereoDepth.z > 0.5f ?
+			(StereoDepth.z > 1.5f ? i_q : float(i_z)) * StereoDepth.x + StereoDepth.y : float(z);
+		float depth = 1.0f - (stereo_z * 0.00000000006f - StereoParams.z * 0.0005f) * StereoParams.y;
+		vtx.p.x += clamp(eye_sep * (StereoDepth.w > 0.5f ? depth : min(depth, 1.0f)), -0.2f, 0.2f);
+
+		{
+			vtx.p.x *= 0.5f;
+			vtx.p.x += eye_sign * 0.5f;
+		}
+	}
+
 	vec2 uv = vec2(i_uv) - TextureOffset;
 	vec2 st = i_st - TextureOffset;
 
@@ -243,7 +298,7 @@ vec2 get_aa1_triangle_expand_dir(ProcessedVertex v0, ProcessedVertex v1, Process
 
 mat2 get_inverse(mat2 mat, float det)
 {
-	return mat2(mat[1][1], -mat[0][1], -mat[1][0], mat[0][0]) * (1 / det);
+	return mat2(mat[1][1], -mat[0][1], -mat[1][0], mat[0][0]) * (1.0f / det);
 }
 
 // Extrapolate triangle attributes from the first vertex along the given direction.
@@ -281,7 +336,7 @@ void extrapolate_aa1_triangle_edge(inout ProcessedVertex v0, ProcessedVertex v1,
 	// Get the position -> barycentric weight matrix
 	mat2 inv_dp_mat = get_inverse(dp_mat, dp_det);
 
-	vec2 weights = min_perp_length < 2 ? vec2(0) : inv_dp_mat * dp;
+	vec2 weights = min_perp_length < 2.0f ? vec2(0) : inv_dp_mat * dp;
 
 	v0.p.xy += dp * PointSize; // Extrapolate position
 
@@ -326,7 +381,7 @@ void main()
 	uint vid_base = vid >> 2;
 	bool is_bottom = (vid & 2u) != 0u;
 	bool is_right = (vid & 1u) != 0u;
-	uint vid_other = is_bottom ? vid_base - 1 : vid_base + 1;
+	uint vid_other = is_bottom ? vid_base - 1u : vid_base + 1u;
 	vtx = load_vertex(vid_base);
 	ProcessedVertex other = load_vertex(vid_other);
 
@@ -337,7 +392,7 @@ void main()
 #if VS_EXPAND == VS_EXPAND_LINE_AA1
 	line_expand *= 2.0f * LineAA1Width;
 #endif
-	vec2 line_width = (line_expand * PointSize) / 2;
+	vec2 line_width = (line_expand * PointSize) / 2.0f;
 	vec2 offset = is_right ? line_width : -line_width;
 	vtx.p.xy += offset;
 
@@ -451,7 +506,7 @@ void main()
 		bool corner_filled = all(equal(edge_expand_dir_0, edge_expand_dir_1));
 
 		// Nothing if corner is filled, otherwise opposite to the bisector of the corner angle.
-		vec2 far_corner_dir = corner_filled ? vec2(0) : -normalize((pos_deltas[0] + pos_deltas[1]) / 2);
+		vec2 far_corner_dir = corner_filled ? vec2(0) : -normalize((pos_deltas[0] + pos_deltas[1]) / 2.0f);
 
 		// Determine the expand direction.
 		vec2 expand_dir = is_near_corner ? vec2(0) :       // No extrapolation
@@ -467,7 +522,7 @@ void main()
 
 		#if !VS_IIP
 			// Get the provoking vertex color (last vertex in GL)
-			vtx.c = i0 == 2 ? vtx.c : (i1 == 2 ? other.c : opposite.c);
+			vtx.c = i0 == 2u ? vtx.c : (i1 == 2u ? other.c : opposite.c);
 		#endif
 	}
 
@@ -481,6 +536,11 @@ void main()
 	VSout.t_float = vtx.t_float;
 	VSout.t_int = vtx.t_int;
 	VSout.c = vtx.c;
+	{
+		int stereo_mode = int(StereoParams.w + 0.5f);
+		VSout.stereo_pos = vtx.p.xy;
+		VSout.stereo_eye = (stereo_mode > 0) ? ((gl_InstanceID & 1) != 0 ? 1.0f : -1.0f) : 0.0f;
+	}
 }
 
 #endif // VS_EXPAND

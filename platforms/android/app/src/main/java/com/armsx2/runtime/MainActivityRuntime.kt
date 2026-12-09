@@ -136,6 +136,8 @@ private const val NAV_REPEAT_INTERVAL_MS = 110L
 private const val COMBO_MIN_GAP_MS = 40L
 
 open class MainActivityRuntime : ComponentActivity() {
+    private var displayXR: DisplayXRSupport? = null
+    private var metaStereo: MetaStereoSupport? = null
     private var lastUiNavCode = 0
     private var lastUiNavAt = 0L
     private var lastUiNavWasAxis = false
@@ -2515,6 +2517,7 @@ open class MainActivityRuntime : ComponentActivity() {
         // after reused-folder recovery had its chance. Capable handhelds start in
         // low-latency mode (queue 0); low-end devices retain the smoother queue 2.
         runCatching { com.armsx2.config.ConfigStore.seedFreshInstallDefaults(applicationContext) }
+        MetaStereoSupport.initializeDefault(applicationContext)
         // One-time: existing capable devices also get the Low Latency default (matches fresh installs).
         runCatching { com.armsx2.config.ConfigStore.migrateLowLatencyOff(applicationContext) }
         runCatching { com.armsx2.config.ConfigStore.migrateAffinityPerfCores(applicationContext) }
@@ -2777,7 +2780,9 @@ open class MainActivityRuntime : ComponentActivity() {
             com.armsx2.config.ConfigStore.resolveForGame(currentGame.value?.settingsKey).output.orientation
         else
             com.armsx2.ui.theme.LauncherOrientationPreferences.mode.value
-        val requested = when (orientation) {
+        val requested = if (emulationOwnsOrientation && DisplayXRState.usable)
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        else when (orientation) {
             1 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             2 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
             3 -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
@@ -2828,6 +2833,7 @@ open class MainActivityRuntime : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         applyEdgeToEdge()
         super.onCreate(savedInstanceState)
+        if (!NativeApp.hasNoNativeBinary) DisplayXRSupport.detect(applicationContext)
         com.armsx2.navigation.UiNavigator.drawerOpen.value = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isStatusBarContrastEnforced = false
@@ -2862,6 +2868,7 @@ open class MainActivityRuntime : ComponentActivity() {
             }
         }
         prefs = applicationContext.getSharedPreferences("ARMSX2", MODE_PRIVATE)
+        MetaStereoSupport.detect(applicationContext)
         ControllerMappings.installRuntimeCacheInvalidation()
         com.armsx2.i18n.I18n.init(applicationContext)
         applyEmulationOrientation()
@@ -2983,6 +2990,10 @@ open class MainActivityRuntime : ComponentActivity() {
             customDriverId.value = g0.output.customDriverId.takeIf { it.isNotBlank() }
         }
         surface.value = EmulationSurface(this)
+        if (!NativeApp.hasNoNativeBinary) {
+            displayXR = DisplayXRSupport(this, surface.value!!, savedInstanceState)
+            metaStereo = MetaStereoSupport(surface.value!!)
+        }
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = android.graphics.Color.TRANSPARENT
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
@@ -3351,6 +3362,10 @@ open class MainActivityRuntime : ComponentActivity() {
                     val gameActive =
                         eState.value == EmuState.RUNNING || eState.value == EmuState.PAUSED
                     surface.value?.setGameActive(gameActive)
+                    metaStereo?.setGameplay(gameActive)
+                }
+                androidx.compose.runtime.LaunchedEffect(eState.value, WindowImpl.frontendCovers, surface.value) {
+                    displayXR?.setGameplay(eState.value == EmuState.RUNNING && !WindowImpl.frontendCovers)
                 }
                 WindowImpl.Window {
                     if (surface.value != null) {
@@ -3664,6 +3679,14 @@ open class MainActivityRuntime : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (nativeReady.value && eState.value != EmuState.STOPPED && event.isCtrlPressed && event.isShiftPressed &&
+            (event.keyCode == KeyEvent.KEYCODE_F1 || event.keyCode == KeyEvent.KEYCODE_F2)) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                if (event.keyCode == KeyEvent.KEYCODE_F1) NativeApp.toggleStereoscopyOverlay()
+                else NativeApp.cycleStereoConvergence()
+            }
+            return true
+        }
         // Before anything can consume it: whether the pad is driving the menus decides whether
         // selection highlights show at all.
         com.armsx2.ui.common.PadInput.onKey(event)
@@ -4251,6 +4274,14 @@ open class MainActivityRuntime : ComponentActivity() {
                 }
                 ControllerMappings.SysHotkey.GYRO_RECENTER -> {
                     if (down && event.repeatCount == 0) recenterGyro()
+                    return true
+                }
+                ControllerMappings.SysHotkey.STEREO_OVERLAY -> {
+                    if (down && event.repeatCount == 0) NativeApp.toggleStereoscopyOverlay()
+                    return true
+                }
+                ControllerMappings.SysHotkey.STEREO_CONVERGENCE -> {
+                    if (down && event.repeatCount == 0) NativeApp.cycleStereoConvergence()
                     return true
                 }
                 ControllerMappings.SysHotkey.TOGGLE_KEYBOARD -> {
@@ -6122,6 +6153,8 @@ open class MainActivityRuntime : ComponentActivity() {
             ControllerMappings.SysHotkey.SLOW_DOWN -> toggleSlowDown()
             ControllerMappings.SysHotkey.TOGGLE_OSD -> hotkeyToast(InGameOverlay.cycleOsd())
             ControllerMappings.SysHotkey.TOGGLE_KEYBOARD -> toggleSoftKeyboard()
+            ControllerMappings.SysHotkey.STEREO_OVERLAY -> NativeApp.toggleStereoscopyOverlay()
+            ControllerMappings.SysHotkey.STEREO_CONVERGENCE -> NativeApp.cycleStereoConvergence()
             ControllerMappings.SysHotkey.DISPLAY_REFRESH -> cycleDisplayRefresh()
             ControllerMappings.SysHotkey.SECOND_SCREEN -> toggleSecondScreen()
             ControllerMappings.SysHotkey.PREV_SLOT -> cycleSaveSlot(-1)
@@ -6435,6 +6468,9 @@ open class MainActivityRuntime : ComponentActivity() {
     }
 
     override fun onPause() {
+        metaStereo?.setForeground(false)
+        displayXR?.pause()
+        if (nativeReady.value) NativeApp.closeStereoscopyOverlay()
         // Take the second-display panel down with the app. A Presentation is not torn down by the
         // activity stopping, so it otherwise stayed on the external screen while the user was off
         // doing something else (reported).
@@ -6503,6 +6539,8 @@ open class MainActivityRuntime : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        metaStereo?.setForeground(true)
+        displayXR?.resume()
         runCatching { com.armsx2.SecondScreen.setForeground(applicationContext, true) }
         // Woke from a real sleep (paired with the onPause sleep chime): play the wake chime + a brief
         // top-left "Welcome Back!". A plain background return never set wasAsleep, so this only fires
@@ -6536,6 +6574,16 @@ open class MainActivityRuntime : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        displayXR?.saveState(outState)
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == DisplayXRSupport.CAMERA_REQUEST) displayXR?.cameraPermissionResult(grantResults)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -6543,6 +6591,10 @@ open class MainActivityRuntime : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        metaStereo?.close()
+        metaStereo = null
+        displayXR?.close()
+        displayXR = null
         getSystemService(android.hardware.input.InputManager::class.java)
             ?.unregisterInputDeviceListener(inputDeviceListener)
         // On a CONFIGURATION-driven recreate (e.g. Samsung DeX moving the activity to

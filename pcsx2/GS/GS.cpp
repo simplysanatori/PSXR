@@ -6,6 +6,8 @@
 #include "ImGui/FullscreenUI.h"
 #include "ImGui/ImGuiManager.h"
 #include "GS/GS.h"
+#include "GS/DisplayXR.h"
+#include "GS/MetaStereo.h"
 #include "GS/GSCacheFile.h"
 #include "GS/GSExtra.h"
 #include "GS/GSGL.h"
@@ -348,6 +350,9 @@ static bool OpenGSRenderer(GSRendererType renderer, u8* basemem)
 {
 	// Must be done first, initialization routines in GSState use GSIsHardwareRenderer().
 	GSCurrentRenderer = renderer;
+	DisplayXR_SetHardwareRendering(renderer != GSRendererType::SW && renderer != GSRendererType::Null);
+	MetaStereo_SetRendering(GSConfig.StereoMode == GSStereoMode::Meta, renderer != GSRendererType::SW && renderer != GSRendererType::Null);
+	GSConfig.StereoMetaReady = MetaStereo_Ready();
 
 	// The software renderer's GetOutput() offsets the read itself; everything else reads the
 	// whole framebuffer and leaves the offset to the presenter. Set before any renderer is
@@ -565,6 +570,8 @@ bool GSreopen(bool recreate_device, bool recreate_renderer, GSRendererType new_r
 
 	if (recreate_renderer)
 	{
+		DisplayXR_SetSelected(GSConfig.StereoMode == GSStereoMode::DisplayXR);
+		GSConfig.StereoDisplayXRReady = new_renderer != GSRendererType::SW && new_renderer != GSRendererType::Null && DisplayXR_Available();
 		if (!OpenGSRenderer(new_renderer, basemem))
 		{
 			Console.Error("(GSreopen) Failed to create new renderer");
@@ -611,6 +618,15 @@ bool GSopen(const Pcsx2Config::GSOptions& config, GSRendererType renderer, u8* b
 	GSVSyncMode vsync_mode, bool allow_present_throttle)
 {
 	GSConfig = config;
+	DisplayXR_SetSelected(GSConfig.StereoMode == GSStereoMode::DisplayXR);
+	DisplayXR_SetHardwareRendering(renderer != GSRendererType::SW && renderer != GSRendererType::Null);
+	MetaStereo_SetRendering(GSConfig.StereoMode == GSStereoMode::Meta, renderer != GSRendererType::SW && renderer != GSRendererType::Null);
+	GSConfig.StereoMetaReady = MetaStereo_Ready();
+	if (DisplayXR_Selected() || GSConfig.StereoMode == GSStereoMode::Meta)
+	{
+		GSConfig.LsfgEnabled = false;
+		GSConfig.Rotation = DisplayRotation::Rot0;
+	}
 	s_requested_vsync_mode = vsync_mode;
 	s_requested_present_throttle = allow_present_throttle;
 
@@ -621,6 +637,7 @@ bool GSopen(const Pcsx2Config::GSOptions& config, GSRendererType renderer, u8* b
 	bool res = OpenGSDevice(renderer, true, false, vsync_mode, allow_present_throttle, &create_error);
 	if (res)
 	{
+		GSConfig.StereoDisplayXRReady = renderer != GSRendererType::SW && renderer != GSRendererType::Null && DisplayXR_Available();
 		res = OpenGSRenderer(renderer, basemem);
 		if (!res)
 			CloseGSDevice(true);
@@ -1223,14 +1240,33 @@ void GSgetTitleStats(std::string& info)
 	info = StringUtil::StdStringFromFormat("%s%s | %s | %s | %s", api_name, hw_sw_name, video_mode, interlace_mode, deinterlace_mode);
 }
 
-void GSUpdateConfig(const Pcsx2Config::GSOptions& new_config)
+void GSUpdateConfig(const Pcsx2Config::GSOptions& requested_config)
 {
+	Pcsx2Config::GSOptions new_config(requested_config);
+	DisplayXR_SetSelected(new_config.StereoMode == GSStereoMode::DisplayXR);
+	MetaStereo_SetRendering(new_config.StereoMode == GSStereoMode::Meta, GSIsHardwareRenderer());
+	new_config.StereoMetaReady = MetaStereo_Ready();
+	new_config.StereoDisplayXRReady = GSIsHardwareRenderer() && DisplayXR_Available();
+	if (DisplayXR_Selected() || new_config.StereoMode == GSStereoMode::Meta)
+	{
+		new_config.LsfgEnabled = false;
+		new_config.Rotation = DisplayRotation::Rot0;
+	}
 	// Everything below mutates state the back thread may be reading mid-draw: GSConfig (read on
 	// every draw; its strings are moved out just below), settings, ImGui font textures, texture
 	// cache purges. The front only parses on this (MTGS) thread, so one drain up front quiesces
 	// the back thread for the whole apply.
 	if (g_gs_renderer)
 		g_gs_renderer->DrainBackQueue();
+
+	const bool packed_layout_changed =
+		GSConfig.StereoPackedEnable != new_config.StereoPackedEnable ||
+		GSConfig.GetStereoRenderMode() != new_config.GetStereoRenderMode() ||
+		GSConfig.StereoDisableCorrectSbsFramebufferSize != new_config.StereoDisableCorrectSbsFramebufferSize;
+	// Download with the OLD coordinate convention before changing atlas layout.
+	// GS local memory has one image, so this preserves the canonical eye.
+	if (g_gs_renderer && GSIsHardwareRenderer() && packed_layout_changed)
+		g_gs_renderer->ReadbackTextureCache();
 
 	Pcsx2Config::GSOptions old_config(std::move(GSConfig));
 	GSConfig = new_config;
@@ -1330,6 +1366,15 @@ void GSUpdateConfig(const Pcsx2Config::GSOptions& new_config)
 	{
 		if (GSConfig.UserHacks_ReadTCOnClose)
 			g_gs_renderer->ReadbackTextureCache();
+		g_gs_renderer->PurgeTextureCache(true, true, true);
+		g_gs_device->ClearCurrent();
+		g_gs_device->PurgePool();
+	}
+
+	// Only layout changes invalidate existing surfaces. Sampling, classification,
+	// and logging switches take effect on subsequent draws without losing targets.
+	if (packed_layout_changed)
+	{
 		g_gs_renderer->PurgeTextureCache(true, true, true);
 		g_gs_device->ClearCurrent();
 		g_gs_device->PurgePool();

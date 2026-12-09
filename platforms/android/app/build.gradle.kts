@@ -424,6 +424,9 @@ val checkNoWindowModals by tasks.registering {
 tasks.named("preBuild") { dependsOn(checkNoWindowModals) }
 
 dependencies {
+    compileOnly("com.meta.metavr:metavr-os-jsdk:207")
+    implementation("com.meta.metavrx.util:util:1.0.0")
+    implementation("org.khronos.openxr:openxr_loader_for_android:1.1.63")
     // Discord Social SDK. Its .aar's manifest declares RECORD_AUDIO plus foreground-service and
     // audio-settings permissions for its voice features, and the manifest merger folds them into
     // ARMSX2. RECORD_AUDIO is ours as well now (the emulated PS2 microphone reads the device's
