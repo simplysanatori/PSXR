@@ -28,6 +28,7 @@
 
 #include "vr/menu/games_tab.h"
 #include "vr/menu/md3.h"
+#include "vr/menu/menu_controller.h"
 #include "vr/menu/vr_menu.h"
 #include "vr/settings_keys.h"
 #include "vr/ui/png_write.h"
@@ -107,35 +108,6 @@ MenuState BaseState() {
     return s;
 }
 
-bool Actionable(const MenuWidget& w) {
-    return w.item != MenuItem::None && !w.disabled && w.kind != Kind::Option &&
-           w.kind != Kind::Menu && w.kind != Kind::Popup && w.kind != Kind::Scrollbar &&
-           w.kind != Kind::GameOptions;
-}
-
-// VrMenu::Next's rule over every control that does something.
-const MenuWidget* Step(const std::vector<const MenuWidget*>& all, const MenuWidget& from, int dx,
-                       int dy) {
-    const float x = from.rect.Cx(), y = from.rect.Cy();
-    const MenuWidget* best = nullptr;
-    float best_cost = 0.0f;
-    for (const MenuWidget* w : all) {
-        const float along = dx != 0 ? (w->rect.Cx() - x) * static_cast<float>(dx)
-                                    : (w->rect.Cy() - y) * static_cast<float>(dy);
-        if (along < 4.0f) {
-            continue;
-        }
-        const float aside = dx != 0 ? std::max({w->rect.y0 - y, y - w->rect.y1, 0.0f})
-                                    : std::max({w->rect.x0 - x, x - w->rect.x1, 0.0f});
-        const float cost = along + aside * 4.0f;
-        if (!best || cost < best_cost) {
-            best = w;
-            best_cost = cost;
-        }
-    }
-    return best;
-}
-
 std::string Name(const MenuWidget& w) {
     std::string n = w.label.empty() ? w.value : w.label;
     if (n.empty()) {
@@ -145,21 +117,18 @@ std::string Name(const MenuWidget& w) {
 }
 
 void CheckReach(const std::string& shot, const std::vector<MenuWidget>& widgets) {
+    // The controller's own D-Pad rule (menu_controller.h).
+    const bool popup = std::any_of(widgets.begin(), widgets.end(), [](const MenuWidget& w) {
+        return w.item == MenuItem::PopupOption;
+    });
     std::vector<const MenuWidget*> all;
     for (const MenuWidget& w : widgets) {
-        if (Actionable(w) && (!w.clipped || w.clip.Contains(w.rect.Cx(), w.rect.Cy()))) {
+        if (PadFocusable(w, popup)) {
             all.push_back(&w);
         }
     }
     if (all.empty()) {
         return;
-    }
-    // A popup has the pad to itself.
-    const bool popup = std::any_of(widgets.begin(), widgets.end(), [](const MenuWidget& w) {
-        return w.item == MenuItem::PopupOption;
-    });
-    if (popup) {
-        std::erase_if(all, [](const MenuWidget* w) { return w->item != MenuItem::PopupOption; });
     }
     std::set<const MenuWidget*> seen{all.front()};
     std::vector<const MenuWidget*> todo{all.front()};
@@ -167,7 +136,7 @@ void CheckReach(const std::string& shot, const std::vector<MenuWidget>& widgets)
         const MenuWidget* w = todo.back();
         todo.pop_back();
         for (const auto [dx, dy] : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
-            const MenuWidget* n = Step(all, *w, dx, dy);
+            const MenuWidget* n = PadStep(widgets, *w, dx, dy);
             if (n && seen.insert(n).second) {
                 todo.push_back(n);
             }
