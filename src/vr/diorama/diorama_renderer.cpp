@@ -132,6 +132,7 @@ struct DioramaRenderer::Impl {
     VkPipelineLayout pipeline_layout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
     VkPipeline wall_pipeline = VK_NULL_HANDLE; ///< solid extruded silhouette side-wall pipeline
+    VkPipeline strip_pipeline = VK_NULL_HANDLE; ///< PSXR: Edge Fill Stretch (edge_strip.vert)
 
     /// Reusable host-visible vertex buffer for VolumeMode::Extruded side walls.
     static constexpr std::size_t kMaxWallQuads = 24576;
@@ -231,14 +232,15 @@ bool DioramaRenderer::Init(const PSXR::VR::Diorama::Vk& vk, VkRenderPass render_
     const VkShaderModule wall_vert =
         vk.Module(Spv::kExtrudedWallVert, sizeof(Spv::kExtrudedWallVert));
     const VkShaderModule frag = vk.Module(Spv::kDioramaFrag, sizeof(Spv::kDioramaFrag));
+    const VkShaderModule strip_vert = vk.Module(Spv::kEdgeStripVert, sizeof(Spv::kEdgeStripVert));
     const auto drop_modules = [&] {
-        for (VkShaderModule m : {vert, wall_vert, frag}) {
+        for (VkShaderModule m : {vert, wall_vert, frag, strip_vert}) {
             if (m) {
                 vk.vkDestroyShaderModule(device, m, nullptr);
             }
         }
     };
-    if (!vert || !wall_vert || !frag) {
+    if (!vert || !wall_vert || !frag || !strip_vert) {
         drop_modules();
         Destroy();
         return false;
@@ -326,8 +328,14 @@ bool DioramaRenderer::Init(const PSXR::VR::Diorama::Vk& vk, VkRenderPass render_
     gp.pVertexInputState = &wall_vi;
     const VkResult wall_res =
         vk.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gp, nullptr, &impl->wall_pipeline);
+    VkPipelineShaderStageCreateInfo strip_stages[2] = {stages[0], stages[1]};
+    strip_stages[0].module = strip_vert;
+    gp.pStages = strip_stages;
+    gp.pVertexInputState = &vi;
+    const VkResult strip_res =
+        vk.vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gp, nullptr, &impl->strip_pipeline);
     drop_modules();
-    if (res != VK_SUCCESS || wall_res != VK_SUCCESS) {
+    if (res != VK_SUCCESS || wall_res != VK_SUCCESS || strip_res != VK_SUCCESS) {
         Destroy();
         return false;
     }
@@ -353,6 +361,9 @@ void DioramaRenderer::Destroy() {
     vk.FreeBuffer(&impl->wall_vb, &impl->wall_vb_mem, &impl->wall_vb_mapped);
     if (impl->wall_pipeline) {
         vk.vkDestroyPipeline(d, impl->wall_pipeline, nullptr);
+    }
+    if (impl->strip_pipeline) {
+        vk.vkDestroyPipeline(d, impl->strip_pipeline, nullptr);
     }
     if (impl->pipeline) {
         vk.vkDestroyPipeline(d, impl->pipeline, nullptr);
@@ -396,8 +407,7 @@ void DioramaRenderer::Record(VkCommandBuffer cmd, const std::array<float, 16>& m
                              float screen_distance_m, float ipd_m, int eye_index,
                              const Common::Diorama::OwnedStack& stack,
                              const Common::Diorama::Config& cfg, uint32_t slot,
-                             float tex_scale,
-                             const std::array<float, Common::Diorama::kMaxLayers>* layer_shift_m) const {
+                             float tex_scale, const LayerShift* shift) const {
     if (!impl->ready || slot >= kSlots || !impl->bound[slot] || !stack.Valid()) {
         return;
     }
@@ -469,9 +479,9 @@ void DioramaRenderer::Record(VkCommandBuffer cmd, const std::array<float, 16>& m
         const float window = DioramaWindowScale(z_off, screen_distance_m);
         DioramaPushConstants pc{};
         pc.mvp = mvp;
-        if (layer_shift_m) {
+        if (shift) {
             // PSXR: mvp * translate(x): the screen's x axis is the model's first column.
-            const float x = (*layer_shift_m)[i];
+            const float x = shift->shift_m[i];
             for (int r = 0; r < 4; r++) {
                 pc.mvp[12 + r] += x * mvp[r];
             }
@@ -512,6 +522,21 @@ void DioramaRenderer::Record(VkCommandBuffer cmd, const std::array<float, 16>& m
         }
         vk.vkCmdPushConstants(cmd, impl->pipeline_layout, stages, 0, sizeof(pc), &pc);
         vk.vkCmdDraw(cmd, cols * rows * 6u, instances, 0, 0);
+        // PSXR: Edge Fill Stretch. The layer moved right leaves a strip at the screen's left
+        // edge (and left: at the right one), which repeats its edge column.
+        const float moved = shift ? shift->shift_m[i] : 0.0f;
+        if (shift && shift->stretch && impl->strip_pipeline && moved != 0.0f &&
+            screen_width_m > 0.0f) {
+            const float du = 2.0f * moved / screen_width_m; // in the layer's u (half width 1)
+            DioramaPushConstants sp = pc;
+            sp.shape = {screen_width_m * 0.5f, screen_height_m * 0.5f, curve_radius, 0.0f};
+            sp.layer = moved > 0.0f ? std::array<float, 4>{-1.0f - du, -1.0f, static_cast<float>(i), 0.0f}
+                                    : std::array<float, 4>{1.0f, 1.0f - du, static_cast<float>(i), 1.0f};
+            vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, impl->strip_pipeline);
+            vk.vkCmdPushConstants(cmd, impl->pipeline_layout, stages, 0, sizeof(sp), &sp);
+            vk.vkCmdDraw(cmd, 6, 1, 0, 0);
+            vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, impl->pipeline);
+        }
     }
 }
 

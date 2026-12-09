@@ -53,6 +53,8 @@ enum class SettingId : int {
     DioramaShadows,
     AutoDepth,
     InvertDepth,
+    DominantEye,
+    EdgeFill,
     Count,
 };
 

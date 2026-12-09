@@ -31,6 +31,13 @@ inline constexpr const char* kOff = "disabled";
 
 /// The settings as Azahar's Config (`game`: the per-game key; empty: the global values).
 Common::Diorama::Config ReadConfig(const SettingsStore& settings, const std::string& game);
+/// 3D Style Stereo Screen's own rows (Azahar's Config has none: its cores do it).
+struct StereoScreenRows {
+    uint32_t dominant_eye = 0; ///< Common::LayerDepth::DominantEye
+    uint32_t edge_fill = 3;    ///< Common::LayerDepth::EdgeMode (Overscan read as Black)
+};
+StereoScreenRows ReadStereoScreen(const SettingsStore& settings, const std::string& game);
+
 /// Layer Separation above 0: the layers are shown, as 3D Style says (Stereo Screen: moved sideways
 /// per eye on the screen; Diorama: Azahar's IsDioramaActive, each at its own distance).
 bool LayersShown(const Common::Diorama::Config& cfg);

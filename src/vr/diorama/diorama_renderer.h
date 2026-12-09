@@ -124,6 +124,14 @@ std::vector<ExtrudedWallVertex> BuildExtrudedWallVertices(
     float screen_width_m, float screen_height_m, float curve_radius, float z_front,
     float thickness_m, uint32_t array_layer, std::size_t max_quads = 16384);
 
+/// PSXR: 3D Style Stereo Screen (Azahar's cores do it in the core): every layer on the screen,
+/// moved this far sideways for this eye (by stack index); `stretch`: Edge Fill Stretch, the strip
+/// a moved layer leaves at the screen's edge repeats the layer's edge column.
+struct LayerShift {
+    std::array<float, Common::Diorama::kMaxLayers> shift_m{};
+    bool stretch = false;
+};
+
 /// Vulkan GPU resources for 3D Diorama rendering inside a projection render pass.
 /// PSXR: the render pass is DioramaHost's (the projection swapchain's colour + a depth image); the
 /// layers are an sRGB view of LayerIntake's array, bound per slot with BindLayers.
@@ -148,13 +156,13 @@ public:
     /// Records back-to-front 3D diorama draw calls inside the active projection render pass.
     /// `slot`: the layers BindLayers gave; `tex_scale`: image pixels per console pixel (Azahar's
     /// uploaded_tex_scale: 2 after MMPX there; here the core's internal resolution).
-    /// `layer_shift_m` (PSXR, 3D Style Stereo Screen): each layer moved this far sideways on the
-    /// screen (by stack index); null: none.
+    /// `shift` (PSXR, 3D Style Stereo Screen): each layer moved sideways on the screen; null:
+    /// none (the Diorama).
     void Record(VkCommandBuffer cmd, const std::array<float, 16>& mvp, float screen_width_m,
                 float screen_height_m, float curve_radius, float screen_distance_m, float ipd_m,
                 int eye_index, const Common::Diorama::OwnedStack& stack,
                 const Common::Diorama::Config& cfg, uint32_t slot, float tex_scale,
-                const std::array<float, Common::Diorama::kMaxLayers>* layer_shift_m = nullptr) const;
+                const LayerShift* shift = nullptr) const;
 
 private:
     struct Impl;

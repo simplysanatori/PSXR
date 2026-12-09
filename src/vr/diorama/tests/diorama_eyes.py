@@ -8,6 +8,7 @@ of the synthetic layer core (diorama_test_core.cpp) and prints numbers:
   - disparity per band (pixels the right eye's picture is moved against the left eye's): the HUD
     band, the sun (backdrop), the hills (far plane), the ground (near plane); a layer farther back
     has a larger disparity than one in front, the HUD's is the screen plane's;
+  - edge gaps: nothing drawn in the outer 8% of each side (Stereo Screen's Edge Fill);
   - slits: pixels with nothing drawn (alpha 0) inside each eye's picture, where a near layer's edge
     lets the eye see past it into the hole the game left (FillHidden fills them);
   - with --against OTHER.png (same scene, another setting): pixels that got darker by 8% or more
@@ -136,6 +137,18 @@ def main():
                 if px[x, y][3] == 0:
                     holes += 1
         print("eye %d: slits %d of %d pixels (%.3f%%)" % (e, holes, total, 100.0 * holes / max(total, 1)))
+
+    for e, (x0, y0, x1, y1) in enumerate(boxes):
+        # Edge gaps (Stereo Screen's Edge Fill): nothing drawn in the outer 8% of the picture on
+        # each side, where a moved layer leaves a strip.
+        side = max(1, (x1 - x0) * 8 // 100)
+        left = right = 0
+        for y in range(y0, y1 + 1):
+            for x in range(x0, x0 + side):
+                left += px[x, y][3] == 0
+            for x in range(x1 - side + 1, x1 + 1):
+                right += px[x, y][3] == 0
+        print("eye %d: edge gaps left %d, right %d pixels" % (e, left, right))
 
     if args.against:
         other, ow, oh = load(args.against)

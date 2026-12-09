@@ -363,6 +363,15 @@ TEST_CASE(SettingsAsConfig, "[psxr][diorama]") {
     CHECK(c.depth_level == 0u);
     CHECK_FALSE(c.invert_depth);
     CHECK_FALSE(Diorama::LayersShown(c));
+    // Stereo Screen's rows: Azahar's defaults (Both Eyes, Black); a stored Overscan reads as Black.
+    CHECK(Diorama::ReadStereoScreen(store, "").dominant_eye == 0u);
+    CHECK(Diorama::ReadStereoScreen(store, "").edge_fill == 3u);
+    store.Set(Keys::kEdgeFill, int64_t{2});
+    CHECK(Diorama::ReadStereoScreen(store, "").edge_fill == 3u);
+    store.Set(Keys::kEdgeFill, int64_t{1});
+    store.Set(Keys::kDominantEye, int64_t{2});
+    CHECK(Diorama::ReadStereoScreen(store, "").edge_fill == 1u);
+    CHECK(Diorama::ReadStereoScreen(store, "").dominant_eye == 2u);
     // Out of range: clamped to Azahar's 6.
     store.Set(Keys::kLayerSeparation, int64_t{9});
     CHECK(Diorama::ReadConfig(store, "").depth_level == 6u);
@@ -444,6 +453,20 @@ TEST_CASE(MenuRows, "[psxr][diorama]") {
     CHECK(GetSettingRow(SettingId::DioramaShadows).label == "Shadows");
     CHECK(GetSettingRow(SettingId::AutoDepth).options[1].label == "By Role");
     CHECK(GetSettingRow(SettingId::InvertDepth).label == "Invert Depth");
+    const SettingRow& dominant = GetSettingRow(SettingId::DominantEye);
+    CHECK(dominant.label == "Dominant Eye");
+    CHECK(dominant.tooltip == "Which eye sees the picture unshifted.");
+    REQUIRE(dominant.options.size() == 3u);
+    CHECK(dominant.options[0].label == "Both Eyes");
+    const SettingRow& edges = GetSettingRow(SettingId::EdgeFill);
+    CHECK(edges.label == "Edge Fill");
+    CHECK(edges.tooltip == "What fills the gap at the screen's sides.");
+    REQUIRE(edges.options.size() == 3u); // Azahar's Overscan left out
+    CHECK(edges.options[0].label == "Stretch");
+    CHECK(edges.options[1].label == "Crop");
+    CHECK(edges.options[2].label == "Black");
+    CHECK(edges.options[2].value == 3.0); // Azahar's stored values
+    CHECK(edges.default_value == 3.0);
 
     SettingState st;
     st.layers_ok = true;
@@ -455,7 +478,11 @@ TEST_CASE(MenuRows, "[psxr][diorama]") {
     CHECK(shown(SettingId::StereoStyle));
     CHECK(shown(SettingId::InvertDepth));
     CHECK_FALSE(shown(SettingId::LayerThickness)); // Stereo Screen
+    CHECK(shown(SettingId::DominantEye));
+    CHECK(shown(SettingId::EdgeFill));
     st.Set(SettingId::StereoStyle, PSXR::VR::Keys::kStereoStyleDiorama);
+    CHECK_FALSE(shown(SettingId::DominantEye));
+    CHECK_FALSE(shown(SettingId::EdgeFill));
     CHECK(shown(SettingId::LayerThickness));
     CHECK(shown(SettingId::DioramaShadows));
     CHECK(shown(SettingId::AutoDepth));

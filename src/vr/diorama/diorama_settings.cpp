@@ -55,6 +55,18 @@ Common::Diorama::Config ReadConfig(const SettingsStore& s, const std::string& ga
     return c;
 }
 
+StereoScreenRows ReadStereoScreen(const SettingsStore& s, const std::string& game) {
+    StereoScreenRows r;
+    r.dominant_eye = static_cast<uint32_t>(std::clamp<long>(
+        std::lround(Number(s, game, Keys::kDominantEye, Keys::kDominantEyeDefault)), 0, 2));
+    r.edge_fill = static_cast<uint32_t>(std::clamp<long>(
+        std::lround(Number(s, game, Keys::kEdgeFill, Keys::kEdgeFillDefault)), 0, 3));
+    if (r.edge_fill == 2) {
+        r.edge_fill = Keys::kEdgeFillBlack; // Overscan: nothing beyond the picture here
+    }
+    return r;
+}
+
 bool LayersShown(const Common::Diorama::Config& cfg) {
     return cfg.depth_level > 0;
 }

@@ -99,5 +99,15 @@ inline constexpr int kAutoDepthDefault = 0;
 /// Invert Depth.
 inline constexpr const char* kInvertDepth = "VR/invert_depth";
 inline constexpr bool kInvertDepthDefault = false;
+/// Dominant Eye (Stereo Screen): Both Eyes, Left, Right (Common::LayerDepth::DominantEye).
+inline constexpr const char* kDominantEye = "VR/dominant_eye";
+inline constexpr int kDominantEyeDefault = 0;
+/// Edge Fill (Stereo Screen), Azahar's values: 0 Stretch, 1 Crop, (2 Overscan: not offered, the
+/// host has nothing beyond the game's picture), 3 Black.
+inline constexpr const char* kEdgeFill = "VR/edge_fill";
+inline constexpr int kEdgeFillStretch = 0;
+inline constexpr int kEdgeFillCrop = 1;
+inline constexpr int kEdgeFillBlack = 3;
+inline constexpr int kEdgeFillDefault = kEdgeFillBlack;
 
 } // namespace PSXR::VR::Keys

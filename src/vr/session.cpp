@@ -767,6 +767,23 @@ void Runtime::FrameLoop() {
             std::max(0.0, std::round(number(Keys::kScreenCurve, Keys::kScreenCurveDefault))));
         const bool cylinder_ok = HasExtension(XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
 
+        // PSXR diorama: while it shows, its projection layer is the screen (in the layers' own
+        // shape), drawn at the screen's place and size; outside screens_mutex (it waits for its
+        // GPU work, and the core's thread takes that lock for each frame).
+        diorama_layer = nullptr;
+        if (diorama && fs.shouldRender) {
+            float shape = 4.0f / 3.0f;
+            if (diorama->Active(game, &shape)) {
+                const Screen::Placement place =
+                    Screen::PlaceScreen(distance, offset_y, height, shape);
+                const float radius = cylinder_ok ? Screen::CurveRadius(place.size.width, curve_deg)
+                                                 : 0.0f;
+                diorama_layer = diorama->Frame(session, system, instance, local_space,
+                                               fs.predictedDisplayTime, swapchain_format,
+                                               {place.pose, place.size, radius}, game,
+                                               state.load() == XR_SESSION_STATE_FOCUSED);
+            }
+        }
         uint64_t shown_serial = 0;
         bool shown = false;
         {
@@ -775,23 +792,12 @@ void Runtime::FrameLoop() {
             // The newest chain with a picture; the one before while the new one has none.
             const Chain* c = chain.has_image ? &chain : (old_chain.has_image ? &old_chain : nullptr);
             screen_layers.clear();
-            diorama_layer = nullptr;
             if (c && fs.shouldRender) {
-                // PSXR diorama: while it shows, its projection layer is the screen (the layers'
-                // own shape), drawn at the screen's place and size.
-                float shape = c->aspect;
-                const bool diorama_on = diorama && diorama->Active(game, &shape);
                 const Screen::Placement place =
-                    Screen::PlaceScreen(distance, offset_y, height, shape);
+                    Screen::PlaceScreen(distance, offset_y, height, c->aspect);
                 const float radius = cylinder_ok ? Screen::CurveRadius(place.size.width, curve_deg)
                                                  : 0.0f;
-                if (diorama_on) {
-                    diorama_layer = diorama->Frame(
-                        session, system, instance, local_space, fs.predictedDisplayTime,
-                        swapchain_format, {place.pose, place.size, radius}, game,
-                        state.load() == XR_SESSION_STATE_FOCUSED);
-                }
-                const int eyes = diorama_layer ? 0 : c->stereo ? 2 : 1;
+                const int eyes = diorama_layer ? 0 : c->stereo ? 2 : 1; // PSXR diorama
                 for (int e = 0; e < eyes; e++) {
                     Quad q;
                     q.swapchain = c->handle;

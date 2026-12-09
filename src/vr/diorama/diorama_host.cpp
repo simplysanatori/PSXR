@@ -526,12 +526,17 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
 
     // PSXR: 3D Style Stereo Screen, Azahar's layer shift (layer_depth.h, as gba_eyes.cpp does it
     // in the core) done here: every layer on the screen, moved sideways for each eye by its depth
-    // (the HUD, at depth 0, not at all; Invert Depth: the other way), Balanced between the eyes,
-    // never farther apart than the eyes (MaxShift). Flat, no shadows (Azahar's Stereo Screen has
-    // neither).
-    std::array<std::array<float, Common::Diorama::kMaxLayers>, 2> shift_m{};
+    // (the HUD, at depth 0, not at all; Invert Depth: the other way), split between the eyes as
+    // Dominant Eye says, never farther apart than the eyes (MaxShift). Flat, no shadows (Azahar's
+    // Stereo Screen has neither). Edge Fill: Black leaves the strip a moved layer leaves at the
+    // screen's edge empty, Stretch repeats the layer's edge column there, Crop trims both eyes'
+    // pictures by the most any eye's layer moves, on both sides (Azahar's EdgeShift).
+    std::array<Vis::LayerShift, 2> shift{};
     Common::Diorama::Config draw_cfg = cfg;
+    float crop_m = 0.0f; // each side of the screen, both eyes
     if (!diorama) {
+        const StereoScreenRows rows = ReadStereoScreen(*settings, game);
+        const auto dominant = static_cast<Common::LayerDepth::DominantEye>(rows.dominant_eye);
         const Common::Diorama::OwnedStack& st = *view.stack;
         // GBA's steps: the farthest of its four priorities is 3 steps back.
         constexpr float kFarthestStep = 3.0f;
@@ -547,8 +552,30 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
                 px = -px; // LayerDepth::Directed
             }
             const float metres = px / width_px * place.size.width;
-            shift_m[0][i] = -0.5f * metres; // LayerDepth::EyeShift, Balanced
-            shift_m[1][i] = 0.5f * metres;
+            // LayerDepth::EyeShift: the disparity (right - left) is the whole shift either way.
+            switch (dominant) {
+            case Common::LayerDepth::DominantEye::Left:
+                shift[0].shift_m[i] = 0.0f;
+                shift[1].shift_m[i] = metres;
+                break;
+            case Common::LayerDepth::DominantEye::Right:
+                shift[0].shift_m[i] = -metres;
+                shift[1].shift_m[i] = 0.0f;
+                break;
+            case Common::LayerDepth::DominantEye::Balanced:
+                shift[0].shift_m[i] = -0.5f * metres;
+                shift[1].shift_m[i] = 0.5f * metres;
+                break;
+            }
+            for (const auto& eye : shift) {
+                crop_m = std::max(crop_m, std::abs(eye.shift_m[i]));
+            }
+        }
+        const bool stretch = rows.edge_fill ==
+                             static_cast<uint32_t>(Common::LayerDepth::EdgeMode::Stretch);
+        shift[0].stretch = shift[1].stretch = stretch;
+        if (rows.edge_fill != static_cast<uint32_t>(Common::LayerDepth::EdgeMode::Crop)) {
+            crop_m = 0.0f;
         }
         draw_cfg.depth_level = 0; // every layer on the screen
         draw_cfg.volume = Common::Diorama::VolumeMode::Flat;
@@ -574,7 +601,6 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
     vk.vkBeginCommandBuffer(cmd, &bi);
     if (queries) {
         vk.vkCmdResetQueryPool(cmd, queries, 0, 2);
-        vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queries, 0);
     }
     VkClearValue clears[2]{};
     clears[0].color = {{0.0f, 0.0f, 0.0f, 0.0f}};
@@ -586,18 +612,54 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
     rbi.clearValueCount = 2;
     rbi.pClearValues = clears;
     vk.vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+    if (queries) {
+        // In the subpass, after its dependency: the draws' own time.
+        vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queries, 0);
+    }
     for (int e = 0; e < 2; e++) {
         const VkViewport vp{static_cast<float>(e * eye_w), 0.0f, static_cast<float>(eye_w),
                             static_cast<float>(eye_h), 0.0f, 1.0f};
-        const VkRect2D sc{{static_cast<int32_t>(e * eye_w), 0}, {eye_w, eye_h}};
-        vk.vkCmdSetViewport(cmd, 0, 1, &vp);
-        vk.vkCmdSetScissor(cmd, 0, 1, &sc);
         const Mat view_proj = Multiply(ProjectionFov(eyes[e].fov, 0.05f, 100.0f),
                                        InvertRigid(FromPose(eyes[e].pose)));
         const Mat mvp = Multiply(view_proj, model);
+        VkRect2D sc{{static_cast<int32_t>(e * eye_w), 0}, {eye_w, eye_h}};
+        if (crop_m > 0.0f && place.size.width > 2.0f * crop_m) {
+            // Edge Fill Crop: the window's corners on the screen, in this eye's pixels.
+            const float u = 1.0f - 2.0f * crop_m / place.size.width;
+            float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+            for (const float cu : {-u, u}) {
+                for (const float cv : {-1.0f, 1.0f}) {
+                    const auto p = Common::Diorama::CurvedDioramaPoint(
+                        cu, cv, place.size.width, place.size.height, place.curve_radius, 0.0f);
+                    const float cx = mvp[0] * p[0] + mvp[4] * p[1] + mvp[8] * p[2] + mvp[12];
+                    const float cy = mvp[1] * p[0] + mvp[5] * p[1] + mvp[9] * p[2] + mvp[13];
+                    const float cw = mvp[3] * p[0] + mvp[7] * p[1] + mvp[11] * p[2] + mvp[15];
+                    if (cw <= 0.0f) {
+                        continue;
+                    }
+                    const float px = (cx / cw * 0.5f + 0.5f) * static_cast<float>(eye_w);
+                    const float py = (-cy / cw * 0.5f + 0.5f) * static_cast<float>(eye_h);
+                    x0 = std::min(x0, px);
+                    x1 = std::max(x1, px);
+                    y0 = std::min(y0, py);
+                    y1 = std::max(y1, py);
+                }
+            }
+            const auto clampi = [](float v, uint32_t hi) {
+                return static_cast<int32_t>(std::clamp(v, 0.0f, static_cast<float>(hi)));
+            };
+            const int32_t l = clampi(std::floor(x0), eye_w), r = clampi(std::ceil(x1), eye_w);
+            const int32_t t = clampi(std::floor(y0), eye_h), b = clampi(std::ceil(y1), eye_h);
+            if (r > l && b > t) {
+                sc = {{static_cast<int32_t>(e * eye_w) + l, t},
+                      {static_cast<uint32_t>(r - l), static_cast<uint32_t>(b - t)}};
+            }
+        }
+        vk.vkCmdSetViewport(cmd, 0, 1, &vp);
+        vk.vkCmdSetScissor(cmd, 0, 1, &sc);
         renderer.Record(cmd, mvp, place.size.width, place.size.height, place.curve_radius, dist,
                         ipd, e, *view.stack, draw_cfg, view.slot, view.tex_scale,
-                        diorama ? nullptr : &shift_m[static_cast<std::size_t>(e)]);
+                        diorama ? nullptr : &shift[static_cast<std::size_t>(e)]);
     }
     vk.vkCmdEndRenderPass(cmd);
     if (queries) {

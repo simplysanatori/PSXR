@@ -243,8 +243,16 @@ bool LayerIntake::MakeSlot(Slot& s, uint32_t width, uint32_t height) {
     s.mask_w = (width + s.mask_step - 1) / s.mask_step;
     s.mask_h = (height + s.mask_step - 1) / s.mask_step;
     s.mask_words = (s.mask_w * s.mask_h + 3) / 4;
-    if (!vk->MakeBuffer(VkDeviceSize{s.mask_words} * 4 * CoreLayers::kMaxLayers,
-                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+    // Read by the CPU: cached memory where there is some (uncached, write-combined memory reads
+    // byte by byte took 40 ms a stack on the desktop's GPU), else any host-visible.
+    const VkDeviceSize mask_bytes = VkDeviceSize{s.mask_words} * 4 * CoreLayers::kMaxLayers;
+    const VkBufferUsageFlags mask_usage =
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (!vk->MakeBuffer(mask_bytes, mask_usage,
+                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+                            VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+                        &s.mask, &s.mask_memory, &s.mask_mapped) &&
+        !vk->MakeBuffer(mask_bytes, mask_usage,
                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                         &s.mask, &s.mask_memory, &s.mask_mapped)) {
         FreeSlot(s);
@@ -407,7 +415,6 @@ bool LayerIntake::Submit(const CoreLayers& in) {
     vk->vkBeginCommandBuffer(cmd, &bi);
     if (queries) {
         vk->vkCmdResetQueryPool(cmd, queries, 2 * index, 2);
-        vk->vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queries, 2 * index);
     }
     // The core's layers: its writes before (queue order), read by the pass.
     VkImageMemoryBarrier pre[2]{};
@@ -440,6 +447,10 @@ bool LayerIntake::Submit(const CoreLayers& in) {
     vk->vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 1, &filled, 0,
                              nullptr);
+    if (queries) {
+        // After the barriers: the pass's own time, not the wait for the core's work before it.
+        vk->vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, queries, 2 * index);
+    }
     vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
     vk->vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_layout, 0, 1, &s.set,
                                 0, nullptr);
@@ -466,7 +477,7 @@ bool LayerIntake::Submit(const CoreLayers& in) {
                              VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, 0, 0,
                              nullptr, 1, &to_host, 2, post);
     if (queries) {
-        vk->vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries, 2 * index + 1);
+        vk->vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, queries, 2 * index + 1);
     }
     vk->vkEndCommandBuffer(cmd);
     vk->vkResetFences(d, 1, &s.fence);
@@ -528,7 +539,11 @@ void LayerIntake::BuildStack(Slot& s) {
     st.height = s.mask_h;
     st.count = s.count;
     st.serial = s.serial;
-    const auto* bytes = static_cast<const uint8_t*>(s.mask_mapped);
+    // One copy out of the mapped memory, then the per-pixel work in ordinary memory.
+    thread_local std::vector<uint8_t> copy;
+    copy.resize(std::size_t{s.mask_words} * 4 * s.count);
+    std::memcpy(copy.data(), s.mask_mapped, copy.size());
+    const uint8_t* bytes = copy.data();
     const std::size_t px = std::size_t{s.mask_w} * s.mask_h;
     for (uint32_t i = 0; i < Common::Diorama::kMaxLayers; i++) {
         Common::Diorama::OwnedLayer& l = st.layers[i];

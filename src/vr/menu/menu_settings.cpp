@@ -184,11 +184,22 @@ std::vector<SettingRow> MakeRows() {
             row.also_shown_value = Keys::kStereoStyleDiorama;
             return row;
         };
+        const auto under_screen = [&](SettingRow row) {
+            row = under_separation(std::move(row));
+            row.also_shown_with = StereoStyle;
+            row.also_shown_value = Keys::kStereoStyleScreen;
+            return row;
+        };
         rows.push_back(under_separation(Choice(
             StereoStyle, Keys::kStereoStyle, MenuSection::Display, RowKind::Segmented, "3D Style",
             "How the layers are shown in 3D.", Keys::kStereoStyleDefault, Scope::PerGame,
             {{"Stereo Screen", Keys::kStereoStyleScreen, "3D on a flat screen, like a 3D TV."},
              {"Diorama", Keys::kStereoStyleDiorama, "Each layer floats at its own distance."}})));
+        rows.push_back(under_screen(Choice(
+            DominantEye, Keys::kDominantEye, MenuSection::Display, RowKind::Segmented,
+            "Dominant Eye", "Which eye sees the picture unshifted.", Keys::kDominantEyeDefault,
+            Scope::PerGame,
+            {{"Both Eyes", 0, "Both eyes shift a little."}, {"Left", 1, {}}, {"Right", 2, {}}})));
         rows.push_back(under_diorama(Choice(
             LayerThickness, Keys::kLayerThickness, MenuSection::Display, RowKind::Segmented,
             "Layer Thickness", "Makes the layers thick instead of flat.",
@@ -211,6 +222,14 @@ std::vector<SettingRow> MakeRows() {
             Row(InvertDepth, Keys::kInvertDepth, MenuSection::Display, RowKind::Switch,
                 "Invert Depth", "Puts the background in front.", Stored::Bool,
                 Keys::kInvertDepthDefault ? 1.0 : 0.0, Scope::PerGame)));
+        // Azahar's Overscan ("Shows the game's hidden edge.") is left out: the host has only the
+        // game's picture, nothing beyond it.
+        rows.push_back(under_screen(Choice(
+            EdgeFill, Keys::kEdgeFill, MenuSection::Display, RowKind::Segmented, "Edge Fill",
+            "What fills the gap at the screen's sides.", Keys::kEdgeFillDefault, Scope::PerGame,
+            {{"Stretch", Keys::kEdgeFillStretch, "Repeats the edge."},
+             {"Crop", Keys::kEdgeFillCrop, "Trims both sides."},
+             {"Black", Keys::kEdgeFillBlack, "Leaves it black."}})));
     }
 
     // ---- Edit Controls' own row, at the start of its bar (Boto VR's, f0bafa0d4d) ----
@@ -426,7 +445,7 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
         return Lock::CannotCurve;
     }
     // PSXR diorama: only a 2D game whose core hands over its layers.
-    if (row.id >= SettingId::LayerSeparation && row.id <= SettingId::InvertDepth &&
+    if (row.id >= SettingId::LayerSeparation && row.id <= SettingId::EdgeFill &&
         !state.layers_ok) {
         return state.game_3d ? Lock::Game3D : Lock::NoLayers;
     }
