@@ -882,6 +882,7 @@ if(USE_VULKAN)
     endif()
 	list(APPEND pcsx2GSSources
 		GS/Renderers/Vulkan/GSDeviceVK.cpp
+		GS/Renderers/Vulkan/GSFoveationVK.cpp
 		GS/Renderers/Vulkan/GSLsfg.cpp
 		GS/Renderers/Vulkan/GSRunEmitterVK.cpp
 		GS/Renderers/Vulkan/GSTextureVK.cpp
@@ -954,6 +955,7 @@ if(USE_VULKAN)
 	target_link_libraries(PCSX2 PRIVATE libretro-headers)
 	list(APPEND pcsx2GSHeaders
 		GS/Renderers/Vulkan/GSDeviceVK.h
+		GS/Renderers/Vulkan/GSFoveationVK.h
 		GS/Renderers/Vulkan/GSLsfg.h
 		GS/Renderers/Vulkan/GSRunEmitterVK.h
 		GS/Renderers/Vulkan/GSTextureVK.h

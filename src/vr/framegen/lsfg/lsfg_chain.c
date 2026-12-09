@@ -16,6 +16,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stddef.h>
 #include <string.h>
 
 #define LSFG_FORMAT VK_FORMAT_R8G8B8A8_UNORM
@@ -33,10 +34,10 @@ enum {
     DELTA_N = 3,
     FIRST_DELTA_LEVEL = 4,
     MAX_IMAGES = 192,
-    MAX_UBO = 48,
-    DESCRIPTORS_PER_TYPE = 4096,
+    MAX_UBO = 64,                 /* PSXR frame gen: a slot's blocks are its own (was 48) */
+    DESCRIPTORS_PER_TYPE = 12288, /* PSXR frame gen: 15 slots (was 4096 for 6) */
     FIXED_SETS = 64,
-    SETS_PER_SLOT = 112,
+    SETS_PER_SLOT = 128,          /* PSXR frame gen: 5 generate sets a slot (was 112) */
 };
 
 typedef struct {
@@ -57,6 +58,7 @@ typedef struct {
     struct {
         float ts;
         int fi, fis;
+        int slot; /* PSXR frame gen: -1, or the generation slot the block is its own */
     } key;
     VkDeviceSize off;
 } lubo;
@@ -320,9 +322,10 @@ typedef struct {
 /* The size check without C11's _Static_assert (MSVC's default C mode): a negative array size fails. */
 typedef char lsfg_lconst_is_48_bytes[(sizeof(lconst) == 48) ? 1 : -1];
 
-static VkDeviceSize ubo_get(lsfg_chain* c, float flow_scale, float ts, int fi, int fis) {
+static VkDeviceSize ubo_get(lsfg_chain* c, float flow_scale, float ts, int fi, int fis, int slot) {
     for (int i = 0; i < c->nubo; i++) {
-        if (c->ubo[i].key.ts == ts && c->ubo[i].key.fi == fi && c->ubo[i].key.fis == fis) {
+        if (c->ubo[i].key.ts == ts && c->ubo[i].key.fi == fi && c->ubo[i].key.fis == fis &&
+            c->ubo[i].key.slot == slot) {
             return c->ubo[i].off;
         }
     }
@@ -335,6 +338,7 @@ static VkDeviceSize ubo_get(lsfg_chain* c, float flow_scale, float ts, int fi, i
     u->key.ts = ts;
     u->key.fi = fi;
     u->key.fis = fis;
+    u->key.slot = slot;
     u->off = (VkDeviceSize)c->nubo * c->ustride;
     c->nubo++;
     lconst k = {{0, 0}, fi ? 1u : 0u, fis ? 1u : 0u, 0, 0, 1.0f / flow_scale, ts, 0.5f, {0, 0, 0}};
@@ -644,7 +648,7 @@ lsfg_chain* lsfg_chain_new(const lsfg_vk_ctx* ctx, const lsfg_modules* mods, VkE
     for (int i = 0; i < 2; i++) {
         c->mip_sets[i] = set_new(c, &c->mip_pass);
         w_begin(&w, c, c->mip_sets[i]);
-        w_ubo(&w, ubo_get(c, flow_scale, 0.0f, 0, 0));
+        w_ubo(&w, ubo_get(c, flow_scale, 0.0f, 0, 0, -1));
         w_samp(&w, c->samp);
         w_tex(&w, c->frames[i]);
         w_stores(&w, c->mip, MIPS);
@@ -751,7 +755,7 @@ lsfg_chain* lsfg_chain_new(const lsfg_vk_ctx* ctx, const lsfg_modules* mods, VkE
             w_stores(&w, c->beta_t2, 2);
             w_end(&w);
             w_begin(&w, c, c->beta_sets[3]);
-            w_ubo(&w, ubo_get(c, flow_scale, 0.5f, 0, 0));
+            w_ubo(&w, ubo_get(c, flow_scale, 0.5f, 0, 0, -1));
             w_samp(&w, c->samp);
             w_texs(&w, c->beta_t2, 2);
             w_stores(&w, c->beta_out, BETA_OUTPUTS);
@@ -791,7 +795,7 @@ lsfg_chain* lsfg_chain_new(const lsfg_vk_ctx* ctx, const lsfg_modules* mods, VkE
         }
         g->out = img_new(c, e, LSFG_MOTION_FORMAT);
         for (int s = 0; s < LSFG_GENERATION_SLOTS && !c->bad; s++) {
-            VkDeviceSize ub = ubo_get(c, flow_scale, slot_timestamp((size_t)s), prev == NULL, 0);
+            VkDeviceSize ub = ubo_get(c, flow_scale, slot_timestamp((size_t)s), prev == NULL, 0, s);
             for (int h = 0; h < HIST; h++) {
                 g->g[s].first[h] = set_new(c, &c->gamma_pass[0]);
             }
@@ -857,7 +861,7 @@ lsfg_chain* lsfg_chain_new(const lsfg_vk_ctx* ctx, const lsfg_modules* mods, VkE
         d->out1 = img_new(c, e, LSFG_MOTION_FORMAT);
         d->out2 = img_new(c, e, LSFG_MOTION_FORMAT);
         for (int s = 0; s < LSFG_GENERATION_SLOTS && !c->bad; s++) {
-            VkDeviceSize ub = ubo_get(c, flow_scale, slot_timestamp((size_t)s), 0, pg == NULL);
+            VkDeviceSize ub = ubo_get(c, flow_scale, slot_timestamp((size_t)s), 0, pg == NULL, s);
             for (int h = 0; h < HIST; h++) {
                 d->g[s].first[h] = set_new(c, &c->delta_pass[0]);
                 d->g[s].sixth[h] = set_new(c, &c->delta_pass[5]);
@@ -948,7 +952,7 @@ lsfg_chain* lsfg_chain_new(const lsfg_vk_ctx* ctx, const lsfg_modules* mods, VkE
     PASS(&c->gen_pass, LSFG_SH_GENERATE, {1, S_UBO}, {2, S_SMP}, {5, S_TEX}, {1, S_STO});
     c->out_ext = ext;
     for (int s = 0; s < LSFG_GENERATION_SLOTS && !c->bad; s++) {
-        VkDeviceSize ub = ubo_get(c, flow_scale, slot_timestamp((size_t)s), 0, 0);
+        VkDeviceSize ub = ubo_get(c, flow_scale, slot_timestamp((size_t)s), 0, 0, s);
         for (int t = 0; t < LSFG_MAX_GENERATIONS; t++) {
             for (int k = 0; k < 2 && !c->bad; k++) {
                 c->gen_sets[s][t][k] = set_new(c, &c->gen_pass);
@@ -1189,4 +1193,19 @@ void lsfg_chain_generate(lsfg_chain* c, VkCommandBuffer cb, uint64_t count, size
     cbar(c, cb);
     run(c, cb, &c->gen_pass, c->gen_sets[slot][gen][count % 2], groups(c->out_ext.width, 4),
         groups(c->out_ext.height, 4));
+}
+
+/* PSXR frame gen (extends Azahar's chain): a slot's frame at another time. */
+void lsfg_chain_set_timestamp(lsfg_chain* c, size_t ngen, size_t gen, float ts) {
+    if (!c || !c->umap || ngen < 1 || ngen > LSFG_MAX_GENERATIONS || gen >= ngen) {
+        return;
+    }
+    const int slot = (int)gen_slot(ngen, gen);
+    for (int i = 0; i < c->nubo; i++) {
+        lubo* u = &c->ubo[i];
+        if (u->key.slot == slot && u->key.ts != ts) {
+            u->key.ts = ts;
+            memcpy(c->umap + u->off + offsetof(lconst, timestamp), &ts, sizeof(ts));
+        }
+    }
 }

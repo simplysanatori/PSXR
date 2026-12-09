@@ -5,16 +5,19 @@
 // Lossless Scaling Frame Generation (LSFG) runner for AzaharVR's projection screen pass.
 //
 // PSXR frame gen: Azahar VR's FrameGen (src/frame_xr/vis/frame_gen.{h,cpp}, fix/super-res-stabilise
-// 3bb6fc016) on PSXR's shared VR host, on plain Vulkan. Kept from Azahar: the GPU check, the DLL
-// probe every 2 s (at once after Import Lossless.dll), a chain per eye (one mirrored for a mono
-// picture), the 45-frame wait before a rebuild for a new size, the pacer, the state for the menu,
-// the live rate. Changed for PSXR's presentation (one swapchain image drawn on the core's thread,
-// released at the pacing gate): Azahar runs every XR refresh and picks a slot by time; PSXR runs
-// once per new game picture and hands back every frame to show, the generated ones first and the
-// real one last, each with the time it may be released at (the release thread holds it until
-// then, then the pacing gate). The pacer's decision (how many frames to make) is taken once for
-// both eyes, so both eyes always get the same interpolation. The picture is copied into the chain
-// with a draw (any sampled image works, not only one with TRANSFER_SRC).
+// 3bb6fc016) on PSXR's shared VR host, on plain Vulkan, run as Azahar runs it: on the XR thread,
+// every refresh (Refresh = Azahar's Process). A new game picture is turned into the chain's next
+// frame and the generated ones (Azahar's pacer: 2x / 3x, or targets 60 / 90 / 120 capped at the
+// headset's rate, with its bypass); each refresh then shows the slot its time picks (Azahar's
+// PickSlot): a generated frame or the real one. Kept from Azahar: the GPU check, the DLL probe
+// every 2 s (at once after Import Lossless.dll), a chain per eye (one, mirrored, for a mono
+// picture), the 45-frame settle before a rebuild, the rate counter and the states.
+//
+// PSXR's part: the XR thread can't read the core's images (they are the core's, and its next frame
+// draws into them), so the core's thread copies each picture it shows into a ring of the runner's
+// own images (Stage, after the screen pass took it); Refresh takes the newest. The screen the XR
+// thread then shows is the runner's own swapchain, drawn each refresh (vr/framegen/
+// session_frame_gen.cpp). One pacer for both eyes: both always show the same slot.
 
 #pragma once
 
@@ -27,12 +30,17 @@
 
 namespace PSXR::VR::FrameGen {
 
-/// At most 3 generated frames and the real one.
-inline constexpr int kMaxOutputs = kFrameGenMaxGenerations + 1;
-
-struct Output {
-    CoreFrame frame;
-    int64_t not_before_ns = 0; ///< steady_clock; 0: at once
+/// What a refresh shows: an image per eye (the right one the left's for a mono picture), valid
+/// until the next Refresh.
+struct Shown {
+    VkImage image[2] = {};
+    VkImageView view[2] = {};
+    VkImageLayout layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL; ///< a staged picture: TRANSFER_SRC
+    uint32_t width = 0, height = 0;
+    bool stereo = false;
+    float aspect = 4.0f / 3.0f;
+    uint32_t scale = 1;
+    bool generated = false; ///< a generated frame (not the game's own)
 };
 
 class FrameGen {
@@ -46,19 +54,20 @@ public:
     void Init(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, VkPhysicalDevice gpu,
               VkDevice device, uint32_t queue_family, VkQueue queue, QueueLock* queue_lock);
 
-    /// The core's thread, once per frame the screen shows (after Super Resolution and the
-    /// Shader). 0: Frame Generation is off or can't run: show `in` as it is. Else `out[0..n-1]`
-    /// is what to show in order (the last is the real picture; `in`'s semaphores are waited on by
-    /// this pass or handed on in `out`). `unique_hz` is how many different pictures a second the
-    /// headset can show (the pacing gate's rate); `now_ns` steady_clock.
-    int Process(const CoreFrame& in, int64_t now_ns, uint32_t mode, uint32_t flow_pct,
-                float unique_hz, Output out[kMaxOutputs]);
+    /// The core's thread, for each frame the screen shows, after the screen pass's submit (its
+    /// semaphores are waited on there, so this submit comes after them in the queue): the eyes'
+    /// pictures into the ring for Refresh. Does nothing while `mode` is Off.
+    void Stage(const CoreFrame& in, uint32_t mode);
 
-    /// Waits for the last Process's GPU work.
-    void Idle();
-    /// The game stops: the chains go (their history is of this game).
+    /// The XR thread, every refresh (Azahar's Process): runs LSFG on a new staged picture and
+    /// picks the slot to show by `now_ns` (steady_clock). False: nothing to show this way (Off,
+    /// no DLL, an unsupported GPU, nothing staged yet): show the screen as usual. `display_hz`:
+    /// the headset's refresh rate (Azahar caps the output at it).
+    bool Refresh(int64_t now_ns, uint32_t mode, uint32_t flow_pct, float display_hz, Shown* out);
+
+    /// The game stops: the chains and the staged pictures go (they are of this game).
     void Reset();
-    /// The chains go (their history is of the game before) and every resource with them.
+    /// Every resource goes.
     void Destroy();
 
 private:

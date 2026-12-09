@@ -158,7 +158,6 @@ private:
         CoreFrame::EyeView view[2];
         float aspect = 4.0f / 3.0f;
         uint64_t picture = 0;
-        int64_t not_before_ns = 0; ///< PSXR frame gen: released no earlier (steady_clock)
     };
 
     bool CreateSession();
@@ -177,11 +176,15 @@ private:
     /// PSXR super resolution: the Super Resolution rows' pass over `in`, before the Shader (the
     /// core's thread; vr/post/session_super_res.cpp); true: `out` is the upscaled frame.
     bool UpscaleFrame(const CoreFrame& in, const std::string& game, CoreFrame* out);
-    /// PSXR frame gen: the Frame Generation rows' pass over the shown frame (the core's thread;
-    /// vr/framegen/session_frame_gen.cpp). 0: show `in`; else what to show, in order.
-    int GenerateFrames(const CoreFrame& in, FrameGen::Output out[FrameGen::kMaxOutputs]);
-    /// SubmitFrame's drawing and hand-off of one frame (PSXR frame gen: once per frame shown).
-    void PresentFrame(const CoreFrame& frame, int64_t not_before_ns);
+    /// SubmitFrame's drawing and hand-off (PSXR frame gen: split off; true: drawn).
+    bool PresentFrame(const CoreFrame& frame);
+    /// PSXR frame gen (vr/framegen/session_frame_gen.cpp): the core's thread hands the shown
+    /// frame to Frame Generation; the XR thread, each refresh, draws what it picks into its own
+    /// swapchain (true: show `fg_chain` this refresh instead of the screen's).
+    void StageFrame(const CoreFrame& shown);
+    bool FrameGenRefresh(const std::string& game, int64_t period_ns, bool should_render);
+    void FollowRefreshRate(uint32_t mode); ///< Frame Generation's 90 and 120 (the XR thread)
+    void DestroyFgChain();
     void Recentre(XrTime time); ///< the XR thread
     /// host3d, the XR thread: Window Parallax's move and MaxShift from the eyes against the
     /// screen's placement.
@@ -219,7 +222,11 @@ private:
     Post::PostProcess post; ///< PSXR shaders: the core's thread, like the presenter
     Post::SuperResPass super_res; ///< PSXR super resolution: the core's thread, before `post`
     std::chrono::steady_clock::time_point super_res_log_at{}; ///< PSXR super resolution
-    FrameGen::FrameGen frame_gen; ///< PSXR frame gen: the core's thread, after `post`
+    FrameGen::FrameGen frame_gen; ///< PSXR frame gen: Stage on the core's thread, Refresh on the XR one
+    ScreenPresenter fg_presenter;  ///< PSXR frame gen: the XR thread's draws into fg_chain
+    bool fg_presenter_ok = false;
+    std::mutex fg_mutex; ///< PSXR frame gen: a refresh's pick and draw against the game's stop
+    float fg_asked_hz = 0.0f;      ///< PSXR frame gen: the refresh rate it asked for (0: none)
     std::chrono::steady_clock::time_point post_log_at{}; ///< PSXR shaders
     XrActions actions;    ///< the XR thread, after CreateInstance
     bool actions_ok = false;
@@ -261,6 +268,7 @@ private:
     std::mutex screens_mutex;
     Chain chain;     ///< the producer acquires and the release thread releases only this one
     Chain old_chain; ///< the one before, on view until `chain` has an image
+    Chain fg_chain;  ///< PSXR frame gen: the XR thread's own screen swapchain
     bool old_chain_done = false; ///< `chain` was on view: `old_chain` may go (screens_mutex)
     /// Held by SubmitFrame throughout: the session's end waits for the frame being drawn.
     std::mutex produce_mutex;
