@@ -10,7 +10,7 @@ layout(push_constant) uniform PC {
     mat4 mvp;
     vec4 shape;   // x: half_w, y: half_h, z: curve_radius
     vec4 layer;   // x: u0, y: u1, z: array_layer, w: u_edge (0 or 1)
-    vec4 volume;
+    vec4 volume;  // y: z offset (m, toward the viewer), as the layer's
     vec4 flags;
 } pc;
 
@@ -26,12 +26,13 @@ void main() {
     float u = mix(pc.layer.x, pc.layer.y, cx);
     float v = cy * 2.0 - 1.0;
     vec3 p;
+    float z_off = pc.volume.y;
     if (pc.shape.z > 0.0) {
         float phi = u * pc.shape.x / pc.shape.z;
-        float r = pc.shape.z;
+        float r = max(0.05, pc.shape.z - z_off);
         p = vec3(r * sin(phi), v * pc.shape.y, pc.shape.z - r * cos(phi));
     } else {
-        p = vec3(u * pc.shape.x, v * pc.shape.y, 0.0);
+        p = vec3(u * pc.shape.x, v * pc.shape.y, z_off);
     }
     v_uv = vec2(pc.layer.w, 1.0 - cy);
     v_layer = pc.layer.z;

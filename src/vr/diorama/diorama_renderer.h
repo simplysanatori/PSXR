@@ -130,6 +130,10 @@ std::vector<ExtrudedWallVertex> BuildExtrudedWallVertices(
 struct LayerShift {
     std::array<float, Common::Diorama::kMaxLayers> shift_m{};
     bool stretch = false;
+    /// Each layer this much nearer than the one before it (by index), so layers on one curved
+    /// screen don't fight in depth: each is drawn as flat columns, and moved along the arc its
+    /// columns no longer meet the other layers' (they sag up to 0.2 mm at 45 degrees).
+    static constexpr float kStepM = 0.001f;
 };
 
 /// Vulkan GPU resources for 3D Diorama rendering inside a projection render pass.

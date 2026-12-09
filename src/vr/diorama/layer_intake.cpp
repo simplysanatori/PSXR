@@ -402,7 +402,8 @@ bool LayerIntake::Submit(const CoreLayers& in) {
     push.info[0] = count;
     push.info[1] = fill_bits;
     push.info[2] = (IsSrgb(in.format) ? 1u : 0u) | (fill ? 2u : 0u);
-    push.info[3] = kFillReach;
+    // In the layers' own pixels (the console's times the internal resolution).
+    push.info[3] = fill_reach.load(std::memory_order_relaxed) * ConsolePixelStep(in.height);
     push.mask_info[0] = s.mask_w;
     push.mask_info[1] = s.mask_h;
     push.mask_info[2] = s.mask_step;

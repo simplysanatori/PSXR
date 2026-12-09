@@ -465,7 +465,8 @@ void DioramaRenderer::Record(VkCommandBuffer cmd, const std::array<float, 16>& m
         if (DioramaSkipLayer(l, cfg)) {
             continue;
         }
-        const float z_off = Common::Diorama::LayerZOffsetMeters(l, cfg, span_m);
+        const float z_off = Common::Diorama::LayerZOffsetMeters(l, cfg, span_m) +
+                            (shift ? LayerShift::kStepM * static_cast<float>(i) : 0.0f); // PSXR
         const bool is_relief =
             cfg.volume == Common::Diorama::VolumeMode::BasRelief && !l.is_backdrop && !l.is_hud;
         const bool is_extruded = is_extruded_mode && !l.is_backdrop && !l.is_hud;
@@ -479,11 +480,29 @@ void DioramaRenderer::Record(VkCommandBuffer cmd, const std::array<float, 16>& m
         const float window = DioramaWindowScale(z_off, screen_distance_m);
         DioramaPushConstants pc{};
         pc.mvp = mvp;
-        if (shift) {
-            // PSXR: mvp * translate(x): the screen's x axis is the model's first column.
+        if (shift && shift->shift_m[i] != 0.0f) {
             const float x = shift->shift_m[i];
-            for (int r = 0; r < 4; r++) {
-                pc.mvp[12 + r] += x * mvp[r];
+            if (curve_radius > 0.0f) {
+                // PSXR: along a curved screen's arc: mvp * T(0,0,R) * RotY(-x/R) * T(0,0,-R)
+                // (CurvedDioramaPoint's angle phi becomes phi + x/R).
+                const float a = -x / curve_radius;
+                const float c = std::cos(a), s = std::sin(a), R = curve_radius;
+                const std::array<float, 16> m{c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0,
+                                              -R * s, 0, R - R * c, 1};
+                for (int col = 0; col < 4; col++) {
+                    for (int row = 0; row < 4; row++) {
+                        float sum = 0.0f;
+                        for (int k = 0; k < 4; k++) {
+                            sum += mvp[k * 4 + row] * m[col * 4 + k];
+                        }
+                        pc.mvp[col * 4 + row] = sum;
+                    }
+                }
+            } else {
+                // PSXR: mvp * translate(x): the screen's x axis is the model's first column.
+                for (int r = 0; r < 4; r++) {
+                    pc.mvp[12 + r] += x * mvp[r];
+                }
             }
         }
         pc.shape = {screen_width_m * 0.5f * (curve_radius > 0.0f ? 1.0f : window),
@@ -530,6 +549,7 @@ void DioramaRenderer::Record(VkCommandBuffer cmd, const std::array<float, 16>& m
             const float du = 2.0f * moved / screen_width_m; // in the layer's u (half width 1)
             DioramaPushConstants sp = pc;
             sp.shape = {screen_width_m * 0.5f, screen_height_m * 0.5f, curve_radius, 0.0f};
+            sp.volume[1] = z_off; // edge_strip.vert: the layer's own depth
             sp.layer = moved > 0.0f ? std::array<float, 4>{-1.0f - du, -1.0f, static_cast<float>(i), 0.0f}
                                     : std::array<float, 4>{1.0f, 1.0f - du, static_cast<float>(i), 1.0f};
             vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, impl->strip_pipeline);

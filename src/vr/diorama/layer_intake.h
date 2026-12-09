@@ -14,7 +14,9 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -72,6 +74,12 @@ public:
     /// its pass; it can be copied from) and its alpha copy (Acquire's stack); null: none.
     VkImage NewestImage() const;
 
+    /// How far FillHidden reaches, console pixels (Azahar's kFillReach unless set: Stereo Screen
+    /// moves a layer farther with Dominant Eye at high Layer Separation). Any thread.
+    void SetFillReach(uint32_t pixels) {
+        fill_reach.store(std::clamp<uint32_t>(pixels, kFillReach, 64), std::memory_order_relaxed);
+    }
+
     /// FillHidden on (the default; PSXR_DIORAMA_FILL=0 turns it off, for the slit count).
     void SetFill(bool on) {
         fill = on;
@@ -120,6 +128,7 @@ private:
     VkCommandPool command_pool = VK_NULL_HANDLE;
     VkQueryPool queries = VK_NULL_HANDLE; ///< two per slot
     bool fill = true;
+    std::atomic<uint32_t> fill_reach{kFillReach};
 
     mutable std::mutex mutex; ///< drawn, latest, the slots' meta
     std::array<Slot, kSlots> slots{};

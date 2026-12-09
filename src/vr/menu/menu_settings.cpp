@@ -158,7 +158,10 @@ std::vector<SettingRow> MakeRows() {
         rows.push_back(std::move(key));
     }
 
-    // ---- PSXR diorama: 2D games' layers, Azahar VR's rows (tab_menu.cpp: names, choices,
+    // ---- PSXR diorama: one block, kept apart for the merge. Owner's layout (2026-12-09): it goes
+    // into Graphics under the Stereoscopic 3D header (host3d lane), offered when the core reports
+    // <prefix>_has_3d false, greyed out while 3D Depth is Off (that row is not on this branch).
+    // 2D games' layers, Azahar VR's rows (tab_menu.cpp: names, choices,
     // tooltips; Layer Separation's tooltip and the choice tips approved there). The rest drop down
     // under Layer Separation while it is above 0, the Diorama's under 3D Style: Diorama. ----
     {

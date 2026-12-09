@@ -534,7 +534,9 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
     std::array<Vis::LayerShift, 2> shift{};
     Common::Diorama::Config draw_cfg = cfg;
     float crop_m = 0.0f; // each side of the screen, both eyes
-    if (!diorama) {
+    if (diorama) {
+        intake.SetFillReach(LayerIntake::kFillReach); // Azahar's
+    } else {
         const StereoScreenRows rows = ReadStereoScreen(*settings, game);
         const auto dominant = static_cast<Common::LayerDepth::DominantEye>(rows.dominant_eye);
         const Common::Diorama::OwnedStack& st = *view.stack;
@@ -571,6 +573,15 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
                 crop_m = std::max(crop_m, std::abs(eye.shift_m[i]));
             }
         }
+        // FillHidden must reach as far as one eye sees past a layer's edge: the most any layer
+        // moves for one eye, in console pixels.
+        float most_px = 0.0f;
+        for (const auto& eye : shift) {
+            for (const float m : eye.shift_m) {
+                most_px = std::max(most_px, std::abs(m) / place.size.width * width_px);
+            }
+        }
+        intake.SetFillReach(static_cast<uint32_t>(std::ceil(most_px)) + 1);
         const bool stretch = rows.edge_fill ==
                              static_cast<uint32_t>(Common::LayerDepth::EdgeMode::Stretch);
         shift[0].stretch = shift[1].stretch = stretch;
@@ -623,8 +634,10 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
                                        InvertRigid(FromPose(eyes[e].pose)));
         const Mat mvp = Multiply(view_proj, model);
         VkRect2D sc{{static_cast<int32_t>(e * eye_w), 0}, {eye_w, eye_h}};
-        if (crop_m > 0.0f && place.size.width > 2.0f * crop_m) {
-            // Edge Fill Crop: the window's corners on the screen, in this eye's pixels.
+        if (!diorama && place.size.width > 2.0f * crop_m) {
+            // Stereo Screen: each eye's picture is the screen's frame (Azahar's are the game's
+            // picture, as wide as ever: a layer moved out past its edge is cut there), Edge Fill
+            // Crop's window narrower. Its corners on the screen, in this eye's pixels.
             const float u = 1.0f - 2.0f * crop_m / place.size.width;
             float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
             for (const float cu : {-u, u}) {
