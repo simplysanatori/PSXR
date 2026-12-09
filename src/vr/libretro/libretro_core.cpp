@@ -1395,6 +1395,7 @@ bool LibretroCore::Run()
     auto window_start = run_start;
     unsigned window_presented = presented_start;
     const auto elapsed = [&]() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - run_start).count(); };
+    bool last_dupe = false;
     for (unsigned i = 0; i < spec.frames && (spec.seconds <= 0.0 || elapsed() < spec.seconds);)
     {
       // CoreControl's requests, between two retro_runs.
@@ -1414,13 +1415,18 @@ bool LibretroCore::Run()
       }
       if (resumed.exchange(false))
         next = std::chrono::steady_clock::now(); // no catching up on the paused time
-      if (spec.pace && !fast_forward)
+      // Fast Forward drops the pacing while the core makes pictures. A core that paces itself (ARMSX2)
+      // answers an early retro_run with a dupe: that one is paced, so its frame count doesn't run away.
+      if (spec.pace && (!fast_forward || last_dupe))
       {
+        if (fast_forward)
+          next = std::max(next, std::chrono::steady_clock::now()); // no catching up on the unpaced frames
         next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(frame_time);
         std::this_thread::sleep_until(next);
       }
       const unsigned presented_before = session.frames_presented;
       RunFrames(1);
+      last_dupe = session.frames_presented == presented_before;
       if (spec.idle_us && session.frames_presented == presented_before)
         std::this_thread::sleep_for(std::chrono::microseconds(spec.idle_us));
       if (spec.seconds > 0.0)
