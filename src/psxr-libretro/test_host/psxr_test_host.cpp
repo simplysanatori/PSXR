@@ -1,13 +1,28 @@
 // SPDX-FileCopyrightText: 2026 PSXR contributors
 // SPDX-License-Identifier: GPL-3.0
 
-// Headless libretro test host for the PSXR cores. Loads a core with dlopen, makes the Vulkan instance itself,
-// lets the core pick its device through negotiation interface v2 (create_device2 + our vkCreateDevice wrapper),
-// runs N frames, checks a serialize/unserialize round trip and dumps the last frame to a PNG.
+// Headless libretro test host for PSXR. One process, one VkInstance and one VkDevice, several cores in turn.
 //
-//   psxr_test_host <core.so> <game> <system dir> <save dir> <frames> <out.png> [--no-serialize]
+// The host makes the instance and (in shared mode) the device before any core loads, with the union of what the
+// cores ask for. Each core then gets that device whichever way it negotiates:
+//  - negotiation v2 (create_device2): our create_device_wrapper returns the shared device;
+//  - negotiation v1 (create_device): the core calls vkCreateDevice through the get_instance_proc_addr we hand it,
+//    which returns the shared device (vkDestroyDevice/vkDestroyInstance on shared handles are no-ops);
+//  - no negotiation: the device goes straight into retro_hw_render_interface_vulkan.
+// Every request is checked against the shared device (extensions, queues, features) and mismatches are logged.
 //
-// Exit code 0 when the core loaded, booted, presented frames and the last one is not black.
+// --probe instead lets each core create its own device (passed through, destroyed after the run) and logs the full
+// create info, which is how the union table below was built.
+//
+//   psxr_test_host [global options] --run key=value... [--run key=value...]
+//     global: --sys DIR --save DIR --validate --probe --keep-loaded --no-restore-signals
+//     run:    core=PATH game=PATH frames=N png=PATH opt=KEY=VALUE (repeatable)
+//             press=FRAME:LEN:btn+btn (repeatable)  mash=FROM:TO:PERIOD:btn+btn (repeatable)
+//             vr=off|stereo|hmd  vrtest=PREFIX (pose/stereo experiment at the end, PNGs PREFIX-*.png)
+//             state_at=N state=PATH (save a state at frame N) | load_state=PATH (load before frame 0)
+//   psxr_test_host <core.so> <game> <system dir> <save dir> <frames> <out.png> [--no-serialize]   (old form)
+//
+// Exit code 0 when every run loaded, presented frames and dumped a non-black frame.
 
 #include "libretro.h"
 
@@ -15,20 +30,739 @@
 #include "vulkan/vulkan.h"
 
 #include "libretro_vulkan.h"
+#include "psxr_libretro_vr.h"
 
 #include <zlib.h>
 
 #include <algorithm>
+#include <chrono>
+#include <climits>
+#include <thread>
+#include <cmath>
+#include <csignal>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <dlfcn.h>
+#include <fstream>
+#include <map>
 #include <mutex>
+#include <set>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace {
+
+//////////////////////////////////////////////////////////////////////////
+// Logging
+//////////////////////////////////////////////////////////////////////////
+
+std::string s_tag = "host";
+
+void Log(const char* fmt, ...)
+{
+  std::va_list ap;
+  va_start(ap, fmt);
+  std::fprintf(stderr, "[host:%s] ", s_tag.c_str());
+  std::vfprintf(stderr, fmt, ap);
+  std::fputc('\n', stderr);
+  va_end(ap);
+}
+
+void CoreLog(enum retro_log_level level, const char* fmt, ...)
+{
+  static const char* names[] = {"debug", "info", "warn", "error"};
+  if (level == RETRO_LOG_DEBUG)
+    return;
+  std::va_list ap;
+  va_start(ap, fmt);
+  std::fprintf(stderr, "[%s:%s] ", s_tag.c_str(), names[std::min<int>(level, 3)]);
+  std::vfprintf(stderr, fmt, ap);
+  va_end(ap);
+}
+
+//////////////////////////////////////////////////////////////////////////
+// Global options
+//////////////////////////////////////////////////////////////////////////
+
+struct Options
+{
+  std::string system_dir;
+  std::string save_dir;
+  bool validate = false;
+  bool probe = false;
+  bool keep_loaded = false;
+  bool restore_signals = true;
+};
+Options s_opt;
+
+//////////////////////////////////////////////////////////////////////////
+// Vulkan: one instance, one device
+//////////////////////////////////////////////////////////////////////////
+
+struct Vk
+{
+  void* loader = nullptr;
+  PFN_vkGetInstanceProcAddr GetInstanceProcAddr = nullptr;
+  PFN_vkGetDeviceProcAddr GetDeviceProcAddr = nullptr;
+  PFN_vkCreateInstance CreateInstance = nullptr;
+  PFN_vkEnumerateInstanceVersion EnumerateInstanceVersion = nullptr;
+  PFN_vkDestroyInstance DestroyInstance = nullptr;
+  PFN_vkEnumeratePhysicalDevices EnumeratePhysicalDevices = nullptr;
+  PFN_vkGetPhysicalDeviceProperties GetPhysicalDeviceProperties = nullptr;
+  PFN_vkGetPhysicalDeviceFeatures2 GetPhysicalDeviceFeatures2 = nullptr;
+  PFN_vkGetPhysicalDeviceQueueFamilyProperties GetPhysicalDeviceQueueFamilyProperties = nullptr;
+  PFN_vkGetPhysicalDeviceMemoryProperties GetPhysicalDeviceMemoryProperties = nullptr;
+  PFN_vkEnumerateDeviceExtensionProperties EnumerateDeviceExtensionProperties = nullptr;
+  PFN_vkCreateDevice CreateDevice = nullptr;
+  PFN_vkCreateDebugUtilsMessengerEXT CreateDebugUtilsMessengerEXT = nullptr;
+  PFN_vkDestroyDebugUtilsMessengerEXT DestroyDebugUtilsMessengerEXT = nullptr;
+
+  PFN_vkDestroyDevice DestroyDevice = nullptr;
+  PFN_vkDeviceWaitIdle DeviceWaitIdle = nullptr;
+  PFN_vkGetDeviceQueue GetDeviceQueue = nullptr;
+  PFN_vkCreateCommandPool CreateCommandPool = nullptr;
+  PFN_vkDestroyCommandPool DestroyCommandPool = nullptr;
+  PFN_vkAllocateCommandBuffers AllocateCommandBuffers = nullptr;
+  PFN_vkBeginCommandBuffer BeginCommandBuffer = nullptr;
+  PFN_vkEndCommandBuffer EndCommandBuffer = nullptr;
+  PFN_vkCmdPipelineBarrier CmdPipelineBarrier = nullptr;
+  PFN_vkCmdCopyImageToBuffer CmdCopyImageToBuffer = nullptr;
+  PFN_vkQueueSubmit QueueSubmit = nullptr;
+  PFN_vkQueueWaitIdle QueueWaitIdle = nullptr;
+  PFN_vkCreateBuffer CreateBuffer = nullptr;
+  PFN_vkDestroyBuffer DestroyBuffer = nullptr;
+  PFN_vkGetBufferMemoryRequirements GetBufferMemoryRequirements = nullptr;
+  PFN_vkAllocateMemory AllocateMemory = nullptr;
+  PFN_vkFreeMemory FreeMemory = nullptr;
+  PFN_vkBindBufferMemory BindBufferMemory = nullptr;
+  PFN_vkMapMemory MapMemory = nullptr;
+  PFN_vkUnmapMemory UnmapMemory = nullptr;
+
+  uint32_t api_version = VK_API_VERSION_1_1; // instance apiVersion
+  uint32_t device_version = VK_API_VERSION_1_1; // min(instance, physical device)
+  VkInstance instance = VK_NULL_HANDLE;
+  VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
+  VkPhysicalDevice gpu = VK_NULL_HANDLE;
+  std::set<std::string> available_device_extensions;
+
+  // Shared device (shared mode) or the current core's own device (probe mode).
+  VkDevice device = VK_NULL_HANDLE;
+  bool device_is_shared = false;
+  std::vector<std::string> device_extensions;
+  std::vector<std::pair<uint32_t, uint32_t>> device_queues; // family, count
+  VkQueue queue = VK_NULL_HANDLE;
+  uint32_t queue_family = 0;
+  std::mutex queue_mutex;
+};
+Vk s_vk;
+
+std::map<std::string, unsigned> s_validation_errors;   // per core tag
+std::map<std::string, unsigned> s_validation_warnings; // per core tag
+std::map<int32_t, unsigned> s_validation_seen;         // message id -> count
+
+VKAPI_ATTR VkBool32 VKAPI_CALL DebugMessenger(VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+                                              VkDebugUtilsMessageTypeFlagsEXT types,
+                                              const VkDebugUtilsMessengerCallbackDataEXT* data, void* user)
+{
+  const bool error = (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) != 0;
+  (error ? s_validation_errors : s_validation_warnings)[s_tag]++;
+  // Print the first three of each message id, count the rest.
+  if (s_validation_seen[data->messageIdNumber]++ < 3)
+  {
+    std::fprintf(stderr, "[vvl:%s:%s] %s\n", s_tag.c_str(), error ? "ERROR" : "warn",
+                 data->pMessage ? data->pMessage : "");
+  }
+  return VK_FALSE;
+}
+
+bool LoadVulkan()
+{
+  Vk& vk = s_vk;
+  vk.loader = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+  if (!vk.loader)
+  {
+    Log("dlopen(libvulkan.so.1) failed: %s", dlerror());
+    return false;
+  }
+  vk.GetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(vk.loader, "vkGetInstanceProcAddr"));
+  if (!vk.GetInstanceProcAddr)
+    return false;
+  vk.CreateInstance = reinterpret_cast<PFN_vkCreateInstance>(vk.GetInstanceProcAddr(nullptr, "vkCreateInstance"));
+  vk.EnumerateInstanceVersion =
+    reinterpret_cast<PFN_vkEnumerateInstanceVersion>(vk.GetInstanceProcAddr(nullptr, "vkEnumerateInstanceVersion"));
+  return vk.CreateInstance != nullptr;
+}
+
+template<typename T>
+void LoadInstanceFunc(T& ptr, const char* name)
+{
+  ptr = reinterpret_cast<T>(s_vk.GetInstanceProcAddr(s_vk.instance, name));
+  if (!ptr)
+    Log("missing instance function %s", name);
+}
+
+template<typename T>
+void LoadDeviceFunc(T& ptr, const char* name)
+{
+  ptr = reinterpret_cast<T>(s_vk.GetDeviceProcAddr(s_vk.device, name));
+  if (!ptr)
+    Log("missing device function %s", name);
+}
+
+bool CreateInstance()
+{
+  Vk& vk = s_vk;
+
+  // PPSSPP adopts an instance and assumes min(loader version, 1.4) for it (VulkanContext::DetectInstanceApiVersion),
+  // so the instance is made at that version too.
+  uint32_t loader_version = VK_API_VERSION_1_0;
+  if (vk.EnumerateInstanceVersion)
+    vk.EnumerateInstanceVersion(&loader_version);
+  vk.api_version = std::min<uint32_t>(loader_version & 0xFFFFF000u, VK_API_VERSION_1_4);
+
+  VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
+  app.pApplicationName = "psxr_test_host";
+  app.pEngineName = "PSXR";
+  app.apiVersion = vk.api_version;
+
+  std::vector<const char*> layers;
+  // VK_KHR_surface: PPSSPP enables VK_KHR_swapchain and friends on the device, which depend on it.
+  std::vector<const char*> extensions = {VK_KHR_SURFACE_EXTENSION_NAME};
+  if (s_opt.validate)
+  {
+    layers.push_back("VK_LAYER_KHRONOS_validation");
+    extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+  }
+
+  VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+  ici.pApplicationInfo = &app;
+  ici.enabledLayerCount = static_cast<uint32_t>(layers.size());
+  ici.ppEnabledLayerNames = layers.data();
+  ici.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
+  ici.ppEnabledExtensionNames = extensions.data();
+  const VkResult res = vk.CreateInstance(&ici, nullptr, &vk.instance);
+  if (res != VK_SUCCESS)
+  {
+    Log("vkCreateInstance failed: %d", static_cast<int>(res));
+    return false;
+  }
+  Log("instance api %u.%u%s", VK_API_VERSION_MAJOR(vk.api_version), VK_API_VERSION_MINOR(vk.api_version),
+      s_opt.validate ? ", validation layer on" : "");
+
+  LoadInstanceFunc(vk.DestroyInstance, "vkDestroyInstance");
+  LoadInstanceFunc(vk.EnumeratePhysicalDevices, "vkEnumeratePhysicalDevices");
+  LoadInstanceFunc(vk.GetPhysicalDeviceProperties, "vkGetPhysicalDeviceProperties");
+  LoadInstanceFunc(vk.GetPhysicalDeviceFeatures2, "vkGetPhysicalDeviceFeatures2");
+  LoadInstanceFunc(vk.GetPhysicalDeviceQueueFamilyProperties, "vkGetPhysicalDeviceQueueFamilyProperties");
+  LoadInstanceFunc(vk.GetPhysicalDeviceMemoryProperties, "vkGetPhysicalDeviceMemoryProperties");
+  LoadInstanceFunc(vk.EnumerateDeviceExtensionProperties, "vkEnumerateDeviceExtensionProperties");
+  LoadInstanceFunc(vk.CreateDevice, "vkCreateDevice");
+  LoadInstanceFunc(vk.GetDeviceProcAddr, "vkGetDeviceProcAddr");
+
+  if (s_opt.validate)
+  {
+    LoadInstanceFunc(vk.CreateDebugUtilsMessengerEXT, "vkCreateDebugUtilsMessengerEXT");
+    LoadInstanceFunc(vk.DestroyDebugUtilsMessengerEXT, "vkDestroyDebugUtilsMessengerEXT");
+    VkDebugUtilsMessengerCreateInfoEXT mci = {VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
+    mci.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+    mci.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+                      VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+    mci.pfnUserCallback = DebugMessenger;
+    if (vk.CreateDebugUtilsMessengerEXT)
+      vk.CreateDebugUtilsMessengerEXT(vk.instance, &mci, nullptr, &vk.messenger);
+  }
+
+  uint32_t count = 0;
+  vk.EnumeratePhysicalDevices(vk.instance, &count, nullptr);
+  std::vector<VkPhysicalDevice> gpus(count);
+  vk.EnumeratePhysicalDevices(vk.instance, &count, gpus.data());
+  if (gpus.empty())
+  {
+    Log("no Vulkan physical devices");
+    return false;
+  }
+
+  // PSXR_TEST_GPU picks a device by name substring (e.g. "llvmpipe"), otherwise the first.
+  vk.gpu = gpus[0];
+  const char* want = std::getenv("PSXR_TEST_GPU");
+  for (VkPhysicalDevice gpu : gpus)
+  {
+    VkPhysicalDeviceProperties props;
+    vk.GetPhysicalDeviceProperties(gpu, &props);
+    if (want && std::strstr(props.deviceName, want))
+      vk.gpu = gpu;
+  }
+
+  VkPhysicalDeviceProperties props;
+  vk.GetPhysicalDeviceProperties(vk.gpu, &props);
+  vk.device_version = std::min<uint32_t>(vk.api_version, props.apiVersion & 0xFFFFF000u);
+  Log("GPU: %s (device api %u.%u, effective %u.%u)", props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion),
+      VK_API_VERSION_MINOR(props.apiVersion), VK_API_VERSION_MAJOR(vk.device_version),
+      VK_API_VERSION_MINOR(vk.device_version));
+
+  uint32_t ext_count = 0;
+  vk.EnumerateDeviceExtensionProperties(vk.gpu, nullptr, &ext_count, nullptr);
+  std::vector<VkExtensionProperties> exts(ext_count);
+  vk.EnumerateDeviceExtensionProperties(vk.gpu, nullptr, &ext_count, exts.data());
+  for (const VkExtensionProperties& e : exts)
+    vk.available_device_extensions.insert(e.extensionName);
+  return true;
+}
+
+//////////////////////////////////////////////////////////////////////////
+// Feature structs: what the host knows how to check and enable
+//////////////////////////////////////////////////////////////////////////
+
+struct FeatureStruct
+{
+  VkStructureType stype;
+  size_t size;
+  const char* name;
+  const char* extension; // nullptr: core-only struct
+  uint32_t promoted;     // core version that has it (0: extension only)
+};
+
+#define FS(stype, type, ext, promoted) {stype, sizeof(type), #type, ext, promoted}
+const FeatureStruct kFeatureStructs[] = {
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, VkPhysicalDeviceVulkan11Features, nullptr, VK_API_VERSION_1_2),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, VkPhysicalDeviceVulkan12Features, nullptr, VK_API_VERSION_1_2),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, VkPhysicalDeviceVulkan13Features, nullptr, VK_API_VERSION_1_3),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES, VkPhysicalDeviceVulkan14Features, nullptr, VK_API_VERSION_1_4),
+  // Promoted to 1.1
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES, VkPhysicalDevice16BitStorageFeatures, "VK_KHR_16bit_storage", VK_API_VERSION_1_1),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES, VkPhysicalDeviceMultiviewFeatures, "VK_KHR_multiview", VK_API_VERSION_1_1),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VARIABLE_POINTERS_FEATURES, VkPhysicalDeviceVariablePointersFeatures, "VK_KHR_variable_pointers", VK_API_VERSION_1_1),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SAMPLER_YCBCR_CONVERSION_FEATURES, VkPhysicalDeviceSamplerYcbcrConversionFeatures, "VK_KHR_sampler_ycbcr_conversion", VK_API_VERSION_1_1),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DRAW_PARAMETERS_FEATURES, VkPhysicalDeviceShaderDrawParametersFeatures, "VK_KHR_shader_draw_parameters", VK_API_VERSION_1_1),
+  // Promoted to 1.2
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES, VkPhysicalDevice8BitStorageFeatures, "VK_KHR_8bit_storage", VK_API_VERSION_1_2),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES, VkPhysicalDeviceShaderAtomicInt64Features, "VK_KHR_shader_atomic_int64", VK_API_VERSION_1_2),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES, VkPhysicalDeviceShaderFloat16Int8Features, "VK_KHR_shader_float16_int8", VK_API_VERSION_1_2),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES, VkPhysicalDeviceDescriptorIndexingFeatures, "VK_EXT_descriptor_indexing", VK_API_VERSION_1_2),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES, VkPhysicalDeviceScalarBlockLayoutFeatures, "VK_EXT_scalar_block_layout", VK_API_VERSION_1_2),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGELESS_FRAMEBUFFER_FEATURES, VkPhysicalDeviceImagelessFramebufferFeatures, "VK_KHR_imageless_framebuffer", VK_API_VERSION_1_2),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES, VkPhysicalDeviceUniformBufferStandardLayoutFeatures, "VK_KHR_uniform_buffer_standard_layout", VK_API_VERSION_1_2),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES, VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures, "VK_KHR_shader_subgroup_extended_types", VK_API_VERSION_1_2),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SEPARATE_DEPTH_STENCIL_LAYOUTS_FEATURES, VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures, "VK_KHR_separate_depth_stencil_layouts", VK_API_VERSION_1_2),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES, VkPhysicalDeviceHostQueryResetFeatures, "VK_EXT_host_query_reset", VK_API_VERSION_1_2),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES, VkPhysicalDeviceTimelineSemaphoreFeatures, "VK_KHR_timeline_semaphore", VK_API_VERSION_1_2),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES, VkPhysicalDeviceBufferDeviceAddressFeatures, "VK_KHR_buffer_device_address", VK_API_VERSION_1_2),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES, VkPhysicalDeviceVulkanMemoryModelFeatures, "VK_KHR_vulkan_memory_model", VK_API_VERSION_1_2),
+  // Promoted to 1.3
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES, VkPhysicalDeviceDynamicRenderingFeatures, "VK_KHR_dynamic_rendering", VK_API_VERSION_1_3),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES, VkPhysicalDeviceSynchronization2Features, "VK_KHR_synchronization2", VK_API_VERSION_1_3),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES, VkPhysicalDeviceMaintenance4Features, "VK_KHR_maintenance4", VK_API_VERSION_1_3),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES, VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures, "VK_EXT_shader_demote_to_helper_invocation", VK_API_VERSION_1_3),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_CREATION_CACHE_CONTROL_FEATURES, VkPhysicalDevicePipelineCreationCacheControlFeatures, "VK_EXT_pipeline_creation_cache_control", VK_API_VERSION_1_3),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES, VkPhysicalDeviceSubgroupSizeControlFeatures, "VK_EXT_subgroup_size_control", VK_API_VERSION_1_3),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_ROBUSTNESS_FEATURES, VkPhysicalDeviceImageRobustnessFeatures, "VK_EXT_image_robustness", VK_API_VERSION_1_3),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_TERMINATE_INVOCATION_FEATURES, VkPhysicalDeviceShaderTerminateInvocationFeatures, "VK_KHR_shader_terminate_invocation", VK_API_VERSION_1_3),
+  // Promoted to 1.4
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES, VkPhysicalDeviceDynamicRenderingLocalReadFeatures, "VK_KHR_dynamic_rendering_local_read", VK_API_VERSION_1_4),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINE_RASTERIZATION_FEATURES, VkPhysicalDeviceLineRasterizationFeatures, "VK_EXT_line_rasterization", VK_API_VERSION_1_4),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INDEX_TYPE_UINT8_FEATURES, VkPhysicalDeviceIndexTypeUint8Features, "VK_EXT_index_type_uint8", VK_API_VERSION_1_4),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES, VkPhysicalDeviceMaintenance5Features, "VK_KHR_maintenance5", VK_API_VERSION_1_4),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_6_FEATURES, VkPhysicalDeviceMaintenance6Features, "VK_KHR_maintenance6", VK_API_VERSION_1_4),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES, VkPhysicalDeviceVertexAttributeDivisorFeatures, "VK_EXT_vertex_attribute_divisor", VK_API_VERSION_1_4),
+  // Extension only
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT, VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT, "VK_EXT_fragment_shader_interlock", 0),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT, VkPhysicalDeviceProvokingVertexFeaturesEXT, "VK_EXT_provoking_vertex", 0),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_FEATURES_EXT, VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT, "VK_EXT_rasterization_order_attachment_access", 0),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_FEATURES_EXT, VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT, "VK_EXT_attachment_feedback_loop_layout", 0),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_DYNAMIC_STATE_FEATURES_EXT, VkPhysicalDeviceAttachmentFeedbackLoopDynamicStateFeaturesEXT, "VK_EXT_attachment_feedback_loop_dynamic_state", 0),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT, VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT, "VK_EXT_swapchain_maintenance1", 0),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT, VkPhysicalDeviceCustomBorderColorFeaturesEXT, "VK_EXT_custom_border_color", 0),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT, VkPhysicalDeviceDepthClipEnableFeaturesEXT, "VK_EXT_depth_clip_enable", 0),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT, VkPhysicalDeviceExtendedDynamicStateFeaturesEXT, "VK_EXT_extended_dynamic_state", 0),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT, VkPhysicalDeviceRobustness2FeaturesEXT, "VK_EXT_robustness2", 0),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR, VkPhysicalDevicePresentIdFeaturesKHR, "VK_KHR_present_id", 0),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR, VkPhysicalDevicePresentWaitFeaturesKHR, "VK_KHR_present_wait", 0),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_MODE_FIFO_LATEST_READY_FEATURES_KHR, VkPhysicalDevicePresentModeFifoLatestReadyFeaturesKHR, "VK_KHR_present_mode_fifo_latest_ready", 0),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT, VkPhysicalDeviceFaultFeaturesEXT, "VK_EXT_device_fault", 0),
+};
+#undef FS
+
+const FeatureStruct* FindFeatureStruct(VkStructureType stype)
+{
+  for (const FeatureStruct& fs : kFeatureStructs)
+  {
+    if (fs.stype == stype)
+      return &fs;
+  }
+  return nullptr;
+}
+
+// Feature structs are { sType, pNext, VkBool32... }.
+constexpr size_t kFeatureHeader = offsetof(VkPhysicalDeviceMultiviewFeatures, multiview);
+size_t BoolCount(size_t size)
+{
+  return (size - kFeatureHeader) / sizeof(VkBool32);
+}
+VkBool32* Bools(void* s)
+{
+  return reinterpret_cast<VkBool32*>(static_cast<uint8_t*>(s) + kFeatureHeader);
+}
+const VkBool32* Bools(const void* s)
+{
+  return reinterpret_cast<const VkBool32*>(static_cast<const uint8_t*>(s) + kFeatureHeader);
+}
+
+// Features the host never turns on by itself: robustness costs speed, and no core asked for it in the probes.
+void ClearExcluded(VkStructureType stype, void* s)
+{
+  switch (stype)
+  {
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2:
+      static_cast<VkPhysicalDeviceFeatures2*>(s)->features.robustBufferAccess = VK_FALSE;
+      break;
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES:
+      static_cast<VkPhysicalDeviceVulkan13Features*>(s)->robustImageAccess = VK_FALSE;
+      break;
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_ROBUSTNESS_FEATURES:
+      static_cast<VkPhysicalDeviceImageRobustnessFeatures*>(s)->robustImageAccess = VK_FALSE;
+      break;
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT:
+    {
+      // nullDescriptor stays: ARMSX2 asks for it.
+      auto* r = static_cast<VkPhysicalDeviceRobustness2FeaturesEXT*>(s);
+      r->robustBufferAccess2 = r->robustImageAccess2 = VK_FALSE;
+      break;
+    }
+    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES:
+      // Protected memory needs protected-capable queues; nothing here uses it.
+      static_cast<VkPhysicalDeviceVulkan11Features*>(s)->protectedMemory = VK_FALSE;
+      break;
+    default:
+      break;
+  }
+}
+
+// Supported bits for one struct type, queried on its own.
+std::vector<uint8_t> QuerySupported(const FeatureStruct& fs)
+{
+  std::vector<uint8_t> s(fs.size, 0);
+  reinterpret_cast<VkBaseOutStructure*>(s.data())->sType = fs.stype;
+  VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+  f2.pNext = s.data();
+  s_vk.GetPhysicalDeviceFeatures2(s_vk.gpu, &f2);
+  return s;
+}
+
+// What the cores asked for in --probe on the desktop (RTX 3080, NVIDIA 1.4) and the arm64 build's needs; filtered
+// by what the device has. PSXR's XR host adds the OpenXR runtime's xrGetVulkanDeviceExtensionsKHR list to this.
+const char* const kUnionExtensions[] = {
+  // PS1 (DuckStation)
+  "VK_EXT_memory_budget", "VK_KHR_get_memory_requirements2", "VK_KHR_bind_memory2", "VK_KHR_dedicated_allocation",
+  "VK_KHR_driver_properties", "VK_KHR_depth_stencil_resolve", "VK_KHR_create_renderpass2", "VK_KHR_dynamic_rendering",
+  "VK_KHR_dynamic_rendering_local_read", "VK_KHR_push_descriptor", "VK_EXT_external_memory_host",
+  "VK_EXT_fragment_shader_interlock", "VK_KHR_maintenance4", "VK_EXT_rasterization_order_attachment_access",
+  // PS2 (ARMSX2); swapchain_maintenance1 left out (needs instance VK_EXT_surface_maintenance1; ARMSX2 only takes it
+  // when present)
+  "VK_KHR_push_descriptor", "VK_EXT_provoking_vertex", "VK_KHR_calibrated_timestamps",
+  "VK_EXT_attachment_feedback_loop_layout", "VK_EXT_line_rasterization", "VK_EXT_device_fault",
+  "VK_EXT_descriptor_indexing", "VK_KHR_vulkan_memory_model", "VK_EXT_robustness2",
+  "VK_ARM_rasterization_order_attachment_access",
+  // PSP (PPSSPP): it asks for the swapchain set even with no surface; a windowed PSXR needs them anyway
+  "VK_KHR_swapchain", "VK_KHR_present_id", "VK_KHR_present_wait", "VK_KHR_present_mode_fifo_latest_ready",
+};
+
+bool HaveExtension(const std::vector<std::string>& list, const char* name)
+{
+  return std::find(list.begin(), list.end(), name) != list.end();
+}
+
+// Chain of feature structs for the shared device: everything supported in Vulkan11..14 (up to the device version)
+// and in the extension-only structs of enabled extensions, minus ClearExcluded.
+struct FeatureChain
+{
+  VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+  std::vector<std::vector<uint8_t>> structs;
+
+  void Build(const std::vector<std::string>& extensions)
+  {
+    for (const FeatureStruct& fs : kFeatureStructs)
+    {
+      bool want;
+      if (!fs.extension)
+        want = s_vk.device_version >= fs.promoted; // VulkanXYFeatures
+      else if (fs.promoted && s_vk.device_version >= fs.promoted)
+        want = false; // covered by VulkanXYFeatures; the spec forbids both in one chain
+      else
+        want = HaveExtension(extensions, fs.extension);
+      if (fs.stype == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES ||
+          fs.stype == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES)
+        want = s_vk.device_version >= VK_API_VERSION_1_2;
+      if (want)
+      {
+        structs.push_back(std::vector<uint8_t>(fs.size, 0));
+        reinterpret_cast<VkBaseOutStructure*>(structs.back().data())->sType = fs.stype;
+      }
+    }
+    void** next = &f2.pNext;
+    for (auto& s : structs)
+    {
+      *next = s.data();
+      next = reinterpret_cast<void**>(&reinterpret_cast<VkBaseOutStructure*>(s.data())->pNext);
+    }
+    s_vk.GetPhysicalDeviceFeatures2(s_vk.gpu, &f2);
+    ClearExcluded(f2.sType, &f2);
+    for (auto& s : structs)
+      ClearExcluded(reinterpret_cast<VkBaseOutStructure*>(s.data())->sType, s.data());
+  }
+};
+
+void LogCreateInfo(const VkDeviceCreateInfo* ci)
+{
+  Log("  %u extensions:", ci->enabledExtensionCount);
+  for (uint32_t i = 0; i < ci->enabledExtensionCount; i++)
+    Log("    %s", ci->ppEnabledExtensionNames[i]);
+  for (uint32_t i = 0; i < ci->queueCreateInfoCount; i++)
+    Log("  queue family %u x%u", ci->pQueueCreateInfos[i].queueFamilyIndex, ci->pQueueCreateInfos[i].queueCount);
+
+  auto log_bools = [](const char* name, const VkBool32* b, size_t n) {
+    std::string on;
+    for (size_t i = 0; i < n; i++)
+    {
+      if (b[i])
+        on += " " + std::to_string(i);
+    }
+    Log("  %s: %s", name, on.empty() ? "(none)" : on.c_str());
+  };
+  if (ci->pEnabledFeatures)
+    log_bools("VkPhysicalDeviceFeatures fields on", reinterpret_cast<const VkBool32*>(ci->pEnabledFeatures),
+              sizeof(VkPhysicalDeviceFeatures) / sizeof(VkBool32));
+  for (auto* s = static_cast<const VkBaseInStructure*>(ci->pNext); s; s = s->pNext)
+  {
+    if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2)
+    {
+      log_bools("VkPhysicalDeviceFeatures2 fields on",
+                reinterpret_cast<const VkBool32*>(&reinterpret_cast<const VkPhysicalDeviceFeatures2*>(s)->features),
+                sizeof(VkPhysicalDeviceFeatures) / sizeof(VkBool32));
+      continue;
+    }
+    const FeatureStruct* fs = FindFeatureStruct(s->sType);
+    if (fs)
+      log_bools(fs->name, Bools(s), BoolCount(fs->size));
+    else
+      Log("  pNext sType %d (not a feature struct the host knows)", static_cast<int>(s->sType));
+  }
+}
+
+// Is a core's device request a subset of the shared device? Returns the number of mismatches.
+unsigned CheckRequest(VkPhysicalDevice gpu, const VkDeviceCreateInfo* ci)
+{
+  unsigned bad = 0;
+  if (gpu != s_vk.gpu)
+  {
+    Log("  MISMATCH: core picked another physical device");
+    bad++;
+  }
+  for (uint32_t i = 0; i < ci->enabledExtensionCount; i++)
+  {
+    if (!HaveExtension(s_vk.device_extensions, ci->ppEnabledExtensionNames[i]))
+    {
+      Log("  MISMATCH: extension %s not on the shared device", ci->ppEnabledExtensionNames[i]);
+      bad++;
+    }
+  }
+  for (uint32_t i = 0; i < ci->queueCreateInfoCount; i++)
+  {
+    const VkDeviceQueueCreateInfo& q = ci->pQueueCreateInfos[i];
+    bool ok = false;
+    for (auto [family, count] : s_vk.device_queues)
+      ok |= (family == q.queueFamilyIndex && count >= q.queueCount);
+    if (!ok)
+    {
+      Log("  MISMATCH: queue family %u x%u not on the shared device", q.queueFamilyIndex, q.queueCount);
+      bad++;
+    }
+  }
+
+  // Features: requested must be supported and not one the host leaves off. Since the host enables every supported
+  // feature of every struct it chains (minus ClearExcluded), that makes it a subset.
+  auto check = [&](const char* name, VkStructureType stype, const VkBool32* req, size_t n) {
+    const FeatureStruct* fs = FindFeatureStruct(stype);
+    std::vector<uint8_t> sup;
+    const VkBool32* sup_bools;
+    VkPhysicalDeviceFeatures2 f2 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+    if (stype == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2)
+    {
+      s_vk.GetPhysicalDeviceFeatures2(s_vk.gpu, &f2);
+      ClearExcluded(stype, &f2);
+      sup_bools = reinterpret_cast<const VkBool32*>(&f2.features);
+    }
+    else
+    {
+      sup = QuerySupported(*fs);
+      ClearExcluded(stype, sup.data());
+      sup_bools = Bools(sup.data());
+      if (fs->extension && !(fs->promoted && s_vk.device_version >= fs->promoted) &&
+          !HaveExtension(s_vk.device_extensions, fs->extension))
+      {
+        Log("  MISMATCH: %s chained but %s is not on the shared device", name, fs->extension);
+        bad++;
+      }
+    }
+    for (size_t i = 0; i < n; i++)
+    {
+      if (req[i] && !sup_bools[i])
+      {
+        Log("  MISMATCH: %s field %zu requested, not enabled on the shared device", name, i);
+        bad++;
+      }
+    }
+  };
+  if (ci->pEnabledFeatures)
+    check("VkPhysicalDeviceFeatures", VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+          reinterpret_cast<const VkBool32*>(ci->pEnabledFeatures), sizeof(VkPhysicalDeviceFeatures) / sizeof(VkBool32));
+  for (auto* s = static_cast<const VkBaseInStructure*>(ci->pNext); s; s = s->pNext)
+  {
+    if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2)
+    {
+      check("VkPhysicalDeviceFeatures2", s->sType,
+            reinterpret_cast<const VkBool32*>(&reinterpret_cast<const VkPhysicalDeviceFeatures2*>(s)->features),
+            sizeof(VkPhysicalDeviceFeatures) / sizeof(VkBool32));
+    }
+    else if (const FeatureStruct* fs = FindFeatureStruct(s->sType))
+    {
+      check(fs->name, s->sType, Bools(s), BoolCount(fs->size));
+    }
+    else
+    {
+      Log("  UNCHECKED: pNext sType %d", static_cast<int>(s->sType));
+    }
+  }
+  return bad;
+}
+
+void LoadDeviceFunctions()
+{
+  Vk& vk = s_vk;
+  LoadDeviceFunc(vk.DestroyDevice, "vkDestroyDevice");
+  LoadDeviceFunc(vk.DeviceWaitIdle, "vkDeviceWaitIdle");
+  LoadDeviceFunc(vk.GetDeviceQueue, "vkGetDeviceQueue");
+  LoadDeviceFunc(vk.CreateCommandPool, "vkCreateCommandPool");
+  LoadDeviceFunc(vk.DestroyCommandPool, "vkDestroyCommandPool");
+  LoadDeviceFunc(vk.AllocateCommandBuffers, "vkAllocateCommandBuffers");
+  LoadDeviceFunc(vk.BeginCommandBuffer, "vkBeginCommandBuffer");
+  LoadDeviceFunc(vk.EndCommandBuffer, "vkEndCommandBuffer");
+  LoadDeviceFunc(vk.CmdPipelineBarrier, "vkCmdPipelineBarrier");
+  LoadDeviceFunc(vk.CmdCopyImageToBuffer, "vkCmdCopyImageToBuffer");
+  LoadDeviceFunc(vk.QueueSubmit, "vkQueueSubmit");
+  LoadDeviceFunc(vk.QueueWaitIdle, "vkQueueWaitIdle");
+  LoadDeviceFunc(vk.CreateBuffer, "vkCreateBuffer");
+  LoadDeviceFunc(vk.DestroyBuffer, "vkDestroyBuffer");
+  LoadDeviceFunc(vk.GetBufferMemoryRequirements, "vkGetBufferMemoryRequirements");
+  LoadDeviceFunc(vk.AllocateMemory, "vkAllocateMemory");
+  LoadDeviceFunc(vk.FreeMemory, "vkFreeMemory");
+  LoadDeviceFunc(vk.BindBufferMemory, "vkBindBufferMemory");
+  LoadDeviceFunc(vk.MapMemory, "vkMapMemory");
+  LoadDeviceFunc(vk.UnmapMemory, "vkUnmapMemory");
+}
+
+uint32_t GraphicsQueueFamily()
+{
+  uint32_t count = 0;
+  s_vk.GetPhysicalDeviceQueueFamilyProperties(s_vk.gpu, &count, nullptr);
+  std::vector<VkQueueFamilyProperties> props(count);
+  s_vk.GetPhysicalDeviceQueueFamilyProperties(s_vk.gpu, &count, props.data());
+  for (uint32_t i = 0; i < count; i++)
+  {
+    if ((props[i].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) ==
+        (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT))
+      return i;
+  }
+  return 0;
+}
+
+// The shared device, made before any core loads.
+bool CreateSharedDevice()
+{
+  Vk& vk = s_vk;
+  for (const char* name : kUnionExtensions)
+  {
+    if (vk.available_device_extensions.count(name))
+    {
+      if (!HaveExtension(vk.device_extensions, name))
+        vk.device_extensions.push_back(name);
+    }
+    else
+    {
+      Log("union extension %s not available here, left out", name);
+    }
+  }
+
+  FeatureChain chain;
+  chain.Build(vk.device_extensions);
+
+  // Graphics+compute family, two queues, and one on the first compute-only family with timestamps: PCSX2's
+  // GSDeviceVK takes the latter for its spin queue (or a second graphics queue when there is none).
+  uint32_t qcount = 0;
+  vk.GetPhysicalDeviceQueueFamilyProperties(vk.gpu, &qcount, nullptr);
+  std::vector<VkQueueFamilyProperties> qprops(qcount);
+  vk.GetPhysicalDeviceQueueFamilyProperties(vk.gpu, &qcount, qprops.data());
+  vk.queue_family = GraphicsQueueFamily();
+  const uint32_t nqueues = std::min<uint32_t>(2, qprops[vk.queue_family].queueCount);
+  static const float priorities[2] = {1.0f, 0.0f};
+  std::vector<VkDeviceQueueCreateInfo> qcis;
+  VkDeviceQueueCreateInfo qci = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+  qci.queueFamilyIndex = vk.queue_family;
+  qci.queueCount = nqueues;
+  qci.pQueuePriorities = priorities;
+  qcis.push_back(qci);
+  vk.device_queues = {{vk.queue_family, nqueues}};
+  for (uint32_t i = 0; i < qcount; i++)
+  {
+    if ((qprops[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && !(qprops[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) &&
+        qprops[i].timestampValidBits)
+    {
+      qci.queueFamilyIndex = i;
+      qci.queueCount = 1;
+      qci.pQueuePriorities = &priorities[1];
+      qcis.push_back(qci);
+      vk.device_queues.push_back({i, 1});
+      break;
+    }
+  }
+
+  std::vector<const char*> names;
+  for (const std::string& e : vk.device_extensions)
+    names.push_back(e.c_str());
+  VkDeviceCreateInfo dci = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+  dci.pNext = &chain.f2;
+  dci.queueCreateInfoCount = static_cast<uint32_t>(qcis.size());
+  dci.pQueueCreateInfos = qcis.data();
+  dci.enabledExtensionCount = static_cast<uint32_t>(names.size());
+  dci.ppEnabledExtensionNames = names.data();
+
+  std::string qdesc;
+  for (auto [family, count] : vk.device_queues)
+    qdesc += " " + std::to_string(family) + "x" + std::to_string(count);
+  Log("shared device: %zu extensions, %zu feature structs, queues%s", names.size(), chain.structs.size() + 1,
+      qdesc.c_str());
+  for (const char* n : names)
+    Log("  %s", n);
+  if (std::getenv("PSXR_TEST_VERBOSE"))
+    LogCreateInfo(&dci);
+  const VkResult res = vk.CreateDevice(vk.gpu, &dci, nullptr, &vk.device);
+  if (res != VK_SUCCESS)
+  {
+    Log("vkCreateDevice (shared) failed: %d", static_cast<int>(res));
+    return false;
+  }
+  vk.device_is_shared = true;
+  LoadDeviceFunctions();
+  vk.GetDeviceQueue(vk.device, vk.queue_family, 0, &vk.queue);
+  return true;
+}
+
+//////////////////////////////////////////////////////////////////////////
+// Per-core session
+//////////////////////////////////////////////////////////////////////////
 
 struct Core
 {
@@ -53,307 +787,267 @@ struct Core
 #undef CORE_FUNC
 };
 
-struct Vk
+struct Press
 {
-  void* loader = nullptr;
-  PFN_vkGetInstanceProcAddr GetInstanceProcAddr = nullptr;
-  PFN_vkGetDeviceProcAddr GetDeviceProcAddr = nullptr;
-  PFN_vkCreateInstance CreateInstance = nullptr;
-  PFN_vkDestroyInstance DestroyInstance = nullptr;
-  PFN_vkEnumeratePhysicalDevices EnumeratePhysicalDevices = nullptr;
-  PFN_vkGetPhysicalDeviceProperties GetPhysicalDeviceProperties = nullptr;
-  PFN_vkGetPhysicalDeviceMemoryProperties GetPhysicalDeviceMemoryProperties = nullptr;
-  PFN_vkCreateDevice CreateDevice = nullptr;
-  PFN_vkDestroyDevice DestroyDevice = nullptr;
-  PFN_vkDeviceWaitIdle DeviceWaitIdle = nullptr;
-  PFN_vkCreateCommandPool CreateCommandPool = nullptr;
-  PFN_vkDestroyCommandPool DestroyCommandPool = nullptr;
-  PFN_vkAllocateCommandBuffers AllocateCommandBuffers = nullptr;
-  PFN_vkBeginCommandBuffer BeginCommandBuffer = nullptr;
-  PFN_vkEndCommandBuffer EndCommandBuffer = nullptr;
-  PFN_vkCmdPipelineBarrier CmdPipelineBarrier = nullptr;
-  PFN_vkCmdCopyImageToBuffer CmdCopyImageToBuffer = nullptr;
-  PFN_vkQueueSubmit QueueSubmit = nullptr;
-  PFN_vkQueueWaitIdle QueueWaitIdle = nullptr;
-  PFN_vkCreateBuffer CreateBuffer = nullptr;
-  PFN_vkDestroyBuffer DestroyBuffer = nullptr;
-  PFN_vkGetBufferMemoryRequirements GetBufferMemoryRequirements = nullptr;
-  PFN_vkAllocateMemory AllocateMemory = nullptr;
-  PFN_vkFreeMemory FreeMemory = nullptr;
-  PFN_vkBindBufferMemory BindBufferMemory = nullptr;
-  PFN_vkMapMemory MapMemory = nullptr;
-  PFN_vkUnmapMemory UnmapMemory = nullptr;
-  PFN_vkGetDeviceQueue GetDeviceQueue = nullptr;
-
-  VkInstance instance = VK_NULL_HANDLE;
-  VkPhysicalDevice gpu = VK_NULL_HANDLE;
-  VkDevice device = VK_NULL_HANDLE;
-  VkQueue queue = VK_NULL_HANDLE;
-  uint32_t queue_family = 0;
-  std::mutex queue_mutex;
-  uint32_t device_extension_count = 0;
+  unsigned from, to, period, len;
+  unsigned mask;
 };
 
-struct Host
+struct RunSpec
 {
-  Core core;
-  Vk vk;
-  std::string system_dir;
-  std::string save_dir;
+  std::string core, game, png, vrtest, state, load_state;
+  unsigned frames = 300;
+  unsigned state_at = 0;
+  std::map<std::string, std::string> options;
+  std::vector<Press> presses;
+  unsigned vr_status = 0;
+  bool pace = false; // real time at the core's fps (ARMSX2 boots on its own thread while retro_run dupes)
+};
 
+struct Pose
+{
+  float yaw_deg = 0.0f;
+  float pitch_deg = 0.0f;
+  float ipd = 0.064f;
+};
+
+struct Session
+{
+  const RunSpec* spec = nullptr;
+  Core core;
   retro_hw_render_callback hw = {};
   bool hw_requested = false;
   const retro_hw_render_context_negotiation_interface_vulkan* negotiation = nullptr;
   retro_hw_render_interface_vulkan vk_interface = {};
+  bool own_device = false; // probe mode: a device made for this core only
+  unsigned device_mismatches = 0;
+  unsigned destroy_device_calls = 0;
 
   retro_vulkan_image last_image = {};
   bool have_image = false;
-  unsigned frame_width = 0;
-  unsigned frame_height = 0;
-  unsigned frames_presented = 0;
-  unsigned frames_duped = 0;
+  unsigned frame_width = 0, frame_height = 0;
+  unsigned frames_presented = 0, frames_duped = 0;
   size_t audio_frames = 0;
+  unsigned frame = 0;
+
+  std::map<std::string, std::string> options;  // host overrides
+  std::map<std::string, std::string> defaults; // first value of each SET_VARIABLES entry
+  bool options_changed = false;
+  std::vector<std::string> option_storage;
+
+  // VR
+  unsigned vr_status = 0;
+  Pose pose;
+  unsigned vr_status_calls = 0, vr_frame_state_calls = 0, vr_head_pose_calls = 0, views_calls = 0;
+  std::vector<retro_video_view> views;
+  unsigned views_flags = 0;
 };
+Session* s_session = nullptr;
 
-Host s_host;
+// get_instance_proc_addr handed to cores: vkCreateDevice returns the shared device.
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL HostGetInstanceProcAddr(VkInstance instance, const char* name);
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL HostGetDeviceProcAddr(VkDevice device, const char* name);
 
-void Log(const char* fmt, ...)
+VkDevice DeviceForCore(VkPhysicalDevice gpu, const VkDeviceCreateInfo* ci)
 {
-  std::va_list ap;
-  va_start(ap, fmt);
-  std::fputs("[host] ", stderr);
-  std::vfprintf(stderr, fmt, ap);
-  std::fputc('\n', stderr);
-  va_end(ap);
-}
-
-void CoreLog(enum retro_log_level level, const char* fmt, ...)
-{
-  static const char* names[] = {"debug", "info", "warn", "error"};
-  if (level == RETRO_LOG_DEBUG)
-    return;
-  std::va_list ap;
-  va_start(ap, fmt);
-  std::fprintf(stderr, "[core:%s] ", names[std::min<int>(level, 3)]);
-  std::vfprintf(stderr, fmt, ap);
-  va_end(ap);
-}
-
-//////////////////////////////////////////////////////////////////////////
-// Vulkan
-//////////////////////////////////////////////////////////////////////////
-
-bool LoadVulkan()
-{
-  Vk& vk = s_host.vk;
-  vk.loader = dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
-  if (!vk.loader)
+  Session& s = *s_session;
+  Log("core asks for a device:");
+  LogCreateInfo(ci);
+  if (s_opt.probe)
   {
-    Log("dlopen(libvulkan.so.1) failed: %s", dlerror());
-    return false;
-  }
-
-  vk.GetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(vk.loader, "vkGetInstanceProcAddr"));
-  vk.CreateInstance = reinterpret_cast<PFN_vkCreateInstance>(vk.GetInstanceProcAddr(nullptr, "vkCreateInstance"));
-  return vk.GetInstanceProcAddr && vk.CreateInstance;
-}
-
-template<typename T>
-void LoadInstanceFunc(T& ptr, const char* name)
-{
-  ptr = reinterpret_cast<T>(s_host.vk.GetInstanceProcAddr(s_host.vk.instance, name));
-  if (!ptr)
-    Log("missing instance function %s", name);
-}
-
-template<typename T>
-void LoadDeviceFunc(T& ptr, const char* name)
-{
-  ptr = reinterpret_cast<T>(s_host.vk.GetDeviceProcAddr(s_host.vk.device, name));
-  if (!ptr)
-    Log("missing device function %s", name);
-}
-
-bool CreateInstance()
-{
-  Vk& vk = s_host.vk;
-
-  VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
-  app.pApplicationName = "psxr_test_host";
-  app.apiVersion = VK_API_VERSION_1_1;
-  if (s_host.negotiation && s_host.negotiation->get_application_info)
-  {
-    if (const VkApplicationInfo* core_app = s_host.negotiation->get_application_info())
+    VkDevice device = VK_NULL_HANDLE;
+    const VkResult res = s_vk.CreateDevice(gpu, ci, nullptr, &device);
+    if (res != VK_SUCCESS)
     {
-      app = *core_app;
-      app.apiVersion = std::max<uint32_t>(app.apiVersion, VK_API_VERSION_1_1);
+      Log("vkCreateDevice failed: %d", static_cast<int>(res));
+      return VK_NULL_HANDLE;
     }
+    s_vk.device = device;
+    s_vk.device_is_shared = false;
+    s_vk.device_extensions.assign(ci->ppEnabledExtensionNames,
+                                  ci->ppEnabledExtensionNames + ci->enabledExtensionCount);
+    s.own_device = true;
+    return device;
   }
 
-  VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
-  ici.pApplicationInfo = &app;
-  if (vk.CreateInstance(&ici, nullptr, &vk.instance) != VK_SUCCESS)
-  {
-    Log("vkCreateInstance failed");
-    return false;
-  }
-
-  LoadInstanceFunc(vk.DestroyInstance, "vkDestroyInstance");
-  LoadInstanceFunc(vk.EnumeratePhysicalDevices, "vkEnumeratePhysicalDevices");
-  LoadInstanceFunc(vk.GetPhysicalDeviceProperties, "vkGetPhysicalDeviceProperties");
-  LoadInstanceFunc(vk.GetPhysicalDeviceMemoryProperties, "vkGetPhysicalDeviceMemoryProperties");
-  LoadInstanceFunc(vk.CreateDevice, "vkCreateDevice");
-  LoadInstanceFunc(vk.GetDeviceProcAddr, "vkGetDeviceProcAddr");
-
-  uint32_t count = 0;
-  vk.EnumeratePhysicalDevices(vk.instance, &count, nullptr);
-  std::vector<VkPhysicalDevice> gpus(count);
-  vk.EnumeratePhysicalDevices(vk.instance, &count, gpus.data());
-  if (gpus.empty())
-  {
-    Log("no Vulkan physical devices");
-    return false;
-  }
-
-  // PSXR_TEST_GPU picks a device by name substring (e.g. "llvmpipe"), otherwise the first.
-  vk.gpu = gpus[0];
-  const char* want = std::getenv("PSXR_TEST_GPU");
-  for (VkPhysicalDevice gpu : gpus)
-  {
-    VkPhysicalDeviceProperties props;
-    vk.GetPhysicalDeviceProperties(gpu, &props);
-    Log("GPU: %s (api %u.%u)", props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion),
-        VK_API_VERSION_MINOR(props.apiVersion));
-    if (want && std::strstr(props.deviceName, want))
-      vk.gpu = gpu;
-  }
-
-  VkPhysicalDeviceProperties props;
-  vk.GetPhysicalDeviceProperties(vk.gpu, &props);
-  Log("using GPU: %s", props.deviceName);
-  return true;
+  s.device_mismatches += CheckRequest(gpu, ci);
+  Log("returning the shared device (%u mismatches)", s.device_mismatches);
+  return s_vk.device;
 }
 
-// What a frontend's wrapper does: take the core's create info, add its own needs, create the device.
-VkDevice CreateDeviceWrapper(VkPhysicalDevice gpu, void* opaque, const VkDeviceCreateInfo* create_info)
+VkDevice CreateDeviceWrapper(VkPhysicalDevice gpu, void* opaque, const VkDeviceCreateInfo* ci)
 {
-  Vk& vk = s_host.vk;
-  Log("core asks for %u device extensions:", create_info->enabledExtensionCount);
-  for (uint32_t i = 0; i < create_info->enabledExtensionCount; i++)
-    Log("  %s", create_info->ppEnabledExtensionNames[i]);
-  vk.device_extension_count = create_info->enabledExtensionCount;
-
-  VkDevice device = VK_NULL_HANDLE;
-  const VkResult res = vk.CreateDevice(gpu, create_info, nullptr, &device);
-  if (res != VK_SUCCESS)
-  {
-    Log("vkCreateDevice failed: %d", static_cast<int>(res));
-    return VK_NULL_HANDLE;
-  }
-
-  vk.device = device;
-  return device;
+  return DeviceForCore(gpu, ci);
 }
 
-void LoadDeviceFunctions()
+VKAPI_ATTR VkResult VKAPI_CALL HostCreateDevice(VkPhysicalDevice gpu, const VkDeviceCreateInfo* ci,
+                                                const VkAllocationCallbacks* alloc, VkDevice* out)
 {
-  Vk& vk = s_host.vk;
-  LoadDeviceFunc(vk.DestroyDevice, "vkDestroyDevice");
-  LoadDeviceFunc(vk.DeviceWaitIdle, "vkDeviceWaitIdle");
-  LoadDeviceFunc(vk.CreateCommandPool, "vkCreateCommandPool");
-  LoadDeviceFunc(vk.DestroyCommandPool, "vkDestroyCommandPool");
-  LoadDeviceFunc(vk.AllocateCommandBuffers, "vkAllocateCommandBuffers");
-  LoadDeviceFunc(vk.BeginCommandBuffer, "vkBeginCommandBuffer");
-  LoadDeviceFunc(vk.EndCommandBuffer, "vkEndCommandBuffer");
-  LoadDeviceFunc(vk.CmdPipelineBarrier, "vkCmdPipelineBarrier");
-  LoadDeviceFunc(vk.CmdCopyImageToBuffer, "vkCmdCopyImageToBuffer");
-  LoadDeviceFunc(vk.QueueSubmit, "vkQueueSubmit");
-  LoadDeviceFunc(vk.QueueWaitIdle, "vkQueueWaitIdle");
-  LoadDeviceFunc(vk.CreateBuffer, "vkCreateBuffer");
-  LoadDeviceFunc(vk.DestroyBuffer, "vkDestroyBuffer");
-  LoadDeviceFunc(vk.GetBufferMemoryRequirements, "vkGetBufferMemoryRequirements");
-  LoadDeviceFunc(vk.AllocateMemory, "vkAllocateMemory");
-  LoadDeviceFunc(vk.FreeMemory, "vkFreeMemory");
-  LoadDeviceFunc(vk.BindBufferMemory, "vkBindBufferMemory");
-  LoadDeviceFunc(vk.MapMemory, "vkMapMemory");
-  LoadDeviceFunc(vk.UnmapMemory, "vkUnmapMemory");
-  LoadDeviceFunc(vk.GetDeviceQueue, "vkGetDeviceQueue");
+  *out = DeviceForCore(gpu, ci);
+  return *out ? VK_SUCCESS : VK_ERROR_INITIALIZATION_FAILED;
+}
+
+VKAPI_ATTR void VKAPI_CALL HostDestroyDevice(VkDevice device, const VkAllocationCallbacks* alloc)
+{
+  if (device == s_vk.device)
+  {
+    Log("core called vkDestroyDevice on the frontend's device: ignored");
+    return;
+  }
+  reinterpret_cast<PFN_vkDestroyDevice>(s_vk.GetDeviceProcAddr(device, "vkDestroyDevice"))(device, alloc);
+}
+
+VKAPI_ATTR void VKAPI_CALL HostDestroyInstance(VkInstance instance, const VkAllocationCallbacks* alloc)
+{
+  if (instance == s_vk.instance)
+  {
+    Log("core called vkDestroyInstance on the frontend's instance: ignored");
+    return;
+  }
+  s_vk.DestroyInstance(instance, alloc);
+}
+
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL HostGetDeviceProcAddr(VkDevice device, const char* name)
+{
+  if (!std::strcmp(name, "vkGetDeviceProcAddr"))
+    return reinterpret_cast<PFN_vkVoidFunction>(HostGetDeviceProcAddr);
+  if (!std::strcmp(name, "vkDestroyDevice"))
+    return reinterpret_cast<PFN_vkVoidFunction>(HostDestroyDevice);
+  return s_vk.GetDeviceProcAddr(device, name);
+}
+
+VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL HostGetInstanceProcAddr(VkInstance instance, const char* name)
+{
+  if (!std::strcmp(name, "vkGetInstanceProcAddr"))
+    return reinterpret_cast<PFN_vkVoidFunction>(HostGetInstanceProcAddr);
+  if (!std::strcmp(name, "vkGetDeviceProcAddr"))
+    return reinterpret_cast<PFN_vkVoidFunction>(HostGetDeviceProcAddr);
+  if (!std::strcmp(name, "vkCreateDevice"))
+    return reinterpret_cast<PFN_vkVoidFunction>(HostCreateDevice);
+  if (!std::strcmp(name, "vkDestroyDevice"))
+    return reinterpret_cast<PFN_vkVoidFunction>(HostDestroyDevice);
+  if (!std::strcmp(name, "vkDestroyInstance"))
+    return reinterpret_cast<PFN_vkVoidFunction>(HostDestroyInstance);
+  return s_vk.GetInstanceProcAddr(instance, name);
 }
 
 // retro_hw_render_interface_vulkan callbacks.
 void SetImage(void* handle, const retro_vulkan_image* image, uint32_t num_semaphores, const VkSemaphore* semaphores,
               uint32_t src_queue_family)
 {
-  s_host.last_image = *image;
-  s_host.have_image = true;
+  Session& s = *s_session;
+  if (num_semaphores)
+    Log("set_image with %u semaphores (the host does not wait on them yet)", num_semaphores);
+  if (!image)
+  {
+    s.have_image = false; // the core takes its image back (ARMSX2 does on unload)
+    return;
+  }
+  s.last_image = *image;
+  s.have_image = true;
 }
-uint32_t GetSyncIndex(void* handle)
+uint32_t GetSyncIndex(void*)
 {
   return 0;
 }
-uint32_t GetSyncIndexMask(void* handle)
+uint32_t GetSyncIndexMask(void*)
 {
   return 1;
 }
-void SetCommandBuffers(void* handle, uint32_t num_cmd, const VkCommandBuffer* cmd)
+void SetCommandBuffers(void*, uint32_t, const VkCommandBuffer*)
 {
 }
-void WaitSyncIndex(void* handle)
+void WaitSyncIndex(void*)
 {
 }
-void LockQueue(void* handle)
+void LockQueue(void*)
 {
-  s_host.vk.queue_mutex.lock();
+  s_vk.queue_mutex.lock();
 }
-void UnlockQueue(void* handle)
+void UnlockQueue(void*)
 {
-  s_host.vk.queue_mutex.unlock();
+  s_vk.queue_mutex.unlock();
 }
-void SetSignalSemaphore(void* handle, VkSemaphore semaphore)
+void SetSignalSemaphore(void*, VkSemaphore)
 {
 }
 
 bool SetupHWContext()
 {
-  Vk& vk = s_host.vk;
-  if (!s_host.negotiation || s_host.negotiation->interface_version < 2 || !s_host.negotiation->create_device2)
+  Session& s = *s_session;
+  Vk& vk = s_vk;
+  retro_vulkan_context context = {};
+  const auto* neg = s.negotiation;
+
+  if (neg && neg->get_application_info)
   {
-    Log("core did not give a v2 negotiation interface with create_device2");
-    return false;
+    if (const VkApplicationInfo* app = neg->get_application_info())
+      Log("core's application info: %s, api %u.%u (host instance stays %u.%u)", app->pApplicationName ? app->pApplicationName : "?",
+          VK_API_VERSION_MAJOR(app->apiVersion), VK_API_VERSION_MINOR(app->apiVersion),
+          VK_API_VERSION_MAJOR(vk.api_version), VK_API_VERSION_MINOR(vk.api_version));
   }
 
-  if (!CreateInstance())
-    return false;
-
-  retro_vulkan_context context = {};
-  if (!s_host.negotiation->create_device2(&context, vk.instance, vk.gpu, VK_NULL_HANDLE, vk.GetInstanceProcAddr,
-                                          CreateDeviceWrapper, nullptr))
+  if (neg && neg->interface_version >= 2 && neg->create_device2)
   {
-    Log("core create_device2 failed");
-    return false;
+    Log("negotiation v2 (create_device2)");
+    if (!neg->create_device2(&context, vk.instance, vk.gpu, VK_NULL_HANDLE, HostGetInstanceProcAddr,
+                             CreateDeviceWrapper, nullptr))
+    {
+      Log("core create_device2 failed");
+      return false;
+    }
+  }
+  else if (neg && neg->create_device)
+  {
+    Log("negotiation v1 (create_device; interface_version %u, create_device2 %s)", neg->interface_version,
+        neg->interface_version >= 2 ? "null" : "n/a");
+    if (!neg->create_device(&context, vk.instance, vk.gpu, VK_NULL_HANDLE, HostGetInstanceProcAddr, nullptr, 0,
+                            nullptr, 0, nullptr))
+    {
+      Log("core create_device failed");
+      return false;
+    }
+  }
+  else
+  {
+    Log("no negotiation interface: handing over the shared device directly");
+    if (s_opt.probe)
+    {
+      Log("--probe needs a negotiating core");
+      return false;
+    }
+    context.gpu = vk.gpu;
+    context.device = vk.device;
+    context.queue = vk.queue;
+    context.queue_family_index = vk.queue_family;
   }
 
   if (context.device != vk.device || vk.device == VK_NULL_HANDLE)
   {
-    Log("core returned a device that did not come from our wrapper");
+    Log("FAIL: core returned device %p, not the frontend's %p", (void*)context.device, (void*)vk.device);
     return false;
   }
+  if (s.own_device)
+  {
+    LoadDeviceFunctions();
+    vk.queue = context.queue;
+    vk.queue_family = context.queue_family_index;
+  }
+  else if (context.queue != vk.queue)
+  {
+    Log("note: core's queue %p is not the host's queue 0 %p (family %u vs %u)", (void*)context.queue, (void*)vk.queue,
+        context.queue_family_index, vk.queue_family);
+  }
 
-  vk.gpu = context.gpu;
-  vk.queue = context.queue;
-  vk.queue_family = context.queue_family_index;
-  LoadDeviceFunctions();
-  Log("device created through our wrapper, queue family %u", vk.queue_family);
-
-  retro_hw_render_interface_vulkan& ri = s_host.vk_interface;
+  retro_hw_render_interface_vulkan& ri = s.vk_interface;
   ri.interface_type = RETRO_HW_RENDER_INTERFACE_VULKAN;
   ri.interface_version = RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION;
-  ri.handle = &s_host;
+  ri.handle = &s;
   ri.instance = vk.instance;
   ri.gpu = vk.gpu;
   ri.device = vk.device;
-  ri.get_device_proc_addr = vk.GetDeviceProcAddr;
-  ri.get_instance_proc_addr = vk.GetInstanceProcAddr;
+  ri.get_device_proc_addr = HostGetDeviceProcAddr;
+  ri.get_instance_proc_addr = HostGetInstanceProcAddr;
   ri.queue = vk.queue;
   ri.queue_index = vk.queue_family;
   ri.set_image = SetImage;
@@ -365,28 +1059,44 @@ bool SetupHWContext()
   ri.unlock_queue = UnlockQueue;
   ri.set_signal_semaphore = SetSignalSemaphore;
 
-  if (s_host.hw.context_reset)
-    s_host.hw.context_reset();
+  if (s.hw.context_reset)
+    s.hw.context_reset();
   return true;
+}
+
+// RetroArch's order: context_destroy (video driver frees the HW context), retro_unload_game, then destroy_device
+// when the Vulkan context goes, then retro_deinit.
+void ContextDestroy()
+{
+  Session& s = *s_session;
+  Vk& vk = s_vk;
+  if (!vk.device || !s.vk_interface.device)
+    return;
+  {
+    std::lock_guard lock(vk.queue_mutex);
+    vk.DeviceWaitIdle(vk.device);
+  }
+  if (s.hw.context_destroy)
+    s.hw.context_destroy();
 }
 
 void DestroyHWContext()
 {
-  Vk& vk = s_host.vk;
-  if (vk.device)
+  Session& s = *s_session;
+  Vk& vk = s_vk;
+  if (!vk.device)
+    return;
+  if (s.negotiation && s.negotiation->destroy_device)
   {
-    vk.DeviceWaitIdle(vk.device);
-    if (s_host.hw.context_destroy)
-      s_host.hw.context_destroy();
-    if (s_host.negotiation && s_host.negotiation->destroy_device)
-      s_host.negotiation->destroy_device();
+    s.destroy_device_calls++;
+    s.negotiation->destroy_device();
+  }
+  if (s.own_device)
+  {
     vk.DestroyDevice(vk.device, nullptr);
     vk.device = VK_NULL_HANDLE;
-  }
-  if (vk.instance)
-  {
-    vk.DestroyInstance(vk.instance, nullptr);
-    vk.instance = VK_NULL_HANDLE;
+    vk.queue = VK_NULL_HANDLE;
+    vk.device_extensions.clear();
   }
 }
 
@@ -396,14 +1106,15 @@ void DestroyHWContext()
 
 bool ReadbackLastImage(std::vector<uint8_t>* rgba, unsigned* out_w, unsigned* out_h)
 {
-  Vk& vk = s_host.vk;
-  if (!s_host.have_image || s_host.frame_width == 0)
+  Session& s = *s_session;
+  Vk& vk = s_vk;
+  if (!s.have_image || s.frame_width == 0)
     return false;
 
-  const unsigned w = s_host.frame_width;
-  const unsigned h = s_host.frame_height;
-  const VkImage image = s_host.last_image.create_info.image;
-  const VkFormat format = s_host.last_image.create_info.format;
+  const unsigned w = s.frame_width;
+  const unsigned h = s.frame_height;
+  const VkImage image = s.last_image.create_info.image;
+  const VkFormat format = s.last_image.create_info.format;
   if (format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_B8G8R8A8_UNORM)
   {
     Log("unexpected image format %d", static_cast<int>(format));
@@ -454,9 +1165,9 @@ bool ReadbackLastImage(std::vector<uint8_t>* rgba, unsigned* out_w, unsigned* ou
   vk.BeginCommandBuffer(cmd, &cbbi);
 
   VkImageMemoryBarrier barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-  barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
+  barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
   barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-  barrier.oldLayout = s_host.last_image.image_layout;
+  barrier.oldLayout = s.last_image.image_layout;
   barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
   barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
   barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -473,7 +1184,7 @@ bool ReadbackLastImage(std::vector<uint8_t>* rgba, unsigned* out_w, unsigned* ou
   barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
   barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
   barrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-  barrier.newLayout = s_host.last_image.image_layout;
+  barrier.newLayout = s.last_image.image_layout;
   vk.CmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0,
                         nullptr, 1, &barrier);
   vk.EndCommandBuffer(cmd);
@@ -523,9 +1234,8 @@ void PutChunk(std::vector<uint8_t>& out, const char* type, const std::vector<uin
   PutBE32(out, static_cast<uint32_t>(crc32(0, out.data() + start, static_cast<uInt>(out.size() - start))));
 }
 
-bool WritePNG(const char* path, const std::vector<uint8_t>& rgba, unsigned w, unsigned h)
+bool WritePNG(const std::string& path, const std::vector<uint8_t>& rgba, unsigned w, unsigned h)
 {
-  // RGB, filter 0 on every row.
   std::vector<uint8_t> raw;
   raw.reserve((w * 3 + 1) * h);
   for (unsigned y = 0; y < h; y++)
@@ -553,7 +1263,7 @@ bool WritePNG(const char* path, const std::vector<uint8_t>& rgba, unsigned w, un
   PutChunk(png, "IDAT", z);
   PutChunk(png, "IEND", {});
 
-  FILE* fp = std::fopen(path, "wb");
+  FILE* fp = std::fopen(path.c_str(), "wb");
   if (!fp)
     return false;
   const bool ok = std::fwrite(png.data(), 1, png.size(), fp) == png.size();
@@ -561,12 +1271,104 @@ bool WritePNG(const char* path, const std::vector<uint8_t>& rgba, unsigned w, un
   return ok;
 }
 
+struct Picture
+{
+  std::vector<uint8_t> rgba;
+  unsigned w = 0, h = 0;
+  double lit_percent = 0.0;
+  double mean = 0.0;
+};
+
+bool Grab(Picture* pic, const std::string& png)
+{
+  if (!ReadbackLastImage(&pic->rgba, &pic->w, &pic->h))
+  {
+    Log("no frame to read back");
+    return false;
+  }
+  size_t lit = 0;
+  double sum = 0.0;
+  for (size_t i = 0; i < pic->rgba.size(); i += 4)
+  {
+    const unsigned v = pic->rgba[i] + pic->rgba[i + 1] + pic->rgba[i + 2];
+    sum += v;
+    lit += (v > 24) ? 1 : 0;
+  }
+  const size_t pixels = static_cast<size_t>(pic->w) * pic->h;
+  pic->lit_percent = 100.0 * lit / pixels;
+  pic->mean = sum / (3.0 * pixels);
+  Log("frame %ux%u: %.1f%% non-black, mean %.1f", pic->w, pic->h, pic->lit_percent, pic->mean);
+  if (!png.empty())
+    Log(WritePNG(png, pic->rgba, pic->w, pic->h) ? "wrote %s" : "failed to write %s", png.c_str());
+  return true;
+}
+
+// Mean absolute difference (0-255) and % of pixels off by more than 8, between two rects.
+struct Diff
+{
+  double mad = 0.0;
+  double changed_percent = 0.0;
+};
+Diff Compare(const Picture& a, unsigned ax, unsigned ay, const Picture& b, unsigned bx, unsigned by, unsigned w,
+             unsigned h)
+{
+  Diff d;
+  size_t changed = 0;
+  double sum = 0.0;
+  for (unsigned y = 0; y < h; y++)
+  {
+    for (unsigned x = 0; x < w; x++)
+    {
+      const uint8_t* pa = &a.rgba[((ay + y) * a.w + ax + x) * 4];
+      const uint8_t* pb = &b.rgba[((by + y) * b.w + bx + x) * 4];
+      int m = 0;
+      for (int c = 0; c < 3; c++)
+      {
+        const int dd = std::abs(int(pa[c]) - int(pb[c]));
+        sum += dd;
+        m = std::max(m, dd);
+      }
+      changed += (m > 8) ? 1 : 0;
+    }
+  }
+  const double n = static_cast<double>(w) * h;
+  d.mad = sum / (3.0 * n);
+  d.changed_percent = 100.0 * changed / n;
+  return d;
+}
+
 //////////////////////////////////////////////////////////////////////////
 // libretro callbacks
 //////////////////////////////////////////////////////////////////////////
 
+void FillFrameState(retro_vr_frame_state* fs)
+{
+  const Pose& p = s_session->pose;
+  const float yaw = p.yaw_deg * 3.14159265f / 180.0f;
+  const float pitch = p.pitch_deg * 3.14159265f / 180.0f;
+  // q = yaw (about +Y) * pitch (about +X), stored x, y, z, w.
+  const float cy = std::cos(yaw * 0.5f), sy = std::sin(yaw * 0.5f);
+  const float cp = std::cos(pitch * 0.5f), sp = std::sin(pitch * 0.5f);
+  const float q[4] = {cy * sp, sy * cp, -sy * sp, cy * cp};
+  // Right vector of the head = yaw rotation applied to +X.
+  const float rx = std::cos(yaw), rz = -std::sin(yaw);
+  std::memset(fs, 0, sizeof(*fs));
+  for (int eye = 0; eye < 2; eye++)
+  {
+    retro_vr_eye_state& e = fs->eyes[eye];
+    const float side = (eye == 0 ? -0.5f : 0.5f) * p.ipd;
+    e.position[0] = rx * side;
+    e.position[1] = 1.6f;
+    e.position[2] = rz * side;
+    std::memcpy(e.orientation, q, sizeof(q));
+    for (float& t : e.fov_tan)
+      t = 1.0f;
+  }
+}
+
 bool Environment(unsigned cmd, void* data)
 {
+  Session& s = *s_session;
   switch (cmd)
   {
     case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
@@ -574,41 +1376,64 @@ bool Environment(unsigned cmd, void* data)
       return true;
 
     case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
-      *static_cast<const char**>(data) = s_host.system_dir.c_str();
+      *static_cast<const char**>(data) = s_opt.system_dir.c_str();
       return true;
 
     case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
-      *static_cast<const char**>(data) = s_host.save_dir.c_str();
-      return true;
-
-    case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+      *static_cast<const char**>(data) = s_opt.save_dir.c_str();
       return true;
 
     case RETRO_ENVIRONMENT_SET_VARIABLES:
+    {
+      // "Description; default|other|...": the first value is the default.
+      for (auto* v = static_cast<const retro_variable*>(data); v && v->key; v++)
+      {
+        const char* semi = v->value ? std::strchr(v->value, ';') : nullptr;
+        if (!semi)
+          continue;
+        std::string values = semi + 1;
+        values.erase(0, values.find_first_not_of(' '));
+        s.defaults[v->key] = values.substr(0, values.find('|'));
+      }
+      return true;
+    }
+
+    case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+    case RETRO_ENVIRONMENT_SET_GEOMETRY:
+    case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
+    case RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT:
+    case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
+      return true;
+
+    case RETRO_ENVIRONMENT_GET_CAN_DUPE:
+      *static_cast<bool*>(data) = true;
+      return true;
+
+    case RETRO_ENVIRONMENT_GET_INPUT_BITMASKS:
+      return true;
+
+    case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
+      *static_cast<unsigned*>(data) = RETRO_HW_CONTEXT_VULKAN;
       return true;
 
     case RETRO_ENVIRONMENT_GET_VARIABLE:
     {
-      // Defaults unless PSXR_TEST_OPTIONS has "key=value,key=value".
       retro_variable* var = static_cast<retro_variable*>(data);
-      static std::vector<std::string> storage;
-      const char* opts = std::getenv("PSXR_TEST_OPTIONS");
-      if (!opts)
-        return false;
-      std::string all(opts);
-      const std::string key = std::string(var->key) + "=";
-      size_t pos = all.find(key);
-      if (pos == std::string::npos)
-        return false;
-      pos += key.size();
-      const size_t end = all.find(',', pos);
-      storage.push_back(all.substr(pos, end == std::string::npos ? std::string::npos : end - pos));
-      var->value = storage.back().c_str();
+      auto it = s.options.find(var->key);
+      if (it == s.options.end())
+      {
+        it = s.defaults.find(var->key);
+        if (it == s.defaults.end())
+          return false;
+      }
+      s.option_storage.push_back(it->second);
+      var->value = s.option_storage.back().c_str();
       return true;
     }
 
     case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
-      *static_cast<bool*>(data) = false;
+      *static_cast<bool*>(data) = s.options_changed;
+      s.options_changed = false;
       return true;
 
     case RETRO_ENVIRONMENT_SET_HW_RENDER:
@@ -616,15 +1441,14 @@ bool Environment(unsigned cmd, void* data)
       const retro_hw_render_callback* cb = static_cast<retro_hw_render_callback*>(data);
       if (cb->context_type != RETRO_HW_CONTEXT_VULKAN)
         return false;
-      s_host.hw = *cb;
-      s_host.hw_requested = true;
+      s.hw = *cb;
+      s.hw_requested = true;
       return true;
     }
 
     case RETRO_ENVIRONMENT_GET_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_SUPPORT:
     {
-      retro_hw_render_context_negotiation_interface* iface =
-        static_cast<retro_hw_render_context_negotiation_interface*>(data);
+      auto* iface = static_cast<retro_hw_render_context_negotiation_interface*>(data);
       if (iface->interface_type != RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN)
         return false;
       iface->interface_version = 2;
@@ -636,14 +1460,69 @@ bool Environment(unsigned cmd, void* data)
       const auto* iface = static_cast<const retro_hw_render_context_negotiation_interface_vulkan*>(data);
       if (iface->interface_type != RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN)
         return false;
-      s_host.negotiation = iface;
+      s.negotiation = iface;
       return true;
     }
 
     case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
       *static_cast<const retro_hw_render_interface**>(data) =
-        reinterpret_cast<const retro_hw_render_interface*>(&s_host.vk_interface);
-      return s_host.vk.device != VK_NULL_HANDLE;
+        reinterpret_cast<const retro_hw_render_interface*>(&s.vk_interface);
+      return s_vk.device != VK_NULL_HANDLE && s.vk_interface.device != VK_NULL_HANDLE;
+
+    // Calls 95-98.
+    case RETRO_ENVIRONMENT_GET_VIDEO_VIEWS_STATUS:
+      s.vr_status_calls++;
+      *static_cast<unsigned*>(data) = s.vr_status;
+      return true;
+
+    case RETRO_ENVIRONMENT_SET_VIDEO_VIEWS:
+    {
+      s.views_calls++;
+      const auto* v = static_cast<const retro_video_views*>(data);
+      std::vector<retro_video_view> views(v->views, v->views + v->num_views);
+      const bool changed = views.size() != s.views.size() || v->flags != s.views_flags ||
+                           !std::equal(views.begin(), views.end(), s.views.begin(), [](auto& a, auto& b) {
+                             return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height &&
+                                    a.eye == b.eye && a.screen == b.screen;
+                           });
+      if (changed)
+      {
+        std::string desc;
+        for (const auto& vw : views)
+        {
+          char buf[96];
+          std::snprintf(buf, sizeof(buf), " [screen %u eye %u %u,%u %ux%u]", vw.screen, vw.eye, vw.x, vw.y, vw.width,
+                        vw.height);
+          desc += buf;
+        }
+        Log("frame %u: SET_VIDEO_VIEWS %u views, flags %u%s", s.frame, v->num_views, v->flags, desc.c_str());
+      }
+      s.views = std::move(views);
+      s.views_flags = v->flags;
+      auto* out = const_cast<retro_video_views*>(v);
+      if (s.vr_status & RETRO_VIDEO_VIEWS_STATUS_HMD)
+      {
+        out->recommended_view_width = 1440;
+        out->recommended_view_height = 1440;
+      }
+      else
+      {
+        out->recommended_view_width = out->recommended_view_height = 0;
+      }
+      return true;
+    }
+
+    case RETRO_ENVIRONMENT_GET_VR_FRAME_STATE:
+      s.vr_frame_state_calls++;
+      if (!(s.vr_status & RETRO_VIDEO_VIEWS_STATUS_HMD))
+        return false;
+      FillFrameState(static_cast<retro_vr_frame_state*>(data));
+      return true;
+
+    case RETRO_ENVIRONMENT_GET_VR_HEAD_POSE:
+      // libretro.h defines no payload type for 98; log that a core asked and answer nothing.
+      s.vr_head_pose_calls++;
+      return false;
 
     default:
       return false;
@@ -652,26 +1531,27 @@ bool Environment(unsigned cmd, void* data)
 
 void VideoRefresh(const void* data, unsigned width, unsigned height, size_t pitch)
 {
+  Session& s = *s_session;
   if (data == RETRO_HW_FRAME_BUFFER_VALID)
   {
-    s_host.frame_width = width;
-    s_host.frame_height = height;
-    s_host.frames_presented++;
+    s.frame_width = width;
+    s.frame_height = height;
+    s.frames_presented++;
   }
   else
   {
-    s_host.frames_duped++;
+    s.frames_duped++;
   }
 }
 
-void AudioSample(int16_t left, int16_t right)
+void AudioSample(int16_t, int16_t)
 {
-  s_host.audio_frames++;
+  s_session->audio_frames++;
 }
 
-size_t AudioSampleBatch(const int16_t* data, size_t frames)
+size_t AudioSampleBatch(const int16_t*, size_t frames)
 {
-  s_host.audio_frames += frames;
+  s_session->audio_frames += frames;
   return frames;
 }
 
@@ -679,21 +1559,135 @@ void InputPoll()
 {
 }
 
-int16_t InputState(unsigned port, unsigned device, unsigned index, unsigned id)
+unsigned PressedMask()
 {
-  return 0;
+  const Session& s = *s_session;
+  unsigned mask = 0;
+  for (const Press& p : s.spec->presses)
+  {
+    if (s.frame < p.from || s.frame > p.to)
+      continue;
+    if (((s.frame - p.from) % p.period) < p.len)
+      mask |= p.mask;
+  }
+  return mask;
 }
 
-bool LoadCore(const char* path)
+int16_t InputState(unsigned port, unsigned device, unsigned index, unsigned id)
 {
-  Core& c = s_host.core;
-  c.handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+  if (port != 0 || (device & RETRO_DEVICE_MASK) != RETRO_DEVICE_JOYPAD)
+    return 0;
+  const unsigned mask = PressedMask();
+  if (id == RETRO_DEVICE_ID_JOYPAD_MASK)
+    return static_cast<int16_t>(mask);
+  return (id < 16 && (mask & (1u << id))) ? 1 : 0;
+}
+
+//////////////////////////////////////////////////////////////////////////
+// Signals, threads, mappings
+//////////////////////////////////////////////////////////////////////////
+
+const int kSignals[] = {SIGSEGV, SIGBUS, SIGILL, SIGSYS, SIGFPE, SIGABRT, SIGTRAP};
+
+struct SignalSnapshot
+{
+  struct sigaction sa[sizeof(kSignals) / sizeof(kSignals[0])];
+  void Take()
+  {
+    for (size_t i = 0; i < std::size(kSignals); i++)
+      sigaction(kSignals[i], nullptr, &sa[i]);
+  }
+  void Restore() const
+  {
+    for (size_t i = 0; i < std::size(kSignals); i++)
+      sigaction(kSignals[i], &sa[i], nullptr);
+  }
+};
+
+void* HandlerAddress(const struct sigaction& sa)
+{
+  return (sa.sa_flags & SA_SIGINFO) ? reinterpret_cast<void*>(sa.sa_sigaction) : reinterpret_cast<void*>(sa.sa_handler);
+}
+
+std::string DescribeHandler(const struct sigaction& sa)
+{
+  void* addr = HandlerAddress(sa);
+  if (addr == reinterpret_cast<void*>(SIG_DFL))
+    return "SIG_DFL";
+  if (addr == reinterpret_cast<void*>(SIG_IGN))
+    return "SIG_IGN";
+  Dl_info info = {};
+  char buf[512];
+  if (dladdr(addr, &info) && info.dli_fname)
+  {
+    const char* base = std::strrchr(info.dli_fname, '/');
+    std::snprintf(buf, sizeof(buf), "%s:%s", base ? base + 1 : info.dli_fname,
+                  info.dli_sname ? info.dli_sname : "?");
+  }
+  else
+  {
+    std::snprintf(buf, sizeof(buf), "%p (not in any loaded object)", addr);
+  }
+  return buf;
+}
+
+void DiffSignals(const char* when, const SignalSnapshot& before, const SignalSnapshot& after)
+{
+  for (size_t i = 0; i < std::size(kSignals); i++)
+  {
+    if (HandlerAddress(before.sa[i]) != HandlerAddress(after.sa[i]))
+      Log("%s: %s %s -> %s", when, strsignal(kSignals[i]), DescribeHandler(before.sa[i]).c_str(),
+          DescribeHandler(after.sa[i]).c_str());
+  }
+}
+
+std::vector<std::string> ThreadNames()
+{
+  std::vector<std::string> names;
+  if (DIR* d = opendir("/proc/self/task"))
+  {
+    while (dirent* e = readdir(d))
+    {
+      if (e->d_name[0] == '.')
+        continue;
+      std::ifstream f(std::string("/proc/self/task/") + e->d_name + "/comm");
+      std::string name;
+      std::getline(f, name);
+      names.push_back(name);
+    }
+    closedir(d);
+  }
+  return names;
+}
+
+bool Mapped(const std::string& path)
+{
+  char real[PATH_MAX];
+  const std::string want = realpath(path.c_str(), real) ? real : path;
+  std::ifstream maps("/proc/self/maps");
+  std::string line;
+  while (std::getline(maps, line))
+  {
+    if (line.find(want) != std::string::npos)
+      return true;
+  }
+  return false;
+}
+
+//////////////////////////////////////////////////////////////////////////
+// Running one core
+//////////////////////////////////////////////////////////////////////////
+
+std::map<std::string, void*> s_kept_handles;
+
+bool LoadCore(Core& c, const std::string& path)
+{
+  c.handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
   if (!c.handle)
   {
-    Log("dlopen(%s) failed: %s", path, dlerror());
+    Log("dlopen(%s) failed: %s", path.c_str(), dlerror());
     return false;
   }
-
   bool ok = true;
 #define LOAD(name)                                                                                                     \
   c.name = reinterpret_cast<decltype(c.name)>(dlsym(c.handle, #name));                                                 \
@@ -722,29 +1716,151 @@ bool LoadCore(const char* path)
   return ok;
 }
 
-} // namespace
-
-int main(int argc, char* argv[])
+bool SaveState(const std::string& path)
 {
-  if (argc < 7)
+  Core& c = s_session->core;
+  const size_t size = c.retro_serialize_size();
+  std::vector<uint8_t> state(size);
+  if (!size || !c.retro_serialize(state.data(), size))
+    return false;
+  std::ofstream f(path, std::ios::binary);
+  f.write(reinterpret_cast<const char*>(state.data()), static_cast<std::streamsize>(size));
+  Log("saved state %s (%zu bytes) at frame %u", path.c_str(), size, s_session->frame);
+  return f.good();
+}
+
+bool LoadState(const std::string& path)
+{
+  std::ifstream f(path, std::ios::binary);
+  std::vector<uint8_t> state((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  const bool ok = !state.empty() && s_session->core.retro_unserialize(state.data(), state.size());
+  Log("load state %s: %s", path.c_str(), ok ? "ok" : "FAILED");
+  return ok;
+}
+
+void RunFrames(unsigned n)
+{
+  for (unsigned i = 0; i < n; i++)
   {
-    std::fprintf(stderr,
-                 "usage: %s <core.so> <game> <system dir> <save dir> <frames> <out.png> [--no-serialize]\n", argv[0]);
-    return 2;
+    s_session->core.retro_run();
+    s_session->frame++;
+  }
+}
+
+// The S2 experiment: same game frame (state reloaded), different view settings.
+bool VRTest(const std::string& prefix)
+{
+  Session& s = *s_session;
+  std::vector<uint8_t> state(s.core.retro_serialize_size());
+  if (state.empty() || !s.core.retro_serialize(state.data(), state.size()))
+  {
+    Log("vrtest: serialize failed");
+    return false;
   }
 
-  const char* core_path = argv[1];
-  const char* game_path = argv[2];
-  s_host.system_dir = argv[3];
-  s_host.save_dir = argv[4];
-  const unsigned frames = static_cast<unsigned>(std::strtoul(argv[5], nullptr, 10));
-  const char* out_png = argv[6];
-  const bool test_serialize = !(argc > 7 && std::strcmp(argv[7], "--no-serialize") == 0);
+  struct Variant
+  {
+    const char* name;
+    unsigned status;
+    Pose pose;
+  };
+  const unsigned stereo = RETRO_VIDEO_VIEWS_STATUS_PRESENTS | RETRO_VIDEO_VIEWS_STATUS_STEREO;
+  const unsigned hmd = stereo | RETRO_VIDEO_VIEWS_STATUS_HMD;
+  const unsigned base = s.vr_status;
+  const Variant variants[] = {
+    {"flat", 0, {}},                       // frontend shows no views: core falls back to its flat frame
+    {"base", base, {}},                    // the run's own mode, head forward, 64 mm IPD
+    {"ipd0", base, {0.0f, 0.0f, 0.0f}},    // both eyes at one point: halves should match
+    {"yaw25", base, {25.0f, 0.0f, 0.064f}}, // head turned 25 degrees left
+    {"pitch15", base, {0.0f, 15.0f, 0.064f}},
+  };
+  (void)stereo;
+  (void)hmd;
 
-  if (!LoadVulkan() || !LoadCore(core_path))
-    return 1;
+  std::map<std::string, Picture> pics;
+  for (const Variant& v : variants)
+  {
+    s.vr_status = v.status;
+    s.pose = v.pose;
+    if (!s.core.retro_unserialize(state.data(), state.size()))
+      Log("vrtest: unserialize failed before %s", v.name);
+    RunFrames(8);
+    Picture& pic = pics[v.name];
+    if (!Grab(&pic, prefix + "-" + v.name + ".png"))
+      return false;
 
-  Core& c = s_host.core;
+    if (s.views.size() == 2 && s.views[0].eye != s.views[1].eye)
+    {
+      const retro_video_view& l = s.views[0].eye == RETRO_VIDEO_VIEW_EYE_LEFT ? s.views[0] : s.views[1];
+      const retro_video_view& r = s.views[0].eye == RETRO_VIDEO_VIEW_EYE_LEFT ? s.views[1] : s.views[0];
+      const unsigned w = std::min(l.width, pic.w / 2), h = std::min(l.height, pic.h);
+      const Diff d = Compare(pic, l.x, l.y, pic, r.x, r.y, w, h);
+      Log("vrtest %s: views L %u,%u R %u,%u %ux%u flags %u; left vs right: mean abs diff %.2f, %.1f%% pixels differ",
+          v.name, l.x, l.y, r.x, r.y, l.width, l.height, s.views_flags, d.mad, d.changed_percent);
+    }
+    else
+    {
+      Log("vrtest %s: %zu views (no eye pair), frame %ux%u", v.name, s.views.size(), pic.w, pic.h);
+    }
+  }
+
+  // Head pose: same eye of the same game frame, before and after turning the head.
+  auto compare_left = [&](const char* a, const char* b) {
+    const Picture& pa = pics[a];
+    const Picture& pb = pics[b];
+    if (pa.w != pb.w || pa.h != pb.h)
+    {
+      Log("vrtest %s vs %s: sizes differ", a, b);
+      return;
+    }
+    const Diff d = Compare(pa, 0, 0, pb, 0, 0, pa.w / 2, pa.h);
+    Log("vrtest left eye %s vs %s: mean abs diff %.2f, %.1f%% pixels differ", a, b, d.mad, d.changed_percent);
+  };
+  compare_left("base", "yaw25");
+  compare_left("base", "pitch15");
+  {
+    // Reproducibility: the same variant twice must match, or the diffs above are noise.
+    s.vr_status = base;
+    s.pose = {};
+    s.core.retro_unserialize(state.data(), state.size());
+    RunFrames(8);
+    Picture again;
+    Grab(&again, prefix + "-base-again.png");
+    if (again.w == pics["base"].w && again.h == pics["base"].h)
+    {
+      const Diff d = Compare(pics["base"], 0, 0, again, 0, 0, again.w, again.h);
+      Log("vrtest base vs base-again (noise floor): mean abs diff %.2f, %.1f%% pixels differ", d.mad,
+          d.changed_percent);
+    }
+  }
+  Log("vrtest calls: status %u, set_views %u, frame_state %u, head_pose %u", s.vr_status_calls, s.views_calls,
+      s.vr_frame_state_calls, s.vr_head_pose_calls);
+  return true;
+}
+
+bool RunCore(const RunSpec& spec)
+{
+  Session session;
+  session.spec = &spec;
+  session.options = spec.options;
+  session.vr_status = spec.vr_status;
+  s_session = &session;
+  const char* slash = std::strrchr(spec.core.c_str(), '/');
+  s_tag = slash ? slash + 1 : spec.core;
+  if (s_tag.size() > 3 && s_tag.compare(s_tag.size() - 3, 3, ".so") == 0)
+    s_tag.resize(s_tag.size() - 3);
+
+  Log("=== %s: %s, %u frames ===", spec.core.c_str(), spec.game.c_str(), spec.frames);
+  SignalSnapshot sig_before;
+  sig_before.Take();
+  const size_t threads_before = ThreadNames().size();
+  const bool was_mapped = Mapped(spec.core);
+  Log("before load: %zu threads, core %s mapped", threads_before, was_mapped ? "already" : "not");
+
+  Core& c = session.core;
+  if (!LoadCore(c, spec.core))
+    return false;
+
   c.retro_set_environment(Environment);
   c.retro_set_video_refresh(VideoRefresh);
   c.retro_set_audio_sample(AudioSample);
@@ -758,76 +1874,335 @@ int main(int argc, char* argv[])
   Log("core: %s %s", sysinfo.library_name, sysinfo.library_version);
 
   retro_game_info game = {};
-  game.path = game_path;
-  if (!c.retro_load_game(&game))
-  {
+  game.path = spec.game.c_str();
+  bool ok = c.retro_load_game(&game);
+  if (!ok)
     Log("retro_load_game failed");
-    return 1;
-  }
-
-  if (!s_host.hw_requested || !SetupHWContext())
+  if (ok && (!session.hw_requested || !SetupHWContext()))
   {
     Log("HW context setup failed");
-    return 1;
+    ok = false;
   }
 
-  retro_system_av_info av = {};
-  c.retro_get_system_av_info(&av);
-  Log("av: %ux%u (max %ux%u) aspect %.3f, %.3f fps, %.0f Hz", av.geometry.base_width, av.geometry.base_height,
-      av.geometry.max_width, av.geometry.max_height, av.geometry.aspect_ratio, av.timing.fps, av.timing.sample_rate);
-
-  bool serialize_ok = !test_serialize;
-  for (unsigned i = 0; i < frames; i++)
+  bool image_ok = false;
+  if (ok)
   {
-    c.retro_run();
+    retro_system_av_info av = {};
+    c.retro_get_system_av_info(&av);
+    Log("av: %ux%u (max %ux%u) aspect %.3f, %.3f fps, %.0f Hz", av.geometry.base_width, av.geometry.base_height,
+        av.geometry.max_width, av.geometry.max_height, av.geometry.aspect_ratio, av.timing.fps, av.timing.sample_rate);
 
-    if (test_serialize && i == frames / 2)
+    if (!spec.load_state.empty())
     {
-      const size_t size = c.retro_serialize_size();
-      std::vector<uint8_t> state(size);
-      const bool saved = c.retro_serialize(state.data(), size);
-      for (unsigned j = 0; j < 30; j++)
-        c.retro_run();
-      const bool loaded = saved && c.retro_unserialize(state.data(), size);
-      serialize_ok = saved && loaded;
-      Log("serialize round trip at frame %u: size %zu, save %s, load %s", i, size, saved ? "ok" : "FAILED",
-          loaded ? "ok" : "FAILED");
+      RunFrames(2); // let the core settle before unserialize
+      LoadState(spec.load_state);
     }
-  }
 
-  Log("frames run %u, presented %u, duped %u, audio frames %zu (%.1f per frame)", frames, s_host.frames_presented,
-      s_host.frames_duped, s_host.audio_frames,
-      frames ? static_cast<double>(s_host.audio_frames) / static_cast<double>(frames) : 0.0);
-
-  int result = 1;
-  std::vector<uint8_t> rgba;
-  unsigned w = 0, h = 0;
-  if (ReadbackLastImage(&rgba, &w, &h))
-  {
-    size_t lit = 0;
-    double sum = 0.0;
-    for (size_t i = 0; i < rgba.size(); i += 4)
+    const auto frame_time = std::chrono::duration<double>(1.0 / (av.timing.fps > 1.0 ? av.timing.fps : 60.0));
+    auto next = std::chrono::steady_clock::now();
+    for (unsigned i = 0; i < spec.frames; i++)
     {
-      const unsigned v = rgba[i] + rgba[i + 1] + rgba[i + 2];
-      sum += v;
-      lit += (v > 24) ? 1 : 0;
+      if (spec.pace)
+      {
+        next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(frame_time);
+        std::this_thread::sleep_until(next);
+      }
+      c.retro_run();
+      session.frame++;
+      if (!spec.state.empty() && session.frame == spec.state_at)
+        SaveState(spec.state);
+      if (i == 0)
+      {
+        SignalSnapshot now;
+        now.Take();
+        DiffSignals("after load + first frame", sig_before, now);
+      }
     }
-    const size_t pixels = static_cast<size_t>(w) * h;
-    Log("last frame %ux%u: %.1f%% non-black pixels, mean %.1f", w, h, 100.0 * lit / pixels, sum / (3.0 * pixels));
-    if (WritePNG(out_png, rgba, w, h))
-      Log("wrote %s", out_png);
-    else
-      Log("failed to write %s", out_png);
-    result = (lit > pixels / 100 && serialize_ok) ? 0 : 1;
-  }
-  else
-  {
-    Log("no frame to read back");
+
+    Log("frames run %u, presented %u, duped %u, audio frames %zu", session.frame, session.frames_presented,
+        session.frames_duped, session.audio_frames);
+    {
+      SignalSnapshot now;
+      now.Take();
+      DiffSignals("after the run", sig_before, now);
+    }
+    Log("threads now %zu (was %zu)", ThreadNames().size(), threads_before);
+
+    Picture pic;
+    if (Grab(&pic, spec.png))
+      image_ok = pic.lit_percent > 1.0;
+
+    if (!spec.vrtest.empty())
+      image_ok &= VRTest(spec.vrtest);
   }
 
+  ContextDestroy();
   c.retro_unload_game();
   DestroyHWContext();
   c.retro_deinit();
-  Log("result: %s", result == 0 ? "PASS" : "FAIL");
-  return result;
+  if (session.vr_status_calls || session.views_calls)
+    Log("VR calls: status %u, set_views %u, frame_state %u, head_pose %u", session.vr_status_calls,
+        session.views_calls, session.vr_frame_state_calls, session.vr_head_pose_calls);
+
+  SignalSnapshot sig_after;
+  sig_after.Take();
+  DiffSignals("left installed after retro_deinit", sig_before, sig_after);
+
+  const std::vector<std::string> threads = ThreadNames();
+  if (threads.size() != threads_before)
+  {
+    std::string names;
+    for (const std::string& n : threads)
+      names += " " + n;
+    Log("THREADS LEFT: %zu now vs %zu before:%s", threads.size(), threads_before, names.c_str());
+  }
+  else
+  {
+    Log("threads back to %zu", threads_before);
+  }
+
+  if (s_opt.restore_signals)
+  {
+    sig_before.Restore();
+    Log("signal handlers restored to the pre-load set");
+  }
+
+  if (s_opt.keep_loaded)
+  {
+    s_kept_handles[spec.core] = c.handle; // reference kept: the next dlopen of the same path gets the same statics
+    Log("kept loaded");
+  }
+  else
+  {
+    const int rc = dlclose(c.handle);
+    void* again = dlopen(spec.core.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD);
+    Log("dlclose: rc %d, still loaded (RTLD_NOLOAD) %s, still mapped %s", rc, again ? "YES" : "no",
+        Mapped(spec.core) ? "YES" : "no");
+    if (again)
+      dlclose(again);
+    const std::vector<std::string> after = ThreadNames();
+    std::string names;
+    for (const std::string& n : after)
+      names += " " + n;
+    Log("threads after dlclose: %zu (before load %zu):%s", after.size(), threads_before, names.c_str());
+  }
+
+  {
+    std::lock_guard lock(s_vk.queue_mutex);
+    if (s_vk.device)
+      s_vk.DeviceWaitIdle(s_vk.device);
+  }
+
+  const bool pass = ok && image_ok && session.device_mismatches == 0;
+  Log("result: %s (device mismatches %u, destroy_device calls %u, vvl errors so far %u)", pass ? "PASS" : "FAIL",
+      session.device_mismatches, session.destroy_device_calls, s_validation_errors[s_tag]);
+  s_tag = "host";
+  s_session = nullptr;
+  return pass;
+}
+
+//////////////////////////////////////////////////////////////////////////
+// Command line
+//////////////////////////////////////////////////////////////////////////
+
+unsigned ButtonMask(const std::string& list)
+{
+  static const std::map<std::string, unsigned> ids = {
+    {"b", RETRO_DEVICE_ID_JOYPAD_B},         {"y", RETRO_DEVICE_ID_JOYPAD_Y},
+    {"select", RETRO_DEVICE_ID_JOYPAD_SELECT}, {"start", RETRO_DEVICE_ID_JOYPAD_START},
+    {"up", RETRO_DEVICE_ID_JOYPAD_UP},       {"down", RETRO_DEVICE_ID_JOYPAD_DOWN},
+    {"left", RETRO_DEVICE_ID_JOYPAD_LEFT},   {"right", RETRO_DEVICE_ID_JOYPAD_RIGHT},
+    {"a", RETRO_DEVICE_ID_JOYPAD_A},         {"x", RETRO_DEVICE_ID_JOYPAD_X},
+    {"l", RETRO_DEVICE_ID_JOYPAD_L},         {"r", RETRO_DEVICE_ID_JOYPAD_R},
+  };
+  unsigned mask = 0;
+  size_t pos = 0;
+  while (pos <= list.size())
+  {
+    const size_t end = list.find('+', pos);
+    const std::string name = list.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+    auto it = ids.find(name);
+    if (it != ids.end())
+      mask |= 1u << it->second;
+    else
+      Log("unknown button '%s'", name.c_str());
+    if (end == std::string::npos)
+      break;
+    pos = end + 1;
+  }
+  return mask;
+}
+
+std::vector<std::string> Split(const std::string& s, char sep)
+{
+  std::vector<std::string> out;
+  size_t pos = 0;
+  while (true)
+  {
+    const size_t end = s.find(sep, pos);
+    out.push_back(s.substr(pos, end == std::string::npos ? std::string::npos : end - pos));
+    if (end == std::string::npos)
+      break;
+    pos = end + 1;
+  }
+  return out;
+}
+
+bool ParseRunArg(RunSpec& spec, const std::string& arg)
+{
+  const size_t eq = arg.find('=');
+  if (eq == std::string::npos)
+    return false;
+  const std::string key = arg.substr(0, eq);
+  const std::string value = arg.substr(eq + 1);
+  if (key == "core")
+    spec.core = value;
+  else if (key == "game")
+    spec.game = value;
+  else if (key == "frames")
+    spec.frames = static_cast<unsigned>(std::strtoul(value.c_str(), nullptr, 10));
+  else if (key == "png")
+    spec.png = value;
+  else if (key == "vrtest")
+    spec.vrtest = value;
+  else if (key == "state")
+    spec.state = value;
+  else if (key == "state_at")
+    spec.state_at = static_cast<unsigned>(std::strtoul(value.c_str(), nullptr, 10));
+  else if (key == "load_state")
+    spec.load_state = value;
+  else if (key == "pace")
+    spec.pace = value == "1";
+  else if (key == "opt")
+  {
+    const size_t eq2 = value.find('=');
+    if (eq2 == std::string::npos)
+      return false;
+    spec.options[value.substr(0, eq2)] = value.substr(eq2 + 1);
+  }
+  else if (key == "press") // FRAME:LEN:buttons
+  {
+    const auto f = Split(value, ':');
+    if (f.size() != 3)
+      return false;
+    const unsigned from = static_cast<unsigned>(std::stoul(f[0]));
+    const unsigned len = static_cast<unsigned>(std::stoul(f[1]));
+    spec.presses.push_back({from, from + len - 1, len, len, ButtonMask(f[2])});
+  }
+  else if (key == "mash") // FROM:TO:PERIOD:buttons, held 4 frames each time
+  {
+    const auto f = Split(value, ':');
+    if (f.size() != 4)
+      return false;
+    spec.presses.push_back({static_cast<unsigned>(std::stoul(f[0])), static_cast<unsigned>(std::stoul(f[1])),
+                            static_cast<unsigned>(std::stoul(f[2])), 4, ButtonMask(f[3])});
+  }
+  else if (key == "vr")
+  {
+    const unsigned stereo = RETRO_VIDEO_VIEWS_STATUS_PRESENTS | RETRO_VIDEO_VIEWS_STATUS_STEREO;
+    spec.vr_status = value == "hmd" ? (stereo | RETRO_VIDEO_VIEWS_STATUS_HMD) : value == "stereo" ? stereo : 0;
+  }
+  else
+    return false;
+  return true;
+}
+
+} // namespace
+
+int main(int argc, char* argv[])
+{
+  std::vector<RunSpec> runs;
+
+  if (argc >= 7 && argv[1][0] != '-')
+  {
+    // Old form: one core, PSXR_TEST_OPTIONS="key=value,key=value".
+    RunSpec spec;
+    spec.core = argv[1];
+    spec.game = argv[2];
+    s_opt.system_dir = argv[3];
+    s_opt.save_dir = argv[4];
+    spec.frames = static_cast<unsigned>(std::strtoul(argv[5], nullptr, 10));
+    spec.png = argv[6];
+    if (const char* opts = std::getenv("PSXR_TEST_OPTIONS"))
+    {
+      for (const std::string& kv : Split(opts, ','))
+      {
+        const size_t eq = kv.find('=');
+        if (eq != std::string::npos)
+          spec.options[kv.substr(0, eq)] = kv.substr(eq + 1);
+      }
+    }
+    runs.push_back(spec);
+  }
+  else
+  {
+    for (int i = 1; i < argc; i++)
+    {
+      const std::string a = argv[i];
+      if (a == "--sys" && i + 1 < argc)
+        s_opt.system_dir = argv[++i];
+      else if (a == "--save" && i + 1 < argc)
+        s_opt.save_dir = argv[++i];
+      else if (a == "--validate")
+        s_opt.validate = true;
+      else if (a == "--probe")
+        s_opt.probe = true;
+      else if (a == "--keep-loaded")
+        s_opt.keep_loaded = true;
+      else if (a == "--no-restore-signals")
+        s_opt.restore_signals = false;
+      else if (a == "--run")
+        runs.emplace_back();
+      else if (!runs.empty() && ParseRunArg(runs.back(), a))
+        continue;
+      else
+      {
+        std::fprintf(stderr, "bad argument: %s\n", a.c_str());
+        return 2;
+      }
+    }
+  }
+  if (runs.empty() || s_opt.system_dir.empty() || s_opt.save_dir.empty())
+  {
+    std::fprintf(stderr, "usage: %s [--sys DIR --save DIR --validate --probe --keep-loaded --no-restore-signals] "
+                         "--run core=... game=... frames=N png=... [opt=k=v] [press=F:L:btns] [mash=A:B:P:btns] "
+                         "[vr=off|stereo|hmd] [vrtest=PREFIX] ...\n",
+                 argv[0]);
+    return 2;
+  }
+
+  if (!LoadVulkan() || !CreateInstance())
+    return 1;
+  if (!s_opt.probe && !CreateSharedDevice())
+    return 1;
+
+  unsigned passed = 0;
+  std::vector<std::string> results;
+  for (const RunSpec& spec : runs)
+  {
+    const bool ok = RunCore(spec);
+    passed += ok ? 1 : 0;
+    results.push_back(std::string(ok ? "PASS " : "FAIL ") + spec.core);
+  }
+
+  if (s_vk.device && s_vk.device_is_shared)
+  {
+    s_vk.DeviceWaitIdle(s_vk.device);
+    Log("destroying the shared device (validation reports objects cores left on it)");
+    s_tag = "teardown";
+    s_vk.DestroyDevice(s_vk.device, nullptr);
+    s_tag = "host";
+  }
+  if (s_vk.messenger)
+    s_vk.DestroyDebugUtilsMessengerEXT(s_vk.instance, s_vk.messenger, nullptr);
+  s_vk.DestroyInstance(s_vk.instance, nullptr);
+
+  for (const std::string& r : results)
+    Log("%s", r.c_str());
+  for (auto& [tag, n] : s_validation_errors)
+    Log("validation errors from %s: %u", tag.c_str(), n);
+  for (auto& [tag, n] : s_validation_warnings)
+    Log("validation warnings from %s: %u", tag.c_str(), n);
+  Log("%u/%zu runs passed", passed, runs.size());
+  return passed == runs.size() ? 0 : 1;
 }
