@@ -32,6 +32,7 @@ constexpr float MARGIN = 16.0f;
 constexpr float CONTROL_H = 48.0f;
 constexpr float ROW_H = 64.0f;
 constexpr float LABEL_W = 220.0f;
+constexpr float LABEL_GAP = 24.0f;  // a row's label to a control that needs more room (Azahar's)
 constexpr float DROPDOWN_W = 300.0f;
 constexpr float SWITCH_W = 60.0f;
 constexpr float MENU_PADDING = 8.0f;
@@ -51,6 +52,13 @@ constexpr float SCOPE_MENU_W = 300.0f;
 constexpr float EDIT_BAR_H = 48.0f;
 constexpr Rect EDIT_BAR{LEFT, PANE.y1 - 12.0f - EDIT_BAR_H, RIGHT, PANE.y1 - 12.0f};
 constexpr Rect EDIT_AREA{LEFT, TOP + CONTROL_H + 8.0f, RIGHT, EDIT_BAR.y0 - 8.0f};
+
+// Text widths for the layout (any thread: measuring reads the fonts only).
+const Kit& MeasureKit()
+{
+  static const Kit kit{1.0f};
+  return kit;
+}
 
 class Builder
 {
@@ -367,6 +375,17 @@ void AddRow(Builder* builder, const MenuState& state, const SettingRow& row, flo
     for (const SettingOption& option : options)
       w.options.push_back(option.label);
     w.selected = FindOption(options, value);
+    // Choices that do not fit the column each with room for the check (SegmentEdges would leave
+    // the selected one without it): as wide as Azahar VR's segmented rows want, right-aligned in
+    // the room the row's own label leaves (tab_menu.cpp DrawRowItems: SegmentedWidth).
+    const Kit& kit = MeasureKit();
+    if (kit.SegmentedWidth(w.options) > w.control.W() &&
+        kit.SegmentedWidth(w.options, w.control.W()) >= w.control.W())
+    {
+      const float label = std::max(kit.TextWidth(Type::Body, w.label),
+                                   kit.TextWidth(Type::Tooltip, w.note));
+      w.control.x0 = RIGHT - kit.SegmentedWidth(w.options, RIGHT - LEFT - label - LABEL_GAP);
+    }
     break;
   }
   case RowKind::Dropdown:
