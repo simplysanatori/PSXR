@@ -26,6 +26,7 @@
 
 #include "vr/core_frame.h"
 #include "vr/pacing.h"
+#include "vr/post/post_process.h"
 #include "vr/queue_lock.h"
 #include "vr/screen_present.h"
 #include "vr/settings_store.h"
@@ -141,6 +142,8 @@ private:
     void DestroyChain(Chain& chain);                       ///< under screens_mutex
     void WaitReleased();                                   ///< the core's thread
     void LogSummary(double seconds);
+    /// PSXR shaders: runs the Shader rows' pass over `in` (the core's thread); true: show `out`.
+    bool ShadeFrame(const CoreFrame& in, CoreFrame* out);
     void Recentre(XrTime time); ///< the XR thread
     bool HasExtension(const char* name) const;
 
@@ -148,6 +151,8 @@ private:
     std::unique_ptr<VulkanBridge> vulkan;
     QueueLock queue_lock;
     ScreenPresenter presenter;
+    Post::PostProcess post; ///< PSXR shaders: the core's thread, like the presenter
+    std::chrono::steady_clock::time_point post_log_at{}; ///< PSXR shaders
     XrActions actions;    ///< the XR thread, after CreateInstance
     bool actions_ok = false;
     std::string profile;  ///< the XR thread

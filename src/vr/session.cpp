@@ -15,6 +15,7 @@
 #include "vr/layer_plan.h"
 #include "vr/log.h"
 #include "vr/platform.h"
+#include "vr/post/shader_files.h"
 #include "vr/retired_swapchains.h"
 #include "vr/screen_geometry.h"
 #include "vr/settings_keys.h"
@@ -246,6 +247,11 @@ bool Runtime::Start(VkQueue queue_) {
                         vulkan->PhysicalDevice(), vulkan->Device(), vulkan->QueueFamily(), queue,
                         &queue_lock)) {
         return false;
+    }
+    // PSXR shaders: no pass is no shader, not a failed start.
+    if (!post.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
+                   vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock)) {
+        post.Shutdown();
     }
     if (options.hooks &&
         !overlays.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
@@ -542,8 +548,8 @@ void Runtime::WaitReleased() {
     handoff_cv.wait(lock, [&] { return !pending.set || quit.load(); });
 }
 
-void Runtime::SubmitFrame(const CoreFrame& frame) {
-    if (!WantsFrames() || !frame.HasPicture()) {
+void Runtime::SubmitFrame(const CoreFrame& core_frame) {
+    if (!WantsFrames() || !core_frame.HasPicture()) {
         s_dropped++;
         return;
     }
@@ -562,6 +568,12 @@ void Runtime::SubmitFrame(const CoreFrame& frame) {
             old_chain_done = false;
         }
     }
+    // ==== PSXR shaders: the post-process pass, on each eye's finished picture. Any pass that
+    // makes the eyes' pictures (the host's Z-Buffer 3D) goes before this point; the screen pass
+    // and the swapchain's size take what it gives (its own images when a shader is on). ====
+    CoreFrame shaded;
+    const CoreFrame& frame = ShadeFrame(core_frame, &shaded) ? shaded : core_frame;
+    // ==== end PSXR shaders ====
     const PixelRect left = frame.RectOf(Eye::Left);
     const PixelRect right = frame.RectOf(Eye::Right);
     const bool stereo = frame.stereo && !right.Empty();
@@ -893,6 +905,55 @@ void Runtime::LogSummary(double seconds) {
     pacing.Second(seconds);
 }
 
+// PSXR shaders: the Shader rows (the game's own values, else the global ones). Off, a tracked frame
+// (shown as a projection layer, no screen) and Immersive show the core's picture as it is.
+bool Runtime::ShadeFrame(const CoreFrame& in, CoreFrame* out) {
+    SettingsStore* settings = options.settings;
+    if (!settings || in.tracked) {
+        return false;
+    }
+    std::string game;
+    {
+        std::scoped_lock lock{game_mutex};
+        game = game_key;
+    }
+    const auto value = [&](const char* key, double fallback) {
+        const double global = settings->GetDouble(key, fallback);
+        return game.empty() ? global : settings->GetDouble(PerGameKey(key, game), global);
+    };
+    if (static_cast<int>(value(Keys::kDisplay, Keys::kDisplayStereoScreen)) ==
+        Keys::kDisplayImmersive) {
+        return false;
+    }
+    Post::PostParams params;
+    params.shader = static_cast<Post::PostShaderId>(
+        std::lround(value(Keys::kShader, Keys::kShaderDefault)));
+    if (params.shader == Post::PostShaderId::Off) {
+        return false;
+    }
+    params.strength =
+        static_cast<float>(value(Keys::kShaderStrength, Keys::kShaderStrengthDefault) / 100.0);
+    params.curvature =
+        static_cast<float>(value(Keys::kCrtCurvature, Keys::kCrtCurvatureDefault) / 100.0);
+    if (params.shader == Post::PostShaderId::Custom) {
+        const std::string global = settings->GetString(Keys::kCustomShader, "");
+        params.custom = Post::ResolveCustomShader(
+            game.empty() ? global : settings->GetString(PerGameKey(Keys::kCustomShader, game), global));
+    }
+    const bool drawn = post.Apply(in, params, out);
+    const auto now = std::chrono::steady_clock::now();
+    if (now - post_log_at >= std::chrono::seconds(1)) {
+        post_log_at = now;
+        const double ms = post.TakeGpuMs();
+        if (ms >= 0.0) {
+            VR_LOG_INFO("post: %s %ux%u per eye (%s), GPU %.3f ms a frame", Post::ShaderLabel(params.shader),
+                        out->eye_rect[0].width, out->eye_rect[0].height,
+                        in.stereo ? "stereo" : "mono", ms);
+        }
+    }
+    return drawn;
+}
+
 void Runtime::SetGame(const std::string& key) {
     std::scoped_lock lock{game_mutex};
     game_key = key;
@@ -903,6 +964,7 @@ void Runtime::CoreStopped() {
     WaitReleased();
     screen_live = false; // the last picture of this game goes with it
     presenter.Idle();    // lets go of the views of the core's images
+    post.Idle();         // PSXR shaders: the same
 }
 
 void Runtime::CoreStarting() {
@@ -1002,6 +1064,7 @@ void Runtime::Shutdown() {
     if (session) {
         DestroySession();
     }
+    post.Shutdown(); // PSXR shaders
     presenter.Shutdown();
     overlays.Shutdown();
     if (vulkan) {

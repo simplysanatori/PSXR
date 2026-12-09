@@ -40,6 +40,7 @@
 
 #include "host_run.h"
 
+#include "vr/post/shader_files.h"
 #include "vr/session.h"
 #include "vr/settings_store.h"
 #include "vr/settings_keys.h"
@@ -52,6 +53,7 @@
 #include <condition_variable>
 #include <cstdio>
 #include <deque>
+#include <filesystem>
 #include <mutex>
 #include <optional>
 #include <cstdlib>
@@ -343,6 +345,16 @@ int main(int argc, char* argv[])
       so.sweep_dir = dir && *dir ? dir : s_opt.save_dir;
     }
     so.screenshots_dir = s_opt.save_dir + "/screenshots";
+    {
+      // PSXR shaders: Custom Shader's files, the player's own folder first, then the set that
+      // ships next to the host.
+      std::error_code ec;
+      const std::filesystem::path exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+      std::vector<std::filesystem::path> folders{std::filesystem::path(s_opt.save_dir) / "shaders"};
+      if (!ec)
+        folders.push_back(exe.parent_path() / "shaders");
+      PSXR::VR::Post::SetShaderFolders(std::move(folders));
+    }
     so.play = [](const std::string& path, const std::string& console) {
       std::scoped_lock lock{s_play_mutex};
       s_play.emplace_back(path, console);
