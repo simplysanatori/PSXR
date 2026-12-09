@@ -253,6 +253,7 @@ const FeatureStruct kFeatureStructs[] = {
   FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RASTERIZATION_ORDER_ATTACHMENT_ACCESS_FEATURES_EXT, VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT, "VK_EXT_rasterization_order_attachment_access", 0),
   FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_FEATURES_EXT, VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT, "VK_EXT_attachment_feedback_loop_layout", 0),
   FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_DYNAMIC_STATE_FEATURES_EXT, VkPhysicalDeviceAttachmentFeedbackLoopDynamicStateFeaturesEXT, "VK_EXT_attachment_feedback_loop_dynamic_state", 0),
+  FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_COMPRESSION_CONTROL_FEATURES_EXT, VkPhysicalDeviceImageCompressionControlFeaturesEXT, "VK_EXT_image_compression_control", 0),
   FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT, VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT, "VK_EXT_swapchain_maintenance1", 0),
   FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT, VkPhysicalDeviceCustomBorderColorFeaturesEXT, "VK_EXT_custom_border_color", 0),
   FS(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_CLIP_ENABLE_FEATURES_EXT, VkPhysicalDeviceDepthClipEnableFeaturesEXT, "VK_EXT_depth_clip_enable", 0),
@@ -345,6 +346,13 @@ const char* const kUnionExtensions[] = {
   "VK_KHR_push_descriptor", "VK_EXT_provoking_vertex", "VK_KHR_calibrated_timestamps",
   "VK_EXT_attachment_feedback_loop_layout", "VK_EXT_line_rasterization", "VK_EXT_device_fault",
   "VK_EXT_descriptor_indexing", "VK_KHR_vulkan_memory_model", "VK_EXT_robustness2",
+  // PS2 on Turnip (the Frame's Adreno 750, S5): ARMSX2 asks for these two on Adreno only. Without the dynamic-state
+  // one on the device the core still declares feedback loops per draw and calls vkCmdSetAttachmentFeedbackLoopEnableEXT
+  // through a null pointer (duckstation test host 7f87327d0). Other GPUs mostly lack them; then they're left out.
+  "VK_EXT_attachment_feedback_loop_dynamic_state", "VK_EXT_image_compression_control",
+  // The older names ARMSX2 takes when the newer one is missing (Vulkan::PickCalibratedTimestampsName; Mali's ARM
+  // rasterization order): only the names this GPU lists are enabled.
+  "VK_EXT_calibrated_timestamps", "VK_ARM_rasterization_order_attachment_access",
   // PSP (PPSSPP): it asks for the swapchain set even with no surface; a windowed PSXR needs them anyway
   "VK_KHR_swapchain", "VK_KHR_present_id", "VK_KHR_present_wait", "VK_KHR_present_mode_fifo_latest_ready",
 };
