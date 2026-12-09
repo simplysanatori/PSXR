@@ -14,8 +14,6 @@ endif()
 
 target_sources(pcsx2-libretro PRIVATE
 	Main.cpp
-	PSXRImmersive.cpp # PSXR Immersive
-	PSXRImmersive.h
 )
 
 target_include_directories(pcsx2-libretro PRIVATE
