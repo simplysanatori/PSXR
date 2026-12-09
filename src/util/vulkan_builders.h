@@ -150,6 +150,10 @@ public:
   void SetDynamicRenderingDepthAttachment(VkFormat depth_format, VkFormat stencil_format);
   void AddDynamicRenderingInputAttachment(u32 color_attachment_index);
 
+  // PSXR foveation: create flags and a struct for the create info's chain (kept alive by the caller).
+  void AddCreateFlags(VkPipelineCreateFlags flags) { m_ci.flags |= flags; }
+  void AddToCreateInfoChain(const void* ptr);
+
 private:
   VkGraphicsPipelineCreateInfo m_ci;
   std::array<VkPipelineShaderStageCreateInfo, MAX_SHADER_STAGES> m_shader_stages;
@@ -286,7 +290,7 @@ class FramebufferBuilder
 {
   enum : u32
   {
-    MAX_ATTACHMENTS = GPUDevice::MAX_RENDER_TARGETS + 1,
+    MAX_ATTACHMENTS = GPUDevice::MAX_RENDER_TARGETS + 2, // + depth, + PSXR's shading rate attachment
   };
 
 public:

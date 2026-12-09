@@ -147,6 +147,7 @@ bool CDImageM3u::SwitchSubImage(u32 index, Error* error)
   if (!new_image)
   {
     ERROR_LOG("Failed to load subimage {} ({})", index, entry.filename);
+    Error::AddPrefixFmt(error, "m3u entry {} ({}): ", index + 1, entry.filename); // PSXR: the reason names it
     return false;
   }
 

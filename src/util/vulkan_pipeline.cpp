@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: (GPL-3.0 OR CC-BY-NC-ND-4.0)
 
 #include "vulkan_pipeline.h"
+#include "vulkan_psxr_foveation.h"
 #include "vulkan_builders.h"
 #include "vulkan_device.h"
 
@@ -242,6 +243,25 @@ std::unique_ptr<GPUPipeline> VulkanDevice::CreatePipeline(const GPUPipeline::Gra
     const VkRenderPass render_pass = GetRenderPass(config);
     DebugAssert(render_pass != VK_NULL_HANDLE);
     gpb.SetRenderPass(render_pass, 0);
+  }
+
+  // PSXR foveation: a pipeline that may be drawn in a pass with the shading rate attachment (under dynamic rendering
+  // a create flag; with render passes, GetRenderPass(config) gave the pass with it), and the 3D ones take its rate.
+  VkPipelineFragmentShadingRateStateCreateInfoKHR fsr_state;
+  if ((config.render_pass_flags & GPUPipeline::PSXRFoveated) && PSXRFoveationVK::Enabled())
+  {
+    if (m_optional_extensions.vk_khr_dynamic_rendering &&
+        (m_optional_extensions.vk_khr_dynamic_rendering_local_read ||
+         !(config.render_pass_flags & GPUPipeline::ColorFeedbackLoop)))
+    {
+      gpb.AddCreateFlags(VK_PIPELINE_CREATE_RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR);
+    }
+    if (config.render_pass_flags & GPUPipeline::PSXRCoarse)
+    {
+      fsr_state = PSXRFoveationVK::PipelineState();
+      fsr_state.pNext = nullptr;
+      gpb.AddToCreateInfoChain(&fsr_state);
+    }
   }
 
   const VkPipeline pipeline = gpb.Create(m_device, m_pipeline_cache, false, error);

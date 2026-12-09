@@ -127,6 +127,8 @@ private:
     bool sprite_mode = false;
     bool psxr_flat_near = false; // PSXR Geometry 3D: a flat PGXP piece past the near limit, kept as HUD
     bool psxr_hud = false;       // PSXR depth: a 2D draw over this frame's 3D, written at depth 0 (near)
+    bool psxr_fov_3d = false;    // PSXR foveation: PGXP 3D polygons (a w per vertex, not all the same); only set
+                                 // while the foveation pipelines exist
 
     // Returns the render mode for this batch.
     BatchRenderMode GetRenderMode() const;
@@ -184,6 +186,8 @@ private:
   void ClearDepthBuffer();
   void SetScissor();
   void SetVRAMRenderTarget();
+  GPUPipeline::RenderPassFlag PSXRFovFlags() const; // PSXR foveation: the VRAM pass's bits
+  void PSXRFovNotePicture();
   void DeactivateROV();
   void MapGPUBuffer(u32 required_vertices, u32 required_indices);
   void UnmapGPUBuffer(u32 used_vertices, u32 used_indices);
@@ -268,6 +272,7 @@ private:
   void PSXRProbeConvergence(const BatchVertex* vertices, u32 num_vertices);
   void PSXRSetEyeUniforms(int eye);
   void SetBatchPSXRFlatNear(bool enabled);
+  void SetBatchPSXRFov3D(bool enabled);
   void SetBatchPSXR2D(); // a 2D draw: HUD (depth 0) when it is over this frame's 3D and the host wants depth
   template<typename F>
   void ForEachEye(const F& f);
@@ -442,4 +447,14 @@ private:
   u32 m_psxr_layer_draws = 0;        // draws handed to the buckets this frame
   u32 m_psxr_vblanks_since_swap = 0; // a game that never flips: a frame a v-blank
   PSXRStereo::LayerStack m_psxr_layer_stats;
+
+  // PSXR foveation (util/psxr_foveation.h): the VRAM pipelines are made for a pass with the shading rate attachment,
+  // and the 3D batches have pipelines that take its rate:
+  // [depth_test][transparency_mode][render_mode, not ShaderBlend][texture_mode][dithering][check_mask], not
+  // interlaced.
+  bool m_psxr_fov = false;
+  float m_psxr_fov_kx = 0.0f; // VRAM target pixels a picture pixel
+  DimensionalArray<std::unique_ptr<GPUPipeline>, 2, 2, NUM_TEXTURE_MODES, 4, 5, 2> m_psxr_fov_pipelines{}; // sizes last index first
+  u32 m_psxr_fov_draws = 0;   // coarse draws this frame (log)
+  u32 m_psxr_fov_frames = 0;
 };

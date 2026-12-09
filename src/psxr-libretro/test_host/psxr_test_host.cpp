@@ -824,6 +824,12 @@ struct RunSpec
   bool pace = false; // real time at the core's fps (ARMSX2 boots on its own thread while retro_run dupes)
   double seconds = 0.0; // if set: run until this much wall time has passed (frames= still caps it)
   unsigned idle_us = 0; // sleep after a duped frame (unpaced runs: keeps the host from spinning a core)
+  struct DiscChange
+  {
+    unsigned frame, index, hold;
+  };
+  std::vector<DiscChange> discs; // disc=FRAME:INDEX[:HOLD]: the tray opens at FRAME, disc INDEX goes in, it shuts HOLD frames later
+  bool disc_plain = false;       // discapi=plain: no GET_DISK_CONTROL_INTERFACE_VERSION (the plain interface)
 };
 
 struct Pose
@@ -865,6 +871,10 @@ struct Session
   unsigned vr_status_calls = 0, vr_frame_state_calls = 0, vr_head_pose_calls = 0, views_calls = 0;
   std::vector<retro_video_view> views;
   unsigned views_flags = 0;
+
+  // Disc control (SET_DISK_CONTROL_(EXT_)INTERFACE)
+  retro_disk_control_ext_callback disk = {};
+  const char* disk_api = nullptr;
 
   // PSXR private calls
   unsigned poses_calls = 0;
@@ -1592,6 +1602,32 @@ bool Environment(unsigned cmd, void* data)
   {
     case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
       static_cast<retro_log_callback*>(data)->log = CoreLog;
+      return true;
+
+    case RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION:
+      if (s.spec->disc_plain)
+        return false;
+      *static_cast<unsigned*>(data) = 1;
+      return true;
+    case RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE:
+    {
+      const auto* d = static_cast<const retro_disk_control_callback*>(data);
+      s.disk = {};
+      s.disk.set_eject_state = d->set_eject_state;
+      s.disk.get_eject_state = d->get_eject_state;
+      s.disk.get_image_index = d->get_image_index;
+      s.disk.set_image_index = d->set_image_index;
+      s.disk.get_num_images = d->get_num_images;
+      s.disk.replace_image_index = d->replace_image_index;
+      s.disk.add_image_index = d->add_image_index;
+      s.disk_api = "plain";
+      Log("frame %u: the core controls its discs (plain interface)", s.frame);
+      return true;
+    }
+    case RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE:
+      s.disk = *static_cast<const retro_disk_control_ext_callback*>(data);
+      s.disk_api = "ext";
+      Log("frame %u: the core controls its discs (ext interface)", s.frame);
       return true;
 
     case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
@@ -2737,6 +2773,26 @@ bool RunCore(const RunSpec& spec)
         ok = false;
     }
 
+    // Disc control: what the core says about its discs.
+    const auto disc_report = [&](const char* when) {
+      if (!session.disk.get_num_images)
+      {
+        Log("DISCS %s: no disc control", when);
+        return;
+      }
+      std::string labels;
+      for (unsigned d = 0; d < session.disk.get_num_images(); d++)
+      {
+        char label[256] = {};
+        if (session.disk.get_image_label && session.disk.get_image_label(d, label, sizeof(label)))
+          labels += std::string(d ? ", \"" : "\"") + label + "\"";
+      }
+      Log("DISCS %s (%s): %u, disc %u in, tray %s; labels %s", when, session.disk_api, session.disk.get_num_images(),
+          session.disk.get_image_index() + 1, session.disk.get_eject_state() ? "open" : "shut",
+          labels.empty() ? "-" : labels.c_str());
+    };
+    disc_report("at start");
+
     const auto frame_time = std::chrono::duration<double>(1.0 / (av.timing.fps > 1.0 ? av.timing.fps : 60.0));
     auto next = std::chrono::steady_clock::now();
     const auto run_start = next;
@@ -2756,6 +2812,28 @@ bool RunCore(const RunSpec& spec)
         Log("frame %u: option %s = %s (live)", session.frame, it->second.first.c_str(), it->second.second.c_str());
         session.options[it->second.first] = it->second.second;
         session.options_changed = true;
+      }
+      for (const RunSpec::DiscChange& dc : spec.discs)
+      {
+        if (!session.disk.set_eject_state)
+          break;
+        if (session.frame == dc.frame)
+        {
+          const bool opened = session.disk.set_eject_state(true);
+          const bool chose = session.disk.set_image_index(dc.index);
+          Log("frame %u: DISC tray open %s, disc %u chosen %s", session.frame, opened ? "ok" : "FAILED", dc.index + 1,
+              chose ? "ok" : "FAILED");
+          if (!opened || !chose)
+            ok = false;
+        }
+        if (session.frame == dc.frame + dc.hold)
+        {
+          const bool shut = session.disk.set_eject_state(false);
+          Log("frame %u: DISC tray shut %s, disc %u in", session.frame, shut ? "ok" : "FAILED",
+              session.disk.get_image_index() + 1);
+          if (!shut || session.disk.get_image_index() != dc.index)
+            ok = false;
+        }
       }
       const unsigned presented_before = session.frames_presented;
       c.retro_run();
@@ -2798,6 +2876,7 @@ bool RunCore(const RunSpec& spec)
 
     Log("frames run %u, presented %u, duped %u, audio frames %zu", session.frame, session.frames_presented,
         session.frames_duped, session.audio_frames);
+    disc_report("at end");
     {
       const double wall = elapsed();
       const unsigned presented = session.frames_presented - presented_start;
@@ -3016,6 +3095,17 @@ bool ParseRunArg(RunSpec& spec, const std::string& arg)
       return false;
     spec.options[value.substr(0, eq2)] = value.substr(eq2 + 1);
   }
+  else if (key == "disc") // FRAME:INDEX[:HOLD], disc index from 0
+  {
+    const auto f = Split(value, ':');
+    if (f.size() < 2)
+      return false;
+    spec.discs.push_back({static_cast<unsigned>(std::strtoul(f[0].c_str(), nullptr, 10)),
+                          static_cast<unsigned>(std::strtoul(f[1].c_str(), nullptr, 10)),
+                          f.size() > 2 ? static_cast<unsigned>(std::strtoul(f[2].c_str(), nullptr, 10)) : 60u});
+  }
+  else if (key == "discapi")
+    spec.disc_plain = (value == "plain");
   else if (key == "opt_at") // FRAME:key=value, a live option change before that frame's retro_run
   {
     const size_t colon = value.find(':');

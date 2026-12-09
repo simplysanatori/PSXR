@@ -21,11 +21,13 @@
 #include "core/system.h"
 
 #include "util/audio_stream.h"
+#include "util/cd_image.h"
 #include "util/gpu_device.h"
 #include "util/imgui_fullscreen.h"
 #include "util/imgui_manager.h"
 #include "util/input_manager.h"
 #include "util/platform_misc.h"
+#include "util/psxr_foveation.h"
 #include "util/vulkan_device.h"
 #include "util/vulkan_loader.h"
 #include "util/vulkan_texture.h"
@@ -41,13 +43,17 @@
 #include "libretro.h"
 #include "libretro_vulkan.h"
 #include "psxr_libretro_depth.h"
+#include "psxr_libretro_foveation.h"
 #include "test_host/psxr_libretro_vr.h"
 
+#include "disc_control.h" // PSXR disc control
 #include "immersive.h" // PSXR Immersive (ps1-immersive lane)
 #include "layers.h"    // PSXR layers (ps1-layers lane)
 
+#include <algorithm>
 #include <array>
 #include <cstdarg>
+#include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
 
@@ -382,13 +388,17 @@ static bool BootSystem()
 
   Error error;
   SystemBootParameters params(s_core.game_path);
+  params.media_playlist_index = PSXRDisc::BootIndex();
   if (!System::BootSystem(std::move(params), &error))
   {
     ERROR_LOG("Failed to boot '{}': {}", s_core.game_path, error.GetDescription());
+    // Past retro_load_game: ask the frontend to stop rather than run on with no picture.
+    s_core.environment(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
     return false;
   }
 
   s_core.booted = true;
+  PSXRDisc::OnBooted();
   return true;
 }
 
@@ -654,6 +664,67 @@ static void PresentFrame()
   PSXRLayers::AfterPresent(s_core.environment, sbs ? nullptr : s_core.output_texture.get());
 }
 
+// PSXR foveation (util/psxr_foveation.h): the host's answer. False: it can't foveate (or doesn't know the call).
+static bool AskFoveation()
+{
+  retro_psxr_foveation f = {};
+  f.version = 1;
+  if (!s_core.environment(RETRO_ENVIRONMENT_PSXR_GET_FOVEATION, &f) || f.version < 1)
+    return false;
+  PSXRFoveation::Frame frame;
+  frame.level = std::min(f.level, 3u);
+  frame.inner = f.inner_radius;
+  frame.middle = std::max(f.inner_radius, f.middle_radius);
+  frame.middle_rate = static_cast<u8>(f.middle_rate);
+  frame.outer_rate = static_cast<u8>(f.outer_rate);
+  for (int e = 0; e < 2; e++)
+  {
+    frame.u[e] = f.eye[e].u;
+    frame.v[e] = f.eye[e].v;
+  }
+  frame.gaze = (f.flags & RETRO_PSXR_FOVEATION_GAZE) != 0;
+  frame.serial = f.serial;
+  const PSXRFoveation::Frame& old = PSXRFoveation::GetFrame();
+  if (frame.level != old.level)
+  {
+    INFO_LOG("Foveation: level {}, rings {:.2f}/{:.2f}, rates {}/{}, centres {:.2f},{:.2f} {:.2f},{:.2f}{}", frame.level,
+             frame.inner, frame.middle, frame.middle_rate, frame.outer_rate, frame.u[0], frame.v[0], frame.u[1],
+             frame.v[1], frame.gaze ? " (gaze)" : "");
+  }
+  PSXRFoveation::SetFrame(frame);
+  return true;
+}
+
+// A test: PSXR_PERF_SECONDS=N logs the GPU time a frame (the core's command buffers, timestamp queries) every N
+// seconds of frames at 60 a second.
+static void PerfTick()
+{
+  static int s_seconds = -1;
+  static u32 s_frames = 0;
+  static double s_total_ms = 0.0;
+  static u32 s_total_frames = 0;
+  if (s_seconds < 0)
+  {
+    const char* env = std::getenv("PSXR_PERF_SECONDS");
+    s_seconds = env ? std::max(StringUtil::FromChars<int>(env).value_or(0), 0) : 0;
+    if (s_seconds > 0 && g_gpu_device && !g_gpu_device->SetGPUTimingEnabled(true))
+    {
+      WARNING_LOG("PSXR_PERF_SECONDS: no GPU timing on this device");
+      s_seconds = 0;
+    }
+  }
+  if (s_seconds == 0 || !g_gpu_device)
+    return;
+  if (++s_frames < static_cast<u32>(s_seconds) * 60u)
+    return;
+  const float ms = g_gpu_device->GetAndResetAccumulatedGPUTime();
+  s_total_ms += ms;
+  s_total_frames += s_frames;
+  INFO_LOG("[psxr-perf] GPU {:.3f} ms a frame over {} frames (all so far {:.3f})", ms / static_cast<float>(s_frames),
+           s_frames, s_total_ms / static_cast<double>(s_total_frames));
+  s_frames = 0;
+}
+
 static void OutputAudio()
 {
   AudioStream* stream = SPU::GetOutputStream();
@@ -814,26 +885,37 @@ RETRO_EXPORT void retro_run(void)
 
   s_core.input_poll();
   UpdateInput();
+  if (PSXRFoveation::FrontendCan())
+    AskFoveation(); // PSXR foveation: this frame's rings and centres
 
   PSXRImmersive::BeforeFrame(s_core.environment); // PSXR Immersive: head pose for this frame
   System::ExecuteFrame();
 
   PresentFrame();
+  PerfTick();
+  PSXRDisc::AfterFrame();
   // PSXR Immersive: psxr_ps1_immersive_ok, the camera shape (the views went with the frame)
   PSXRImmersive::AfterFrame(s_core.environment);
   OutputAudio();
 }
 
+// A libretro state is DuckStation's raw state behind PSXR's disc header (which disc of an .m3u, tray open or shut):
+// the raw state has no media, its file header does (PSXRDisc).
 RETRO_EXPORT size_t retro_serialize_size(void)
 {
-  return System::GetMaxRawStateSize();
+  const size_t raw = System::GetMaxRawStateSize();
+  return raw ? (PSXRDisc::StateHeaderSize() + raw) : 0;
 }
 
 RETRO_EXPORT bool retro_serialize(void* data, size_t size)
 {
   Error error;
   size_t written = 0;
-  if (!System::SaveRawState(std::span<u8>(static_cast<u8*>(data), size), &written, &error))
+  const size_t header = PSXRDisc::StateHeaderSize();
+  if (size < header)
+    return false;
+  PSXRDisc::WriteStateHeader(static_cast<u8*>(data));
+  if (!System::SaveRawState(std::span<u8>(static_cast<u8*>(data) + header, size - header), &written, &error))
   {
     ERROR_LOG("retro_serialize failed: {}", error.GetDescription());
     return false;
@@ -845,12 +927,15 @@ RETRO_EXPORT bool retro_serialize(void* data, size_t size)
 RETRO_EXPORT bool retro_unserialize(const void* data, size_t size)
 {
   Error error;
-  if (!System::LoadRawState(std::span<const u8>(static_cast<const u8*>(data), size), &error))
+  // The state's disc first (DoState restores the drive around it); a state without the header loads as it is.
+  const size_t skip = PSXRDisc::ReadStateHeader(static_cast<const u8*>(data), size);
+  if (!System::LoadRawState(std::span<const u8>(static_cast<const u8*>(data) + skip, size - skip), &error))
   {
     ERROR_LOG("retro_unserialize failed: {}", error.GetDescription());
     return false;
   }
   PSXRImmersive::OnStateLoaded(); // PSXR Immersive
+  PSXRDisc::OnStateLoaded();      // PSXR disc control: the state's disc is in
   PSXRStereo::GetStatus().boot_grace = 0;
 
   return true;
@@ -869,7 +954,22 @@ RETRO_EXPORT bool retro_load_game(const retro_game_info* game)
   if (!s_core.process_started || !game || !game->path)
     return false;
 
+  // The disc must open now: the system boots later (context_reset), and a boot that fails there leaves the frontend
+  // showing black. A broken .m3u (an entry that doesn't resolve), a missing or bad image: no game, and the reason.
+  std::unique_ptr<CDImage> disc;
+  {
+    Error error;
+    const char* path = game->path;
+    const bool program = System::IsExeFileName(path) || System::IsPsfFileName(path);
+    if (program ? !FileSystem::FileExists(path) : !(disc = CDImage::Open(path, false, &error)))
+    {
+      ERROR_LOG("Can't load '{}': {}", path, program ? "the file doesn't exist" : error.GetDescription());
+      return false;
+    }
+  }
+
   s_core.game_path = game->path;
+  PSXRDisc::OnLoadGame(s_core.environment, s_core.game_path, std::move(disc)); // the discs of an .m3u
 
   retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
   s_core.environment(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format);
@@ -880,6 +980,13 @@ RETRO_EXPORT bool retro_load_game(const retro_game_info* game)
   PSXRStereo::GetStatus().boot_grace = PSXRStereo::kHas3DBootGrace;    // has_3d: not during the BIOS logo
   PSXRImmersive::ApplyOptions(s_core.environment);
   PSXRLayers::ApplyOptions(s_core.environment); // PSXR layers (ps1-layers lane)
+
+  // PSXR foveation: asked once before the device is made (the frontend makes it after this). No: nothing is set up
+  // and it isn't asked again.
+  PSXRFoveation::SetFrame({});
+  PSXRFoveation::ForgetPictures();
+  PSXRFoveation::SetFrontendCan(AskFoveation());
+  INFO_LOG("Foveation: the host {}", PSXRFoveation::FrontendCan() ? "can foveate" : "can't foveate (off)");
 
   // Vulkan only, and only through negotiation v2 (the frontend makes the device for both).
   retro_hw_render_context_negotiation_interface support = {RETRO_HW_RENDER_CONTEXT_NEGOTIATION_INTERFACE_VULKAN, 0};
@@ -928,6 +1035,7 @@ RETRO_EXPORT void retro_unload_game(void)
   PSXRStereo::GetStatus() = {};
   PSXRImmersive::Reset(s_core.environment); // PSXR Immersive
   PSXRLayers::Reset();                      // PSXR layers (ps1-layers lane)
+  PSXRDisc::Reset();
 }
 
 RETRO_EXPORT unsigned retro_get_region(void)

@@ -61,6 +61,7 @@ public:
     bool vk_khr_maintenance5 : 1;
     bool vk_khr_push_descriptor : 1;
     bool vk_khr_shader_non_semantic_info : 1;
+    bool vk_khr_fragment_shading_rate : 1; // PSXR foveation: only asked for when the host said yes
   };
 
   static GPUTexture::Format GetFormatForVkFormat(VkFormat format);
@@ -307,6 +308,7 @@ private:
     u8 stencil_load_op : 2;
     u8 stencil_store_op : 1;
     u8 feedback_loop : 2;
+    u8 psxr_foveated : 1; // PSXR foveation: a shading rate attachment after the others (render pass 2)
     u8 samples;
 
     bool operator==(const RenderPassCacheKey& rhs) const;

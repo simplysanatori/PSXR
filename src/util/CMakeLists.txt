@@ -22,6 +22,8 @@ add_library(util
   cue_parser.cpp
   cue_parser.h
   gpu_device.cpp
+  psxr_foveation.cpp
+  psxr_foveation.h
   gpu_device.h
   gpu_framebuffer_manager.h
   gpu_shader_cache.cpp
@@ -171,6 +173,8 @@ if(ENABLE_VULKAN)
     vulkan_loader.h
     vulkan_pipeline.cpp
     vulkan_pipeline.h
+    vulkan_psxr_foveation.cpp
+    vulkan_psxr_foveation.h
     vulkan_stream_buffer.cpp
     vulkan_stream_buffer.h
     vulkan_swap_chain.cpp

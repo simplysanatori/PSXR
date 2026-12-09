@@ -169,6 +169,11 @@ public:
     ColorFeedbackLoop = (1 << 0),
     SampleDepthBuffer = (1 << 1),
     BindRenderTargetsAsImages = (1 << 2),
+    // PSXR foveation (util/psxr_foveation.h). On a pass: it may have the shading rate attachment; on a pipeline: it
+    // may be drawn in such a pass.
+    PSXRFoveated = (1 << 3),
+    PSXRFoveatedRightEye = (1 << 4), // pass only: the right eye's rate image
+    PSXRCoarse = (1 << 5),           // pipeline only: takes the attachment's rate
   };
 
   enum class Primitive : u8

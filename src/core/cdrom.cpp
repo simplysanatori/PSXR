@@ -1356,14 +1356,31 @@ void CDROM::DeliverAsyncInterrupt(void*, TickCount ticks, TickCount ticks_late)
   }
 }
 
+namespace CDROM {
+static u32 s_psxr_shell_open_replies = 0;
+static u32 s_psxr_commands = 0;
+} // namespace CDROM
+
+u32 CDROM::PSXRShellOpenReplies()
+{
+  return s_psxr_shell_open_replies;
+}
+
+u32 CDROM::PSXRCommands()
+{
+  return s_psxr_commands;
+}
+
 void CDROM::SendACKAndStat()
 {
+  s_psxr_shell_open_replies += s_secondary_status.shell_open ? 1u : 0u; // PSXR disc control
   s_response_fifo.Push(s_secondary_status.bits);
   SetInterrupt(Interrupt::ACK);
 }
 
 void CDROM::SendErrorResponse(u8 stat_bits /* = STAT_ERROR */, u8 reason /* = 0x80 */)
 {
+  s_psxr_shell_open_replies += s_secondary_status.shell_open ? 1u : 0u; // PSXR disc control
   s_response_fifo.Push(s_secondary_status.bits | stat_bits);
   s_response_fifo.Push(reason);
   SetInterrupt(Interrupt::Error);
@@ -1619,6 +1636,7 @@ void CDROM::EndCommand()
 
 void CDROM::ExecuteCommand(void*, TickCount ticks, TickCount ticks_late)
 {
+  s_psxr_commands++; // PSXR disc control
   const CommandInfo& ci = s_command_info[static_cast<u8>(s_command)];
   if (Log::IsLogVisible(LOGLEVEL_DEV, ___LogChannel___)) [[unlikely]]
   {
