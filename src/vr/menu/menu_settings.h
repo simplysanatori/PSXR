@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "vr/settings_store.h"
+#include "vr/stereo/three_d_caps.h"
 
 namespace PSXR::VR::UI {
 
@@ -45,7 +46,13 @@ enum class SettingId : int {
     KeyColor,
     // Edit Controls
     ShareButtons,
-    Geometry3D, ///< PSXR vr-stereo: Settings, Display (PS2)
+    ThreeDConversion, ///< PSXR host3d (was vr-stereo's Geometry 3D switch): Settings, Display
+    ThreeDDepth,
+    Convergence,
+    HudDepth,
+    DominantEye,
+    ThreeDFov,
+    WindowParallax,
     Count,
 };
 
@@ -148,6 +155,7 @@ struct SettingState {
     bool passthrough_ok = false; ///< the runtime offers passthrough
     bool can_curve = true;       ///< the runtime has cylinder layers
     bool immersive_ok = false;   ///< the core has Immersive (none yet)
+    ThreeDCaps three_d;          ///< host3d: what the running core can do in 3D
 
     /// The value shown: the game's in Per-Game, else the global one.
     double Get(SettingId id) const;
@@ -160,7 +168,7 @@ struct SettingState {
 };
 
 /// Why a row can't be changed.
-enum class Lock { None, GlobalOnly, NoGame, CannotCurve, NoImmersive };
+enum class Lock { None, GlobalOnly, NoGame, CannotCurve, NoImmersive, No3D, Not3DMode };
 
 /// Whether the row is on the menu at all (console, controllers, shown_with).
 bool IsShown(const SettingRow& row, const SettingState& state);

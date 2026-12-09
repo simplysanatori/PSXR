@@ -1,13 +1,22 @@
 // SPDX-FileCopyrightText: 2026 PSXR contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
-// PSXR vr-stereo: the 3D of the game on the Stereo Screen. The settings table's Geometry 3D row
-// (per game, off by default; PS2 only for now) says whether the core draws the game once for each
-// eye; the core takes it as its stereo option (ARMSX2's armsx2_stereo: Full SBS, each eye's part
-// of the frame sent with SET_VIDEO_VIEWS), and the screen then shows each eye its own part
-// (core_frame.h, session.cpp). PadFilter's stereo event (View, then L3 on the Frame; Menu, then B
-// on Quest / XR Elite) switches it on and back off. Immersive is never chosen from here.
+// PSXR vr-stereo, generalised by host3d: the game's 3D. The settings table's 3D Conversion row
+// (per game: Off, Z-Buffer 3D, Geometry 3D; vr/menu/menu_settings_3d.cpp) and the rows that tune
+// it, plus Display's Immersive, reach each console's core through its options (notes/
+// WAVE2-CONTRACT.md):
+//   PS2 (ARMSX2):      armsx2_stereo = disabled | enabled
+//   PS1 (DuckStation): psxr_ps1_stereo = disabled | geometry | zbuffer; psxr_ps1_immersive
+//   PSP (PPSSPP):      psxr_psp_vr = disabled | stereo | immersive
+//   every core:        psxr_depth = enabled while Z-Buffer 3D is chosen (the host makes the eyes:
+//                      vr/stereo/depth_shift_pass.h, settings through ZBufferSink)
+//   Geometry 3D's tuning, where the core has the option: <prefix>_stereo_separation (0..200 % of
+//   the core's default, 3D Depth x 2, held by IPD / screen width), _stereo_convergence
+//   (-100..100), _hud_depth (-50..50), _3d_fov (100..160), _dominant_eye (both | left | right).
+// The core's <prefix>_has_3d and <prefix>_immersive_ok read-backs (SET_VARIABLE) say what the menu
+// offers (Caps). PadFilter's stereo event (View, then L3 on the Frame; Menu, then B on Quest / XR
+// Elite) switches between Off and the game's mode (Toggle).
 //
-// No libretro or OpenXR here: the core is reached through a function that sets one core option.
+// No libretro or OpenXR here: the core is reached through CoreAccess.
 
 #pragma once
 
@@ -15,8 +24,11 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "vr/settings_store.h"
+#include "vr/stereo/depth_shift_pass.h"
+#include "vr/stereo/three_d_caps.h"
 
 namespace PSXR::VR {
 
@@ -24,41 +36,94 @@ class StereoScreen {
 public:
     /// Sets a core option; false when the core has no such option (or no core runs).
     using SetCoreOption = std::function<bool(const std::string& key, const std::string& value)>;
+    /// The running core, as the 3D needs it.
+    struct CoreAccess {
+        SetCoreOption set;
+        /// The values the core lists for an option (empty: no such option).
+        std::function<std::vector<std::string>(const std::string& key)> values;
+        /// A value the core set for its own option (SET_VARIABLE); empty: never.
+        std::function<std::string(const std::string& key)> read_back;
+        /// Tells the core a headset is there (GET_VIDEO_VIEWS_STATUS HMD) while Immersive runs.
+        std::function<void(bool hmd)> set_hmd;
+    };
 
-    /// The core options it drives, with the value for "on" and "off".
     static constexpr const char* kPs2Option = "armsx2_stereo";
+    static constexpr const char* kPs1Option = "psxr_ps1_stereo";
+    static constexpr const char* kPs1Immersive = "psxr_ps1_immersive";
+    static constexpr const char* kPspOption = "psxr_psp_vr";
+    static constexpr const char* kDepthOption = "psxr_depth";
     static constexpr const char* kOn = "enabled";
     static constexpr const char* kOff = "disabled";
 
-    /// `game`: the per-game key the menu uses (menu_settings.h PerGameKey).
-    StereoScreen(SettingsStore& settings, std::string game);
+    enum class Mode { Off = 0, ZBuffer = 1, Geometry = 2 };
+
+    /// `game`: the per-game key the menu uses (menu_settings.h PerGameKey). `console`: "PS1",
+    /// "PS2", "PSP" (empty: PS2, as before host3d).
+    StereoScreen(SettingsStore& settings, std::string game, std::string console = {});
     ~StereoScreen();
     StereoScreen(const StereoScreen&) = delete;
     StereoScreen& operator=(const StereoScreen&) = delete;
 
-    /// Whether the game is shown in 3D now (its own value, else the global one).
-    bool On() const;
+    /// 3D Conversion as the game has it (its own value, else the global one; Geometry 3D's old
+    /// switch while neither was set).
+    Mode Chosen() const;
+    /// The 3D is on (a mode is chosen).
+    bool On() const {
+        return Chosen() != Mode::Off;
+    }
+    /// Display is Immersive and the core says the game has it.
+    bool ImmersiveActive() const;
     /// The core options to start the core with (not over ones already there: the command line's).
     void AddStartOptions(std::map<std::string, std::string>* options) const;
-    /// The running core (empty: none). From now on a change of the setting reaches it.
+    /// The running core (empty `set`: none). From now on a change of the settings reaches it.
+    void Attach(CoreAccess core);
+    /// Old form: a core reached only by its options (tests, vr-stereo's callers).
     void Attach(SetCoreOption set_option);
+    /// Z-Buffer 3D's settings go here (Runtime::SetZBuffer) whenever they change.
+    void SetZBufferSink(std::function<void(const ZBufferSettings&)> sink);
+    /// IPD / screen width (Runtime::MaxShift): Geometry 3D's separation is held by it.
+    void SetMaxShift(std::function<float()> max_shift);
+    /// The core's thread, once a frame: a read-back or the screen's limit changed, the options
+    /// follow.
+    void Poll();
+    /// What the core can do (the menu's 3D rows).
+    ThreeDCaps Caps() const;
 
     enum class Result { On, Off, NoCore, NoStereo };
-    /// PadFilter's stereo event: Geometry 3D on if it was off, else off; kept as the game's own
-    /// value. NoStereo: the core has no 3D (PS1, PSP for now), and nothing is written.
+    /// PadFilter's stereo event: the game's mode on if it was Off, else Off; kept as the game's own
+    /// value. NoStereo: the core has no 3D mode at all, and nothing is written.
     Result Toggle();
 
+    /// The core's option values for the settings now (unit tests; Apply sends them).
+    std::map<std::string, std::string> OptionsFor(Mode mode, bool immersive) const;
+
 private:
-    void Apply(bool on);
+    void Apply();
+    void MigrateOldSwitch();
+    int Number(const char* key, int fallback) const;
+    std::string Snap(const std::string& key, int value) const;
+    bool CoreHas(const std::string& key, const std::string& value) const;
+    ZBufferSettings ZBufferFor(Mode mode, bool immersive) const;
 
     SettingsStore& settings;
     const std::string game;
-    std::mutex mutex; ///< set_option
-    SetCoreOption set_option;
-    int sub_global = 0;
-    int sub_game = 0;
+    const std::string console;
+    std::string prefix; ///< armsx2, psxr_ps1, psxr_psp
+    mutable std::mutex mutex; ///< core, sink, max_shift_fn, sent
+    CoreAccess core;
+    std::function<void(const ZBufferSettings&)> zbuffer_sink;
+    std::function<float()> max_shift_fn;
+    std::map<std::string, std::string> sent;
+    std::string last_read_back;
+    float last_max_shift = -1.0f;
+    std::vector<int> subs;
 };
 
 const char* ToString(StereoScreen::Result result);
+
+/// Geometry 3D's separation (percent of the core's default: 100 = 1.1% of the picture's width per
+/// eye) for 3D Depth `depth` (0..100), held so that a far point's eyes are never farther apart
+/// than `max_shift` of the width, with Convergence `convergence` (layer_depth.h).
+int GeometrySeparation(int depth, int convergence, float max_shift);
 
 } // namespace PSXR::VR

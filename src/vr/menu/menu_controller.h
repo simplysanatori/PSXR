@@ -56,6 +56,7 @@ struct MenuContext {
     bool passthrough_ok = false;
     bool can_curve = true;
     bool can_flat = false;
+    ThreeDCaps three_d; ///< host3d: the running core's 3D (Display's Immersive, 3D Conversion)
     FrameXr::Menu::GamesList games;
     std::string running; ///< the running game's path in `games`
 };

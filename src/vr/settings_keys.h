@@ -63,8 +63,8 @@ inline constexpr bool kMenuPausesGameDefault = true;
 inline constexpr const char* kDisplay = "VR/display";
 inline constexpr int kDisplayStereoScreen = 0;
 inline constexpr int kDisplayImmersive = 1;
-/// Geometry 3D (per game, PS2 only for now): the core draws the game once for each eye and the
-/// Stereo Screen shows each eye its own picture (vr/stereo/stereo_screen.h). Off by default.
+/// Geometry 3D's switch before 3D Conversion (PS2): read while a game or the global value has no
+/// 3D Conversion of its own; no row writes it any more.
 inline constexpr const char* kGeometry3D = "VR/geometry_3d";
 inline constexpr bool kGeometry3DDefault = false;
 /// Background (global): Black, Passthrough (where the runtime has it), Chroma Key.
@@ -77,6 +77,39 @@ inline constexpr const char* kKeyColor = "VR/chroma_key_color";
 inline constexpr int kKeyColorGreen = 0;
 inline constexpr int kKeyColorBlue = 1;
 inline constexpr int kKeyColorMagenta = 2;
+
+// PSXR host3d: the 3D rows (vr/menu/menu_settings_3d.cpp, vr/stereo/stereo_screen.h), per game,
+// Azahar VR's ranges and defaults.
+/// 3D Conversion: Off, Z-Buffer 3D (the host shifts the picture by its depth), Geometry 3D (the
+/// core draws each eye). Azahar's vr_synthetic_3d values. Until it is set, Geometry 3D's old
+/// switch (kGeometry3D) is read.
+inline constexpr const char* kThreeDConversion = "VR/3d_conversion";
+inline constexpr int kThreeDOff = 0;
+inline constexpr int kThreeDZBuffer = 1;
+inline constexpr int kThreeDGeometry = 2;
+inline constexpr int kThreeDConversionDefault = kThreeDOff;
+/// The mode the controller chord turns back on (the game's last one that wasn't Off).
+inline constexpr const char* kThreeDConversionLast = "VR/3d_conversion_last";
+/// 3D Depth, 0..100 (Azahar's factor_3d: 100 = 2.2% of the picture's width per eye).
+inline constexpr const char* kThreeDDepth = "VR/3d_depth";
+inline constexpr int kThreeDDepthDefault = 50;
+/// Convergence, -100..100 (each eye's picture moves up to 1.5% of its width).
+inline constexpr const char* kConvergence = "VR/convergence";
+inline constexpr int kConvergenceDefault = 0;
+/// HUD Depth, -50 (out) .. +50 (deeper).
+inline constexpr const char* kHudDepth = "VR/hud_depth";
+inline constexpr int kHudDepthDefault = 0;
+/// Dominant Eye: Both Eyes, Left, Right.
+inline constexpr const char* kDominantEye = "VR/dominant_eye";
+inline constexpr int kDominantBoth = 0;
+inline constexpr int kDominantLeft = 1;
+inline constexpr int kDominantRight = 2;
+/// 3D Field of View, 100..160 (the 3D world's x and y divided by it / 100).
+inline constexpr const char* kThreeDFov = "VR/3d_fov";
+inline constexpr int kThreeDFovDefault = 100;
+/// Window Parallax (Z-Buffer 3D): the head's sideways move moves both eyes' shift.
+inline constexpr const char* kWindowParallax = "VR/window_parallax";
+inline constexpr bool kWindowParallaxDefault = false;
 
 // PSXR shell: the game folders the Games tab lists (PCSX2's own GameList keys, so its INI
 // backend keeps them). One folder a line. Paths: the folder's own files; RecursivePaths: all

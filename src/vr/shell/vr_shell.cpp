@@ -320,6 +320,10 @@ struct VrShell::State {
     /// No core has Immersive yet: a Display of Immersive (global or this game's) goes back to
     /// Stereo Screen, and the menu shows it so (the option's tooltip says why).
     void RefuseImmersive() {
+        // PSXR host3d: a core that says it has Immersive for this game keeps it.
+        if (owner->three_d_caps && owner->three_d_caps().immersive_ok) {
+            return;
+        }
         SettingsStore& store = *opt.settings;
         bool refused = false;
         const auto check = [&](const std::string& key) {
@@ -519,6 +523,9 @@ struct VrShell::State {
         ctx.console = GameConsole();
         ctx.profile = profile;
         ctx.can_curve = true;
+        if (owner->three_d_caps) {
+            ctx.three_d = owner->three_d_caps();
+        }
         ctx.games = CurrentGames();
         ctx.running = game.path;
         menu.Open(ctx);
@@ -844,6 +851,11 @@ void VrShell::SetCore(CoreControl* core, const ShellGame& game) {
         st.user_stop = st.playing_next = false;
         st.menu.MutableState().fast_forward = false;
     }
+}
+
+void VrShell::SetThreeDCaps(std::function<ThreeDCaps()> caps) {
+    std::scoped_lock lock{core_mutex};
+    three_d_caps = std::move(caps);
 }
 
 void VrShell::SetStereoToggle(std::function<void()> toggle) {

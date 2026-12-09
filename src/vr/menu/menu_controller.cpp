@@ -94,6 +94,8 @@ void MenuController::Open(const MenuContext& context) {
     state.settings.profile = context.profile;
     state.settings.passthrough_ok = context.passthrough_ok;
     state.settings.can_curve = context.can_curve;
+    state.settings.three_d = context.three_d;
+    state.settings.immersive_ok = context.three_d.immersive_ok;
     state.settings.scope = Scope::Global;
     m_state = std::move(state);
     Refresh();

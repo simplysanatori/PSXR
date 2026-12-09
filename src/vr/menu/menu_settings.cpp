@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <utility>
 
+#include "vr/menu/menu_settings_3d.h"
 #include "vr/settings_keys.h"
 
 namespace PSXR::VR::UI {
@@ -129,16 +130,6 @@ std::vector<SettingRow> MakeRows() {
                           Scope::PerGame,
                           {{"Stereo Screen", Keys::kDisplayStereoScreen, {}},
                            {"Immersive", Keys::kDisplayImmersive, {}}}));
-    {
-        // PSXR vr-stereo (draft wording): the PS2 core's packed stereo, shown per eye.
-        SettingRow geometry = Row(Geometry3D, Keys::kGeometry3D, MenuSection::Display,
-                                  RowKind::Switch, "Geometry 3D",
-                                  "Draws the game once for each eye, so the scene has depth.",
-                                  Stored::Bool, Keys::kGeometry3DDefault ? 1.0 : 0.0,
-                                  Scope::PerGame);
-        geometry.consoles = Consoles::PS2;
-        rows.push_back(std::move(geometry));
-    }
     rows.push_back(Choice(Background, Keys::kBackground, MenuSection::Display,
                           RowKind::Segmented, "Background", "What shows behind the screen.",
                           Keys::kBackgroundBlack, Scope::Global,
@@ -157,6 +148,7 @@ std::vector<SettingRow> MakeRows() {
         key.shown_value = Keys::kBackgroundChromaKey;
         rows.push_back(std::move(key));
     }
+    AddThreeDRows(rows); // PSXR host3d: 3D Conversion and its rows (menu_settings_3d.cpp)
 
     // ---- Edit Controls' own row, at the start of its bar (Boto VR's, f0bafa0d4d) ----
     rows.push_back(Row(ShareButtons, Keys::kShareButtons, MenuSection::EditControls,
@@ -346,7 +338,7 @@ std::vector<const SettingRow*> GetRows(MenuSection section, const SettingState& 
     std::vector<const SettingRow*> out;
     for (const SettingRow& row : Rows()) {
         if (row.section == section && IsShown(row, state)) {
-            out.push_back(&row);
+            out.push_back(ThreeDRowFor(&row, state));
         }
     }
     return out;
@@ -365,7 +357,7 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
     if (row.id == SettingId::ScreenCurve && !state.can_curve) {
         return Lock::CannotCurve;
     }
-    return Lock::None;
+    return ThreeDLock(row, state);
 }
 
 std::string ExplainLock(Lock lock) {
@@ -378,6 +370,9 @@ std::string ExplainLock(Lock lock) {
         return "This headset's runtime can't curve the screen.";
     case Lock::NoImmersive:
         return "This game has no Immersive yet.";
+    case Lock::No3D:
+    case Lock::Not3DMode:
+        return ExplainThreeDLock(lock);
     case Lock::None:
         break;
     }
@@ -391,6 +386,7 @@ std::vector<SettingOption> GetOptions(const SettingRow& row, const SettingState&
             return o.value == Keys::kBackgroundPassthrough;
         });
     }
+    ThreeDOptions(row, state, &options);
     if (row.id == SettingId::Display && !state.immersive_ok) {
         for (SettingOption& o : options) {
             if (o.value == Keys::kDisplayImmersive) {
