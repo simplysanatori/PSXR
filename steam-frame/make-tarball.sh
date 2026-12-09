@@ -6,10 +6,10 @@
 #   PSXR_HOST_BUILD   the src/vr build (host/psxr-vrhost)                  default rc-aarch64-host
 #   PSXR_PS2_BUILD    ARMSX2 with ENABLE_LIBRETRO (bin/armsx2_libretro.so)  default rc-aarch64-ps2
 #   PSXR_PS1_BUILD    DuckStation psxr-wave2 (bin/psxr_ps1_libretro.so, bin/resources)  default rc-aarch64-ps1
-#   PSXR_PSP_BUILD    PPSSPP psxr/psp-layers (lib/ppsspp_libretro.so)        default rc-aarch64-psp
+#   PSXR_PSP_BUILD    PPSSPP psxr/psp-fov (lib/ppsspp_libretro.so)           default rc-aarch64-psp-fov
 #   PSXR_PPSSPP_SRC   PPSSPP's tree the PSP build is from, for its assets/ (compatvr.ini)
-#                     default worktrees/ppsspp/.claude/worktrees/psp-layers
-# The rc-* builds are the release candidate's: psxr/phase1, DuckStation psxr-wave2, PPSSPP psxr/psp-layers.
+#                     default worktrees/ppsspp/.claude/worktrees/psp-fov
+# The rc-* builds are the release candidate's: psxr/phase1, DuckStation psxr-wave2, PPSSPP psxr/psp-fov.
 #   PSXR_ART          the library art (portrait, wide, hero, logo, icon)    default assets/art/final
 #   PSXR_SYSROOT      the Frame sysroot, for the libraries the cores need   default ~/frame-build/sysroot
 #   PSXR_VERSION      default: git describe of this tree
@@ -23,8 +23,8 @@ B=$P/builds
 HOST=${PSXR_HOST_BUILD:-$B/rc-aarch64-host}
 PS2=${PSXR_PS2_BUILD:-$B/rc-aarch64-ps2}
 PS1=${PSXR_PS1_BUILD:-$B/rc-aarch64-ps1}
-PSP=${PSXR_PSP_BUILD:-$B/rc-aarch64-psp}
-PPSSPP_SRC=${PSXR_PPSSPP_SRC:-$P/worktrees/ppsspp/.claude/worktrees/psp-layers}
+PSP=${PSXR_PSP_BUILD:-$B/rc-aarch64-psp-fov}
+PPSSPP_SRC=${PSXR_PPSSPP_SRC:-$P/worktrees/ppsspp/.claude/worktrees/psp-fov}
 ART=${PSXR_ART:-$P/assets/art/final}
 SYSROOT=${PSXR_SYSROOT:-$HOME/frame-build/sysroot}
 FONT=${PSXR_FONT:-/usr/share/fonts/noto/NotoSans-Bold.ttf}
