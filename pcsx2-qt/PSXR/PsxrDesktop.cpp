@@ -16,6 +16,7 @@
 
 #include "vr/menu/menu_settings.h"
 #include "vr/pcsx2/ini_settings_store.h"
+#include "vr/qt/pad_sweep.h"
 #include "vr/qt/store_bridge.h"
 #include "vr/qt/vr_page.h"
 #include "vr/settings_keys.h"
@@ -147,7 +148,9 @@ public:
 
 // Test driver (PSXR_DESKTOP_SCRIPT=<file>): lines "SECONDS ACTION [ARG]" from the start, for the
 // desktop runs: flat 0|1, flat3d 0|1|2, swap 0|1, depth N (3D Depth, global), immersive (the
-// hotkey), grab PNG (the screen), quit. Nothing runs without the variable.
+// hotkey), grab PNG (the screen), pad BUTTON (a DualShock press), sweep (the settings window's
+// pages: opens, fits 1280x800, the pad reaches every control), quit. Nothing runs without the
+// variable.
 void RunScript(const QString& path)
 {
 	QFile file(path);
@@ -192,6 +195,36 @@ void RunScript(const QString& path)
 						path.toUtf8().constData(), game.save(path) ? "saved" : "failed");
 					break;
 				}
+			}
+			else if (action == QLatin1String("pad"))
+				Console.WriteLn("PSXR script: pad %s %s", arg.toUtf8().constData(),
+					PsxrVrHost::TestPress(arg.toStdString()) ? "pressed" : "not pressed");
+			else if (action == QLatin1String("sweep"))
+			{
+				for (QWidget* w : QApplication::topLevelWidgets())
+				{
+					if (!w->inherits("MainWindow"))
+						continue;
+					if (auto* settings = w->findChild<QAction*>(QStringLiteral("actionSettings")))
+						settings->trigger();
+				}
+				QTimer::singleShot(1500, qApp, [] {
+					for (QWidget* w : QApplication::topLevelWidgets())
+					{
+						if (!w->inherits("SettingsWindow") || !w->isVisible())
+							continue;
+						int passed = 0, pages = 0;
+						for (const PSXR::VR::QtUi::SweepPage& p :
+							PSXR::VR::QtUi::SweepPages(w, QStringLiteral("Settings"), QStringLiteral("settingsCategory"), QRect(0, 0, 1280, 800)))
+						{
+							Console.WriteLn("PSXR %s", p.Describe().toUtf8().constData());
+							passed += p.Passed() ? 1 : 0;
+							pages++;
+						}
+						Console.WriteLn("PSXR sweep: %d of %d pages pass", passed, pages);
+						w->close();
+					}
+				});
 			}
 			else if (action == QLatin1String("quit"))
 			{

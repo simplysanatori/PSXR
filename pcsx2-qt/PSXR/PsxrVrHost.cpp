@@ -27,6 +27,7 @@
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QMetaObject>
+#include <QtCore/QTimer>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QWidget>
 
@@ -37,6 +38,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <utility>
 
 namespace
 {
@@ -70,7 +72,25 @@ std::atomic<bool> s_swap_eyes{Keys::kFlatSwapEyesDefault};
 
 std::mutex s_options_mutex;
 std::map<std::string, std::string> s_options; // s_options_mutex
-std::unique_ptr<VR::StereoScreen> s_stereo;    // the running game's (Qt thread makes it)
+// The running game's 3D: the Qt thread replaces it, the CPU thread (Poll) and the XR thread (the
+// shell's caps and toggle) use it, each through a copy taken under the mutex.
+std::mutex s_stereo_mutex;
+std::shared_ptr<VR::StereoScreen> s_stereo_now;
+std::shared_ptr<VR::StereoScreen> Stereo()
+{
+	std::scoped_lock lock{s_stereo_mutex};
+	return s_stereo_now;
+}
+void SetStereo(std::shared_ptr<VR::StereoScreen> stereo)
+{
+	std::shared_ptr<VR::StereoScreen> old;
+	{
+		std::scoped_lock lock{s_stereo_mutex};
+		old = std::exchange(s_stereo_now, std::move(stereo));
+	}
+	if (old)
+		old->Attach(VR::StereoScreen::CoreAccess{});
+}
 std::atomic<bool> s_apply_posted{false};
 
 const std::map<std::string, std::vector<std::string>>& OptionValues()
@@ -197,8 +217,8 @@ void VSync()
 		Pad::SetControllerState(0, PadDualshock2::PAD_ANALOG, 0.0f);
 	if (!s_shell || !s_vr)
 		return;
-	if (s_stereo)
-		s_stereo->Poll();
+	if (const auto stereo = Stereo())
+		stereo->Poll();
 	// Only what changed, so a desktop pad bound in PCSX2 still works beside the controllers.
 	const VR::ShellPad pad = s_shell->Pad();
 	const u32 changed = (pad.joypad ^ s_sent_buttons) & 0xFFFFu;
@@ -432,20 +452,22 @@ void SetGsOnHeadset(bool on)
 void AttachGame()
 {
 	// The running game's 3D and the menu's game (Qt thread).
-	if (s_stereo)
-		s_stereo->Attach(VR::StereoScreen::CoreAccess{});
-	s_stereo.reset();
+	SetStereo(nullptr);
 	if (!s_game.empty() && s_store)
 	{
-		s_stereo = std::make_unique<VR::StereoScreen>(*s_store, s_game, "PS2");
+		auto stereo = std::make_shared<VR::StereoScreen>(*s_store, s_game, "PS2");
 		if (s_xr)
-			s_stereo->SetMaxShift([] { VR::Runtime* xr = s_xr_frames.load(); return xr ? xr->MaxShift() : 1.0f; });
-		s_stereo->Attach(NativeAccess());
+			stereo->SetMaxShift([] { VR::Runtime* xr = s_xr_frames.load(); return xr ? xr->MaxShift() : 1.0f; });
+		stereo->Attach(NativeAccess());
+		SetStereo(std::move(stereo));
 	}
 	if (s_shell)
 	{
 		s_shell->SetStereoToggle([] { PsxrVrHost::ToggleImmersiveMode(); });
-		s_shell->SetThreeDCaps([] { return s_stereo ? s_stereo->Caps() : VR::ThreeDCaps{}; });
+		s_shell->SetThreeDCaps([] {
+			const auto stereo = Stereo();
+			return stereo ? stereo->Caps() : VR::ThreeDCaps{};
+		});
 		VR::ShellGame g;
 		g.key = s_game;
 		g.title = s_game.empty() ? std::string() : VMManager::GetTitle(true);
@@ -547,9 +569,7 @@ namespace PsxrVrHost
 		for (int id : s_apply_subscriptions)
 			s_store->Unsubscribe(id);
 		s_apply_subscriptions.clear();
-		if (s_stereo)
-			s_stereo->Attach(PSXR::VR::StereoScreen::CoreAccess{});
-		s_stereo.reset();
+		SetStereo(nullptr);
 		VKLibretro::SetFrameSink(nullptr, nullptr);
 		PsxrHooks::AdjustConfig = nullptr;
 		PsxrHooks::VSync = nullptr;
@@ -574,17 +594,17 @@ namespace PsxrVrHost
 	{
 		PSXR::VR::UI::SettingState state;
 		state.console = PSXR::VR::UI::Console::PS2;
-		if (s_stereo)
-			state.three_d = s_stereo->Caps();
+		if (const auto stereo = Stereo())
+			state.three_d = stereo->Caps();
 		return state;
 	}
 
 	void ToggleImmersiveMode()
 	{
 		// The game's own value, as the headset's chord (StereoScreen::Toggle).
-		if (s_stereo)
+		if (const auto stereo = Stereo())
 		{
-			switch (s_stereo->Toggle())
+			switch (stereo->Toggle())
 			{
 				case PSXR::VR::StereoScreen::Result::On:
 					ShowToast("Immersive Mode: On");
@@ -611,6 +631,22 @@ namespace PsxrVrHost
 		PSXR::VR::UI::WriteSetting(*s_store, PSXR::VR::UI::SettingId::ImmersiveMode, on ? 1.0 : 0.0,
 			game.empty() ? PSXR::VR::UI::Scope::Global : PSXR::VR::UI::Scope::PerGame, game);
 		ShowToast(on ? "Immersive Mode: On" : "Immersive Mode: Off");
+	}
+
+	bool TestPress(const std::string& button)
+	{
+		static const std::map<std::string, u32> names = {{"cross", PadDualshock2::PAD_CROSS},
+			{"circle", PadDualshock2::PAD_CIRCLE}, {"square", PadDualshock2::PAD_SQUARE},
+			{"triangle", PadDualshock2::PAD_TRIANGLE}, {"start", PadDualshock2::PAD_START},
+			{"select", PadDualshock2::PAD_SELECT}, {"up", PadDualshock2::PAD_UP}, {"down", PadDualshock2::PAD_DOWN},
+			{"left", PadDualshock2::PAD_LEFT}, {"right", PadDualshock2::PAD_RIGHT}};
+		const auto it = names.find(button);
+		if (it == names.end() || !VMManager::HasValidVM())
+			return false;
+		const u32 bind = it->second;
+		Host::RunOnCPUThread([bind] { Pad::SetControllerState(0, bind, 1.0f); });
+		QTimer::singleShot(150, qApp, [bind] { Host::RunOnCPUThread([bind] { Pad::SetControllerState(0, bind, 0.0f); }); });
+		return true;
 	}
 
 	void GameChanged(const std::string& serial)

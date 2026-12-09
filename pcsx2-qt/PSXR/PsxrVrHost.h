@@ -30,4 +30,6 @@ namespace PsxrVrHost
 	PSXR::VR::UI::SettingState MenuContext();
 	void ToggleImmersiveMode();
 	void GameChanged(const std::string& serial);
+	/// The test driver: a DualShock button pressed for a few frames ("cross", "start", "up"...).
+	bool TestPress(const std::string& button);
 } // namespace PsxrVrHost
