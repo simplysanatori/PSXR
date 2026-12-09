@@ -30,7 +30,8 @@ public:
     static constexpr std::size_t kWindow = 31;
     /// Fewer pictures than this measured: no lead yet.
     static constexpr std::size_t kMinSamples = 8;
-    /// The most refreshes ahead the eyes are located (SteamVR predicts poses ~100 ms ahead at most).
+    /// The most refreshes ahead the eyes are located: 67 ms at 120 Hz, my choice, not checked on a headset
+    /// (how far ahead SteamVR's prediction still holds). PS2 DQ8 needs ~15.
     static constexpr int64_t kMaxLead = 8;
     /// Ages kept per bin: -4 or less .. 8 or more refreshes.
     static constexpr int kAgeLo = -4, kAgeHi = 8;
