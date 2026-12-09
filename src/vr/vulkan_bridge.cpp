@@ -212,6 +212,9 @@ void VulkanBridge::Destroy() {
         device = VK_NULL_HANDLE;
     }
     if (instance != VK_NULL_HANDLE) {
+        if (before_instance_destroy) {
+            before_instance_destroy(instance);
+        }
         auto destroy = reinterpret_cast<PFN_vkDestroyInstance>(gipa(instance, "vkDestroyInstance"));
         destroy(instance, nullptr);
         instance = VK_NULL_HANDLE;

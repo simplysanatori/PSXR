@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -27,6 +28,11 @@ public:
 
     /// Destroys the device and instance (after the XR session is gone).
     void Destroy();
+    /// PSXR: runs in Destroy between the device and the instance (the host's debug messenger,
+    /// which reports what was left on the device).
+    void SetBeforeInstanceDestroy(std::function<void(VkInstance)> callback) {
+        before_instance_destroy = std::move(callback);
+    }
 
     /// AzaharFrame flat2: the XrInstance in use now; the Vulkan instance and device made
     /// through the first stay.
@@ -80,6 +86,7 @@ private:
     std::vector<std::string> instance_extensions;
     std::vector<std::string> device_extensions;
     uint32_t adoptions = 0;
+    std::function<void(VkInstance)> before_instance_destroy;
 };
 
 } // namespace PSXR::VR

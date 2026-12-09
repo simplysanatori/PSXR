@@ -7,4 +7,4 @@ add_executable(psxr-vrhost libretro_test_host.cpp)
 target_include_directories(psxr-vrhost PRIVATE
 	"${PSXR_ROOT}/3rdparty/libretro"
 	"${CMAKE_CURRENT_SOURCE_DIR}/../libretro")
-target_link_libraries(psxr-vrhost PRIVATE psxr_vr_headers ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(psxr-vrhost PRIVATE psxr_vr ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})

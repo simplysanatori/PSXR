@@ -25,6 +25,12 @@
 //   psxr_test_host <core.so> <game> <system dir> <save dir> <frames> <out.png> [--no-serialize]   (old form)
 //
 // Exit code 0 when every run loaded, presented frames and dumped a non-black frame.
+//
+// psxr-vrhost (PSXR vr-core): --xr makes the instance and the shared device through the OpenXR runtime
+// (src/vr/session.h, XR_KHR_vulkan_enable2) and hands each presented frame to the headset's screen
+// (vr/core_frame.h); one --run only. The queue lock is the VR module's (recursive), and vkQueueSubmit,
+// vkQueueSubmit2(KHR), vkQueueWaitIdle and vkDeviceWaitIdle handed to cores take it for the shared queue, as
+// ARMSX2's VKLibretro does. --vr-set KEY=VALUE sets a VR setting (vr/settings_keys.h).
 
 #include "libretro.h"
 
@@ -33,6 +39,11 @@
 
 #include "libretro_vulkan.h"
 #include "psxr_libretro_vr.h"
+
+#include "vr/core_frame.h"
+#include "vr/queue_lock.h"
+#include "vr/session.h"
+#include "vr/settings_store.h"
 
 #include <zlib.h>
 
@@ -50,6 +61,7 @@
 #include <dlfcn.h>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <string>
@@ -99,8 +111,13 @@ struct Options
   bool keep_loaded = false;
   bool restore_signals = true;
   uint32_t max_api = VK_API_VERSION_1_4; // --api 1.2: what OpenXR runtimes take (SteamVR, xrmock)
+  bool xr = false; // --xr: the OpenXR runtime makes the instance and device; frames go to the headset
 };
 Options s_opt;
+
+// --xr: the VR module's runtime and settings.
+std::unique_ptr<PSXR::VR::Runtime> s_xr;
+PSXR::VR::MemorySettingsStore s_vr_settings;
 
 //////////////////////////////////////////////////////////////////////////
 // Vulkan: one instance, one device
@@ -135,6 +152,8 @@ struct Vk
   PFN_vkCmdPipelineBarrier CmdPipelineBarrier = nullptr;
   PFN_vkCmdCopyImageToBuffer CmdCopyImageToBuffer = nullptr;
   PFN_vkQueueSubmit QueueSubmit = nullptr;
+  PFN_vkQueueSubmit2 QueueSubmit2 = nullptr;
+  PFN_vkQueueSubmit2 QueueSubmit2KHR = nullptr;
   PFN_vkQueueWaitIdle QueueWaitIdle = nullptr;
   PFN_vkCreateBuffer CreateBuffer = nullptr;
   PFN_vkDestroyBuffer DestroyBuffer = nullptr;
@@ -159,9 +178,19 @@ struct Vk
   std::vector<std::pair<uint32_t, uint32_t>> device_queues; // family, count
   VkQueue queue = VK_NULL_HANDLE;
   uint32_t queue_family = 0;
-  std::mutex queue_mutex;
+  // Recursive: ARMSX2 calls lock_queue, then the vkQueueSubmit it got from us, which locks again.
+  PSXR::VR::QueueLock own_queue_lock;
+  PSXR::VR::QueueLock* queue_lock = &own_queue_lock; // --xr: the runtime's, shared with the XR thread
 };
 Vk s_vk;
+
+struct QueueGuard
+{
+  QueueGuard() { s_vk.queue_lock->Lock(); }
+  ~QueueGuard() { s_vk.queue_lock->Unlock(); }
+  QueueGuard(const QueueGuard&) = delete;
+  QueueGuard& operator=(const QueueGuard&) = delete;
+};
 
 std::map<std::string, unsigned> s_validation_errors;   // per core tag
 std::map<std::string, unsigned> s_validation_warnings; // per core tag
@@ -226,6 +255,8 @@ bool CreateInstance()
   if (vk.EnumerateInstanceVersion)
     vk.EnumerateInstanceVersion(&loader_version);
   vk.api_version = std::min<uint32_t>(loader_version & 0xFFFFF000u, s_opt.max_api);
+  if (s_xr)
+    vk.api_version = std::min<uint32_t>(vk.api_version, s_xr->Vulkan()->MaxApiVersion()); // SteamVR, xrmock: 1.2
 
   VkApplicationInfo app = {VK_STRUCTURE_TYPE_APPLICATION_INFO};
   app.pApplicationName = "psxr_test_host";
@@ -247,7 +278,16 @@ bool CreateInstance()
   ici.ppEnabledLayerNames = layers.data();
   ici.enabledExtensionCount = static_cast<uint32_t>(extensions.size());
   ici.ppEnabledExtensionNames = extensions.data();
-  const VkResult res = vk.CreateInstance(&ici, nullptr, &vk.instance);
+  VkResult res = VK_SUCCESS;
+  if (s_xr)
+  {
+    vk.instance = s_xr->Vulkan()->CreateInstance(vk.GetInstanceProcAddr, ici);
+    res = vk.instance ? VK_SUCCESS : VK_ERROR_INITIALIZATION_FAILED;
+  }
+  else
+  {
+    res = vk.CreateInstance(&ici, nullptr, &vk.instance);
+  }
   if (res != VK_SUCCESS)
   {
     Log("vkCreateInstance failed: %d", static_cast<int>(res));
@@ -289,14 +329,20 @@ bool CreateInstance()
     return false;
   }
 
-  // PSXR_TEST_GPU picks a device by name substring (e.g. "llvmpipe"), otherwise the first.
+  // PSXR_TEST_GPU picks a device by name substring (e.g. "llvmpipe"), otherwise the first. --xr: the runtime's.
   vk.gpu = gpus[0];
+  if (s_xr)
+  {
+    vk.gpu = s_xr->Vulkan()->PickPhysicalDevice(vk.instance);
+    if (!vk.gpu)
+      return false;
+  }
   const char* want = std::getenv("PSXR_TEST_GPU");
   for (VkPhysicalDevice gpu : gpus)
   {
     VkPhysicalDeviceProperties props;
     vk.GetPhysicalDeviceProperties(gpu, &props);
-    if (want && std::strstr(props.deviceName, want))
+    if (want && std::strstr(props.deviceName, want) && !s_xr)
       vk.gpu = gpu;
   }
 
@@ -656,6 +702,9 @@ void LoadDeviceFunctions()
   LoadDeviceFunc(vk.CmdPipelineBarrier, "vkCmdPipelineBarrier");
   LoadDeviceFunc(vk.CmdCopyImageToBuffer, "vkCmdCopyImageToBuffer");
   LoadDeviceFunc(vk.QueueSubmit, "vkQueueSubmit");
+  // Optional (1.3 core / VK_KHR_synchronization2): no complaint when missing.
+  vk.QueueSubmit2 = reinterpret_cast<PFN_vkQueueSubmit2>(s_vk.GetDeviceProcAddr(s_vk.device, "vkQueueSubmit2"));
+  vk.QueueSubmit2KHR = reinterpret_cast<PFN_vkQueueSubmit2>(s_vk.GetDeviceProcAddr(s_vk.device, "vkQueueSubmit2KHR"));
   LoadDeviceFunc(vk.QueueWaitIdle, "vkQueueWaitIdle");
   LoadDeviceFunc(vk.CreateBuffer, "vkCreateBuffer");
   LoadDeviceFunc(vk.DestroyBuffer, "vkDestroyBuffer");
@@ -751,7 +800,16 @@ bool CreateSharedDevice()
     Log("  %s", n);
   if (std::getenv("PSXR_TEST_VERBOSE"))
     LogCreateInfo(&dci);
-  const VkResult res = vk.CreateDevice(vk.gpu, &dci, nullptr, &vk.device);
+  VkResult res = VK_SUCCESS;
+  if (s_xr)
+  {
+    vk.device = s_xr->Vulkan()->CreateDevice(vk.gpu, dci, vk.queue_family);
+    res = vk.device ? VK_SUCCESS : VK_ERROR_INITIALIZATION_FAILED;
+  }
+  else
+  {
+    res = vk.CreateDevice(vk.gpu, &dci, nullptr, &vk.device);
+  }
   if (res != VK_SUCCESS)
   {
     Log("vkCreateDevice (shared) failed: %d", static_cast<int>(res));
@@ -760,6 +818,13 @@ bool CreateSharedDevice()
   vk.device_is_shared = true;
   LoadDeviceFunctions();
   vk.GetDeviceQueue(vk.device, vk.queue_family, 0, &vk.queue);
+  if (s_xr)
+  {
+    // The session binds queue 0 of this family; the cores and the screen pass share it and its lock.
+    vk.queue_lock = &s_xr->Queue();
+    if (!s_xr->Start(vk.queue))
+      return false;
+  }
   return true;
 }
 
@@ -831,6 +896,9 @@ struct Session
 
   retro_vulkan_image last_image = {};
   bool have_image = false;
+  std::vector<VkSemaphore> image_semaphores; // set_image's, waited once by the screen pass (--xr)
+  float aspect = 4.0f / 3.0f;                // the game's shape (av info, SET_GEOMETRY)
+  unsigned semaphores_dropped = 0;
   unsigned frame_width = 0, frame_height = 0;
   unsigned frames_presented = 0, frames_duped = 0;
   size_t audio_frames = 0;
@@ -913,12 +981,81 @@ VKAPI_ATTR void VKAPI_CALL HostDestroyInstance(VkInstance instance, const VkAllo
   s_vk.DestroyInstance(instance, alloc);
 }
 
+// The shared queue is used by the cores, the screen pass and the OpenXR runtime (its frame calls, swapchain
+// transitions): every submit and wait on it goes under the one lock.
+VKAPI_ATTR VkResult VKAPI_CALL HostQueueSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo* submits,
+                                               VkFence fence)
+{
+  if (queue != s_vk.queue)
+    return s_vk.QueueSubmit(queue, count, submits, fence);
+  QueueGuard lock;
+  return s_vk.QueueSubmit(queue, count, submits, fence);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL HostQueueSubmit2(VkQueue queue, uint32_t count, const VkSubmitInfo2* submits,
+                                                VkFence fence)
+{
+  const PFN_vkQueueSubmit2 real = s_vk.QueueSubmit2 ? s_vk.QueueSubmit2 : s_vk.QueueSubmit2KHR;
+  if (queue != s_vk.queue)
+    return real(queue, count, submits, fence);
+  QueueGuard lock;
+  return real(queue, count, submits, fence);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL HostQueueSubmit2KHR(VkQueue queue, uint32_t count, const VkSubmitInfo2* submits,
+                                                   VkFence fence)
+{
+  const PFN_vkQueueSubmit2 real = s_vk.QueueSubmit2KHR ? s_vk.QueueSubmit2KHR : s_vk.QueueSubmit2;
+  if (queue != s_vk.queue)
+    return real(queue, count, submits, fence);
+  QueueGuard lock;
+  return real(queue, count, submits, fence);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL HostQueueWaitIdle(VkQueue queue)
+{
+  if (queue != s_vk.queue)
+    return s_vk.QueueWaitIdle(queue);
+  QueueGuard lock;
+  return s_vk.QueueWaitIdle(queue);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL HostDeviceWaitIdle(VkDevice device)
+{
+  // Needs every queue of the device externally synchronised; the shared one is ours to lock.
+  if (device != s_vk.device)
+    return reinterpret_cast<PFN_vkDeviceWaitIdle>(s_vk.GetDeviceProcAddr(device, "vkDeviceWaitIdle"))(device);
+  QueueGuard lock;
+  return s_vk.DeviceWaitIdle(device);
+}
+
+// Wrapped device functions, for both proc-addr paths (cores load device functions through either).
+PFN_vkVoidFunction WrappedDeviceFunction(const char* name)
+{
+  if (!std::strcmp(name, "vkQueueSubmit"))
+    return s_vk.QueueSubmit ? reinterpret_cast<PFN_vkVoidFunction>(HostQueueSubmit) : nullptr;
+  if (!std::strcmp(name, "vkQueueSubmit2"))
+    return s_vk.QueueSubmit2 ? reinterpret_cast<PFN_vkVoidFunction>(HostQueueSubmit2) : nullptr;
+  if (!std::strcmp(name, "vkQueueSubmit2KHR"))
+    return s_vk.QueueSubmit2KHR ? reinterpret_cast<PFN_vkVoidFunction>(HostQueueSubmit2KHR) : nullptr;
+  if (!std::strcmp(name, "vkQueueWaitIdle"))
+    return s_vk.QueueWaitIdle ? reinterpret_cast<PFN_vkVoidFunction>(HostQueueWaitIdle) : nullptr;
+  if (!std::strcmp(name, "vkDeviceWaitIdle"))
+    return s_vk.DeviceWaitIdle ? reinterpret_cast<PFN_vkVoidFunction>(HostDeviceWaitIdle) : nullptr;
+  return nullptr;
+}
+
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL HostGetDeviceProcAddr(VkDevice device, const char* name)
 {
   if (!std::strcmp(name, "vkGetDeviceProcAddr"))
     return reinterpret_cast<PFN_vkVoidFunction>(HostGetDeviceProcAddr);
   if (!std::strcmp(name, "vkDestroyDevice"))
     return reinterpret_cast<PFN_vkVoidFunction>(HostDestroyDevice);
+  if (device == s_vk.device)
+  {
+    if (PFN_vkVoidFunction f = WrappedDeviceFunction(name))
+      return f;
+  }
   return s_vk.GetDeviceProcAddr(device, name);
 }
 
@@ -943,6 +1080,11 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL HostGetInstanceProcAddr(VkInstance inst
     return reinterpret_cast<PFN_vkVoidFunction>(HostDestroyDevice);
   if (!std::strcmp(name, "vkDestroyInstance"))
     return reinterpret_cast<PFN_vkVoidFunction>(HostDestroyInstance);
+  if (instance && s_vk.device)
+  {
+    if (PFN_vkVoidFunction f = WrappedDeviceFunction(name))
+      return f;
+  }
   return s_vk.GetInstanceProcAddr(instance, name);
 }
 
@@ -951,8 +1093,9 @@ void SetImage(void* handle, const retro_vulkan_image* image, uint32_t num_semaph
               uint32_t src_queue_family)
 {
   Session& s = *s_session;
-  if (num_semaphores)
+  if (num_semaphores && !s_xr)
     Log("set_image with %u semaphores (the host does not wait on them yet)", num_semaphores);
+  s.image_semaphores.assign(semaphores, semaphores + num_semaphores);
   if (!image)
   {
     s.have_image = false; // the core takes its image back (ARMSX2 does on unload)
@@ -977,11 +1120,11 @@ void WaitSyncIndex(void*)
 }
 void LockQueue(void*)
 {
-  s_vk.queue_mutex.lock();
+  s_vk.queue_lock->Lock();
 }
 void UnlockQueue(void*)
 {
-  s_vk.queue_mutex.unlock();
+  s_vk.queue_lock->Unlock();
 }
 void SetSignalSemaphore(void*, VkSemaphore)
 {
@@ -1088,7 +1231,7 @@ void ContextDestroy()
   if (!vk.device || !s.vk_interface.device)
     return;
   {
-    std::lock_guard lock(vk.queue_mutex);
+    QueueGuard lock;
     vk.DeviceWaitIdle(vk.device);
   }
   if (s.hw.context_destroy)
@@ -1208,7 +1351,7 @@ bool ReadbackLastImage(std::vector<uint8_t>* rgba, unsigned* out_w, unsigned* ou
   si.commandBufferCount = 1;
   si.pCommandBuffers = &cmd;
   {
-    std::lock_guard lock(vk.queue_mutex);
+    QueueGuard lock;
     vk.QueueSubmit(vk.queue, 1, &si, VK_NULL_HANDLE);
     vk.QueueWaitIdle(vk.queue);
   }
@@ -1413,9 +1556,23 @@ bool Environment(unsigned cmd, void* data)
       return true;
     }
 
-    case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
     case RETRO_ENVIRONMENT_SET_GEOMETRY:
     case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
+    {
+      const retro_game_geometry& g = cmd == RETRO_ENVIRONMENT_SET_GEOMETRY ?
+                                       *static_cast<const retro_game_geometry*>(data) :
+                                       static_cast<const retro_system_av_info*>(data)->geometry;
+      const float aspect = g.aspect_ratio > 0.0f ? g.aspect_ratio :
+                           g.base_height ? static_cast<float>(g.base_width) / g.base_height : s.aspect;
+      if (std::abs(aspect - s.aspect) > 0.001f)
+        Log("frame %u: aspect %.3f", s.frame, aspect);
+      s.aspect = aspect;
+      if (cmd == RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO && s_xr)
+        s_xr->SetCoreFps(static_cast<const retro_system_av_info*>(data)->timing.fps);
+      return true;
+    }
+
+    case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
     case RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT:
     case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
       return true;
@@ -1544,6 +1701,57 @@ bool Environment(unsigned cmd, void* data)
   }
 }
 
+// --xr: the frame the core just presented, as the VR module's CoreFrame. A core that reports two views of one
+// screen (SET_VIDEO_VIEWS: PPSSPP's halves, the stereo PS1/PS2 builds) is shown in stereo; else mono.
+void PresentToHeadset(unsigned width, unsigned height)
+{
+  Session& s = *s_session;
+  if (!s.have_image)
+    return;
+  PSXR::VR::CoreFrame f;
+  const retro_vulkan_image& img = s.last_image;
+  f.color.image = img.create_info.image;
+  f.color.view = img.image_view;
+  f.color.format = img.create_info.format;
+  f.color.layout = img.image_layout;
+  f.color.layer = img.create_info.subresourceRange.baseArrayLayer;
+  f.color.width = width; // libretro's frame is the top-left width x height of the image
+  f.color.height = height;
+  f.aspect = s.aspect;
+  f.picture = s.frames_presented;
+  f.eye_rect[0] = {0, 0, width, height};
+  const retro_video_view* eyes[2] = {};
+  for (const retro_video_view& v : s.views)
+  {
+    if (v.screen == 0 && v.eye < 2 && !eyes[v.eye])
+      eyes[v.eye] = &v;
+  }
+  if (eyes[0] && eyes[1])
+  {
+    for (int e = 0; e < 2; e++)
+      f.eye_rect[e] = {static_cast<int32_t>(eyes[e]->x), static_cast<int32_t>(eyes[e]->y), eyes[e]->width,
+                       eyes[e]->height};
+    f.stereo = true;
+    f.tracked = (s.views_flags & RETRO_VIDEO_VIEWS_FLAG_TRACKED) != 0;
+    // The image holds both eyes: its extent covers both rectangles.
+    for (int e = 0; e < 2; e++)
+    {
+      f.color.width = std::max<uint32_t>(f.color.width, f.eye_rect[e].x + f.eye_rect[e].width);
+      f.color.height = std::max<uint32_t>(f.color.height, f.eye_rect[e].y + f.eye_rect[e].height);
+    }
+  }
+  f.wait_semaphores = s.image_semaphores.empty() ? nullptr : s.image_semaphores.data();
+  f.wait_semaphore_count = static_cast<uint32_t>(s.image_semaphores.size());
+  if (!s_xr->WantsFrames())
+  {
+    if (!s.image_semaphores.empty() && s.semaphores_dropped++ == 0)
+      Log("a frame with set_image semaphores went to no headset: they stay signalled");
+    return;
+  }
+  s_xr->SubmitFrame(f);
+  s.image_semaphores.clear(); // waited once
+}
+
 void VideoRefresh(const void* data, unsigned width, unsigned height, size_t pitch)
 {
   Session& s = *s_session;
@@ -1552,6 +1760,8 @@ void VideoRefresh(const void* data, unsigned width, unsigned height, size_t pitc
     s.frame_width = width;
     s.frame_height = height;
     s.frames_presented++;
+    if (s_xr)
+      PresentToHeadset(width, height);
   }
   else
   {
@@ -1916,6 +2126,11 @@ bool RunCore(const RunSpec& spec)
     c.retro_get_system_av_info(&av);
     Log("av: %ux%u (max %ux%u) aspect %.3f, %.3f fps, %.0f Hz", av.geometry.base_width, av.geometry.base_height,
         av.geometry.max_width, av.geometry.max_height, av.geometry.aspect_ratio, av.timing.fps, av.timing.sample_rate);
+    session.aspect = av.geometry.aspect_ratio > 0.0f ? av.geometry.aspect_ratio :
+                     av.geometry.base_height        ? static_cast<float>(av.geometry.base_width) / av.geometry.base_height :
+                                                      4.0f / 3.0f;
+    if (s_xr)
+      s_xr->SetCoreFps(av.timing.fps);
 
     if (!spec.load_state.empty())
     {
@@ -1932,6 +2147,11 @@ bool RunCore(const RunSpec& spec)
     const auto elapsed = [&]() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - run_start).count(); };
     for (unsigned i = 0; i < spec.frames && (spec.seconds <= 0.0 || elapsed() < spec.seconds); i++)
     {
+      if (s_xr && s_xr->Ended())
+      {
+        Log("the XR session ended: the run stops");
+        break;
+      }
       if (spec.pace)
       {
         next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(frame_time);
@@ -1969,6 +2189,14 @@ bool RunCore(const RunSpec& spec)
       }
     }
 
+    if (s_xr)
+    {
+      // The screen lets go of the core's images; then the session ends cleanly (xrEndSession), so the
+      // runtime (and the mock's dumps) have the last picture.
+      s_xr->CoreStopped();
+      s_xr->RequestExit();
+      Log("XR session %s", s_xr->WaitEnded(5000) ? "ended" : "did not end within 5 s");
+    }
     Log("frames run %u, presented %u, duped %u, audio frames %zu", session.frame, session.frames_presented,
         session.frames_duped, session.audio_frames);
     {
@@ -2048,7 +2276,7 @@ bool RunCore(const RunSpec& spec)
   }
 
   {
-    std::lock_guard lock(s_vk.queue_mutex);
+    QueueGuard lock;
     if (s_vk.device)
       s_vk.DeviceWaitIdle(s_vk.device);
   }
@@ -2226,6 +2454,16 @@ int main(int argc, char* argv[])
       }
       else if (a == "--no-restore-signals")
         s_opt.restore_signals = false;
+      else if (a == "--xr")
+        s_opt.xr = true;
+      else if (a == "--vr-set" && i + 1 < argc)
+      {
+        if (!s_vr_settings.SetFromText(argv[++i]))
+        {
+          std::fprintf(stderr, "bad --vr-set: %s\n", argv[i]);
+          return 2;
+        }
+      }
       else if (a == "--run")
         runs.emplace_back();
       else if (!runs.empty() && ParseRunArg(runs.back(), a))
@@ -2241,11 +2479,26 @@ int main(int argc, char* argv[])
   {
     std::fprintf(stderr, "usage: %s [--sys DIR --save DIR --validate --probe --keep-loaded --no-restore-signals] "
                          "--run core=... game=... frames=N png=... [opt=k=v] [press=F:L:btns] [mash=A:B:P:btns] "
-                         "[vr=off|stereo|hmd] [vrtest=PREFIX] ...\n",
+                         "[vr=off|stereo|hmd] [vrtest=PREFIX] ...\n"
+                         "       --xr [--vr-set KEY=VALUE]: one --run, shown in the headset (OpenXR)\n",
                  argv[0]);
     return 2;
   }
 
+  if (s_opt.xr)
+  {
+    if (runs.size() != 1 || s_opt.probe)
+    {
+      std::fprintf(stderr, "--xr takes one --run and no --probe\n");
+      return 2;
+    }
+    PSXR::VR::RuntimeOptions xo;
+    xo.app_name = "psxr-vrhost";
+    xo.settings = &s_vr_settings;
+    s_xr = std::make_unique<PSXR::VR::Runtime>(xo);
+    if (!s_xr->CreateInstance())
+      return 1;
+  }
   if (!LoadVulkan() || !CreateInstance())
     return 1;
   if (!s_opt.probe && !CreateSharedDevice())
@@ -2260,6 +2513,22 @@ int main(int argc, char* argv[])
     results.push_back(std::string(ok ? "PASS " : "FAIL ") + spec.core);
   }
 
+  if (s_xr)
+  {
+    // The session, then the device and the instance (the bridge made them), then the XR instance. The messenger
+    // goes between the device and the instance, so validation still reports what cores left on the device.
+    s_xr->Vulkan()->SetBeforeInstanceDestroy([](VkInstance instance) {
+      if (s_vk.messenger)
+        s_vk.DestroyDebugUtilsMessengerEXT(instance, s_vk.messenger, nullptr);
+      s_vk.messenger = VK_NULL_HANDLE;
+    });
+    s_tag = "teardown";
+    s_xr->Shutdown();
+    s_xr.reset();
+    s_tag = "host";
+    s_vk.device = VK_NULL_HANDLE;
+    s_vk.instance = VK_NULL_HANDLE;
+  }
   if (s_vk.device && s_vk.device_is_shared)
   {
     s_vk.DeviceWaitIdle(s_vk.device);
@@ -2270,7 +2539,8 @@ int main(int argc, char* argv[])
   }
   if (s_vk.messenger)
     s_vk.DestroyDebugUtilsMessengerEXT(s_vk.instance, s_vk.messenger, nullptr);
-  s_vk.DestroyInstance(s_vk.instance, nullptr);
+  if (s_vk.instance)
+    s_vk.DestroyInstance(s_vk.instance, nullptr);
 
   for (const std::string& r : results)
     Log("%s", r.c_str());
