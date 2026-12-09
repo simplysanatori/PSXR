@@ -98,6 +98,7 @@ public:
 		/// VK_GOOGLE_display_timing, which Android's loader offers on every driver: LSFG gives each
 		/// of its presents a desired display time so the frames are evenly spaced (GSLsfg.cpp).
 		bool vk_google_display_timing : 1;
+		bool vk_khr_timeline_semaphore : 1;
 		/// VK_EXT_descriptor_indexing with non-uniform sampled-image indexing, runtime arrays and partially bound
 		/// bindings: the run program (GSRunEmitterVK) samples each merged row's own texture from one array. Requested
 		/// wherever the driver has all three features.
@@ -529,6 +530,11 @@ private:
 	u32 m_current_frame = 0;
 
 	bool m_last_submit_failed = false;
+	bool m_dxr_capturing = false;
+	bool m_dxr_scene = false;
+	u32 m_dxr_frame = 0;
+	GSTextureVK* m_dxr_atlas = nullptr;
+	void UpdateDisplayXRSupport();
 
 	std::map<u32, VkRenderPass> m_render_pass_cache;
 	// Keyed by the pass handle, which is unique to the ops the pass was asked for.
@@ -708,6 +714,7 @@ private:
 	std::vector<VkPipeline> m_convert;
 	std::vector<VkPipeline> m_convert_s8; // depth-output converts into depth with stencil, under stencil_on_request
 	std::array<VkPipeline, static_cast<int>(PresentShader::Count)> m_present{};
+	std::array<VkPipeline, static_cast<int>(PresentShader::Count)> m_dxr_present{};
 	std::array<VkPipeline, 2> m_merge{};
 	std::array<VkPipeline, NUM_INTERLACE_SHADERS> m_interlace{};
 	VkPipeline m_colclip_setup_pipelines[3][2] = {}; // [depth slot][feedback_loop]
@@ -992,6 +999,7 @@ public:
 
 	PresentResult DoBeginPresent(bool frame_skip) override;
 	void EndPresent() override;
+	bool IsDisplayXRCapturing() const override { return m_dxr_capturing; }
 	bool IsPresenting() const;
 
 	bool SetGPUTimingEnabled(bool enabled) override;
@@ -1014,9 +1022,12 @@ public:
 
 	// Helpers and utility draws.
 	void DrawPrimitive();
+	void DrawPrimitive(u32 instance_count);
 	void DrawIndexedPrimitive();
+	void DrawIndexedPrimitive(u32 instance_count);
 	void DrawIndexedPrimitive(int offset, int count);
-	void DrawIndexedPrimitiveVSExpand(int offset, int count, bool vs_indexing, int vs_indexing_expansion);
+	void DrawIndexedPrimitive(int offset, int count, u32 instance_count);
+	void DrawIndexedPrimitiveVSExpand(int offset, int count, bool vs_indexing, int vs_indexing_expansion, u32 instance_count);
 
 	// Main GS primitive draws.
 	void Draw(const GSHWDrawConfig& config);

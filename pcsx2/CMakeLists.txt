@@ -740,6 +740,10 @@ set(pcsx2GSHeaders
 	GS/Renderers/Common/GSStreamRingGrowth.h
 	GS/Renderers/Common/GSStreamRingMemoryPolicy.h
 	GS/Renderers/Common/GSTexture.h
+	GS/Renderers/Common/GSPackedStereo.h
+	GS/Renderers/Common/GSStereoPresentation.h
+	GS/Renderers/Common/GSStereoProjection.h
+	GS/Renderers/Common/GSStereoShadow.h
 	GS/Renderers/Common/GSVertex.h
 	GS/Renderers/Common/GSVertexTrace.h
 	GS/Renderers/Null/GSDeviceNone.h
@@ -861,7 +865,21 @@ if(USE_OPENGL)
 	endif()
 endif()
 
+if(ANDROID AND NOT ENABLE_LIBRETRO)
+    list(APPEND pcsx2Sources GS/MetaStereo.cpp)
+endif()
+
 if(USE_VULKAN)
+    if(ANDROID AND NOT ENABLE_LIBRETRO)
+        list(APPEND pcsx2Sources GS/DisplayXR.cpp)
+        # The same static core also feeds Android's standalone GS runner. Keep the
+        # optional client with the core, rather than leaving its symbols in emucore.
+        # Release moves DisplayXR.cpp into PCSX2_LTO. Both targets need the
+        # pinned headers, so attach them to their shared compilation flags.
+        target_include_directories(PCSX2_FLAGS INTERFACE
+            "${CMAKE_CURRENT_SOURCE_DIR}/../platforms/android/app/src/main/cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../platforms/android/app/src/main/cpp/displayxr")
+    endif()
 	list(APPEND pcsx2GSSources
 		GS/Renderers/Vulkan/GSDeviceVK.cpp
 		GS/Renderers/Vulkan/GSLsfg.cpp
@@ -1203,6 +1221,7 @@ set(pcsx2ImGuiSources
 	ImGui/ImGuiManager.cpp
 	ImGui/ImGuiOverlays.cpp
 	ImGui/OnScreenKeyboardModel.cpp
+	ImGui/StereoscopyOverlay.cpp
 )
 
 set(pcsx2ImGuiHeaders
@@ -1216,6 +1235,8 @@ set(pcsx2ImGuiHeaders
 	ImGui/ImGuiManager.h
 	ImGui/ImGuiOverlays.h
 	ImGui/OnScreenKeyboardModel.h
+	ImGui/StereoscopyInputCapture.h
+	ImGui/StereoscopyOverlay.h
 )
 
 set(pcsx2InputSources

@@ -45,7 +45,7 @@
     if ((int)button < (int)(sizeof(buttonMap)/sizeof(buttonMap[0]))) {
         u32 idx = buttonMap[(int)button];
         if (idx != PadDualshock2::Inputs::PAD_PRESSURE || (pad->GetRawInput(idx) != 0) != pressed)
-            pad->Set(idx, pressed ? 1.0f : 0.0f);
+            ARMSX2SubmitStereoPadInput(0, idx, pressed ? 1.0f : 0.0f, 0x30000);
         // Update touch state so PumpMessagesOnCPUThread doesn't override
         if (idx < 64) g_touchPadState[idx] = pressed;
     }
@@ -59,10 +59,10 @@
     const float left = x < 0 ? -x : 0.0f;
     const float down = y > 0 ? y : 0.0f;
     const float up = y < 0 ? -y : 0.0f;
-    pad->Set(PadDualshock2::Inputs::PAD_L_RIGHT, right);
-    pad->Set(PadDualshock2::Inputs::PAD_L_LEFT, left);
-    pad->Set(PadDualshock2::Inputs::PAD_L_DOWN, down);
-    pad->Set(PadDualshock2::Inputs::PAD_L_UP, up);
+    ARMSX2SubmitStereoPadInput(0, PadDualshock2::Inputs::PAD_L_RIGHT, right, 0x30000);
+    ARMSX2SubmitStereoPadInput(0, PadDualshock2::Inputs::PAD_L_LEFT, left, 0x30000);
+    ARMSX2SubmitStereoPadInput(0, PadDualshock2::Inputs::PAD_L_DOWN, down, 0x30000);
+    ARMSX2SubmitStereoPadInput(0, PadDualshock2::Inputs::PAD_L_UP, up, 0x30000);
     g_touchPadState[PadDualshock2::Inputs::PAD_L_RIGHT] = right > 0.01f;
     g_touchPadState[PadDualshock2::Inputs::PAD_L_LEFT] = left > 0.01f;
     g_touchPadState[PadDualshock2::Inputs::PAD_L_DOWN] = down > 0.01f;
@@ -76,10 +76,10 @@
     const float left = x < 0 ? -x : 0.0f;
     const float down = y > 0 ? y : 0.0f;
     const float up = y < 0 ? -y : 0.0f;
-    pad->Set(PadDualshock2::Inputs::PAD_R_RIGHT, right);
-    pad->Set(PadDualshock2::Inputs::PAD_R_LEFT, left);
-    pad->Set(PadDualshock2::Inputs::PAD_R_DOWN, down);
-    pad->Set(PadDualshock2::Inputs::PAD_R_UP, up);
+    ARMSX2SubmitStereoPadInput(0, PadDualshock2::Inputs::PAD_R_RIGHT, right, 0x30000);
+    ARMSX2SubmitStereoPadInput(0, PadDualshock2::Inputs::PAD_R_LEFT, left, 0x30000);
+    ARMSX2SubmitStereoPadInput(0, PadDualshock2::Inputs::PAD_R_DOWN, down, 0x30000);
+    ARMSX2SubmitStereoPadInput(0, PadDualshock2::Inputs::PAD_R_UP, up, 0x30000);
     g_touchPadState[PadDualshock2::Inputs::PAD_R_RIGHT] = right > 0.01f;
     g_touchPadState[PadDualshock2::Inputs::PAD_R_LEFT] = left > 0.01f;
     g_touchPadState[PadDualshock2::Inputs::PAD_R_DOWN] = down > 0.01f;
