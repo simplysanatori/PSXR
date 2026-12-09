@@ -35,6 +35,7 @@
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QScrollBar>
 #include <QtWidgets/QStyledItemDelegate>
+#include <QtWidgets/QToolButton>
 #include <QShortcut>
 
 static const char* SUPPORTED_FORMATS_STRING = QT_TRANSLATE_NOOP(GameListWidget,
@@ -94,15 +95,31 @@ public:
 		m_filter_name = name;
 		endFilterChange(Direction::Rows);
 	}
+	/// PSXR qt-cores: the system chips' choice (PsxrGameList::System's number; -1: All).
+	void setFilterSystem(int system)
+	{
+		beginFilterChange();
+		m_filter_system = system;
+		endFilterChange(Direction::Rows);
+	}
 
 	bool filterAcceptsRow(int source_row, const QModelIndex& source_parent) const override
 	{
+		{
+			const auto lock = GameList::GetLock();
+			if (m_model->isHiddenRow(source_row))
+				return false;
+		}
+		if (m_filter_system >= 0 && m_model->systemAt(source_row) != m_filter_system)
+			return false;
 		if (m_filter_type != GameList::EntryType::Count ||
 			m_filter_region != GameList::Region::Count ||
 			!m_filter_name.isEmpty())
 		{
 			const auto lock = GameList::GetLock();
-			const GameList::Entry* entry = GameList::GetEntryByIndex(source_row);
+			const GameList::Entry* entry = m_model->entryAt(source_row);
+			if (!entry)
+				return false;
 			if (m_filter_type != GameList::EntryType::Count && entry->type != m_filter_type)
 				return false;
 			if (m_filter_region != GameList::Region::Count && entry->region != m_filter_region)
@@ -128,6 +145,7 @@ private:
 	GameList::EntryType m_filter_type = GameList::EntryType::Count;
 	GameList::Region m_filter_region = GameList::Region::Count;
 	QString m_filter_name;
+	int m_filter_system = -1;
 };
 
 namespace
@@ -247,6 +265,7 @@ void GameListWidget::initialize()
 	m_sort_model->setSourceModel(m_model);
 
 	m_ui.setupUi(this);
+	buildSystemChips(); // PSXR qt-cores
 	m_ui.stack->installEventFilter(this);
 	m_ui.stack->setAutoFillBackground(false);
 
@@ -602,6 +621,7 @@ void GameListWidget::onRefreshProgress(const QString& status, int current, int t
 void GameListWidget::onRefreshComplete()
 {
 	m_model->refresh();
+	updateSystemChips(); // PSXR qt-cores
 	emit refreshComplete();
 
 	pxAssertRel(m_refresh_thread, "Has a refresh thread");
@@ -620,7 +640,7 @@ void GameListWidget::onRefreshComplete()
 void GameListWidget::onSelectionModelCurrentChanged(const QModelIndex& current, const QModelIndex& previous)
 {
 	const QModelIndex source_index = m_sort_model->mapToSource(current);
-	if (!source_index.isValid() || source_index.row() >= static_cast<int>(GameList::GetEntryCount()))
+	if (!source_index.isValid() || source_index.row() >= m_model->rowCount())
 		return;
 
 	emit selectionChanged();
@@ -629,7 +649,7 @@ void GameListWidget::onSelectionModelCurrentChanged(const QModelIndex& current, 
 void GameListWidget::onTableViewItemActivated(const QModelIndex& index)
 {
 	const QModelIndex source_index = m_sort_model->mapToSource(index);
-	if (!source_index.isValid() || source_index.row() >= static_cast<int>(GameList::GetEntryCount()))
+	if (!source_index.isValid() || source_index.row() >= m_model->rowCount())
 		return;
 
 	emit entryActivated();
@@ -643,7 +663,7 @@ void GameListWidget::onTableViewContextMenuRequested(const QPoint& point)
 void GameListWidget::onListViewItemActivated(const QModelIndex& index)
 {
 	const QModelIndex source_index = m_sort_model->mapToSource(index);
-	if (!source_index.isValid() || source_index.row() >= static_cast<int>(GameList::GetEntryCount()))
+	if (!source_index.isValid() || source_index.row() >= m_model->rowCount())
 		return;
 
 	emit entryActivated();
@@ -853,6 +873,9 @@ void GameListWidget::resizeEvent(QResizeEvent* event)
 
 bool GameListWidget::event(QEvent* event)
 {
+	if (event->type() == QEvent::LanguageChange)
+		retranslateSystemChips(); // PSXR qt-cores
+
 	if (event->type() == QEvent::DevicePixelRatioChange)
 	{
 		m_model->setDevicePixelRatio(devicePixelRatioF());
@@ -1024,7 +1047,7 @@ std::optional<GameList::Entry> GameListWidget::getSelectedEntry() const
 		if (!source_index.isValid())
 			return std::nullopt;
 
-		entry = GameList::GetEntryByIndex(source_index.row());
+		entry = m_model->entryAt(source_index.row());
 	}
 	else
 	{
@@ -1036,7 +1059,7 @@ std::optional<GameList::Entry> GameListWidget::getSelectedEntry() const
 		if (!source_index.isValid())
 			return std::nullopt;
 
-		entry = GameList::GetEntryByIndex(source_index.row());
+		entry = m_model->entryAt(source_index.row());
 	}
 
 	if (!entry)
@@ -1081,6 +1104,118 @@ void GameListGridListView::wheelEvent(QWheelEvent* e)
 	}
 
 	QListView::wheelEvent(e);
+}
+
+// ---- PSXR qt-cores: the system chips (Azahar VR's citra_qt/game_list.cpp ~1517-1600) ----
+
+namespace
+{
+	constexpr int kChipCount = 4; // All, PS1, PS2, PSP: the release order (owner 2026-12-09)
+	// A chip's system (PsxrGameList::System's number); -1: All.
+	int ChipSystem(int chip)
+	{
+		return chip - 1;
+	}
+} // namespace
+
+void GameListWidget::buildSystemChips()
+{
+	m_chip_bar = new QWidget(this);
+	m_chip_bar->setObjectName(QStringLiteral("systemChips"));
+	m_chip_bar->setVisible(false);
+	auto* row = new QHBoxLayout(m_chip_bar);
+	row->setContentsMargins(8, 6, 8, 6);
+	row->setSpacing(8);
+	m_chip_bar->setStyleSheet(QStringLiteral(
+		"QToolButton{ border: 1px solid palette(mid); border-radius: 14px; padding: 4px 14px;"
+		" background: transparent; }"
+		"QToolButton:hover{ background: palette(alternate-base); }"
+		"QToolButton:checked{ background: palette(highlight); color: palette(highlighted-text);"
+		" border-color: palette(highlight); }"
+		"QToolButton:focus{ border-color: palette(text); }"
+		"QToolButton:checked:focus{ border-color: palette(highlighted-text); }"));
+	for (int i = 0; i < kChipCount; ++i)
+	{
+		auto* chip = new QToolButton(m_chip_bar);
+		chip->setCheckable(true);
+		chip->setAutoExclusive(true); // arrow keys move between chips, Space picks one
+		chip->setFocusPolicy(Qt::TabFocus);
+		chip->setMinimumHeight(28);
+		chip->setCursor(Qt::PointingHandCursor);
+		m_chips.append(chip);
+		row->addWidget(chip);
+		connect(chip, &QToolButton::toggled, this, [this, i](bool checked) {
+			if (!checked)
+				return;
+			m_system_filter = i;
+			Host::SetBaseIntSettingValue("UI", "GameListSystemFilter", i);
+			Host::CommitBaseSettingChanges();
+			applySystemFilter();
+		});
+	}
+	row->addStretch();
+	{
+		const QSignalBlocker blocker(m_chips[0]); // the saved choice is kept: updateSystemChips
+		m_chips[0]->setChecked(true);
+	}
+	// Between the toolbar and the list.
+	m_ui.verticalLayout->insertWidget(1, m_chip_bar);
+	retranslateSystemChips(); // the chips' labels
+}
+
+void GameListWidget::retranslateSystemChips()
+{
+	if (m_chips.size() != kChipCount)
+		return;
+	const QString labels[kChipCount] = {tr("All"), tr("PS1"), tr("PS2"), tr("PSP")};
+	for (int i = 0; i < kChipCount; ++i)
+	{
+		m_chips[i]->setText(labels[i]);
+		m_chips[i]->setAccessibleName(labels[i]);
+	}
+}
+
+void GameListWidget::updateSystemChips()
+{
+	if (m_chips.size() != kChipCount)
+		return;
+	// how many games each chip would show
+	int counts[kChipCount] = {};
+	{
+		const auto lock = GameList::GetLock();
+		const int rows = m_model->rowCount();
+		for (int r = 0; r < rows; ++r)
+		{
+			if (m_model->isHiddenRow(r))
+				continue;
+			const int system = m_model->systemAt(r);
+			++counts[0];
+			for (int f = 1; f < kChipCount; ++f)
+				counts[f] += ChipSystem(f) == system ? 1 : 0;
+		}
+	}
+	m_has_other_games = counts[0] > counts[2]; // PS2 is the main system
+	for (int f = 0; f < kChipCount; ++f)
+		m_chips[f]->setVisible(f == 0 || counts[f] > 0);
+
+	// the saved choice, when something shows under it
+	int chosen = Host::GetBaseIntSettingValue("UI", "GameListSystemFilter", 0);
+	if (!m_has_other_games || chosen < 0 || chosen >= kChipCount || counts[chosen] == 0)
+		chosen = 0;
+	m_system_filter = chosen;
+	m_chips[chosen]->blockSignals(true);
+	m_chips[chosen]->setChecked(true);
+	m_chips[chosen]->blockSignals(false);
+	m_chip_bar->setVisible(m_has_other_games);
+	// only once a PS1 or PSP game is listed
+	if (m_table_view)
+		m_table_view->setColumnHidden(GameListModel::Column_System, !m_has_other_games);
+	applySystemFilter();
+}
+
+void GameListWidget::applySystemFilter()
+{
+	m_sort_model->setFilterSystem(ChipSystem(m_system_filter));
 }
 
 #include "moc_GameListWidget.cpp"

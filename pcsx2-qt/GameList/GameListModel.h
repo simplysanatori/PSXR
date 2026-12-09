@@ -14,6 +14,7 @@
 #include <array>
 #include <optional>
 #include <unordered_map>
+#include <vector>
 
 class GameListModel final : public QAbstractTableModel
 {
@@ -33,9 +34,13 @@ public:
 		Column_Region,
 		Column_Compatibility,
 		Column_Cover,
+		Column_System, // PSXR qt-cores: PS1, PS2, PSP (last, so a saved column layout still fits)
 
 		Column_Count
 	};
+
+	/// PSXR qt-cores: a row's system (PsxrGameList::System's number) for the system chips.
+	static constexpr int SystemRole = Qt::UserRole + 1;
 
 	static std::optional<Column> getColumnIdForName(std::string_view name);
 	static const char* getColumnName(Column col);
@@ -57,6 +62,16 @@ public:
 	void reloadThemeSpecificImages();
 
 	bool titlesLessThan(int left_row, int right_row) const;
+
+	/// PSXR qt-cores: PCSX2's games first, then the PS1 and PSP games of PSXR's scan
+	/// (PsxrGameList). The entry of a row; for one of PCSX2's, hold GameList::GetLock().
+	const GameList::Entry* entryAt(int row) const;
+	/// A row's system (PsxrGameList::System's number).
+	int systemAt(int row) const;
+	/// A PS1 disc of PCSX2's own scan: PSXR's scan lists PS1 games (PCSX2 doesn't play them).
+	bool isHiddenRow(int row) const;
+	/// PS1 and PSP games in the list.
+	bool hasOtherSystems() const;
 
 	bool lessThan(const QModelIndex& left_index, const QModelIndex& right_index, int column) const;
 
@@ -105,4 +120,8 @@ private:
 
 	std::array<QPixmap, static_cast<int>(GameList::CompatibilityRatingCount)> m_compatibility_pixmaps;
 	mutable LRUCache<std::string, QPixmap> m_cover_pixmap_cache;
+
+	// PSXR qt-cores: the PS1 and PSP games after PCSX2's (refresh() takes PsxrGameList's).
+	std::vector<GameList::Entry> m_other_entries;
+	std::vector<int> m_other_systems;
 };

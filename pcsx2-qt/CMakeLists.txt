@@ -410,17 +410,21 @@ if(PSXR_VR)
 	target_sources(pcsx2-qt PRIVATE
 		PSXR/PsxrDesktop.cpp
 		PSXR/PsxrDesktop.h
+		PSXR/PsxrGameList.cpp
+		PSXR/PsxrGameList.h
 		PSXR/PsxrVrHost.cpp
 		PSXR/PsxrVrHost.h
 	)
-	set_source_files_properties(PSXR/PsxrDesktop.cpp PSXR/PsxrVrHost.cpp PROPERTIES COMPILE_DEFINITIONS QT_NO_KEYWORDS)
+	set_source_files_properties(PSXR/PsxrDesktop.cpp PSXR/PsxrGameList.cpp PSXR/PsxrVrHost.cpp
+		PROPERTIES COMPILE_DEFINITIONS QT_NO_KEYWORDS)
 	target_compile_definitions(pcsx2-qt PRIVATE PSXR_DESKTOP)
 	# The desktop runs' script driver (PSXR_DESKTOP_SCRIPT): test builds only.
 	option(PSXR_DESKTOP_TEST_DRIVER "pcsx2-qt reads PSXR_DESKTOP_SCRIPT (desktop test runs)" OFF)
 	if(PSXR_DESKTOP_TEST_DRIVER)
 		target_compile_definitions(pcsx2-qt PRIVATE PSXR_DESKTOP_TEST_DRIVER)
 	endif()
-	target_link_libraries(pcsx2-qt PRIVATE psxr_vr_qt psxr_vr_ini psxr_libretro psxr_vr_shell psxr_vr_stereo psxr_vr)
+	target_link_libraries(pcsx2-qt PRIVATE psxr_vr_qt psxr_vr_ini psxr_vr_games psxr_libretro
+		psxr_vr_shell psxr_vr_stereo psxr_vr)
 endif()
 
 fixup_file_properties(pcsx2-qt)
