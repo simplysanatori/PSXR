@@ -737,7 +737,7 @@ void FilteredSampleFromVRAM(TEXPAGE_VALUE texpage, float2 coords, float4 uv_limi
 std::string GPU_HW_ShaderGen::GenerateBatchFragmentShader(
   GPU_HW::BatchRenderMode render_mode, GPUTransparencyMode transparency, GPU_HW::BatchTextureMode texture_mode,
   GPUTextureFilter texture_filtering, bool uv_limits, bool force_round_texcoords, bool dithering, bool interlacing,
-  bool check_mask, bool use_rov, bool use_rov_depth, bool rov_depth_test)
+  bool check_mask, bool use_rov, bool use_rov_depth, bool rov_depth_test, bool psxr_tag)
 {
   // TODO: don't write depth for shader blend
   DebugAssert(transparency == GPUTransparencyMode::Disabled || render_mode == GPU_HW::BatchRenderMode::ShaderBlend);
@@ -747,7 +747,8 @@ std::string GPU_HW_ShaderGen::GenerateBatchFragmentShader(
   const bool palette =
     (texture_mode == GPU_HW::BatchTextureMode::Palette4Bit || texture_mode == GPU_HW::BatchTextureMode::Palette8Bit);
   const bool shader_blending = (render_mode == GPU_HW::BatchRenderMode::ShaderBlend);
-  const bool use_dual_source = (!shader_blending && !use_rov && m_supports_dual_source_blend &&
+  // PSXR layers: the tag variant writes the draw's group (the vertex colour's alpha) to the id image, nothing else.
+  const bool use_dual_source = (!psxr_tag && !shader_blending && !use_rov && m_supports_dual_source_blend &&
                                 ((render_mode != GPU_HW::BatchRenderMode::TransparencyDisabled &&
                                   render_mode != GPU_HW::BatchRenderMode::OnlyOpaque) ||
                                  texture_filtering != GPUTextureFilter::Nearest));
@@ -779,6 +780,7 @@ std::string GPU_HW_ShaderGen::GenerateBatchFragmentShader(
   DefineMacro(ss, "WRITE_MASK_AS_DEPTH", m_write_mask_as_depth);
   DefineMacro(ss, "FORCE_ROUND_TEXCOORDS", force_round_texcoords);
   DefineMacro(ss, "UPSCALED", m_resolution_scale > 1);
+  DefineMacro(ss, "PSXR_TAG", psxr_tag);
 
   WriteCommonFunctions(ss);
   WriteBatchUniformBuffer(ss);
@@ -954,6 +956,12 @@ float3 ApplyDebanding(float2 frag_coord)
 {
   uint3 vertcol = uint3(v_col0.rgb * float3(255.0, 255.0, 255.0) + ApplyDebanding(v_pos.xy));
   uint2 fragpos = uint2(v_pos.xy);
+
+  #if PSXR_TAG
+    // 255: the draw makes no claim (a fade): the pixels keep the group below.
+    if (v_col0.a > (254.5 / 255.0))
+      discard;
+  #endif
 
   bool semitransparent;
   uint3 icolor;
@@ -1177,9 +1185,57 @@ float3 ApplyDebanding(float2 frag_coord)
       #endif
     #endif
   #endif
+
+  #if PSXR_TAG
+    o_col0 = float4(v_col0.a, 0.0, 0.0, 0.0);
+  #endif
 }
 )";
 
+  return ss.str();
+}
+
+std::string GPU_HW_ShaderGen::GeneratePSXRTagFillFragmentShader()
+{
+  // PSXR layers: a fill, upload or copy the id image can't follow takes one group over its rectangle.
+  std::stringstream ss;
+  WriteHeader(ss);
+  DeclareUniformBuffer(ss, {"float4 u_value"}, true);
+  DeclareFragmentEntryPoint(ss, 0, 1);
+  ss << R"(
+{
+  o_col0 = u_value;
+}
+)";
+  return ss.str();
+}
+
+std::string GPU_HW_ShaderGen::GeneratePSXRLayerSplitFragmentShader()
+{
+  // PSXR layers: one layer of the shown frame. samp0 is the shown frame, samp1 the id image (VRAM space). A pixel
+  // whose group is in this layer's mask is copied opaque, any other is alpha 0. Outside the picture (the frame's
+  // borders) a pixel is group 0, the backdrop's.
+  std::stringstream ss;
+  WriteHeader(ss);
+  DeclareUniformBuffer(ss, {"uint4 u_mask_lo", "uint4 u_mask_hi", "float4 u_tag_rect", "float4 u_draw_rect"}, true);
+  DeclareTexture(ss, "samp0", 0);
+  DeclareTexture(ss, "samp1", 1);
+  DeclareFragmentEntryPoint(ss, 0, 1, {}, true, 1);
+  ss << R"(
+{
+  int2 pix = int2(v_pos.xy);
+  float2 f = (v_pos.xy - u_draw_rect.xy) * u_draw_rect.zw;
+  uint g = 0u;
+  if (f.x >= 0.0 && f.y >= 0.0 && f.x < 1.0 && f.y < 1.0)
+    g = uint(SAMPLE_TEXTURE(samp1, u_tag_rect.xy + f * u_tag_rect.zw).r * 255.0 + 0.5);
+  uint word = (g >> 5) & 3u;
+  uint bits = (g < 128u) ? ((word == 0u) ? u_mask_lo.x : (word == 1u) ? u_mask_lo.y : (word == 2u) ? u_mask_lo.z : u_mask_lo.w) :
+                           ((word == 0u) ? u_mask_hi.x : (word == 1u) ? u_mask_hi.y : (word == 2u) ? u_mask_hi.z : u_mask_hi.w);
+  bool mine = ((bits >> (g & 31u)) & 1u) != 0u;
+  float4 c = LOAD_TEXTURE(samp0, pix, 0);
+  o_col0 = mine ? float4(c.rgb, 1.0) : float4(0.0, 0.0, 0.0, 0.0);
+}
+)";
   return ss.str();
 }
 

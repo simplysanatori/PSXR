@@ -20,7 +20,8 @@ public:
   std::string GenerateBatchFragmentShader(GPU_HW::BatchRenderMode render_mode, GPUTransparencyMode transparency,
                                           GPU_HW::BatchTextureMode texture_mode, GPUTextureFilter texture_filtering,
                                           bool uv_limits, bool force_round_texcoords, bool dithering, bool interlacing,
-                                          bool check_mask, bool use_rov, bool use_rov_depth, bool rov_depth_test);
+                                          bool check_mask, bool use_rov, bool use_rov_depth, bool rov_depth_test,
+                                          bool psxr_tag = false);
   std::string GenerateWireframeGeometryShader();
   std::string GenerateWireframeFragmentShader();
   std::string GenerateVRAMReadFragmentShader();
@@ -29,6 +30,10 @@ public:
   std::string GenerateVRAMFillFragmentShader(bool wrapped, bool interlaced);
   std::string GenerateVRAMUpdateDepthFragmentShader();
   std::string GenerateVRAMExtractFragmentShader(bool color_24bit, bool depth_buffer);
+
+  // PSXR layers (Diorama, core/psxr_layers.h): the id image's fill and the split of the shown frame.
+  std::string GeneratePSXRTagFillFragmentShader();
+  std::string GeneratePSXRLayerSplitFragmentShader();
 
   std::string GenerateAdaptiveDownsampleVertexShader();
   std::string GenerateAdaptiveDownsampleMipFragmentShader(bool first_pass);
