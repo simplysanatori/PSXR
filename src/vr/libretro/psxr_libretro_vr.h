@@ -69,6 +69,26 @@ struct retro_vr_frame_state
 };
 #endif
 
+// PSXR Wave 2 (notes/WAVE2-CONTRACT.md): the shown frame's depth, a private call. Copied verbatim
+// into each core; layouts must match.
+#ifndef RETRO_ENVIRONMENT_PSXR_SET_DEPTH_IMAGE
+#define RETRO_ENVIRONMENT_PSXR_SET_DEPTH_IMAGE (0x5058 | RETRO_ENVIRONMENT_PRIVATE)
+#define RETRO_PSXR_DEPTH_REVERSED (1u << 0) /* 1 near, 0 far */
+#define RETRO_PSXR_DEPTH_LINEAR   (1u << 1) /* already linear 0..1 eye distance */
+struct retro_psxr_depth_image {
+   unsigned version;                        /* 1 */
+   const struct retro_vulkan_image *image;  /* sampled view of the depth (or a colour copy, R16/R32F), same size and rectangles as the colour image */
+   float near_z, far_z;                     /* 0, 0: unknown */
+   unsigned flags;
+};
+#endif
+
+// The per-eye poses (frontend space) and field of view the presented tracked frame was drawn for:
+// data const struct retro_vr_frame_state *, sent once per presented tracked frame before it is shown.
+#ifndef RETRO_ENVIRONMENT_PSXR_SET_VIEW_POSES
+#define RETRO_ENVIRONMENT_PSXR_SET_VIEW_POSES (0x505A | RETRO_ENVIRONMENT_PRIVATE)
+#endif
+
 // PSXR's own input id: the DualShock's Analog button (the mode switch on PS1 and PS2 pads), read
 // as input_state(port, RETRO_DEVICE_JOYPAD, 0, PSXR_DEVICE_ID_JOYPAD_ANALOG). libretro has no id
 // for it. TODO: neither PS1 nor PS2 core reads it yet: the DuckStation wrapper's button_map needs

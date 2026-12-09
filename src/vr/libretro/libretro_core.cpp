@@ -121,6 +121,20 @@ struct Session
   unsigned vr_status_calls = 0, vr_frame_state_calls = 0, vr_head_pose_calls = 0, views_calls = 0;
   std::vector<retro_video_view> views;
   unsigned views_flags = 0;
+  // host3d: the eyes handed out last (GET_VR_FRAME_STATE), shown with a tracked frame.
+  PSXR::VR::CoreFrame::EyeView handed[2];
+  bool handed_valid = false;
+  // PSXR_SET_VIEW_POSES: the eyes of the frame presented next (that frame only).
+  PSXR::VR::CoreFrame::EyeView posed[2];
+  bool posed_valid = false;
+
+  // host3d: PSXR_SET_DEPTH_IMAGE, for the next presented frame only (the core's thread).
+  retro_vulkan_image depth_image = {};
+  retro_psxr_depth_image depth = {};
+  bool have_depth = false;
+  unsigned depth_calls = 0;
+  // Values the core set for its own options with SET_VARIABLE (has_3d, immersive_ok), under options_mutex.
+  std::map<std::string, std::string> readback;
 };
 Session* s_session = nullptr;
 LibretroCore* s_core = nullptr; // the one running
@@ -453,7 +467,41 @@ bool ReadbackLastImage(std::vector<uint8_t>* rgba, unsigned* out_w, unsigned* ou
 // libretro callbacks
 //////////////////////////////////////////////////////////////////////////
 
+void FillFakeFrameState(retro_vr_frame_state* fs);
+
+// host3d: the headset's eyes as the XR thread located them last (Runtime::LatestViews), else the fixed test pose;
+// kept as what the next tracked frame was drawn for.
 void FillFrameState(retro_vr_frame_state* fs)
+{
+  Session& s = *s_session;
+  PSXR::VR::CoreFrame::EyeView eyes[2];
+  bool recentred = false;
+  if (s_xr && s_xr->LatestViews(eyes, &recentred))
+  {
+    std::memset(fs, 0, sizeof(*fs));
+    for (int e = 0; e < 2; e++)
+    {
+      std::memcpy(fs->eyes[e].position, eyes[e].position, sizeof(eyes[e].position));
+      std::memcpy(fs->eyes[e].orientation, eyes[e].orientation, sizeof(eyes[e].orientation));
+      std::memcpy(fs->eyes[e].fov_tan, eyes[e].fov_tan, sizeof(eyes[e].fov_tan));
+    }
+    if (recentred)
+      fs->flags |= RETRO_VR_FRAME_RECENTERED;
+  }
+  else
+  {
+    FillFakeFrameState(fs);
+  }
+  for (int e = 0; e < 2; e++)
+  {
+    std::memcpy(s.handed[e].position, fs->eyes[e].position, sizeof(s.handed[e].position));
+    std::memcpy(s.handed[e].orientation, fs->eyes[e].orientation, sizeof(s.handed[e].orientation));
+    std::memcpy(s.handed[e].fov_tan, fs->eyes[e].fov_tan, sizeof(s.handed[e].fov_tan));
+  }
+  s.handed_valid = true;
+}
+
+void FillFakeFrameState(retro_vr_frame_state* fs)
 {
   const Pose& p = s_session->pose;
   const float yaw = p.yaw_deg * 3.14159265f / 180.0f;
@@ -584,6 +632,61 @@ bool Environment(unsigned cmd, void* data)
       }
       s.option_storage.push_back(it->second);
       var->value = s.option_storage.back().c_str();
+      return true;
+    }
+
+    case RETRO_ENVIRONMENT_SET_VARIABLE:
+    {
+      // A core sets one of its own options (PS1/PSP: <prefix>_has_3d, <prefix>_immersive_ok). NULL: supported?
+      const auto* var = static_cast<const retro_variable*>(data);
+      if (!var)
+        return true;
+      if (!var->key || !var->value)
+        return false;
+      std::lock_guard lock(s.options_mutex);
+      auto& old = s.readback[var->key];
+      if (old != var->value)
+        Log("frame %u: the core sets %s = %s", s.frame, var->key, var->value);
+      old = var->value;
+      return true;
+    }
+
+    case RETRO_ENVIRONMENT_PSXR_SET_VIEW_POSES:
+    {
+      // The eyes the next presented tracked frame was drawn for (PSP); without it, the last GET_VR_FRAME_STATE's.
+      const auto* fs = static_cast<const retro_vr_frame_state*>(data);
+      if (!fs)
+        return true;
+      for (int e = 0; e < 2; e++)
+      {
+        std::memcpy(s.posed[e].position, fs->eyes[e].position, sizeof(s.posed[e].position));
+        std::memcpy(s.posed[e].orientation, fs->eyes[e].orientation, sizeof(s.posed[e].orientation));
+        std::memcpy(s.posed[e].fov_tan, fs->eyes[e].fov_tan, sizeof(s.posed[e].fov_tan));
+      }
+      s.posed_valid = true;
+      return true;
+    }
+
+    case RETRO_ENVIRONMENT_PSXR_SET_DEPTH_IMAGE:
+    {
+      // Kept for the frame the core presents next (VideoRefresh), then dropped. Always taken: a false would stop
+      // the core sending it for the whole session.
+      const auto* d = static_cast<const retro_psxr_depth_image*>(data);
+      if (!d)
+        return true;
+      if (d->version < 1 || !d->image)
+      {
+        s.have_depth = false;
+        return true;
+      }
+      s.depth = *d;
+      s.depth_image = *d->image;
+      s.depth.image = &s.depth_image;
+      s.have_depth = true;
+      if (s.depth_calls++ == 0)
+        Log("frame %u: first depth image, format %d layout %d, flags %u, near %g far %g", s.frame,
+            static_cast<int>(s.depth_image.create_info.format),
+            static_cast<int>(s.depth_image.image_layout), d->flags, d->near_z, d->far_z);
       return true;
     }
 
@@ -732,6 +835,38 @@ void PresentToHeadset(unsigned width, unsigned height)
       f.color.height = std::max<uint32_t>(f.color.height, f.eye_rect[e].y + f.eye_rect[e].height);
     }
   }
+  // host3d: a tracked frame (drawn for the eyes handed out) of one view is shown to both eyes.
+  if (!f.stereo && (s.views_flags & RETRO_VIDEO_VIEWS_FLAG_TRACKED) && !s.views.empty())
+  {
+    const retro_video_view& v = s.views[0];
+    f.eye_rect[0] = {static_cast<int32_t>(v.x), static_cast<int32_t>(v.y), v.width, v.height};
+    f.tracked = true;
+  }
+  if (f.tracked && (s.posed_valid || s.handed_valid))
+  {
+    const PSXR::VR::CoreFrame::EyeView* src = s.posed_valid ? s.posed : s.handed;
+    f.view[0] = src[0];
+    f.view[1] = src[1];
+    f.view_valid = true;
+  }
+  s.posed_valid = false;
+  // host3d: the depth the core handed over for this frame (PSXR_SET_DEPTH_IMAGE), this frame only.
+  if (s.have_depth)
+  {
+    const retro_vulkan_image& d = s.depth_image;
+    f.depth.image = d.create_info.image;
+    f.depth.view = d.image_view;
+    f.depth.format = d.create_info.format;
+    f.depth.layout = d.image_layout;
+    f.depth.layer = d.create_info.subresourceRange.baseArrayLayer;
+    f.depth.width = f.color.width;
+    f.depth.height = f.color.height;
+    f.depth_near = s.depth.near_z;
+    f.depth_far = s.depth.far_z;
+    f.depth_reversed = (s.depth.flags & RETRO_PSXR_DEPTH_REVERSED) != 0;
+    f.depth_linear = (s.depth.flags & RETRO_PSXR_DEPTH_LINEAR) != 0;
+    s.have_depth = false;
+  }
   // Fast Forward: the core runs on while the headset shows what it can; a frame the headset isn't
   // ready for is skipped, not waited for.
   if (s_core && s_core->FastForward() && s_xr->FrameInFlight())
@@ -758,6 +893,7 @@ void VideoRefresh(const void* data, unsigned width, unsigned height, size_t pitc
     s.frames_presented++;
     if (s_xr)
       PresentToHeadset(width, height);
+    s.have_depth = false; // the depth is this frame's only
   }
   else
   {
@@ -1236,6 +1372,27 @@ bool LibretroCore::SetOption(const std::string& key, const std::string& value)
   s.options[key] = value;
   s.options_changed = true;
   return true;
+}
+
+std::string LibretroCore::OptionValue(const std::string& key) const
+{
+  Session& s = *session;
+  std::lock_guard lock(s.options_mutex);
+  if (auto it = s.readback.find(key); it != s.readback.end())
+    return it->second;
+  if (auto it = s.options.find(key); it != s.options.end())
+    return it->second;
+  if (auto it = s.defaults.find(key); it != s.defaults.end())
+    return it->second;
+  return {};
+}
+
+std::string LibretroCore::ReadBack(const std::string& key) const
+{
+  Session& s = *session;
+  std::lock_guard lock(s.options_mutex);
+  auto it = s.readback.find(key);
+  return it == s.readback.end() ? std::string() : it->second;
 }
 
 void LibretroCore::RunFrames(unsigned n)

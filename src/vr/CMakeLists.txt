@@ -37,6 +37,7 @@ add_library(psxr_vr STATIC
 	pacing.cpp
 	screen_present.cpp
 	session.cpp
+	stereo/depth_shift_pass.cpp
 	vulkan_bridge.cpp
 	xr_actions.cpp
 	xr_loader.cpp)

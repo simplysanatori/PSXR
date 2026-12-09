@@ -77,13 +77,24 @@ struct CoreFrame {
     PixelRect eye_rect[2];
     bool stereo = false;
     /// The picture was drawn for the head pose the host handed out (libretro's
-    /// RETRO_VIDEO_VIEWS_FLAG_TRACKED): a later lane shows such a frame as a projection layer.
-    /// Shown on the screen like any other for now.
+    /// RETRO_VIDEO_VIEWS_FLAG_TRACKED): shown as a projection layer with `view` (host3d), not on
+    /// the screen. A tracked frame with one view (mono) shows `eye_rect[0]` to both eyes.
     bool tracked = false;
-    /// Depth of `color` (same rectangles), for Z-Buffer 3D and XR_KHR_composition_layer_depth
-    /// later. Not used yet.
+    /// Each eye's pose and field of view the tracked picture was drawn for (LOCAL space): what
+    /// the host handed out in GET_VR_FRAME_STATE. `view_valid` false: none handed out yet.
+    struct EyeView {
+        float position[3] = {0.0f, 0.0f, 0.0f};
+        float orientation[4] = {0.0f, 0.0f, 0.0f, 1.0f}; ///< x, y, z, w
+        float fov_tan[4] = {1.0f, 1.0f, 1.0f, 1.0f};     ///< left, right, up, down (magnitudes)
+    };
+    EyeView view[2];
+    bool view_valid = false;
+    /// Depth of `color` (same rectangles), from RETRO_ENVIRONMENT_PSXR_SET_DEPTH_IMAGE: Z-Buffer
+    /// 3D makes the eyes from it (vr/stereo/depth_shift_pass.h). No image: none this frame.
     ScreenImage depth;
     float depth_near = 0.0f, depth_far = 0.0f;
+    bool depth_reversed = false; ///< RETRO_PSXR_DEPTH_REVERSED: 1 near, 0 far
+    bool depth_linear = false;   ///< RETRO_PSXR_DEPTH_LINEAR: linear 0..1 eye distance
     /// Width / height of one eye's picture as the console shows it (4:3, 16:9, PSP's 480:272):
     /// the screen's shape, whatever the image's pixels are.
     float aspect = 4.0f / 3.0f;
