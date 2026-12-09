@@ -34,7 +34,8 @@
         android:hasCode="true"
         android:extractNativeLibs="true"
         android:requestLegacyExternalStorage="true"
-        android:allowBackup="false">
+        android:allowBackup="false"
+        android:allowNativeHeapPointerTagging="false">
 
         <!-- Meta Quest Horizon OS metadata -->
         <meta-data android:name="com.oculus.supportedDevices" android:value="quest2|questpro|quest3|quest3s" />
