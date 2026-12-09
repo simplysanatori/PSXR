@@ -4,7 +4,8 @@
 // PSXR VR: what the VR menu (and the Qt window) may ask of the running core, whatever it is (a
 // libretro core in its own thread, PCSX2 in pcsx2-qt). Every call only asks: the core does it on
 // its own thread at its next frame and reports back through the callback (on that thread; post
-// it on to your own). Nothing here blocks the caller, so the XR thread may call it.
+// it on to your own). Nothing here blocks the caller, so the XR thread may call it. With no core
+// running, Request fails at once and `done` runs on the caller's thread.
 
 #pragma once
 

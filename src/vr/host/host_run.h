@@ -1,0 +1,47 @@
+// SPDX-FileCopyrightText: 2026 PSXR contributors
+// SPDX-License-Identifier: GPL-3.0
+// PSXR vr-core: copied from worktrees/duckstation src/psxr-libretro/test_host (8ede0a870); becomes psxr-vrhost.
+// PSXR: split from src/vr/host/libretro_test_host.cpp
+
+// psxr-vrhost's test side of a run: scripted pads, state_at, shots, the final picture and its PNG, VRTest, and the
+// ctl= steps that drive CoreControl from the main thread.
+
+#pragma once
+
+#include "libretro_frontend.h"
+
+#include <string>
+#include <vector>
+
+namespace PSXR::Host {
+
+struct Press
+{
+  unsigned from, to, period, len;
+  unsigned mask;
+};
+
+/// ctl=FRAME:CMD[:ARG]: once the core ran FRAME frames, CMD (pause, resume, reset, save:PATH, load:PATH, unload, or
+/// sleep:MS for the main thread).
+struct CtlStep
+{
+  unsigned frame = 0;
+  std::string command;
+  std::string arg;
+};
+
+struct RunSpec
+{
+  RunSpec() { run.frames = 300; }
+  Libretro::RunOptions run; // core, game, frames, opt=, vr=, pace, seconds, idle_us, load_state
+  std::string png, vrtest, state;
+  unsigned state_at = 0;
+  unsigned shots = 0; // PNG every N frames: <png without .png>-<frame>.png
+  std::vector<Press> presses;
+  std::vector<CtlStep> ctl;
+};
+
+/// One --run: the core on its thread, ctl= from this one. True when it passed.
+bool RunCore(const RunSpec& spec, VR::Runtime* xr);
+
+} // namespace PSXR::Host
