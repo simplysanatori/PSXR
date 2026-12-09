@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "vr/menu/list_scroll.h"
 #include "vr/menu/vr_menu.h"
 #include "vr/settings_store.h"
 
@@ -63,10 +64,20 @@ struct MenuContext {
 
 /// One frame of the pad while the menu has it: presses (edges), not held state.
 struct MenuPad {
-    int dx = 0, dy = 0; ///< D-Pad (or a stick flick): -1, 0, 1
-    bool a = false;     ///< act (on release, as Azahar)
+    int dx = 0, dy = 0; ///< the Games tab's focus: D-Pad or left stick (Focus::DirRepeat), -1, 0, 1
+    bool a = false;     ///< act on the Games tab's focus (A with the beam off the panel)
     bool b = false;     ///< back
-    int tab = 0;        ///< bumpers: -1 previous tab, 1 next
+    int tab = 0;        ///< unused on the headset (Azahar VR's menu has no tab buttons); tests
+};
+
+/// The pointing hand's beam this frame (Azahar VR menu_panel.cpp MenuPanel::Frame, "The beams").
+struct MenuBeam {
+    bool aimed = false;     ///< the beam meets the panel's plane
+    bool in_bounds = false; ///< ...inside the panel
+    float x = 0.0f, y = 0.0f; ///< where (dp from the top left)
+    bool press = false;     ///< its trigger, or A, went down this frame
+    bool held = false;      ///< the trigger or A that pressed is still down
+    float dt = 0.0f;        ///< s since the last frame
 };
 
 /// The controls the D-Pad can go to (all that do something; only a popup's while one is open).
@@ -93,8 +104,19 @@ public:
         return m_context;
     }
 
-    /// The beam's point on the panel (dp; off the panel: x < 0) and whether its trigger is down.
-    /// A press acts when it is let go over the same control (sliders follow while held).
+    /// Azahar VR's press, drag and release (menu_panel.cpp): a press acts when let go over the
+    /// same control; a press that moves past the slop drags the list instead (and flings); the
+    /// scrollbar's thumb follows the beam and its track pages; sliders follow while held.
+    std::vector<MenuEvent> Beam(const MenuBeam& beam);
+    /// A press is held (the shell keeps its hand as the beam).
+    bool Pressing() const {
+        return m_pressing;
+    }
+    /// Azahar VR's sticks: either stick scrolls the list shown (the larger push; on the Games tab
+    /// only the right one, the left one moves its focus), a fling coasts, the Games tab rests on
+    /// a row's edge. Once per frame.
+    void Sticks(float left_y, float right_y, float dt);
+    /// Beam() for tests and the desktop: `pressed` held or not, no time.
     std::vector<MenuEvent> Pointer(float x, float y, bool pressed);
     std::vector<MenuEvent> Pad(const MenuPad& pad);
     /// What a press on `widget` does (`x`: where on it, dp, for segments and sliders).
@@ -117,6 +139,15 @@ private:
     MenuState m_state;
     MenuItem m_down_item = MenuItem::None;
     int m_down_index = 0;
+    // Azahar VR's list scrolling (menu/list_scroll.h), for the list shown.
+    bool m_pressing = false;
+    bool m_slider = false; ///< the press is on a slider: it follows the beam
+    float m_press_s = 0.0f;
+    FrameXr::Menu::Scrolling::StickScroll m_stick_scroll;
+    FrameXr::Menu::Scrolling::DragScroll m_list_drag;
+    FrameXr::Menu::Scrolling::BarPress m_bar_press;
+    int m_scroll_list = -1; ///< which list the scroll state is for (tab, section)
+    float m_scroll_seen = 0.0f;
 };
 
 } // namespace PSXR::VR::UI

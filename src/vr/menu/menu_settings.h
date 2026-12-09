@@ -81,6 +81,24 @@ enum class SettingId : int {
     FrameGen,
     ImportLosslessDll, ///< an action: no key, nothing stored (vr/framegen/dll_files.h)
     FrameGenFlow,
+    // PSXR menu-fix: Azahar VR's rows (tab_menu.cpp, origin/steam-frame): Settings, General
+    WindowScale,
+    FastForwardSpeed,
+    FastForwardAudio,
+    // Settings, Graphics: right under the 3D block, as under Azahar's 3D Depth. Internal
+    // Resolution is one row per console (its own key and steps); one shows, the running game's.
+    InternalResolutionPs1,
+    InternalResolutionPs2,
+    InternalResolutionPsp,
+    DynamicResolution,
+    RefreshRate,
+    // Controls, Buttons (Azahar's: under Face Buttons)
+    ShowControllers,
+    ControllersInFront,
+    // The Stats tab
+    ShowStats,
+    StatsPosition,
+    WristSide,
     // PSXR desktop: the Qt VR page's own rows (MenuSection::Desktop), never on the VR menu
     Flat,
     Flat3D,
@@ -90,13 +108,15 @@ enum class SettingId : int {
 
 constexpr std::size_t NUM_SETTINGS = static_cast<std::size_t>(SettingId::Count);
 
-/// The menu's tabs, in Azahar VR's order (those PSXR has).
-enum class MenuTab { Main, Games, Position, Controls, Settings };
+/// The menu's tabs, in Azahar VR's order (those PSXR has: Azahar's rail is Main, Games, Position,
+/// Controls, Mods, Homebrew, Stats, Settings). Mods goes in before Stats.
+enum class MenuTab { Main, Games, Position, Controls, Stats, Settings };
 
 /// A list of rows: the Position tab's, the Controls tab's Buttons page, a section of Settings, or
 /// Edit Controls' own (on its page, not in a list). Desktop: pcsx2-qt's VR page only (Flat, Flat 3D,
 /// Swap Eyes), on no tab of the VR menu.
-enum class MenuSection { Screen, Buttons, General, Display, Immersive, EditControls, Desktop, Count };
+enum class MenuSection { Screen, Buttons, General, Display, Immersive, EditControls, Desktop, Stats,
+                         Count };
 
 constexpr std::size_t NUM_SECTIONS = static_cast<std::size_t>(MenuSection::Count);
 
@@ -126,8 +146,9 @@ constexpr uint8_t Frame = 1, Quest = 2, All = Frame | Quest;
 } // namespace Profiles
 enum class Profile { Frame, Quest };
 
-/// How a row's value is kept in the store.
-enum class Stored { Bool, Int, Double };
+/// How a row's value is kept in the store. Name: a word per choice (SettingRow::names), the
+/// option's value its index (Fast Forward Audio's "normal_pitch", as vr/audio reads it).
+enum class Stored { Bool, Int, Double, Name };
 
 enum class Applies { Now, NextGame };
 
@@ -154,6 +175,8 @@ struct SettingRow {
     Applies applies = Applies::Now;
     /// Segmented, Dropdown, and a Slider that stops only at these.
     std::vector<SettingOption> options;
+    /// Stored::Name: the word stored for each option value (0, 1, 2...).
+    std::vector<std::string> names;
     /// Slider.
     double minimum = 0.0;
     double maximum = 1.0;
@@ -207,6 +230,9 @@ struct SettingState {
     bool lossless_dll = false;   ///< PSXR frame gen: the player's Lossless.dll was found
     /// PSXR foveation: the device has variable-rate shading (vr/foveation/foveation_state.h).
     bool can_foveate = false;
+    /// PSXR menu-fix: the refresh rates the runtime offers (bit i: kRefreshRates[i]); Refresh Rate
+    /// shows with two or more, as Azahar's (RefreshRate::Shown).
+    unsigned refresh_rates = 0;
 
     /// The value shown: the game's in Per-Game, else the global one.
     double Get(SettingId id) const;
@@ -220,7 +246,12 @@ struct SettingState {
 
 /// Why a row can't be changed.
 enum class Lock { None, GlobalOnly, NoGame, CannotCurve, NoImmersive, No3D, Not3DMode, NoLayers,
-                  Game3D, NoScreen, NoLosslessDll, CannotFoveate };
+                  Game3D, NoScreen, NoLosslessDll, CannotFoveate, AtLowest };
+
+/// Refresh Rate's choices (Azahar's RefreshRate::kHz).
+inline constexpr std::array<int, 3> kRefreshRates{72, 90, 120};
+/// The Internal Resolution row of a console (none for Console::None).
+SettingId InternalResolutionRow(Console console);
 
 /// Whether the row is on the menu at all (console, controllers, shown_with).
 bool IsShown(const SettingRow& row, const SettingState& state);
