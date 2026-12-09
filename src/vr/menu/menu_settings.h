@@ -41,13 +41,14 @@ enum class SettingId : int {
     // Settings: General
     MenuPausesGame,
     // Settings: Display
-    Display,
+    ImmersiveMode, ///< PSXR host3d (was Display: Stereo Screen / Immersive): Settings, Immersive
     Background,
     KeyColor,
     // Edit Controls
     ShareButtons,
-    ThreeDConversion, ///< PSXR host3d (was vr-stereo's Geometry 3D switch): Settings, Display
-    ThreeDDepth,
+    ThreeDHeader,     ///< PSXR host3d: "Stereoscopic 3D", heading the 3D rows
+    ThreeDDepth,      ///< first, as Azahar's; 0 is Off (plain 2D)
+    ThreeDConversion, ///< was vr-stereo's Geometry 3D switch
     Convergence,
     HudDepth,
     DominantEye,
@@ -63,7 +64,7 @@ enum class MenuTab { Main, Games, Position, Controls, Settings };
 
 /// A list of rows: the Position tab's, the Controls tab's Buttons page, a section of Settings, or
 /// Edit Controls' own (on its page, not in a list).
-enum class MenuSection { Screen, Buttons, General, Display, EditControls, Count };
+enum class MenuSection { Screen, Buttons, General, Display, Immersive, EditControls, Count };
 
 constexpr std::size_t NUM_SECTIONS = static_cast<std::size_t>(MenuSection::Count);
 
@@ -124,6 +125,7 @@ struct SettingRow {
     double maximum = 1.0;
     double step = 1.0;
     std::string unit; ///< after the number: " m", "°"
+    std::string zero_label; ///< PSXR host3d: shown for the slider's minimum ("Off")
     int decimals = 0;
     /// Shown only while this setting has this value (Key Colour under Chroma Key).
     SettingId shown_with = SettingId::None;

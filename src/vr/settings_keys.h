@@ -59,7 +59,8 @@ inline constexpr bool kShareButtonsDefault = false;
 inline constexpr const char* kMenuPausesGame = "VR/menu_pauses_game";
 inline constexpr bool kMenuPausesGameDefault = true;
 
-/// Display: Stereo Screen or Immersive (no core has Immersive yet).
+/// Display: Stereo Screen or Immersive, before Immersive Mode (owner 2026-12-09): read once and
+/// moved to kImmersiveMode (vr/stereo/stereo_screen.h); no row writes it any more.
 inline constexpr const char* kDisplay = "VR/display";
 inline constexpr int kDisplayStereoScreen = 0;
 inline constexpr int kDisplayImmersive = 1;
@@ -87,12 +88,17 @@ inline constexpr const char* kThreeDConversion = "VR/3d_conversion";
 inline constexpr int kThreeDOff = 0;
 inline constexpr int kThreeDZBuffer = 1;
 inline constexpr int kThreeDGeometry = 2;
-inline constexpr int kThreeDConversionDefault = kThreeDOff;
-/// The mode the controller chord turns back on (the game's last one that wasn't Off).
-inline constexpr const char* kThreeDConversionLast = "VR/3d_conversion_last";
-/// 3D Depth, 0..100 (Azahar's factor_3d: 100 = 2.2% of the picture's width per eye).
+/// Geometry 3D: what 3D Depth turns on where the core has both kinds.
+inline constexpr int kThreeDConversionDefault = kThreeDGeometry;
+/// 3D Depth, 0..100 (Azahar's factor_3d: 100 = 2.2% of the picture's width per eye); 0 is Off,
+/// plain 2D. Off by default, as Geometry 3D's switch was (Azahar's default is 50).
 inline constexpr const char* kThreeDDepth = "VR/3d_depth";
-inline constexpr int kThreeDDepthDefault = 50;
+inline constexpr int kThreeDDepthDefault = 0;
+/// The 3D Depth a game gets from Geometry 3D's old switch.
+inline constexpr int kThreeDDepthOn = 50;
+/// Immersive Mode, per game: the head moves the game's camera (a core that has it for the game).
+inline constexpr const char* kImmersiveMode = "VR/immersive_mode";
+inline constexpr bool kImmersiveModeDefault = false;
 /// Convergence, -100..100 (each eye's picture moves up to 1.5% of its width).
 inline constexpr const char* kConvergence = "VR/convergence";
 inline constexpr int kConvergenceDefault = 0;

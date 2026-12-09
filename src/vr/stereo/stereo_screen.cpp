@@ -20,7 +20,7 @@ namespace {
 constexpr const char* kWatched[] = {
     Keys::kThreeDConversion, Keys::kGeometry3D, Keys::kThreeDDepth,   Keys::kConvergence,
     Keys::kHudDepth,         Keys::kDominantEye, Keys::kThreeDFov,    Keys::kWindowParallax,
-    Keys::kDisplay,
+    Keys::kDisplay,          Keys::kImmersiveMode,
 };
 
 /// Geometry 3D's separation at 100%: 1.1% of the picture's width per eye (Azahar's 3D Depth 50).
@@ -72,26 +72,56 @@ StereoScreen::~StereoScreen() {
 }
 
 void StereoScreen::MigrateOldSwitch() {
-    // Geometry 3D's switch (vr-stereo) becomes 3D Conversion's Geometry 3D, once.
-    SettingValue v;
-    if (!game.empty()) {
-        const std::string old_key = UI::PerGameKey(Keys::kGeometry3D, game);
-        if (settings.Get(old_key, &v)) {
-            if (!settings.Get(UI::PerGameKey(Keys::kThreeDConversion, game), &v)) {
-                settings.Set(UI::PerGameKey(Keys::kThreeDConversion, game),
-                             static_cast<int64_t>(settings.GetBool(old_key, false)
-                                                      ? Keys::kThreeDGeometry
-                                                      : Keys::kThreeDOff));
-            }
-            settings.Erase(old_key);
+    // Geometry 3D's switch (vr-stereo) becomes 3D Depth on (Geometry 3D), once; Display's
+    // Immersive becomes Immersive Mode On.
+    const auto migrate_switch = [&](const std::string& old_key, const std::string& depth_key,
+                                    const std::string& conversion_key, bool erase) {
+        SettingValue v;
+        if (!settings.Get(old_key, &v)) {
+            return;
         }
+        const bool on = settings.GetBool(old_key, false);
+        if (on || erase) {
+            if (!erase || !settings.Get(depth_key, &v)) {
+                settings.Set(depth_key, static_cast<int64_t>(on ? Keys::kThreeDDepthOn : 0));
+            }
+            if (on) {
+                settings.Set(conversion_key, static_cast<int64_t>(Keys::kThreeDGeometry));
+            }
+        }
+        if (erase) {
+            settings.Erase(old_key);
+        } else if (on) {
+            settings.Set(old_key, false);
+        }
+    };
+    const auto migrate_display = [&](const std::string& old_key, const std::string& new_key,
+                                     bool erase) {
+        SettingValue v;
+        if (!settings.Get(old_key, &v)) {
+            return;
+        }
+        const bool immersive =
+            settings.GetInt(old_key, Keys::kDisplayStereoScreen) == Keys::kDisplayImmersive;
+        if (immersive || erase) {
+            settings.Set(new_key, immersive);
+        }
+        if (erase) {
+            settings.Erase(old_key);
+        } else if (immersive) {
+            settings.Set(old_key, static_cast<int64_t>(Keys::kDisplayStereoScreen));
+        }
+    };
+    if (!game.empty()) {
+        migrate_switch(UI::PerGameKey(Keys::kGeometry3D, game), UI::PerGameKey(Keys::kThreeDDepth, game),
+                       UI::PerGameKey(Keys::kThreeDConversion, game), true);
+        migrate_display(UI::PerGameKey(Keys::kDisplay, game),
+                        UI::PerGameKey(Keys::kImmersiveMode, game), true);
     }
     if (settings.GetBool(Keys::kGeometry3D, false)) {
-        if (settings.GetInt(Keys::kThreeDConversion, Keys::kThreeDOff) == Keys::kThreeDOff) {
-            settings.Set(Keys::kThreeDConversion, static_cast<int64_t>(Keys::kThreeDGeometry));
-        }
-        settings.Set(Keys::kGeometry3D, false);
+        migrate_switch(Keys::kGeometry3D, Keys::kThreeDDepth, Keys::kThreeDConversion, false);
     }
+    migrate_display(Keys::kDisplay, Keys::kImmersiveMode, false);
 }
 
 int StereoScreen::Number(const char* key, int fallback) const {
@@ -103,30 +133,38 @@ int StereoScreen::Number(const char* key, int fallback) const {
 }
 
 StereoScreen::Mode StereoScreen::Chosen() const {
-    SettingValue v;
-    if (!game.empty()) {
-        if (settings.Get(UI::PerGameKey(Keys::kThreeDConversion, game), &v)) {
-            return static_cast<Mode>(std::clamp<int64_t>(
-                settings.GetInt(UI::PerGameKey(Keys::kThreeDConversion, game), 0), 0, 2));
+    if (Number(Keys::kThreeDDepth, Keys::kThreeDDepthDefault) <= 0) {
+        return Mode::Off; // 3D Depth Off: plain 2D
+    }
+    const int stored = std::clamp(Number(Keys::kThreeDConversion, Keys::kThreeDConversionDefault), 0, 2);
+    std::scoped_lock lock{mutex};
+    if (core.values) {
+        const bool geometry = HasGeometry();
+        const bool zbuffer = CoreHas(kDepthOption, kOn);
+        // One kind only: 3D Depth is its switch.
+        if (geometry != zbuffer) {
+            return geometry ? Mode::Geometry : Mode::ZBuffer;
         }
-        if (settings.Get(UI::PerGameKey(Keys::kGeometry3D, game), &v)) {
-            return settings.GetBool(UI::PerGameKey(Keys::kGeometry3D, game), false) ? Mode::Geometry
-                                                                                     : Mode::Off;
+        if (!geometry && (CoreHas(kPs1Option, {}) || CoreHas(kPs2Option, {}) ||
+                          CoreHas(kPspOption, {}) || CoreHas(kDepthOption, {}))) {
+            return Mode::Off;
         }
     }
-    const int64_t global = settings.GetInt(Keys::kThreeDConversion, Keys::kThreeDOff);
-    if (global != Keys::kThreeDOff) {
-        return static_cast<Mode>(std::clamp<int64_t>(global, 0, 2));
-    }
-    return settings.GetBool(Keys::kGeometry3D, false) ? Mode::Geometry : Mode::Off;
+    return static_cast<Mode>(stored);
 }
 
 bool StereoScreen::ImmersiveActive() const {
-    if (Number(Keys::kDisplay, Keys::kDisplayStereoScreen) != Keys::kDisplayImmersive) {
+    if (Number(Keys::kImmersiveMode, Keys::kImmersiveModeDefault ? 1 : 0) == 0) {
         return false;
     }
     std::scoped_lock lock{mutex};
     return core.read_back && core.read_back(prefix + "_immersive_ok") == "true";
+}
+
+bool StereoScreen::HasGeometry() const {
+    return console == "PS1"   ? CoreHas(kPs1Option, "geometry")
+           : console == "PSP" ? CoreHas(kPspOption, "stereo")
+                              : CoreHas(kPs2Option, kOn);
 }
 
 bool StereoScreen::CoreHas(const std::string& key, const std::string& value) const {
@@ -206,9 +244,10 @@ ZBufferSettings StereoScreen::ZBufferFor(Mode mode, bool immersive) const {
 }
 
 void StereoScreen::AddStartOptions(std::map<std::string, std::string>* options) const {
+    const Mode mode = Chosen();
     std::scoped_lock lock{mutex};
     // Immersive needs the core's word for the game, which comes once it runs: it starts without.
-    for (auto& [key, value] : OptionsFor(Chosen(), false)) {
+    for (auto& [key, value] : OptionsFor(mode, false)) {
         options->emplace(key, value);
     }
 }
@@ -302,13 +341,7 @@ ThreeDCaps StereoScreen::Caps() const {
         return c;
     }
     c.known = true;
-    if (console == "PS1") {
-        c.geometry = CoreHas(kPs1Option, "geometry");
-    } else if (console == "PSP") {
-        c.geometry = CoreHas(kPspOption, "stereo");
-    } else {
-        c.geometry = CoreHas(kPs2Option, kOn);
-    }
+    c.geometry = HasGeometry();
     c.zbuffer = CoreHas(kDepthOption, kOn);
     c.immersive = console == "PS1"   ? CoreHas(kPs1Immersive, kOn)
                   : console == "PSP" ? CoreHas(kPspOption, "immersive")
@@ -326,68 +359,27 @@ ThreeDCaps StereoScreen::Caps() const {
 }
 
 StereoScreen::Result StereoScreen::Toggle() {
-    const Mode now = Chosen();
-    Mode next = Mode::Off;
+    // Immersive Mode on and off (owner 2026-12-09: the chord is Immersive's, not the 3D's).
     {
         std::scoped_lock lock{mutex};
         if (!core.set) {
             return Result::NoCore;
         }
-    }
-    if (now == Mode::Off) {
-        bool geometry = true, zbuffer = false;
-        {
-            std::scoped_lock lock{mutex};
-            if (core.values) {
-                const ThreeDCaps c = [&] {
-                    ThreeDCaps caps;
-                    caps.geometry = console == "PS1" ? CoreHas(kPs1Option, "geometry")
-                                    : console == "PSP" ? CoreHas(kPspOption, "stereo")
-                                                       : CoreHas(kPs2Option, kOn);
-                    caps.zbuffer = CoreHas(kDepthOption, kOn);
-                    return caps;
-                }();
-                geometry = c.geometry;
-                zbuffer = c.zbuffer;
-            } else {
-                // A core reached only by its options: it has Geometry 3D if it takes the option.
-                geometry = core.set(console == "PS1"   ? kPs1Option
-                                    : console == "PSP" ? kPspOption
-                                                       : kPs2Option,
-                                    kOff);
-                if (geometry) {
-                    sent.erase(console == "PS1"   ? kPs1Option
-                               : console == "PSP" ? kPspOption
-                                                  : kPs2Option);
-                }
-            }
-        }
-        if (!geometry && !zbuffer) {
-            VR_LOG_INFO("3D: this core has no 3D Conversion");
+        const bool has = console == "PS1"   ? CoreHas(kPs1Immersive, kOn)
+                         : console == "PSP" ? CoreHas(kPspOption, "immersive")
+                                            : false;
+        if (!has) {
+            VR_LOG_INFO("3D: this core has no Immersive");
             return Result::NoStereo;
         }
-        // The game's last mode, if the core has it; else Geometry 3D, else Z-Buffer 3D.
-        const int last = Number(Keys::kThreeDConversionLast, Keys::kThreeDOff);
-        if (last == Keys::kThreeDZBuffer && zbuffer) {
-            next = Mode::ZBuffer;
-        } else if (last == Keys::kThreeDGeometry && geometry) {
-            next = Mode::Geometry;
-        } else {
-            next = geometry ? Mode::Geometry : Mode::ZBuffer;
-        }
     }
-    const auto write = [&](const char* key, int value) {
-        settings.Set(game.empty() ? std::string(key) : UI::PerGameKey(key, game),
-                     static_cast<int64_t>(value));
-    };
-    if (now != Mode::Off) {
-        write(Keys::kThreeDConversionLast, static_cast<int>(now));
-    }
+    const bool on = Number(Keys::kImmersiveMode, Keys::kImmersiveModeDefault ? 1 : 0) == 0;
     // Kept as the game's own value (the global one without a game); the subscription applies it.
-    write(Keys::kThreeDConversion, static_cast<int>(next));
-    VR_LOG_INFO("3D: toggle, 3D Conversion %s",
-                next == Mode::Off ? "Off" : next == Mode::ZBuffer ? "Z-Buffer 3D" : "Geometry 3D");
-    return next == Mode::Off ? Result::Off : Result::On;
+    settings.Set(game.empty() ? std::string(Keys::kImmersiveMode)
+                              : UI::PerGameKey(Keys::kImmersiveMode, game),
+                 on);
+    VR_LOG_INFO("3D: toggle, Immersive Mode %s", on ? "On" : "Off");
+    return on ? Result::On : Result::Off;
 }
 
 const char* ToString(StereoScreen::Result result) {

@@ -12,9 +12,10 @@
 //   Geometry 3D's tuning, where the core has the option: <prefix>_stereo_separation (0..200 % of
 //   the core's default, 3D Depth x 2, held by IPD / screen width), _stereo_convergence
 //   (-100..100), _hud_depth (-50..50), _3d_fov (100..160), _dominant_eye (both | left | right).
-// The core's <prefix>_has_3d and <prefix>_immersive_ok read-backs (SET_VARIABLE) say what the menu
-// offers (Caps). PadFilter's stereo event (View, then L3 on the Frame; Menu, then B on Quest / XR
-// Elite) switches between Off and the game's mode (Toggle).
+// 3D Depth Off is plain 2D; with one kind of 3D in the core, 3D Depth is its switch. The core's
+// <prefix>_has_3d and <prefix>_immersive_ok read-backs (SET_VARIABLE) say what the menu offers
+// (Caps). PadFilter's stereo event (View, then L3 on the Frame; Menu, then B on Quest / XR Elite)
+// switches Immersive Mode (Toggle).
 //
 // No libretro or OpenXR here: the core is reached through CoreAccess.
 
@@ -64,14 +65,14 @@ public:
     StereoScreen(const StereoScreen&) = delete;
     StereoScreen& operator=(const StereoScreen&) = delete;
 
-    /// 3D Conversion as the game has it (its own value, else the global one; Geometry 3D's old
-    /// switch while neither was set).
+    /// The kind of 3D that runs: Off while 3D Depth is Off; the core's one kind if it has one;
+    /// else 3D Conversion as the game has it (its own value, else the global one).
     Mode Chosen() const;
     /// The 3D is on (a mode is chosen).
     bool On() const {
         return Chosen() != Mode::Off;
     }
-    /// Display is Immersive and the core says the game has it.
+    /// Immersive Mode is On and the core says the game has it.
     bool ImmersiveActive() const;
     /// The core options to start the core with (not over ones already there: the command line's).
     void AddStartOptions(std::map<std::string, std::string>* options) const;
@@ -90,8 +91,8 @@ public:
     ThreeDCaps Caps() const;
 
     enum class Result { On, Off, NoCore, NoStereo };
-    /// PadFilter's stereo event: the game's mode on if it was Off, else Off; kept as the game's own
-    /// value. NoStereo: the core has no 3D mode at all, and nothing is written.
+    /// PadFilter's stereo event: Immersive Mode on or off, kept as the game's own value. NoStereo:
+    /// the core has no Immersive at all, and nothing is written.
     Result Toggle();
 
     /// The core's option values for the settings now (unit tests; Apply sends them).
@@ -103,6 +104,7 @@ private:
     int Number(const char* key, int fallback) const;
     std::string Snap(const std::string& key, int value) const;
     bool CoreHas(const std::string& key, const std::string& value) const;
+    bool HasGeometry() const;
     ZBufferSettings ZBufferFor(Mode mode, bool immersive) const;
 
     SettingsStore& settings;

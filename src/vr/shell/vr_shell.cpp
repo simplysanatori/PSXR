@@ -303,8 +303,8 @@ struct VrShell::State {
         std::memcpy(beam_art.data(), art.data(), beam_art.size() * 4);
         display_subscription = opt.settings->Subscribe(
             "", [this](const std::string& key, const SettingValue&) {
-                const std::string tail = std::string("/") + Keys::kDisplay;
-                if (key == Keys::kDisplay ||
+                const std::string tail = std::string("/") + Keys::kImmersiveMode;
+                if (key == Keys::kImmersiveMode ||
                     (key.size() > tail.size() &&
                      key.compare(key.size() - tail.size(), tail.size(), tail) == 0)) {
                     display_check = true;
@@ -333,17 +333,17 @@ struct VrShell::State {
         SettingsStore& store = *opt.settings;
         bool refused = false;
         const auto check = [&](const std::string& key) {
-            if (store.GetInt(key, Keys::kDisplayStereoScreen) == Keys::kDisplayImmersive) {
-                store.Set(key, static_cast<int64_t>(Keys::kDisplayStereoScreen));
+            if (store.GetBool(key, false)) {
+                store.Set(key, false);
                 refused = true;
             }
         };
-        check(Keys::kDisplay);
+        check(Keys::kImmersiveMode);
         if (!game.key.empty()) {
-            check(PerGameKey(Keys::kDisplay, game.key));
+            check(PerGameKey(Keys::kImmersiveMode, game.key));
         }
         if (refused) {
-            VR_LOG_INFO("shell: Display: Immersive refused, back to Stereo Screen (%s)",
+            VR_LOG_INFO("shell: Immersive Mode refused, back to Off (%s)",
                         UI::ExplainLock(UI::Lock::NoImmersive).c_str());
             if (open) {
                 menu.Refresh();
@@ -442,7 +442,7 @@ struct VrShell::State {
         if (owner->stereo_toggle) {
             owner->stereo_toggle();
         } else {
-            VR_LOG_INFO("shell: Stereo Screen or Immersive: nothing to switch yet");
+            VR_LOG_INFO("shell: Immersive Mode: nothing to switch yet");
         }
     }
 
@@ -633,7 +633,7 @@ struct VrShell::State {
                 VR_LOG_INFO("shell: setting %s changed", UI::GetSettingRow(id).key.c_str());
                 if (id == UI::SettingId::MenuPausesGame) {
                     ApplyPause();
-                } else if (id == UI::SettingId::Display) {
+                } else if (id == UI::SettingId::ImmersiveMode) {
                     RefuseImmersive();
                 } else if (id == UI::SettingId::FaceButtons || id == UI::SettingId::Shoulders ||
                            id == UI::SettingId::LeftStick) {

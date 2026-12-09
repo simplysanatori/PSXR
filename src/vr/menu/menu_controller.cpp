@@ -138,11 +138,6 @@ void MenuController::ChangeSetting(const MenuWidget& w, float x, std::vector<Men
         const int option = VrMenu::OptionAt(w, x);
         if (option >= 0 && option < static_cast<int>(options.size())) {
             const double value = options[static_cast<size_t>(option)].value;
-            // Locked: no core has Immersive yet (its tooltip says so).
-            if (id == SettingId::Display && value == Keys::kDisplayImmersive &&
-                !m_state.settings.immersive_ok) {
-                break;
-            }
             Write(id, value, events);
         }
         break;

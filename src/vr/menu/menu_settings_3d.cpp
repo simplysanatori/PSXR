@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // PSXR host3d: see menu_settings_3d.h. Names and tooltips: notes/3D-NAMES.md's approved table
 // (Azahar VR's, src/frame_xr/menu/tab_menu.cpp; HUD Depth's and Window Parallax's as the table
-// has them). The lock reasons are drafts.
+// has them). The lock reasons, 3D Depth's "Off" and Immersive Mode's tooltip are drafts.
 
 #include "vr/menu/menu_settings_3d.h"
 
@@ -45,6 +45,13 @@ SettingRow Slider(SettingId id, const char* key, const char* label, const char* 
 
 void AddThreeDRows(std::vector<SettingRow>& rows) {
     using enum SettingId;
+    rows.push_back(Base(ThreeDHeader, "", RowKind::Header, "Stereoscopic 3D", "", Stored::Bool, 0));
+    {
+        SettingRow row = Slider(ThreeDDepth, Keys::kThreeDDepth, "3D Depth", "How strong the 3D is.",
+                                Keys::kThreeDDepthDefault, 0, 100, 5, "%");
+        row.zero_label = "Off";
+        rows.push_back(std::move(row));
+    }
     {
         SettingRow row = Base(ThreeDConversion, Keys::kThreeDConversion, RowKind::Segmented,
                               "3D Conversion",
@@ -56,14 +63,19 @@ void AddThreeDRows(std::vector<SettingRow>& rows) {
                        {"Geometry 3D", Keys::kThreeDGeometry, "Cleaner edges, but uses more GPU."}};
         rows.push_back(std::move(row));
     }
-    rows.push_back(Slider(ThreeDDepth, Keys::kThreeDDepth, "3D Depth", "How strong the 3D is.",
-                          Keys::kThreeDDepthDefault, 0, 100, 5, "%"));
-    rows.push_back(Slider(Convergence, Keys::kConvergence, "Convergence",
-                          "Moves the whole 3D picture closer or farther.",
-                          Keys::kConvergenceDefault, -100, 100, 10, ""));
+    rows.push_back(Base(WindowParallax, Keys::kWindowParallax, RowKind::Switch, "Window Parallax",
+                        "Moving your head sideways slides near things against far ones, like "
+                        "looking through a window.",
+                        Stored::Bool, Keys::kWindowParallaxDefault ? 1.0 : 0.0));
     rows.push_back(Slider(HudDepth, Keys::kHudDepth, "HUD Depth",
                           "How far in front of or behind the screen the HUD sits.",
                           Keys::kHudDepthDefault, -50, 50, 10, ""));
+    rows.push_back(Slider(Convergence, Keys::kConvergence, "Convergence",
+                          "Moves the whole 3D picture closer or farther.",
+                          Keys::kConvergenceDefault, -100, 100, 10, ""));
+    rows.push_back(Slider(ThreeDFov, Keys::kThreeDFov, "3D Field of View",
+                          "Shows more of the 3D world. 2D and the HUD stay the same.",
+                          Keys::kThreeDFovDefault, 100, 160, 10, ""));
     {
         SettingRow row = Base(DominantEye, Keys::kDominantEye, RowKind::Segmented, "Dominant Eye",
                               "Which eye sees the picture unshifted.", Stored::Int,
@@ -73,18 +85,21 @@ void AddThreeDRows(std::vector<SettingRow>& rows) {
                        {"Right", Keys::kDominantRight, {}}};
         rows.push_back(std::move(row));
     }
-    rows.push_back(Slider(ThreeDFov, Keys::kThreeDFov, "3D Field of View",
-                          "Shows more of the 3D world. 2D and the HUD stay the same.",
-                          Keys::kThreeDFovDefault, 100, 160, 10, ""));
-    rows.push_back(Base(WindowParallax, Keys::kWindowParallax, RowKind::Switch, "Window Parallax",
-                        "Moving your head sideways slides near things against far ones, like "
-                        "looking through a window.",
-                        Stored::Bool, Keys::kWindowParallaxDefault ? 1.0 : 0.0));
+    {
+        // Draft tooltip: Azahar's row has its own kinds (Wide, Full); PSXR's is Off / On.
+        SettingRow row = Base(ImmersiveMode, Keys::kImmersiveMode, RowKind::Segmented,
+                              "Immersive Mode",
+                              "Turn your head to look around the game: your head moves its camera.",
+                              Stored::Bool, Keys::kImmersiveModeDefault ? 1.0 : 0.0);
+        row.section = MenuSection::Immersive;
+        row.options = {{"Off", 0.0, {}}, {"On", 1.0, {}}};
+        rows.push_back(std::move(row));
+    }
 }
 
 bool IsThreeDTuning(SettingId id) {
     switch (id) {
-    case SettingId::ThreeDDepth:
+    case SettingId::ThreeDConversion:
     case SettingId::Convergence:
     case SettingId::HudDepth:
     case SettingId::DominantEye:
@@ -96,16 +111,47 @@ bool IsThreeDTuning(SettingId id) {
     }
 }
 
+int ThreeDKind(const SettingState& state) {
+    if (state.Get(SettingId::ThreeDDepth) <= 0.0) {
+        return Keys::kThreeDOff;
+    }
+    const ThreeDCaps& caps = state.three_d;
+    if (caps.known && caps.geometry != caps.zbuffer) {
+        return caps.geometry ? Keys::kThreeDGeometry : Keys::kThreeDZBuffer;
+    }
+    if (caps.known && !caps.geometry) {
+        return Keys::kThreeDOff; // a core with no 3D
+    }
+    return static_cast<int>(state.Get(SettingId::ThreeDConversion));
+}
+
+bool ThreeDShown(const SettingRow& row, const SettingState& state) {
+    if (row.id != SettingId::ThreeDConversion || !state.three_d.known) {
+        return true;
+    }
+    return state.three_d.geometry && state.three_d.zbuffer;
+}
+
 Lock ThreeDLock(const SettingRow& row, const SettingState& state) {
+    if (row.id == SettingId::ImmersiveMode) {
+        return state.three_d.known && !state.three_d.immersive_ok ? Lock::NoImmersive
+                                                                  : Lock::None;
+    }
     if (!IsThreeDTuning(row.id)) {
         return Lock::None;
     }
-    const int mode = static_cast<int>(state.Get(SettingId::ThreeDConversion));
-    if (mode == Keys::kThreeDOff) {
+    if (state.Get(SettingId::ThreeDDepth) <= 0.0) {
         return Lock::No3D;
     }
+    if (row.id == SettingId::ThreeDConversion) {
+        return Lock::None;
+    }
     const ThreeDCaps& caps = state.three_d;
-    if (mode == Keys::kThreeDZBuffer) {
+    const int kind = ThreeDKind(state);
+    if (kind == Keys::kThreeDOff) {
+        return Lock::Not3DMode;
+    }
+    if (kind == Keys::kThreeDZBuffer) {
         // The host makes the eyes: everything but the 3D world's field of view, which only the
         // core's own drawing can change.
         return row.id == SettingId::ThreeDFov ? Lock::Not3DMode : Lock::None;
@@ -113,9 +159,6 @@ Lock ThreeDLock(const SettingRow& row, const SettingState& state) {
     // Geometry 3D: the core draws the eyes, a row works where the core has its option.
     bool ok = true;
     switch (row.id) {
-    case SettingId::ThreeDDepth:
-        ok = caps.geometry_depth;
-        break;
     case SettingId::Convergence:
         ok = caps.geometry_convergence;
         break;
@@ -140,36 +183,19 @@ Lock ThreeDLock(const SettingRow& row, const SettingState& state) {
 std::string ExplainThreeDLock(Lock lock) {
     switch (lock) {
     case Lock::No3D:
-        return "Turn on 3D Conversion to change this.";
+        return "Turn up 3D Depth to change this.";
     case Lock::Not3DMode:
-        return "Not available with this 3D Conversion choice for this game.";
+        return "This game's 3D can't change this.";
     default:
         break;
     }
     return {};
 }
 
-const SettingRow* ThreeDRowFor(const SettingRow* row, const SettingState& state) {
-    if (row->id != SettingId::ThreeDConversion || !state.three_d.known || !state.three_d.has_3d ||
-        state.three_d.geometry == state.three_d.zbuffer) {
-        return row;
-    }
-    // Drafts: the label and On are new; the tooltip is 3D Conversion's (approved).
-    const auto one = [row](int mode) {
-        SettingRow r = *row;
-        r.label = "Stereoscopic 3D";
-        r.options = {{"Off", Keys::kThreeDOff, {}}, {"On", static_cast<double>(mode), {}}};
-        return r;
-    };
-    static const SettingRow geometry_only = one(Keys::kThreeDGeometry);
-    static const SettingRow zbuffer_only = one(Keys::kThreeDZBuffer);
-    return state.three_d.geometry ? &geometry_only : &zbuffer_only;
-}
-
 void ThreeDOptions(const SettingRow& row, const SettingState& state,
                    std::vector<SettingOption>* options) {
-    if (row.id != SettingId::ThreeDConversion || !state.three_d.known || row.options.size() < 3) {
-        return; // the one-mode row (ThreeDRowFor) offers what the core has already
+    if (row.id != SettingId::ThreeDConversion || !state.three_d.known) {
+        return;
     }
     const ThreeDCaps& caps = state.three_d;
     std::erase_if(*options, [&](const SettingOption& o) {

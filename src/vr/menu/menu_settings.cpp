@@ -125,11 +125,7 @@ std::vector<SettingRow> MakeRows() {
                        Keys::kMenuPausesGameDefault ? 1.0 : 0.0, Scope::Global));
 
     // ---- Settings, Display ----
-    rows.push_back(Choice(Display, Keys::kDisplay, MenuSection::Display, RowKind::Segmented,
-                          "Display", "How the game is shown.", Keys::kDisplayStereoScreen,
-                          Scope::PerGame,
-                          {{"Stereo Screen", Keys::kDisplayStereoScreen, {}},
-                           {"Immersive", Keys::kDisplayImmersive, {}}}));
+    AddThreeDRows(rows); // PSXR host3d: Stereoscopic 3D first, Immersive Mode (menu_settings_3d.cpp)
     rows.push_back(Choice(Background, Keys::kBackground, MenuSection::Display,
                           RowKind::Segmented, "Background", "What shows behind the screen.",
                           Keys::kBackgroundBlack, Scope::Global,
@@ -148,7 +144,6 @@ std::vector<SettingRow> MakeRows() {
         key.shown_value = Keys::kBackgroundChromaKey;
         rows.push_back(std::move(key));
     }
-    AddThreeDRows(rows); // PSXR host3d: 3D Conversion and its rows (menu_settings_3d.cpp)
 
     // ---- Edit Controls' own row, at the start of its bar (Boto VR's, f0bafa0d4d) ----
     rows.push_back(Row(ShareButtons, Keys::kShareButtons, MenuSection::EditControls,
@@ -211,6 +206,7 @@ MenuTab TabOf(MenuSection section) {
         return MenuTab::Controls;
     case MenuSection::General:
     case MenuSection::Display:
+    case MenuSection::Immersive:
     case MenuSection::Count:
         break;
     }
@@ -237,6 +233,8 @@ const char* SectionName(MenuSection section) {
         return "General";
     case MenuSection::Display:
         return "Display";
+    case MenuSection::Immersive:
+        return "Immersive";
     case MenuSection::EditControls:
         return "Edit Controls";
     case MenuSection::Count:
@@ -331,14 +329,14 @@ bool IsShown(const SettingRow& row, const SettingState& state) {
     if (row.shown_with != SettingId::None && state.Get(row.shown_with) != row.shown_value) {
         return false;
     }
-    return true;
+    return ThreeDShown(row, state);
 }
 
 std::vector<const SettingRow*> GetRows(MenuSection section, const SettingState& state) {
     std::vector<const SettingRow*> out;
     for (const SettingRow& row : Rows()) {
         if (row.section == section && IsShown(row, state)) {
-            out.push_back(ThreeDRowFor(&row, state));
+            out.push_back(&row);
         }
     }
     return out;
@@ -387,13 +385,6 @@ std::vector<SettingOption> GetOptions(const SettingRow& row, const SettingState&
         });
     }
     ThreeDOptions(row, state, &options);
-    if (row.id == SettingId::Display && !state.immersive_ok) {
-        for (SettingOption& o : options) {
-            if (o.value == Keys::kDisplayImmersive) {
-                o.tooltip = ExplainLock(Lock::NoImmersive);
-            }
-        }
-    }
     return options;
 }
 
@@ -441,6 +432,9 @@ double SliderValue(const SettingRow& row, float t) {
 }
 
 std::string FormatValue(const SettingRow& row, double value) {
+    if (!row.zero_label.empty() && value <= row.minimum) {
+        return row.zero_label;
+    }
     const int option = FindOption(row.options, value);
     if (option >= 0) {
         return row.options[static_cast<std::size_t>(option)].label;
@@ -470,6 +464,9 @@ std::string DescribeOwnValues(int count) {
 
 void SetDefaults(SettingsStore& store) {
     for (const SettingRow& row : Rows()) {
+        if (row.key.empty()) {
+            continue; // a header
+        }
         store.SetDefault(row.key, ToStored(row, row.default_value));
     }
 }
