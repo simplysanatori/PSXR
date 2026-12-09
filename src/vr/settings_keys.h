@@ -97,4 +97,12 @@ inline constexpr double kCrtCurvatureDefault = 50.0;
 /// Custom Shader: the file's name in the shader folders (vr/post/shader_files.h); a string.
 inline constexpr const char* kCustomShader = "VR/custom_shader";
 
+// PSXR super resolution: Azahar VR's Super Resolution rows (vr/post/super_res.h), per game, every
+// console. The stored values are Azahar's (SuperResMode: 0 Off, 1 AMD CAS, 2 SGSR 1, 3 SGSR 2).
+inline constexpr const char* kSuperResolution = "VR/super_resolution";
+inline constexpr int kSuperResolutionDefault = 0; ///< Off
+/// Sharpness, percent (Azahar's vr_super_resolution_sharpness).
+inline constexpr const char* kSuperResolutionSharpness = "VR/super_resolution_sharpness";
+inline constexpr double kSuperResolutionSharpnessDefault = 75.0;
+
 } // namespace PSXR::VR::Keys

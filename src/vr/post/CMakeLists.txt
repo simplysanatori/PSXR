@@ -26,7 +26,9 @@ if(NOT PSXR_GLSLANG_INCLUDE OR NOT PSXR_GLSLANG_LIB OR NOT PSXR_GLSLANG_LIMITS_L
 endif()
 target_sources(psxr_vr PRIVATE
 	"${CMAKE_CURRENT_SOURCE_DIR}/glsl_compile.cpp"
-	"${CMAKE_CURRENT_SOURCE_DIR}/post_process.cpp")
+	"${CMAKE_CURRENT_SOURCE_DIR}/post_process.cpp"
+	"${CMAKE_CURRENT_SOURCE_DIR}/super_res_pass.cpp" # PSXR super resolution
+	"${CMAKE_CURRENT_SOURCE_DIR}/session_super_res.cpp")
 target_include_directories(psxr_vr PRIVATE "${PSXR_GLSLANG_INCLUDE}")
 target_link_libraries(psxr_vr PUBLIC psxr_vr_post_cpu ${PSXR_GLSLANG_LIB} ${PSXR_GLSLANG_LIMITS_LIB})
 

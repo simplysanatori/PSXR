@@ -253,6 +253,11 @@ bool Runtime::Start(VkQueue queue_) {
                    vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock)) {
         post.Shutdown();
     }
+    // PSXR super resolution: the same.
+    if (!super_res.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
+                        vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock)) {
+        super_res.Shutdown();
+    }
     if (options.hooks &&
         !overlays.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
                        vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock)) {
@@ -925,11 +930,19 @@ bool Runtime::ShadeFrame(const CoreFrame& in, CoreFrame* out) {
         Keys::kDisplayImmersive) {
         return false;
     }
+    // ==== PSXR super resolution: before the Shader, as in Azahar ====
+    CoreFrame upscaled;
+    const bool up = UpscaleFrame(in, game, &upscaled);
+    const CoreFrame& shade_in = up ? upscaled : in;
+    // ==== end PSXR super resolution ====
     Post::PostParams params;
     params.shader = static_cast<Post::PostShaderId>(
         std::lround(value(Keys::kShader, Keys::kShaderDefault)));
     if (params.shader == Post::PostShaderId::Off) {
-        return false;
+        if (up) { // PSXR super resolution
+            *out = upscaled;
+        }
+        return up;
     }
     params.strength =
         static_cast<float>(value(Keys::kShaderStrength, Keys::kShaderStrengthDefault) / 100.0);
@@ -940,7 +953,7 @@ bool Runtime::ShadeFrame(const CoreFrame& in, CoreFrame* out) {
         params.custom = Post::ResolveCustomShader(
             game.empty() ? global : settings->GetString(PerGameKey(Keys::kCustomShader, game), global));
     }
-    const bool drawn = post.Apply(in, params, out);
+    const bool drawn = post.Apply(shade_in, params, out); // PSXR super resolution: shade_in
     const auto now = std::chrono::steady_clock::now();
     if (now - post_log_at >= std::chrono::seconds(1)) {
         post_log_at = now;
@@ -950,6 +963,10 @@ bool Runtime::ShadeFrame(const CoreFrame& in, CoreFrame* out) {
                         out->eye_rect[0].width, out->eye_rect[0].height,
                         in.stereo ? "stereo" : "mono", ms);
         }
+    }
+    if (!drawn && up) { // PSXR super resolution: a Shader not ready yet shows the upscaled frame
+        *out = upscaled;
+        return true;
     }
     return drawn;
 }
@@ -965,6 +982,8 @@ void Runtime::CoreStopped() {
     screen_live = false; // the last picture of this game goes with it
     presenter.Idle();    // lets go of the views of the core's images
     post.Idle();         // PSXR shaders: the same
+    super_res.Idle();    // PSXR super resolution: the same, and its history starts again
+    super_res.ResetHistory();
 }
 
 void Runtime::CoreStarting() {
@@ -1065,6 +1084,7 @@ void Runtime::Shutdown() {
         DestroySession();
     }
     post.Shutdown(); // PSXR shaders
+    super_res.Shutdown(); // PSXR super resolution
     presenter.Shutdown();
     overlays.Shutdown();
     if (vulkan) {

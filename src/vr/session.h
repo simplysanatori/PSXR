@@ -27,6 +27,7 @@
 #include "vr/core_frame.h"
 #include "vr/pacing.h"
 #include "vr/post/post_process.h"
+#include "vr/post/super_res_pass.h" // PSXR super resolution
 #include "vr/queue_lock.h"
 #include "vr/screen_present.h"
 #include "vr/settings_store.h"
@@ -144,6 +145,9 @@ private:
     void LogSummary(double seconds);
     /// PSXR shaders: runs the Shader rows' pass over `in` (the core's thread); true: show `out`.
     bool ShadeFrame(const CoreFrame& in, CoreFrame* out);
+    /// PSXR super resolution: the Super Resolution rows' pass over `in`, before the Shader (the
+    /// core's thread; vr/post/session_super_res.cpp); true: `out` is the upscaled frame.
+    bool UpscaleFrame(const CoreFrame& in, const std::string& game, CoreFrame* out);
     void Recentre(XrTime time); ///< the XR thread
     bool HasExtension(const char* name) const;
 
@@ -152,6 +156,8 @@ private:
     QueueLock queue_lock;
     ScreenPresenter presenter;
     Post::PostProcess post; ///< PSXR shaders: the core's thread, like the presenter
+    Post::SuperResPass super_res; ///< PSXR super resolution: the core's thread, before `post`
+    std::chrono::steady_clock::time_point super_res_log_at{}; ///< PSXR super resolution
     std::chrono::steady_clock::time_point post_log_at{}; ///< PSXR shaders
     XrActions actions;    ///< the XR thread, after CreateInstance
     bool actions_ok = false;
