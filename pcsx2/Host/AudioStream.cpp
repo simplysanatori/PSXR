@@ -481,6 +481,7 @@ void AudioStream::ReadFrames(SampleType* samples, u32 num_frames)
 		silence_frames = frames_to_read - available_frames;
 		frames_to_read = available_frames;
 		m_filling = true;
+		m_underruns.fetch_add(1, std::memory_order_relaxed); // PSXR qt-cores: counted for the logs
 
 		if (IsStretchEnabled())
 			StretchUnderrun();
@@ -513,6 +514,8 @@ void AudioStream::ReadFrames(SampleType* samples, u32 num_frames)
 		m_rpos.store(rpos, std::memory_order_release);
 	}
 
+	m_read_frames.fetch_add(frames_to_read, std::memory_order_relaxed); // PSXR qt-cores
+	m_silent_frames.fetch_add(silence_frames, std::memory_order_relaxed);
 	if (silence_frames > 0)
 	{
 		if (frames_to_read > 0)
