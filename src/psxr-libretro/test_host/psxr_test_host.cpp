@@ -858,7 +858,6 @@ struct Session
   unsigned views_flags = 0;
 
   // PSXR private calls
-  std::map<std::string, std::string> core_set; // SET_VARIABLE (read-back options)
   retro_vulkan_image depth_image = {};
   bool have_depth = false;
   unsigned depth_calls = 0;
@@ -1509,7 +1508,7 @@ bool Environment(unsigned cmd, void* data)
 
     case RETRO_ENVIRONMENT_SET_VARIABLE:
     {
-      // A core setting one of its own options (PS1: the psxr_ps1_immersive_ok read-back). NULL: "supported?".
+      // A core setting one of its own options (PS1: psxr_ps1_immersive_ok, psxr_ps1_has_3d). NULL: "supported?".
       const retro_variable* var = static_cast<const retro_variable*>(data);
       if (!var)
         return true;
@@ -1608,16 +1607,6 @@ bool Environment(unsigned cmd, void* data)
         return false;
       FillFrameState(static_cast<retro_vr_frame_state*>(data));
       return true;
-
-    case RETRO_ENVIRONMENT_SET_VARIABLE:
-    {
-      const auto* var = static_cast<const retro_variable*>(data);
-      if (!var || !var->key)
-        return true; // the "is this supported" probe
-      Log("frame %u: core set %s = %s", s.frame, var->key, var->value ? var->value : "(null)");
-      s.core_set[var->key] = var->value ? var->value : "";
-      return true;
-    }
 
     case RETRO_ENVIRONMENT_PSXR_SET_DEPTH_IMAGE:
     {
