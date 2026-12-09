@@ -51,8 +51,9 @@ const std::vector<PageInfo>& GetPages()
   return pages;
 }
 
-SettingsPage::SettingsPage(StoreBridge* bridge, std::vector<MenuSection> sections, QWidget* parent)
-    : QWidget(parent), m_bridge(bridge), m_sections(std::move(sections))
+SettingsPage::SettingsPage(StoreBridge* bridge, std::vector<MenuSection> sections, QWidget* parent,
+                           RowFilter filter)
+    : QWidget(parent), m_bridge(bridge), m_sections(std::move(sections)), m_filter(std::move(filter))
 {
   Build();
   Read();
@@ -72,6 +73,12 @@ void SettingsPage::Build()
   auto* outer = new QVBoxLayout(this);
   for (const MenuSection section : m_sections)
   {
+    // A section with no rows here (Immersive Mode on the VR page's top) gets no heading either.
+    const bool any = std::ranges::any_of(GetSettingRows(), [&](const SettingRow& r) {
+      return r.section == section && r.kind != RowKind::Header && (!m_filter || m_filter(r));
+    });
+    if (!any)
+      continue;
     if (m_sections.size() > 1)
     {
       auto* heading = new QLabel(QString::fromUtf8(SectionName(section)), this);
@@ -88,7 +95,8 @@ void SettingsPage::Build()
     {
       // PSXR frame gen: an action row with nothing stored (Import Lossless.dll) is the VR menu's
       // only for now (a Qt file dialog is not wired yet).
-      if (setting.section != section || setting.kind == RowKind::Header || setting.key.empty())
+      if (setting.section != section || setting.kind == RowKind::Header || setting.key.empty() ||
+          (m_filter && !m_filter(setting)))
         continue;
       Row row;
       row.row = &setting;

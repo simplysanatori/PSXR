@@ -36,7 +36,7 @@
 #include <vector>
 
 #include "libretro.h"
-#include "PSXRImmersive.h" // PSXR Immersive
+#include "VR/PSXRImmersive.h" // PSXR Immersive
 
 // PSXR: the experimental view calls (95-96) as PPSSPP's libretro.h has them (and PSXR's host,
 // src/vr/libretro/psxr_libretro_vr.h); 3rdparty/libretro/libretro.h predates them. Stereo 3D tells
@@ -103,6 +103,7 @@ struct retro_psxr_depth_image {
 #include "pcsx2/GS/Renderers/Common/GSPsxrDepth.h"
 // ---- end PSXR depth ----
 #include "pcsx2/GS/Renderers/Vulkan/GSFoveationVK.h" // PSXR foveation
+#include "pcsx2/VR/PsxrFrameCalls.h" // PSXR: views, depth, foveation (shared with pcsx2-qt)
 #endif
 
 /* PSXR foveation: where each eye looks and the rings of Foveated Rendering (notes/WAVE2-CONTRACT.md
@@ -1238,9 +1239,6 @@ static struct retro_core_option_v2_definition kOptionDefinitions[] = {
 };
 
 // PSXR: the eyes last sent with SET_VIDEO_VIEWS (retro_run); a new game starts flat.
-static bool s_views_stereo = false;  // views were sent (stereo, or Immersive's tracked mono)
-static bool s_views_tracked = false; // PSXR Immersive: the last views carried RETRO_VIDEO_VIEWS_FLAG_TRACKED
-static u32 s_views_eye[2][4] = {};
 
 static struct retro_core_options_v2 kOptionsV2 = {kOptionCategories, kOptionDefinitions};
 
@@ -1794,30 +1792,10 @@ static void OnGLContextDestroy(void)
 #endif // ENABLE_OPENGL
 
 #ifdef ENABLE_VULKAN
-// PSXR foveation: the frontend's answer into the GS (GSFoveationVK.h). false: it can't foveate.
+// PSXR foveation: pcsx2/VR/PsxrFrameCalls.h.
 static bool AskFoveation(retro_environment_t cb)
 {
-	retro_psxr_foveation f = {};
-	f.version = 1;
-	if (!cb || !cb(RETRO_ENVIRONMENT_PSXR_GET_FOVEATION, &f) || f.version < 1)
-		return false;
-	GSFoveation::Frame frame;
-	frame.level = f.level;
-	frame.inner = f.inner_radius;
-	frame.middle = f.middle_radius;
-	frame.middle_rate = static_cast<u8>(f.middle_rate);
-	frame.outer_rate = static_cast<u8>(f.outer_rate);
-	// The core's eyes may be swapped (Swap Eyes): the host's left eye sees the packed target's right half then.
-	for (int e = 0; e < 2; e++)
-	{
-		const int from = GSConfig.StereoSwapEyes ? 1 - e : e;
-		frame.u[e] = f.eye[from].u;
-		frame.v[e] = f.eye[from].v;
-	}
-	frame.gaze = (f.flags & RETRO_PSXR_FOVEATION_GAZE) != 0;
-	frame.serial = f.serial;
-	GSFoveation::SetFrame(frame);
-	return true;
+	return PsxrFrameCalls::AskFoveation(cb);
 }
 #endif
 
@@ -2411,10 +2389,8 @@ RETRO_API void retro_unload_game(void)
 #ifdef ENABLE_OPENGL
 	GLLibretro::AbortPacing(); // same, for the GL handoff
 #endif
-	s_views_stereo = false; // the next game's first frame says again
-	s_views_tracked = false;
+	PsxrFrameCalls::Reset(); // the next game's first frame says its views again
 	PSXRImmersive::Reset(); // PSXR Immersive
-	std::memset(s_views_eye, 0, sizeof(s_views_eye));
 	s_shutdown_requested.store(true, std::memory_order_release);
 	if (VMManager::HasValidVM())
 		VMManager::SetState(VMState::Stopping);
@@ -2549,46 +2525,8 @@ RETRO_API void retro_run(void)
 				geometry.aspect_ratio = static_cast<float>(frame.width) / static_cast<float>(frame.height);
 				environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &geometry);
 			}
-			// PSXR: each eye's part of the frame, sent when it changes (none: a flat frame again).
-			// PSXR Immersive: a frame the head's pose went into is TRACKED; without stereo both eyes get the
-			// whole (mono) frame, so a tracked frame always has its two views.
-			const bool tracked = PSXRImmersive::Tracked();
-			u32 eye[2][4];
-			std::memcpy(eye, frame.eye, sizeof(eye));
-			if (!frame.stereo && tracked)
-			{
-				for (unsigned i = 0; i < 2; i++)
-				{
-					eye[i][0] = 0;
-					eye[i][1] = 0;
-					eye[i][2] = frame.width;
-					eye[i][3] = frame.height;
-				}
-			}
-			const bool has_views = frame.stereo || tracked;
-			if (has_views != s_views_stereo || tracked != s_views_tracked ||
-				(has_views && std::memcmp(eye, s_views_eye, sizeof(s_views_eye)) != 0))
-			{
-				s_views_stereo = has_views;
-				s_views_tracked = tracked;
-				std::memcpy(s_views_eye, eye, sizeof(s_views_eye));
-				static retro_video_view views[2];
-				for (unsigned i = 0; i < 2; i++)
-				{
-					views[i] = {eye[i][0], eye[i][1], eye[i][2], eye[i][3], 0,
-						i == 0 ? static_cast<unsigned>(RETRO_VIDEO_VIEW_EYE_LEFT) : static_cast<unsigned>(RETRO_VIDEO_VIEW_EYE_RIGHT),
-						eye[i][3] ? static_cast<float>(eye[i][2]) / static_cast<float>(eye[i][3]) : 0.0f};
-				}
-				static retro_video_views info;
-				info = {};
-				info.views = has_views ? views : nullptr;
-				info.num_views = has_views ? 2 : 0;
-				info.flags = tracked ? RETRO_VIDEO_VIEWS_FLAG_TRACKED : 0;
-				info.reference_space = RETRO_VR_REFERENCE_SPACE_LOCAL;
-				environ_cb(RETRO_ENVIRONMENT_SET_VIDEO_VIEWS, &info);
-			}
-			if (tracked)
-				PSXRImmersive::ShownFrame(environ_cb, frame.take); // PSXR Immersive: the poses it was drawn for
+			// PSXR: the frame's views, the poses Immersive drew it for and its depth (pcsx2/VR/PsxrFrameCalls.h).
+			PsxrFrameCalls::Present(environ_cb, frame);
 			static retro_vulkan_image vkimage;
 			vkimage = {};
 			vkimage.image_view = frame.view;
@@ -2600,30 +2538,6 @@ RETRO_API void retro_run(void)
 					VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY},
 				{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
 			vulkan->set_image(vulkan->handle, &vkimage, 0, nullptr, vulkan->queue_index);
-			// ---- PSXR depth (ps2-depth lane) ----
-			// After set_image, before video_cb: the host takes it for this frame only. A frame
-			// without kept depth (FMVs, 2D screens) sends none and is shown flat.
-			static bool s_depth_refused = false;
-			if (frame.depth_view && !s_depth_refused)
-			{
-				static retro_vulkan_image depth_image;
-				depth_image = {};
-				depth_image.image_view = frame.depth_view;
-				depth_image.image_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-				depth_image.create_info = {
-					VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, nullptr, 0,
-					frame.depth_image, VK_IMAGE_VIEW_TYPE_2D, frame.depth_format,
-					{VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
-						VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY},
-					{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-				retro_psxr_depth_image depth = {};
-				depth.version = 1;
-				depth.image = &depth_image;
-				depth.flags = RETRO_PSXR_DEPTH_REVERSED;
-				if (!environ_cb(RETRO_ENVIRONMENT_PSXR_SET_DEPTH_IMAGE, &depth))
-					s_depth_refused = true;
-			}
-			// ---- end PSXR depth ----
 			last_frame_width = frame.width;
 			last_frame_height = frame.height;
 			video_cb(RETRO_HW_FRAME_BUFFER_VALID, frame.width, frame.height, 0);

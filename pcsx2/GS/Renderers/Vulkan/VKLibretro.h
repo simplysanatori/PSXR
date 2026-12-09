@@ -21,6 +21,7 @@
 #include "VKLoader.h"
 
 #include "common/Pcsx2Types.h"
+#include "common/WindowInfo.h"
 
 namespace VKLibretro
 {
@@ -89,6 +90,24 @@ namespace VKLibretro
 		u32 take = 0;
 	};
 	void PublishFrame(const Frame& frame);
+	// PSXR desktop: pcsx2-qt's VR host takes each frame on the GS thread as it is published (after
+	// its submit), with no libretro frontend in between. Null: none.
+	using FrameSink = void (*)(const Frame& frame, void* opaque);
+	void SetFrameSink(FrameSink sink, void* opaque);
+	// PSXR desktop: VKLibretro is on for pcsx2-qt's VR host (a sink is set), not for a libretro
+	// frontend; only then does GSDeviceVK do the host's parts (wraps, no surface, no window updates).
+	bool ForPsxrHost();
+	// PSXR desktop: the window pcsx2-qt made for the game while the GS draws swapchain-less for the
+	// VR host (its Flat presenter draws into it), and each new size. GS thread. Null: none wanted.
+	using HostWindowSink = void (*)(const WindowInfo& window);
+	void SetHostWindowSink(HostWindowSink sink);
+	void NoteHostWindow(const WindowInfo& window);
+	// The window's new size (GSResizeDisplayWindow: pcsx2-qt's display widget). The GS's own
+	// ResizeWindow is the canvas the frame is drawn at, not the window.
+	void NoteHostWindowSize(u32 width, u32 height, float scale);
+	// PSXR desktop: the device is about to go (GS thread): the sink gets an empty frame and lets go
+	// of the published images before they are freed.
+	void NotifyClosing();
 	bool ConsumeFrame(Frame* out_frame); // true if a new frame arrived since the last consume
 
 	// Frame pacing: when enabled, PublishFrame blocks the GS thread until

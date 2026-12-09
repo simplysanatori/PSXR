@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 PSXR contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// PSXR android: IniSettingsStore, the settings kept between runs.
+// PSXR android: IniFileSettingsStore, the settings kept between runs.
 
 #include <cstdio>
 #include <filesystem>
@@ -44,11 +44,11 @@ int main(int, char** argv) {
         {"Game//sdcard/PSXR/roms/a=b.chd/VR/geometry_3d", false},
         {"plain", std::string{""}},
     };
-    const auto back = IniSettingsStore::Parse(IniSettingsStore::Format(values));
+    const auto back = IniFileSettingsStore::Parse(IniFileSettingsStore::Format(values));
     CHECK(back == values);
 
     {
-        IniSettingsStore store;
+        IniFileSettingsStore store;
         store.Set("VR/before_open", int64_t{1}); // the command line, before Open
         CHECK(store.Open(file));                  // no file yet: empty, and made
         CHECK(std::filesystem::exists(file));
@@ -58,7 +58,7 @@ int main(int, char** argv) {
         store.Erase("VR/before_open");
     }
     {
-        IniSettingsStore store;
+        IniFileSettingsStore store;
         CHECK(store.Open(file));
         CHECK(store.GetInt("VR/audio_volume", 0) == 55);
         CHECK(store.GetString("VR/game_folders_recursive", "") == "/a\n/b");

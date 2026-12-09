@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "vr/core_frame.h"
+#include "vr/frame_passes.h"
 #include "vr/pacing.h"
 #include "vr/pose_lead.h"
 #include "vr/post/post_process.h"
@@ -185,11 +186,9 @@ private:
     void DestroyChain(Chain& chain);                       ///< under screens_mutex
     void WaitReleased();                                   ///< the core's thread
     void LogSummary(double seconds);
-    /// PSXR shaders: runs the Shader rows' pass over `in` (the core's thread); true: show `out`.
+    /// PSXR shaders: Super Resolution and the Shader rows' pass over `in` (the core's thread;
+    /// vr/frame_passes.h); true: show `out`.
     bool ShadeFrame(const CoreFrame& in, CoreFrame* out);
-    /// PSXR super resolution: the Super Resolution rows' pass over `in`, before the Shader (the
-    /// core's thread; vr/post/session_super_res.cpp); true: `out` is the upscaled frame.
-    bool UpscaleFrame(const CoreFrame& in, const std::string& game, CoreFrame* out);
     /// SubmitFrame's drawing and hand-off (PSXR frame gen: split off; true: drawn).
     bool PresentFrame(const CoreFrame& frame);
     /// PSXR frame gen (vr/framegen/session_frame_gen.cpp): the core's thread hands the shown
@@ -211,13 +210,8 @@ private:
     std::unique_ptr<VulkanBridge> vulkan;
     QueueLock queue_lock;
     ScreenPresenter presenter;
-    DepthShiftPass depth_pass; ///< host3d: Z-Buffer 3D, the core's thread
-    std::mutex zbuffer_mutex;
-    ZBufferSettings zbuffer;   ///< zbuffer_mutex
-    /// Z-Buffer 3D eased in and out over this many core frames (the core's thread).
-    static constexpr int kZBufferEaseFrames = 10;
-    float zbuffer_ease = 0.0f; ///< 0..1, the core's thread
-    bool zbuffer_was_on = false, zbuffer_ease_out_logged = false; ///< the log lines, the core's thread
+    /// host3d's Z-Buffer 3D, PSXR's Super Resolution and Shader: the core's thread.
+    FramePasses passes;
     ViewMailbox views;         ///< host3d: XR thread -> GET_VR_FRAME_STATE
     /// imm-polish: how far ahead the core's eyes are located, from the tracked pictures' first
     /// displays (the XR thread).
@@ -233,15 +227,11 @@ private:
         {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}, {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
     std::unique_ptr<Diorama::DioramaHost> diorama; ///< PSXR diorama: 2D games' layers
     bool projection_clash_logged = false; ///< the XR thread: tracked frame and Diorama at once
-    Post::PostProcess post; ///< PSXR shaders: the core's thread, like the presenter
-    Post::SuperResPass super_res; ///< PSXR super resolution: the core's thread, before `post`
-    std::chrono::steady_clock::time_point super_res_log_at{}; ///< PSXR super resolution
     FrameGen::FrameGen frame_gen; ///< PSXR frame gen: Stage on the core's thread, Refresh on the XR one
     ScreenPresenter fg_presenter;  ///< PSXR frame gen: the XR thread's draws into fg_chain
     bool fg_presenter_ok = false;
     std::mutex fg_mutex; ///< PSXR frame gen: a refresh's pick and draw against the game's stop
     float fg_asked_hz = 0.0f;      ///< PSXR frame gen: the refresh rate it asked for (0: none)
-    std::chrono::steady_clock::time_point post_log_at{}; ///< PSXR shaders
     XrActions actions;    ///< the XR thread, after CreateInstance
     bool actions_ok = false;
     std::string profile;  ///< the XR thread

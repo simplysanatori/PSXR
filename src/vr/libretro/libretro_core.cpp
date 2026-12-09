@@ -8,10 +8,10 @@
 // threads it leaves, and CoreControl. See libretro_frontend.h.
 
 #include "adapter_internal.h"
+#include "vr_calls.h"
 
 #include "vr/audio/audio_output.h" // PSXR audio
 #include "vr/core_frame.h"
-#include "vr/foveation/foveation_state.h" // PSXR foveation
 #include "vr/post/post_shaders.h"
 #include "vr/ui/png_write.h"
 
@@ -91,6 +91,8 @@ struct Core
 struct Session
 {
   Core core;
+  // PSXR qt-cores: the core's disc control (SET_DISK_CONTROL_(EXT_)INTERFACE), a game of several discs.
+  retro_disk_control_ext_callback disk = {};
   retro_hw_render_callback hw = {};
   bool hw_requested = false;
   const retro_hw_render_context_negotiation_interface_vulkan* negotiation = nullptr;
@@ -118,28 +120,8 @@ struct Session
   bool options_changed = false;
   std::vector<std::string> option_storage;
 
-  // VR
-  unsigned vr_status = 0;
-  Pose pose;
-  unsigned vr_status_calls = 0, vr_frame_state_calls = 0, vr_head_pose_calls = 0, views_calls = 0;
-  std::vector<retro_video_view> views;
-  unsigned views_flags = 0;
-  // host3d: the eyes handed out last (GET_VR_FRAME_STATE), shown with a tracked frame.
-  PSXR::VR::CoreFrame::EyeView handed[2];
-  bool handed_valid = false;
-  // PSXR_SET_VIEW_POSES: the eyes of the frame presented next (that frame only).
-  PSXR::VR::CoreFrame::EyeView posed[2];
-  bool posed_valid = false;
-
-  // host3d: PSXR_SET_DEPTH_IMAGE, for the next presented frame only (the core's thread).
-  retro_vulkan_image depth_image = {};
-  retro_psxr_depth_image depth = {};
-  bool have_depth = false;
-  unsigned depth_calls = 0;
-  // Values the core set for its own options with SET_VARIABLE (has_3d, immersive_ok), under options_mutex.
-  std::map<std::string, std::string> readback;
+  VrSide vr; // the VR calls' state (vr_calls.h)
   unsigned layers_calls = 0, layers_shown = 0; // PSXR diorama: PSXR_SET_LAYERS
-  unsigned foveation_calls = 0; // PSXR foveation: PSXR_GET_FOVEATION
 };
 Session* s_session = nullptr;
 LibretroCore* s_core = nullptr; // the one running
@@ -329,7 +311,7 @@ void ContextDestroy()
   if (!vk.device || !s.vk_interface.device)
     return;
   {
-    QueueGuard lock;
+    DeviceGuard lock;
     vk.DeviceWaitIdle(vk.device);
   }
   if (s.hw.context_destroy)
@@ -480,70 +462,37 @@ bool ReadbackLastImage(std::vector<uint8_t>* rgba, unsigned* out_w, unsigned* ou
 // libretro callbacks
 //////////////////////////////////////////////////////////////////////////
 
-void FillFakeFrameState(retro_vr_frame_state* fs);
-
-// host3d: the headset's eyes as the XR thread located them last (Runtime::LatestViews), else the fixed test pose;
-// kept as what the next tracked frame was drawn for.
-void FillFrameState(retro_vr_frame_state* fs)
-{
-  Session& s = *s_session;
-  PSXR::VR::CoreFrame::EyeView eyes[2];
-  bool recentred = false;
-  if (s_xr && s_xr->LatestViews(eyes, &recentred))
-  {
-    std::memset(fs, 0, sizeof(*fs));
-    for (int e = 0; e < 2; e++)
-    {
-      std::memcpy(fs->eyes[e].position, eyes[e].position, sizeof(eyes[e].position));
-      std::memcpy(fs->eyes[e].orientation, eyes[e].orientation, sizeof(eyes[e].orientation));
-      std::memcpy(fs->eyes[e].fov_tan, eyes[e].fov_tan, sizeof(eyes[e].fov_tan));
-    }
-    if (recentred)
-      fs->flags |= RETRO_VR_FRAME_RECENTERED;
-  }
-  else
-  {
-    FillFakeFrameState(fs);
-  }
-  for (int e = 0; e < 2; e++)
-  {
-    std::memcpy(s.handed[e].position, fs->eyes[e].position, sizeof(s.handed[e].position));
-    std::memcpy(s.handed[e].orientation, fs->eyes[e].orientation, sizeof(s.handed[e].orientation));
-    std::memcpy(s.handed[e].fov_tan, fs->eyes[e].fov_tan, sizeof(s.handed[e].fov_tan));
-  }
-  s.handed_valid = true;
-}
-
-void FillFakeFrameState(retro_vr_frame_state* fs)
-{
-  const Pose& p = s_session->pose;
-  const float yaw = p.yaw_deg * 3.14159265f / 180.0f;
-  const float pitch = p.pitch_deg * 3.14159265f / 180.0f;
-  // q = yaw (about +Y) * pitch (about +X), stored x, y, z, w.
-  const float cy = std::cos(yaw * 0.5f), sy = std::sin(yaw * 0.5f);
-  const float cp = std::cos(pitch * 0.5f), sp = std::sin(pitch * 0.5f);
-  const float q[4] = {cy * sp, sy * cp, -sy * sp, cy * cp};
-  // Right vector of the head = yaw rotation applied to +X.
-  const float rx = std::cos(yaw), rz = -std::sin(yaw);
-  std::memset(fs, 0, sizeof(*fs));
-  for (int eye = 0; eye < 2; eye++)
-  {
-    retro_vr_eye_state& e = fs->eyes[eye];
-    const float side = (eye == 0 ? -0.5f : 0.5f) * p.ipd;
-    e.position[0] = rx * side;
-    e.position[1] = 1.6f;
-    e.position[2] = rz * side;
-    std::memcpy(e.orientation, q, sizeof(q));
-    for (float& t : e.fov_tan)
-      t = 1.0f;
-  }
-}
-
 bool Environment(unsigned cmd, void* data)
 {
   Session& s = *s_session;
+  // The VR calls (vr_calls.h), shared with pcsx2-qt's native PS2.
+  if (bool result = false; VrEnvironment(s.vr, cmd, data, s.frame, s_xr, &s.options_mutex, &result))
+    return result;
   switch (cmd)
   {
+    // PSXR qt-cores: the discs of a multi-disc game (the .m3u), for pcsx2-qt's Change Disc.
+    case RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION:
+      *static_cast<unsigned*>(data) = 1;
+      return true;
+    case RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE:
+    {
+      const auto* d = static_cast<const retro_disk_control_callback*>(data);
+      s.disk = {};
+      s.disk.set_eject_state = d->set_eject_state;
+      s.disk.get_eject_state = d->get_eject_state;
+      s.disk.get_image_index = d->get_image_index;
+      s.disk.set_image_index = d->set_image_index;
+      s.disk.get_num_images = d->get_num_images;
+      s.disk.replace_image_index = d->replace_image_index;
+      s.disk.add_image_index = d->add_image_index;
+      Log("the core controls its discs");
+      return true;
+    }
+    case RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE:
+      s.disk = *static_cast<const retro_disk_control_ext_callback*>(data);
+      Log("the core controls its discs (ext)");
+      return true;
+
     case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
       static_cast<retro_log_callback*>(data)->log = CoreLog;
       return true;
@@ -601,6 +550,9 @@ bool Environment(unsigned cmd, void* data)
         s_xr->SetCoreFps(static_cast<const retro_system_av_info*>(data)->timing.fps);
       if (cmd == RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO && s_audio) // PSXR audio
         s_audio->SetSourceRate(static_cast<const retro_system_av_info*>(data)->timing.sample_rate);
+      if (cmd == RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO && s_core &&
+          static_cast<const retro_system_av_info*>(data)->timing.sample_rate > 0.0)
+        s_core->sample_rate = static_cast<const retro_system_av_info*>(data)->timing.sample_rate; // PSXR qt-cores
       return true;
     }
 
@@ -650,101 +602,6 @@ bool Environment(unsigned cmd, void* data)
       return true;
     }
 
-    case RETRO_ENVIRONMENT_SET_VARIABLE:
-    {
-      // A core sets one of its own options (PS1/PSP: <prefix>_has_3d, <prefix>_immersive_ok). NULL: supported?
-      const auto* var = static_cast<const retro_variable*>(data);
-      if (!var)
-        return true;
-      if (!var->key || !var->value)
-        return false;
-      std::lock_guard lock(s.options_mutex);
-      auto& old = s.readback[var->key];
-      if (old != var->value)
-        Log("frame %u: the core sets %s = %s", s.frame, var->key, var->value);
-      old = var->value;
-      return true;
-    }
-
-    case RETRO_ENVIRONMENT_PSXR_GET_FOVEATION:
-    {
-      // PSXR foveation: false only where the shared device has no shading rate attachment (the core sets nothing up).
-      auto* out = static_cast<retro_psxr_foveation*>(data);
-      if (!PSXR::VR::Foveation::DeviceCanFoveate())
-        return false;
-      if (!out || out->version < 1)
-        return true;
-      PSXR::VR::Foveation::Answer a = PSXR::VR::Foveation::Latest();
-      if (a.serial == 0) // no headset frame yet (or no headset): the test switch, fixed in the middle
-      {
-        a.params = PSXR::VR::Foveation::EffectiveParams(0, true, 40, 70, 2, 4);
-        // A test: PSXR_FOVEATION_CENTRE=U,V puts both eyes' centre there (a gaze without a headset).
-        if (const char* c = std::getenv("PSXR_FOVEATION_CENTRE"); c && std::sscanf(c, "%f,%f", &a.u[0], &a.v[0]) == 2)
-        {
-          a.u[1] = a.u[0];
-          a.v[1] = a.v[0];
-          a.gaze = true;
-        }
-      }
-      const PSXR::VR::Foveation::Params& p = a.params;
-      out->version = 1;
-      out->level = static_cast<unsigned>(std::max(p.level, 0));
-      out->inner_radius = static_cast<float>(p.inner_pct) * 0.01f;
-      out->middle_radius = std::max(out->inner_radius, static_cast<float>(p.middle_pct) * 0.01f);
-      out->middle_rate = PSXR::VR::Foveation::RateByte(p.middle_rate);
-      out->outer_rate = PSXR::VR::Foveation::RateByte(p.outer_rate);
-      for (int e = 0; e < 2; e++)
-      {
-        out->eye[e].u = a.u[e];
-        out->eye[e].v = a.v[e];
-      }
-      out->flags = a.gaze ? RETRO_PSXR_FOVEATION_GAZE : 0u;
-      out->serial = a.serial;
-      if (s.foveation_calls++ == 0)
-        Log("frame %u: PSXR_GET_FOVEATION: level %u, rings %.2f/%.2f, rates %u/%u", s.frame, out->level,
-            out->inner_radius, out->middle_radius, out->middle_rate, out->outer_rate);
-      return true;
-    }
-
-    case RETRO_ENVIRONMENT_PSXR_SET_VIEW_POSES:
-    {
-      // The eyes the next presented tracked frame was drawn for (PSP); without it, the last GET_VR_FRAME_STATE's.
-      const auto* fs = static_cast<const retro_vr_frame_state*>(data);
-      if (!fs)
-        return true;
-      for (int e = 0; e < 2; e++)
-      {
-        std::memcpy(s.posed[e].position, fs->eyes[e].position, sizeof(s.posed[e].position));
-        std::memcpy(s.posed[e].orientation, fs->eyes[e].orientation, sizeof(s.posed[e].orientation));
-        std::memcpy(s.posed[e].fov_tan, fs->eyes[e].fov_tan, sizeof(s.posed[e].fov_tan));
-      }
-      s.posed_valid = true;
-      return true;
-    }
-
-    case RETRO_ENVIRONMENT_PSXR_SET_DEPTH_IMAGE:
-    {
-      // Kept for the frame the core presents next (VideoRefresh), then dropped. Always taken: a false would stop
-      // the core sending it for the whole session.
-      const auto* d = static_cast<const retro_psxr_depth_image*>(data);
-      if (!d)
-        return true;
-      if (d->version < 1 || !d->image)
-      {
-        s.have_depth = false;
-        return true;
-      }
-      s.depth = *d;
-      s.depth_image = *d->image;
-      s.depth.image = &s.depth_image;
-      s.have_depth = true;
-      if (s.depth_calls++ == 0)
-        Log("frame %u: first depth image, format %d layout %d, flags %u, near %g far %g", s.frame,
-            static_cast<int>(s.depth_image.create_info.format),
-            static_cast<int>(s.depth_image.image_layout), d->flags, d->near_z, d->far_z);
-      return true;
-    }
-
     case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
     {
       std::lock_guard lock(s.options_mutex);
@@ -786,56 +643,6 @@ bool Environment(unsigned cmd, void* data)
         reinterpret_cast<const retro_hw_render_interface*>(&s.vk_interface);
       return s_vk.device != VK_NULL_HANDLE && s.vk_interface.device != VK_NULL_HANDLE;
 
-    // Calls 95-98.
-    case RETRO_ENVIRONMENT_GET_VIDEO_VIEWS_STATUS:
-      s.vr_status_calls++;
-      *static_cast<unsigned*>(data) = s.vr_status;
-      return true;
-
-    case RETRO_ENVIRONMENT_SET_VIDEO_VIEWS:
-    {
-      s.views_calls++;
-      const auto* v = static_cast<const retro_video_views*>(data);
-      std::vector<retro_video_view> views(v->views, v->views + v->num_views);
-      const bool changed = views.size() != s.views.size() || v->flags != s.views_flags ||
-                           !std::equal(views.begin(), views.end(), s.views.begin(), [](auto& a, auto& b) {
-                             return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height &&
-                                    a.eye == b.eye && a.screen == b.screen;
-                           });
-      if (changed)
-      {
-        std::string desc;
-        for (const auto& vw : views)
-        {
-          char buf[96];
-          std::snprintf(buf, sizeof(buf), " [screen %u eye %u %u,%u %ux%u]", vw.screen, vw.eye, vw.x, vw.y, vw.width,
-                        vw.height);
-          desc += buf;
-        }
-        Log("frame %u: SET_VIDEO_VIEWS %u views, flags %u%s", s.frame, v->num_views, v->flags, desc.c_str());
-      }
-      s.views = std::move(views);
-      s.views_flags = v->flags;
-      auto* out = const_cast<retro_video_views*>(v);
-      if (s.vr_status & RETRO_VIDEO_VIEWS_STATUS_HMD)
-      {
-        out->recommended_view_width = 1440;
-        out->recommended_view_height = 1440;
-      }
-      else
-      {
-        out->recommended_view_width = out->recommended_view_height = 0;
-      }
-      return true;
-    }
-
-    case RETRO_ENVIRONMENT_GET_VR_FRAME_STATE:
-      s.vr_frame_state_calls++;
-      if (!(s.vr_status & RETRO_VIDEO_VIEWS_STATUS_HMD))
-        return false;
-      FillFrameState(static_cast<retro_vr_frame_state*>(data));
-      return true;
-
     case RETRO_ENVIRONMENT_PSXR_SET_LAYERS:
     {
       // PSXR diorama: the frame's layers for the Diorama (vr/diorama), read on the GPU in queue order.
@@ -870,11 +677,6 @@ bool Environment(unsigned cmd, void* data)
       return true;
     }
 
-    case RETRO_ENVIRONMENT_GET_VR_HEAD_POSE:
-      // libretro.h defines no payload type for 98; log that a core asked and answer nothing.
-      s.vr_head_pose_calls++;
-      return false;
-
     default:
       return false;
   }
@@ -898,82 +700,20 @@ void PresentToHeadset(unsigned width, unsigned height)
   f.color.height = height;
   f.aspect = s.aspect;
   f.picture = ++s_pictures;
-  f.eye_rect[0] = {0, 0, width, height};
-  const retro_video_view* eyes[2] = {};
-  for (const retro_video_view& v : s.views)
-  {
-    // RETRO_VIDEO_VIEW_EYE_LEFT 1, _RIGHT 2 (0: no eye, a flat view).
-    const unsigned e = v.eye - RETRO_VIDEO_VIEW_EYE_LEFT;
-    if (v.screen == 0 && (v.eye == RETRO_VIDEO_VIEW_EYE_LEFT || v.eye == RETRO_VIDEO_VIEW_EYE_RIGHT) && !eyes[e])
-      eyes[e] = &v;
-  }
-  if (eyes[0] && eyes[1])
-  {
-    for (int e = 0; e < 2; e++)
-      f.eye_rect[e] = {static_cast<int32_t>(eyes[e]->x), static_cast<int32_t>(eyes[e]->y), eyes[e]->width,
-                       eyes[e]->height};
-    f.stereo = true;
-    f.tracked = (s.views_flags & RETRO_VIDEO_VIEWS_FLAG_TRACKED) != 0;
-    // The core's aspect is the whole frame's (PPSSPP's two halves side by side: 32:9); the screen shows one eye.
-    if (width && height && eyes[0]->width && eyes[0]->height)
-      f.aspect = s.aspect * (static_cast<float>(eyes[0]->width) / width) * (static_cast<float>(height) / eyes[0]->height);
-    // The image holds both eyes: its extent covers both rectangles.
-    for (int e = 0; e < 2; e++)
-    {
-      f.color.width = std::max<uint32_t>(f.color.width, f.eye_rect[e].x + f.eye_rect[e].width);
-      f.color.height = std::max<uint32_t>(f.color.height, f.eye_rect[e].y + f.eye_rect[e].height);
-    }
-  }
-  // host3d test fixture: PSXR_TEST_TRACKED=1 takes every frame as drawn for the eyes the XR thread located last
-  // (a fake tracked core frame: the projection layer path without an Immersive core).
-  static const bool test_tracked = std::getenv("PSXR_TEST_TRACKED") != nullptr;
-  if (test_tracked)
-  {
-    PSXR::VR::CoreFrame::EyeView eyes[2];
-    if (s_xr->LatestViews(eyes, nullptr))
-    {
-      f.tracked = true;
-      s.posed[0] = eyes[0];
-      s.posed[1] = eyes[1];
-      s.posed_valid = true;
-    }
-  }
-  // host3d: a tracked frame (drawn for the eyes handed out) of one view is shown to both eyes.
-  if (!f.stereo && (s.views_flags & RETRO_VIDEO_VIEWS_FLAG_TRACKED) && !s.views.empty())
-  {
-    const retro_video_view& v = s.views[0];
-    f.eye_rect[0] = {static_cast<int32_t>(v.x), static_cast<int32_t>(v.y), v.width, v.height};
-    f.tracked = true;
-  }
-  if (f.tracked && (s.posed_valid || s.handed_valid))
-  {
-    const PSXR::VR::CoreFrame::EyeView* src = s.posed_valid ? s.posed : s.handed;
-    f.view[0] = src[0];
-    f.view[1] = src[1];
-    f.view_valid = true;
-  }
-  s.posed_valid = false;
-  // host3d: the depth the core handed over for this frame (PSXR_SET_DEPTH_IMAGE), this frame only.
-  if (s.have_depth)
-  {
-    const retro_vulkan_image& d = s.depth_image;
-    f.depth.image = d.create_info.image;
-    f.depth.view = d.image_view;
-    f.depth.format = d.create_info.format;
-    f.depth.layout = d.image_layout;
-    f.depth.layer = d.create_info.subresourceRange.baseArrayLayer;
-    f.depth.width = f.color.width;
-    f.depth.height = f.color.height;
-    f.depth_near = s.depth.near_z;
-    f.depth_far = s.depth.far_z;
-    f.depth_reversed = (s.depth.flags & RETRO_PSXR_DEPTH_REVERSED) != 0;
-    f.depth_linear = (s.depth.flags & RETRO_PSXR_DEPTH_LINEAR) != 0;
-    s.have_depth = false;
-  }
+  BuildVrFrame(s.vr, width, height, s.aspect, s_xr, &f);
   // PSXR shaders: console pixels per picture pixel (the Shader pass's grid; libretro's base size
   // carries the upscale).
   if (s_core)
     f.color.scale = f.right.scale = PSXR::VR::Post::NativeScale(s_core->Console(), f.eye_rect[0].width, f.eye_rect[0].height);
+  // PSXR qt-cores: no headset, the host shows it (pcsx2-qt's Flat: RunHooks::presented).
+  if (!s_xr)
+  {
+    f.wait_semaphores = s.image_semaphores.empty() ? nullptr : s.image_semaphores.data();
+    f.wait_semaphore_count = static_cast<uint32_t>(s.image_semaphores.size());
+    s_core->Presented(f);
+    s.image_semaphores.clear(); // waited once
+    return;
+  }
   // Fast Forward: the core runs on while the headset shows what it can; a frame the headset isn't
   // ready for is skipped, not waited for.
   if (s_core && s_core->FastForward() && s_xr->FrameInFlight())
@@ -998,9 +738,9 @@ void VideoRefresh(const void* data, unsigned width, unsigned height, size_t pitc
     s.frame_width = width;
     s.frame_height = height;
     s.frames_presented++;
-    if (s_xr)
+    if (s_xr || (s_core && s_core->HasPresented()))
       PresentToHeadset(width, height);
-    s.have_depth = false; // the depth is this frame's only
+    s.vr.have_depth = false; // the depth is this frame's only
   }
   else
   {
@@ -1011,11 +751,11 @@ void VideoRefresh(const void* data, unsigned width, unsigned height, size_t pitc
 void AudioSample(int16_t left, int16_t right)
 {
   s_session->audio_frames++;
+  const int16_t frame[2] = {left, right};
   if (s_audio)
-  {
-    const int16_t frame[2] = {left, right};
-    s_audio->Push(frame, 1);
-  }
+    s_audio->Push(frame, 1); // PSXR audio
+  if (s_core)
+    s_core->Audio(frame, 1);
 }
 
 size_t AudioSampleBatch(const int16_t* data, size_t frames)
@@ -1023,6 +763,8 @@ size_t AudioSampleBatch(const int16_t* data, size_t frames)
   s_session->audio_frames += frames;
   if (s_audio && data)
     s_audio->Push(data, frames);
+  if (s_core)
+    s_core->Audio(data, frames);
   return frames;
 }
 
@@ -1245,6 +987,10 @@ const char* CommandName(VR::CoreCommand command)
       return "screenshot";
     case VR::CoreCommand::Analog:
       return "analog";
+    case VR::CoreCommand::ChangeDisc:
+      return "change disc";
+    case VR::CoreCommand::FrameAdvance:
+      return "frame advance";
   }
   return "?";
 }
@@ -1284,6 +1030,12 @@ void LibretroCore::Start()
     accepting = true;
   }
   thread = std::thread([this] { ThreadMain(); });
+}
+
+std::string LibretroCore::EndMessage() const
+{
+  std::lock_guard lock(end_mutex);
+  return end_message;
 }
 
 bool LibretroCore::Join()
@@ -1377,6 +1129,19 @@ bool LibretroCore::RunCommands()
         if (s_audio)
           s_audio->SetPaused(false);
         break;
+      case VR::CoreCommand::FrameAdvance:
+      {
+        // PSXR qt-cores: one retro_run, here between two (the loop runs none while paused).
+        if (!paused)
+          paused = true;
+        const uint64_t before = frames;
+        RunFrames(1);
+        if (hooks.after_frame)
+          hooks.after_frame(*this);
+        r.ok = frames == before + 1;
+        r.detail = "frame " + std::to_string(static_cast<unsigned long long>(frames.load()));
+        break;
+      }
       case VR::CoreCommand::Reset:
         Reset();
         r.ok = true;
@@ -1398,6 +1163,23 @@ bool LibretroCore::RunCommands()
         unsigned w = 0, h = 0;
         r.ok = !c.path.empty() && ReadLastImage(&rgba, &w, &h) && VR::Png::Write(c.path, rgba, w, h);
         r.detail = r.ok ? c.path + ", " + std::to_string(w) + "x" + std::to_string(h) : c.path;
+        break;
+      }
+      case VR::CoreCommand::ChangeDisc:
+      {
+        // PSXR qt-cores: the tray opens, the disc changes, the tray shuts (RetroArch's order).
+        Session& ds = *session;
+        const unsigned index = static_cast<unsigned>(std::strtoul(c.path.c_str(), nullptr, 10));
+        r.ok = ds.disk.set_eject_state && ds.disk.set_image_index && ds.disk.get_num_images &&
+               index < ds.disk.get_num_images() && ds.disk.set_eject_state(true) &&
+               ds.disk.set_image_index(index) && ds.disk.set_eject_state(false);
+        r.detail = "disc " + std::to_string(index + 1);
+        if (ds.disk.get_image_label)
+        {
+          char label[256] = {};
+          if (ds.disk.get_image_label(index, label, sizeof(label)) && label[0])
+            r.detail += std::string(" (") + label + ")";
+        }
         break;
       }
       case VR::CoreCommand::Analog:
@@ -1508,7 +1290,7 @@ std::string LibretroCore::OptionValue(const std::string& key) const
 {
   Session& s = *session;
   std::lock_guard lock(s.options_mutex);
-  if (auto it = s.readback.find(key); it != s.readback.end())
+  if (auto it = s.vr.readback.find(key); it != s.vr.readback.end())
     return it->second;
   if (auto it = s.options.find(key); it != s.options.end())
     return it->second;
@@ -1521,8 +1303,8 @@ std::string LibretroCore::ReadBack(const std::string& key) const
 {
   Session& s = *session;
   std::lock_guard lock(s.options_mutex);
-  auto it = s.readback.find(key);
-  return it == s.readback.end() ? std::string() : it->second;
+  auto it = s.vr.readback.find(key);
+  return it == s.vr.readback.end() ? std::string() : it->second;
 }
 
 void LibretroCore::RunFrames(unsigned n)
@@ -1579,33 +1361,33 @@ unsigned LibretroCore::FramesPresented() const
 
 unsigned LibretroCore::ViewsStatus() const
 {
-  return session->vr_status;
+  return session->vr.vr_status;
 }
 
 void LibretroCore::SetViewsStatus(unsigned status)
 {
-  session->vr_status = status;
+  session->vr.vr_status = status;
 }
 
 void LibretroCore::SetPose(const Pose& pose)
 {
-  session->pose = pose;
+  session->vr.pose = pose;
 }
 
 const std::vector<retro_video_view>& LibretroCore::Views() const
 {
-  return session->views;
+  return session->vr.views;
 }
 
 unsigned LibretroCore::ViewsFlags() const
 {
-  return session->views_flags;
+  return session->vr.views_flags;
 }
 
 VRCalls LibretroCore::Calls() const
 {
   const Session& s = *session;
-  return {s.vr_status_calls, s.views_calls, s.vr_frame_state_calls, s.vr_head_pose_calls};
+  return {s.vr.vr_status_calls, s.vr.views_calls, s.vr.vr_frame_state_calls, s.vr.vr_head_pose_calls};
 }
 
 // The run, on the core's thread: from dlopen to dlclose.
@@ -1614,7 +1396,7 @@ bool LibretroCore::Run()
   Session& session = *this->session;
   const RunOptions& spec = options;
   session.options = spec.options;
-  session.vr_status = spec.vr_status;
+  session.vr.vr_status = spec.vr_status;
   s_session = &session;
   s_core = this;
   const char* slash = std::strrchr(spec.core.c_str(), '/');
@@ -1654,7 +1436,10 @@ bool LibretroCore::Run()
   game.path = spec.game.c_str();
   bool ok = c.retro_load_game(&game);
   if (!ok)
-    Log("retro_load_game failed");
+  {
+    Log("retro_load_game failed%s%s", session.vr.last_message.empty() ? "" : ": ", session.vr.last_message.c_str());
+    load_failed = true;
+  }
   if (ok && (!session.hw_requested || !SetupHWContext()))
   {
     Log("HW context setup failed");
@@ -1667,6 +1452,8 @@ bool LibretroCore::Run()
     running = true;
     retro_system_av_info av = {};
     c.retro_get_system_av_info(&av);
+    if (av.timing.sample_rate > 0.0)
+      sample_rate = av.timing.sample_rate; // PSXR qt-cores: RunHooks::audio
     Log("av: %ux%u (max %ux%u) aspect %.3f, %.3f fps, %.0f Hz", av.geometry.base_width, av.geometry.base_height,
         av.geometry.max_width, av.geometry.max_height, av.geometry.aspect_ratio, av.timing.fps, av.timing.sample_rate);
     session.aspect = av.geometry.aspect_ratio > 0.0f ? av.geometry.aspect_ratio :
@@ -1721,6 +1508,12 @@ bool LibretroCore::Run()
       // CoreControl's requests, between two retro_runs.
       if (RunCommands())
         break;
+      if (session.vr.shutdown_asked)
+      {
+        Log("the core asked to shut down: the run stops");
+        shutdown_asked = true;
+        break;
+      }
       if (s_xr && s_xr->Ended())
       {
         Log("the XR session ended: the run stops");
@@ -1779,6 +1572,28 @@ bool LibretroCore::Run()
           window_presented = session.frames_presented;
         }
       }
+      if (session.disk.get_num_images) // PSXR qt-cores: Change Disc's menu
+      {
+        const unsigned count = session.disk.get_num_images();
+        if (count != disk_count.load() || (i == 0 && count > 0))
+        {
+          // The labels once per count (an .m3u's "file|label" lines, or the core's own names).
+          std::vector<std::string> labels(count);
+          for (unsigned d = 0; d < count && session.disk.get_image_label; d++)
+          {
+            char label[256] = {};
+            if (session.disk.get_image_label(d, label, sizeof(label)))
+              labels[d] = label;
+          }
+          SetDiskLabels(labels);
+          std::string list;
+          for (unsigned d = 0; d < count; d++)
+            list += (d ? ", " : "") + (labels[d].empty() ? "disc " + std::to_string(d + 1) : labels[d]);
+          Log("discs: %u (%s)", count, list.c_str());
+        }
+        disk_count = count;
+        disk_index = session.disk.get_image_index ? session.disk.get_image_index() : 0;
+      }
       if (hooks.after_frame)
         hooks.after_frame(*this);
       if (i == 0)
@@ -1830,9 +1645,9 @@ bool LibretroCore::Run()
   c.retro_unload_game();
   DestroyHWContext();
   c.retro_deinit();
-  if (session.vr_status_calls || session.views_calls)
-    Log("VR calls: status %u, set_views %u, frame_state %u, head_pose %u", session.vr_status_calls,
-        session.views_calls, session.vr_frame_state_calls, session.vr_head_pose_calls);
+  if (session.vr.vr_status_calls || session.vr.views_calls)
+    Log("VR calls: status %u, set_views %u, frame_state %u, head_pose %u", session.vr.vr_status_calls,
+        session.vr.views_calls, session.vr.vr_frame_state_calls, session.vr.vr_head_pose_calls);
   if (session.layers_calls)
     Log("PSXR_SET_LAYERS: %u calls, %u taken by the Diorama", session.layers_calls, session.layers_shown);
 
@@ -1880,11 +1695,15 @@ bool LibretroCore::Run()
   }
 
   {
-    QueueGuard lock;
+    DeviceGuard lock;
     if (s_vk.device)
       s_vk.DeviceWaitIdle(s_vk.device);
   }
 
+  {
+    std::lock_guard lock(end_mutex);
+    end_message = session.vr.last_message;
+  }
   const bool pass = ok && image_ok && session.device_mismatches == 0;
   Log("result: %s (device mismatches %u, destroy_device calls %u, vvl errors so far %u)", pass ? "PASS" : "FAIL",
       session.device_mismatches, session.destroy_device_calls, s_validation_errors[s_tag]);

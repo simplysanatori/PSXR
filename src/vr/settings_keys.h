@@ -193,4 +193,19 @@ inline constexpr int kFrameGenDefault = 0; ///< Off
 inline constexpr const char* kFrameGenFlow = "VR/frame_gen_flow";
 inline constexpr double kFrameGenFlowDefault = 75.0;
 
+// PSXR desktop: pcsx2-qt's window only (the VR page's top rows; not on the VR menu, whose Switch
+// to Flat bar sets kFlat). Global.
+/// Flat: the game in the window, no headset (false: VR when a headset is there).
+inline constexpr const char* kFlat = "VR/flat";
+inline constexpr bool kFlatDefault = false;
+/// Flat 3D: both eyes' pictures side by side in the window, from PSXR's own 3D.
+inline constexpr const char* kFlat3D = "VR/flat_3d";
+inline constexpr int kFlat3DOff = 0;
+inline constexpr int kFlat3DSideBySide = 1;     ///< each eye at full width (the window twice as wide)
+inline constexpr int kFlat3DHalfSideBySide = 2; ///< each eye squeezed into half the width
+inline constexpr int kFlat3DDefault = kFlat3DOff;
+/// Swap Eyes (Flat 3D): the left eye's picture on the right.
+inline constexpr const char* kFlatSwapEyes = "VR/flat_swap_eyes";
+inline constexpr bool kFlatSwapEyesDefault = false;
+
 } // namespace PSXR::VR::Keys

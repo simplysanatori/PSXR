@@ -195,7 +195,7 @@ bool ImGuiManager::Initialize()
 
 	{
 		const GSVector2i pres = g_gs_device->GetPresentationSize();
-		s_window_width = static_cast<float>(pres.x / (GSConfig.StereoMode == GSStereoMode::Meta && GSConfig.StereoMetaReady ? 2 : 1));
+		s_window_width = static_cast<float>(pres.x / (GSImGuiPerEye() ? 2 : 1));
 		s_window_height = static_cast<float>(pres.y);
 	}
 	io.DisplayFramebufferScale = ImVec2(1, 1); // We already scale things ourselves, this would double-apply scaling
@@ -277,7 +277,7 @@ void ImGuiManager::WindowResized()
 	if (g_gs_device)
 		new_size = g_gs_device->GetPresentationSize();
 
-	s_window_width = static_cast<float>(new_size.x / (GSConfig.StereoMode == GSStereoMode::Meta && GSConfig.StereoMetaReady ? 2 : 1));
+	s_window_width = static_cast<float>(new_size.x / (GSImGuiPerEye() ? 2 : 1));
 	s_window_height = static_cast<float>(new_size.y);
 	ImGui::GetIO().DisplaySize = ImVec2(s_window_width, s_window_height);
 
@@ -366,6 +366,18 @@ void ImGuiManager::NewFrame()
 	{
 		s_scale_changed = false;
 		UpdateScale();
+	}
+
+	// PSXR: the OSD goes per eye when a VR frontend's 3D packs both eyes (GSImGuiPerEye), which
+	// turns on and off without a window resize.
+	if (g_gs_device)
+	{
+		static bool s_per_eye = false;
+		if (const bool per_eye = GSImGuiPerEye(); per_eye != s_per_eye)
+		{
+			s_per_eye = per_eye;
+			WindowResized();
+		}
 	}
 
 	// NavUpdate() hides the nav cursor on every frame a NoNavInputs window holds focus: the on-screen

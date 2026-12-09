@@ -404,6 +404,31 @@ if(WIN32)
 	)
 endif()
 
+# PSXR desktop: the VR page, the settings store in PCSX2's INI files and the VR host (pcsx2-qt/PSXR).
+# PSXR's headers use `slots` as a name: those files build without Qt's keywords.
+if(PSXR_VR)
+	target_sources(pcsx2-qt PRIVATE
+		PSXR/PsxrCoreHost.cpp
+		PSXR/PsxrCoreHost.h
+		PSXR/PsxrDesktop.cpp
+		PSXR/PsxrDesktop.h
+		PSXR/PsxrGameList.cpp
+		PSXR/PsxrGameList.h
+		PSXR/PsxrVrHost.cpp
+		PSXR/PsxrVrHost.h
+	)
+	set_source_files_properties(PSXR/PsxrCoreHost.cpp PSXR/PsxrDesktop.cpp PSXR/PsxrGameList.cpp PSXR/PsxrVrHost.cpp
+		PROPERTIES COMPILE_DEFINITIONS QT_NO_KEYWORDS)
+	target_compile_definitions(pcsx2-qt PRIVATE PSXR_DESKTOP)
+	# The desktop runs' script driver (PSXR_DESKTOP_SCRIPT): test builds only.
+	option(PSXR_DESKTOP_TEST_DRIVER "pcsx2-qt reads PSXR_DESKTOP_SCRIPT (desktop test runs)" OFF)
+	if(PSXR_DESKTOP_TEST_DRIVER)
+		target_compile_definitions(pcsx2-qt PRIVATE PSXR_DESKTOP_TEST_DRIVER)
+	endif()
+	target_link_libraries(pcsx2-qt PRIVATE psxr_vr_qt psxr_vr_ini psxr_vr_coregame psxr_vr_flat psxr_vr_games psxr_libretro
+		psxr_vr_shell psxr_vr_stereo psxr_vr)
+endif()
+
 fixup_file_properties(pcsx2-qt)
 setup_main_executable(pcsx2-qt)
 

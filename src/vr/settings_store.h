@@ -85,10 +85,10 @@ private:
 /// section is its text before the first '/'; strings in quotes, '\\', '\n', '"' and a name's '='
 /// escaped). Read by Open, written whole (to a new file, then renamed) after every change. With
 /// no file it is the memory store. Thread-safe.
-class IniSettingsStore final : public SettingsStore {
+class IniFileSettingsStore final : public SettingsStore {
 public:
-    IniSettingsStore();
-    ~IniSettingsStore() override;
+    IniFileSettingsStore();
+    ~IniFileSettingsStore() override;
     /// Reads `path` (a missing file is an empty store) and saves there from now on. False: the
     /// file is there and could not be read (the store keeps what it had and still saves there).
     bool Open(const std::string& path);

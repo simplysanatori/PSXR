@@ -74,6 +74,8 @@ struct FrontendOptions
   bool keep_loaded = false;
   bool restore_signals = true;
   uint32_t max_api = VK_API_VERSION_1_4; // --api 1.2: what OpenXR runtimes take (SteamVR, xrmock)
+  /// PSXR qt-cores: more instance extensions, each where the loader has it (a window's surface: pcsx2-qt's Flat).
+  std::vector<std::string> instance_extensions;
 };
 
 /// Loads Vulkan, makes the instance and (not in --probe) the shared device; with `xr` through the OpenXR runtime,
@@ -143,6 +145,12 @@ struct RunHooks
   std::function<void(LibretroCore&)> stopped;
   /// After the run's summary lines, before the teardown: the last picture is still there. False fails the run.
   std::function<bool(LibretroCore&)> finished;
+  /// PSXR qt-cores: with no headset (StartVulkan without a runtime), each picture the core presents, as the headset
+  /// would get it (inside video_refresh; its semaphores are waited by whoever draws it, before this returns).
+  std::function<void(LibretroCore&, const VR::CoreFrame&)> presented;
+  /// PSXR qt-cores: the core's sound, interleaved stereo frames at `sample_rate` Hz (audio_sample(_batch), the
+  /// core's thread). Empty: counted only.
+  std::function<void(const int16_t* frames, size_t count, double sample_rate)> audio;
 };
 
 struct Session; // libretro_core.cpp
@@ -161,6 +169,12 @@ public:
   bool Join();
   /// The thread is done (the run ended, or the core never loaded).
   bool ThreadEnded() const { return ended; }
+  /// How the run ended, once the thread is done: the core's retro_load_game said no (a missing
+  /// disc), or it asked to shut down (RETRO_ENVIRONMENT_SHUTDOWN). `EndMessage`: what the core last
+  /// told the player, if anything (the reason to show).
+  bool LoadFailed() const { return load_failed; }
+  bool ShutdownAsked() const { return shutdown_asked; }
+  std::string EndMessage() const;
 
   // VR::CoreControl. Requests run on the core's thread between retro_run calls, Done there too; a request when
   // no core runs fails at once on the caller's thread.
@@ -175,6 +189,21 @@ public:
   bool FastForward() const override;
   /// Frames left of the Analog press (CoreCommand::Analog), for input_state.
   unsigned AnalogFrames() const { return analog_frames; }
+  /// PSXR qt-cores: the frontend's, inside audio_sample(_batch) (RunHooks::audio).
+  void Audio(const int16_t* frames, size_t count)
+  {
+    if (hooks.audio)
+      hooks.audio(frames, count, sample_rate);
+  }
+  /// The core's sample rate (its av info), for Audio.
+  double sample_rate = 44100.0;
+  /// PSXR qt-cores: the frontend's, inside video_refresh (RunHooks::presented).
+  bool HasPresented() const { return static_cast<bool>(hooks.presented); }
+  void Presented(const VR::CoreFrame& frame)
+  {
+    if (hooks.presented)
+      hooks.presented(*this, frame);
+  }
 
   // Input, from any thread.
   void SetPad(unsigned port, const PadState& state);
@@ -232,6 +261,10 @@ private:
   std::vector<Done> unload_done;   ///< reported after the teardown
   std::atomic<bool> running{false};
   std::atomic<bool> ended{false};
+  std::atomic<bool> load_failed{false};
+  std::atomic<bool> shutdown_asked{false};
+  mutable std::mutex end_mutex;
+  std::string end_message; ///< end_mutex
   std::atomic<bool> paused{false};
   std::atomic<bool> resumed{false}; ///< the pacing starts again from now
   std::atomic<bool> fast_forward{false};
@@ -239,6 +272,24 @@ private:
   uint64_t ff_frames = 0;
   uint64_t ff_pictures = 0; ///< pictures made for the headset when Fast Forward went on
   std::atomic<unsigned> analog_frames{0};
+public:
+  /// PSXR qt-cores: the game's discs as the core counts them (0: it doesn't say), and the one in.
+  std::atomic<unsigned> disk_count{0};
+  std::atomic<unsigned> disk_index{0};
+  /// Each disc's label as the core names it (the ext interface's get_image_label; empty: none).
+  std::vector<std::string> DiskLabels() const {
+    std::lock_guard lock(disk_mutex);
+    return disk_labels;
+  }
+  void SetDiskLabels(std::vector<std::string> labels) {
+    std::lock_guard lock(disk_mutex);
+    disk_labels = std::move(labels);
+  }
+private:
+  mutable std::mutex disk_mutex;
+  std::vector<std::string> disk_labels; ///< disk_mutex
+public:
+private:
   std::atomic<uint64_t> frames{0};
   std::atomic<const char*> console{""};
 

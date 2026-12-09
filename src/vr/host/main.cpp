@@ -87,7 +87,7 @@ std::unique_ptr<PSXR::VR::Audio::Output> s_audio;
 
 // --xr: the VR module's runtime and settings.
 std::unique_ptr<PSXR::VR::Runtime> s_xr;
-PSXR::VR::IniSettingsStore s_vr_settings; // memory only, unless --config names its file
+PSXR::VR::IniFileSettingsStore s_vr_settings; // memory only, unless --config names its file
 std::unique_ptr<PSXR::VR::VrShell> s_shell;
 
 // Games the menu started (Play), for the main thread.

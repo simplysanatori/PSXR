@@ -1,13 +1,15 @@
 #!/bin/bash
 # Installs a PSXR Dev build on the Steam Frame from the unpacked tarball this script is in: the program
-# to ~/Games/PSXR-Dev/app, its data folder at ~/.local/share/PSXR-Dev, and a "PSXR (Dev)" entry in the
-# Steam library with the Dev art (yellow DEV banner). Safe to run again: it updates the same entry and
-# leaves BIOS files, saves, states and launch.conf alone. It never starts a game.
+# (pcsx2-qt with the VR host, the PS1 and PSP cores) to ~/Games/PSXR-Dev/app, its data folder at
+# ~/.local/share/PSXR-Dev, and a "PSXR (Dev)" entry in the Steam library that runs psxr.sh, with the Dev art
+# (yellow DEV banner). Safe to run again: it updates the same entry and leaves settings, BIOS files, saves,
+# states and launch.conf alone. It never starts a game. tools/ holds psxr-vrhost, a test tool with no entry.
 #   ./install.sh [--dry-run] [--skip-steam]
 #     --dry-run     prints what it would copy and every Steam call, changes nothing
 #     --skip-steam  only the files (Steam need not be running)
-# Before the first game: put your PS2 BIOS in ~/.local/share/PSXR-Dev/system/pcsx2/bios (PS1: the BIOS file in
-# system/), then write ~/.local/share/PSXR-Dev/launch.conf (CONSOLE=ps2 and GAME=/path/to/game; psxr.sh has the rest).
+# Before the first game: put your PS2 BIOS in ~/.local/share/PSXR-Dev/ARMSX2/bios and the PS1 BIOS in
+# ARMSX2/system/. The game list's folders: Settings > Game List, or GAMES_DIR= in launch.conf before the first
+# start (psxr.sh has the rest).
 #
 # For a trial install these environment variables redirect it:
 #   PSXR_APP=DIR        where the program goes (default ~/Games/PSXR-Dev/app)
@@ -33,13 +35,13 @@ while [ $# -gt 0 ]; do
 done
 act() { if [ -n "$DRY" ]; then echo "[dry run] would run: $*"; else "$@"; fi; }
 
-[ -x "$HERE/bin/psxr-vrhost" ] && [ -f "$HERE/psxr.sh" ] || { echo "$HERE is not an unpacked PSXR tarball" >&2; exit 1; }
+[ -x "$HERE/bin/armsx2-qt" ] && [ -f "$HERE/psxr.sh" ] || { echo "$HERE is not an unpacked PSXR tarball" >&2; exit 1; }
 VERSION=$(head -n 1 "$HERE/VERSION" 2> /dev/null || echo dev)
 if pgrep -f "AppId=" > /dev/null 2>&1; then
   echo "A game is running from Steam. Quit it and run install.sh again." >&2
   exit 1
 fi
-if pgrep -f "^$DEST/bin/psxr-vrhost" > /dev/null 2>&1; then
+if pgrep -f "^$DEST/(bin/armsx2-qt|tools/psxr-vrhost)" > /dev/null 2>&1; then
   echo "PSXR is running. Quit it and run install.sh again." >&2
   exit 1
 fi
@@ -54,7 +56,7 @@ fi
 # ---- the program: each folder swapped whole, each file put in place in one step
 act mkdir -p "$DEST"
 if [ "$(readlink -f "$HERE")" != "$(readlink -f "$DEST")" ]; then
-  for d in bin lib pcsx2-resources ppsspp-assets art licenses; do
+  for d in bin lib tools ppsspp-assets art licenses; do
     [ -d "$HERE/$d" ] || continue
     if [ -n "$DRY" ]; then
       echo "[dry run] would copy $HERE/$d -> $DEST/$d"
@@ -67,12 +69,18 @@ if [ "$(readlink -f "$HERE")" != "$(readlink -f "$DEST")" ]; then
     if [ -n "$DRY" ]; then echo "[dry run] would copy $HERE/$f -> $DEST/$f"; else cp "$HERE/$f" "$DEST/$f.new" && mv "$DEST/$f.new" "$DEST/$f"; fi
   done
 fi
-act chmod +x "$DEST/psxr.sh" "$DEST/install.sh" "$DEST/bin/psxr-vrhost"
+act chmod +x "$DEST/psxr.sh" "$DEST/install.sh" "$DEST/bin/armsx2-qt" "$DEST/tools/psxr-vrhost" "$DEST/tools/psxr-vrhost.sh"
+# An older Dev build's folders that this one no longer has (the PS2 core's resources are bin/resources now).
+for old in pcsx2-resources; do
+  [ -e "$DEST/$old" ] && act rm -rf "$DEST/${old:?}"
+done
 
-# ---- the data folder: the cores find their resources under system/ (links into the program)
-act mkdir -p "$DATA/system/pcsx2/bios" "$DATA/saves" "$DATA/logs"
-act ln -sfn "$DEST/pcsx2-resources" "$DATA/system/pcsx2/resources"
-act ln -sfn "$DEST/ppsspp-assets" "$DATA/system/PPSSPP"
+# ---- the data folder: pcsx2-qt's ARMSX2/ (-datapath); the PS1 and PSP cores find their resources under
+# ARMSX2/system/, and psxr-vrhost's PS2 core its BIOS and resources under system/pcsx2/ (links)
+act mkdir -p "$DATA/ARMSX2/bios" "$DATA/ARMSX2/system/pcsx2" "$DATA/ARMSX2/saves" "$DATA/logs"
+act ln -sfn "$DEST/ppsspp-assets" "$DATA/ARMSX2/system/PPSSPP"
+act ln -sfn ../../bios "$DATA/ARMSX2/system/pcsx2/bios"
+act ln -sfn "$DEST/bin/resources" "$DATA/ARMSX2/system/pcsx2/resources"
 echo "installed PSXR $VERSION in $DEST (data: $DATA)"
 
 # ---- the Steam library entry and its Dev art
@@ -108,6 +116,10 @@ if [ -z "$SKIP_STEAM" ]; then
 fi
 
 echo
-[ -f "$DATA/launch.conf" ] || echo "Next: put the PS2 BIOS in $DATA/system/pcsx2/bios, the PS1 BIOS in $DATA/system, and write $DATA/launch.conf (CONSOLE=ps2, GAME=/path/to/game)."
+# An older Dev build's data (psxr-vrhost's system/ and saves/ at the top): left where it is, said once.
+for old in system saves; do
+  [ -d "$DATA/$old" ] && echo "Older Dev data in $DATA/$old: pcsx2-qt reads $DATA/ARMSX2/$old now (PS2 BIOS: $DATA/ARMSX2/bios). Move what you want to keep."
+done
+[ -n "$(ls -A "$DATA/ARMSX2/bios" 2> /dev/null)" ] || echo "Next: put the PS2 BIOS in $DATA/ARMSX2/bios and the PS1 BIOS in $DATA/ARMSX2/system."
 [ -z "$SKIP_STEAM" ] && echo "Steam library entry \"$NAME\" (appid $APPID) runs $DEST/psxr.sh."
 echo "PSXR $VERSION (Dev) is installed."

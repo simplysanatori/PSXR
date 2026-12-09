@@ -9,6 +9,7 @@
 
 #include <QtWidgets/QWidget>
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -38,10 +39,13 @@ class SettingsPage final : public QWidget
   Q_OBJECT
 
 public:
+  // Which of the sections' rows the page has (empty: all of them).
+  using RowFilter = std::function<bool(const UI::SettingRow&)>;
+
   // The rows of `sections`, in the table's order, under each section's name when there are more
   // than one.
   SettingsPage(StoreBridge* bridge, std::vector<UI::MenuSection> sections,
-               QWidget* parent = nullptr);
+               QWidget* parent = nullptr, RowFilter filter = {});
 
   // What the rows depend on besides the values: the game (its own values in Per-Game), its
   // console, the headset's controllers (Quest-only rows), what the runtime can do.
@@ -76,6 +80,7 @@ private:
 
   StoreBridge* m_bridge;
   std::vector<UI::MenuSection> m_sections;
+  RowFilter m_filter;
   UI::SettingState m_state;
   std::string m_game;
   std::vector<Row> m_rows;

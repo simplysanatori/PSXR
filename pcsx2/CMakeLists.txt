@@ -1945,6 +1945,12 @@ target_sources(PCSX2 PRIVATE
 	VR/GuestPatch.h
 	VR/GuestRam.cpp
 	VR/GuestRam.h
+	VR/PsxrFrameCalls.cpp
+	VR/PsxrFrameCalls.h
+	VR/PsxrHooks.cpp
+	VR/PsxrHooks.h
+	VR/PSXRImmersive.cpp
+	VR/PSXRImmersive.h
 	VR/VRProfileDB.cpp
 	VR/VRProfileDB.h
 )

@@ -20,6 +20,7 @@ Q_DECLARE_METATYPE(const GameList::Entry*);
 
 class GameListModel;
 class GameListSortModel;
+class QToolButton;
 class GameListRefreshThread;
 
 class GameListGridListView : public QListView
@@ -109,6 +110,14 @@ protected:
 	bool eventFilter(QObject* watched, QEvent* event) override;
 
 private:
+	// PSXR qt-cores: Azahar VR's system chips (citra_qt/game_list.cpp BuildSystemChips,
+	// UpdateSystemChips, ApplySystemFilter): All, PS1, PS2, PSP over the list, the row only once
+	// a PS1 or PSP game is listed, a chip only with games under it, the choice kept.
+	void buildSystemChips();
+	void updateSystemChips();
+	void applySystemFilter();
+	void retranslateSystemChips();
+
 	void loadTableHeaderState();
 	void applyTableHeaderDefaults();
 	void resetTableHeaderToDefault();
@@ -128,6 +137,12 @@ private:
 	Ui::EmptyGameListWidget m_empty_ui;
 
 	GameListRefreshThread* m_refresh_thread = nullptr;
+
+	// PSXR qt-cores: the system chips.
+	QWidget* m_chip_bar = nullptr;
+	QVector<QToolButton*> m_chips; ///< All, PS1, PS2, PSP
+	int m_system_filter = 0;       ///< the chip chosen (0: All)
+	bool m_has_other_games = false;
 
 	QMovie* m_background_movie = nullptr;
 	QPixmap m_background_pixmap;

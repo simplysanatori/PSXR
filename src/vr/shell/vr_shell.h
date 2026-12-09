@@ -35,6 +35,9 @@ struct ShellOptions {
     /// "PS2", "PSP"). Called on the XR thread: post it on. The shell has already asked the running
     /// core to unload.
     std::function<void(const std::string& path, const std::string& console)> play;
+    /// PSXR desktop: Switch to Flat (the Main tab's bar, and the VR or Flat chord): the host's
+    /// window takes the game. Called on the XR thread: post it on. Empty: the bar is locked.
+    std::function<void()> switch_to_flat;
 };
 
 /// The game the shell works for.
@@ -72,6 +75,14 @@ public:
     void SetThreeDCaps(std::function<ThreeDCaps()> caps);
     /// The Games tab's list (Games::GameLibrary), any thread.
     void SetGames(FrameXr::Menu::GamesList games);
+    /// PSXR desktop: a toast in front of the head for a short while ("Immersive Mode: On"); a
+    /// newer one replaces it. Any thread.
+    void ShowToast(const std::string& text);
+    /// The game stopped on its own (it could not start, or its core asked to shut down): back to
+    /// the Games tab, with `reason` as a toast when there is one. Any thread; after SetCore(null).
+    void GameEnded(const std::string& reason);
+    /// PSXR desktop: the menu closes at the next frame (the game went to Flat). Any thread.
+    void CloseMenu();
 
     void OnFrame(const FrameInput& in, FrameOverlay* out) override;
 

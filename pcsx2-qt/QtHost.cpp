@@ -65,6 +65,12 @@
 #include <cmath>
 #include <csignal>
 
+#ifdef PSXR_DESKTOP
+#include "PSXR/PsxrCoreHost.h"
+#include "PSXR/PsxrDesktop.h"
+#include "PSXR/PsxrGameList.h"
+#endif
+
 static constexpr u32 SETTINGS_SAVE_DELAY = 1000;
 static constexpr const char* RUNTIME_RESOURCES_URL =
 	"https://github.com/PCSX2/pcsx2-windows-dependencies/releases/download/runtime-resources/";
@@ -481,8 +487,12 @@ void EmuThread::startBackgroundControllerPollTimer()
 	if (m_background_controller_polling_timer->isActive())
 		return;
 
+	bool fast = FullscreenUI::IsInitialized();
+#ifdef PSXR_DESKTOP
+	fast |= PsxrCoreHost::Running(); // PSXR qt-cores: a PS1 or PSP game reads the pad every frame
+#endif
 	m_background_controller_polling_timer->start(
-		FullscreenUI::IsInitialized() ? FULLSCREEN_UI_CONTROLLER_POLLING_INTERVAL : BACKGROUND_CONTROLLER_POLLING_INTERVAL);
+		fast ? FULLSCREEN_UI_CONTROLLER_POLLING_INTERVAL : BACKGROUND_CONTROLLER_POLLING_INTERVAL);
 }
 
 void EmuThread::stopBackgroundControllerPollTimer()
@@ -925,6 +935,9 @@ void Host::OnVMStarted()
 
 void Host::OnVMDestroyed()
 {
+#ifdef PSXR_DESKTOP
+	PsxrDesktop::GameChanged({});
+#endif
 	emit g_emu_thread->onVMStopped();
 	g_emu_thread->startBackgroundControllerPollTimer();
 }
@@ -951,6 +964,9 @@ void Host::OnVMResumed()
 void Host::OnGameChanged(const std::string& title, const std::string& elf_override, const std::string& disc_path,
 	const std::string& disc_serial, u32 disc_crc, u32 current_crc)
 {
+#ifdef PSXR_DESKTOP
+	PsxrDesktop::GameChanged(disc_serial); // PSXR: the game's own VR values and 3D
+#endif
 	emit g_emu_thread->onGameChanged(QString::fromStdString(title), QString::fromStdString(elf_override),
 		QString::fromStdString(disc_path), QString::fromStdString(disc_serial), disc_crc, current_crc);
 }
@@ -2043,6 +2059,14 @@ std::unique_ptr<ProgressCallback> Host::CreateHostProgressCallback()
 //////////////////////////////////////////////////////////////////////////
 
 BEGIN_HOTKEY_LIST(g_host_hotkeys)
+#ifdef PSXR_DESKTOP
+// PSXR: the owner's name (2026-12-09); the headset's View then L3 does the same.
+DEFINE_HOTKEY("ToggleImmersiveMode", TRANSLATE_NOOP("Hotkeys", "Graphics"), TRANSLATE_NOOP("Hotkeys", "Toggle Immersive Mode"),
+	[](s32 pressed) {
+		if (!pressed)
+			PsxrDesktop::ToggleImmersiveMode();
+	})
+#endif
 END_HOTKEY_LIST()
 
 
@@ -2514,6 +2538,10 @@ int main(int argc, char* argv[])
 	// Start up the CPU thread.
 	QtHost::HookSignals();
 	EmuThread::start();
+#ifdef PSXR_DESKTOP
+	// PSXR: the settings store over PCSX2.ini, and VR before any game starts unless Flat is on.
+	PsxrDesktop::Initialize();
+#endif
 
 	// Optionally run setup wizard. When launching straight into Big Picture mode (controller-only
 	// / couch play), skip the mouse-and-keyboard Qt wizard and let the controller-navigable
@@ -2579,6 +2607,23 @@ int main(int argc, char* argv[])
 #endif
 	}
 
+#ifdef PSXR_DESKTOP
+	// PSXR: a PS1 or PSP game on the command line goes to its core's slot (detected as the Games tab
+	// detects it), with -statefile as that core's state; a PS2 game boots PCSX2's VM as before.
+	if (autoboot && !autoboot->filename.empty() && autoboot->elf_override.empty() &&
+		autoboot->source_type.value_or(CDVD_SourceType::Iso) == CDVD_SourceType::Iso)
+	{
+		const std::string console = PsxrGameList::DetectConsole(autoboot->filename);
+		if (console == "PS1" || console == "PSP")
+		{
+			Console.WriteLnFmt("PSXR: command line: {} game {}{}{}", console, autoboot->filename,
+				autoboot->save_state.empty() ? "" : ", state ", autoboot->save_state);
+			g_main_window->startPsxrCoreGame(autoboot->filename, console, autoboot->save_state);
+			autoboot.reset();
+		}
+	}
+#endif
+
 	// Skip the update check if we're booting a game directly.
 	if (autoboot)
 		g_emu_thread->startVM(std::move(autoboot));
@@ -2594,6 +2639,9 @@ int main(int argc, char* argv[])
 shutdown_and_exit:
 	// Shutting down.
 	EmuThread::stop();
+#ifdef PSXR_DESKTOP
+	PsxrDesktop::Shutdown(); // the GS is gone: the XR session and its device next
+#endif
 	if (g_main_window)
 	{
 		g_main_window->close();

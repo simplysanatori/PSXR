@@ -3466,6 +3466,8 @@ void GSDeviceVK::Destroy()
 	// frontend stopped sampling at context_destroy.
 	if (VKLibretro::Active || GSHeadless::IsEnabled())
 	{
+		if (VKLibretro::ForPsxrHost()) // PSXR desktop: pcsx2-qt's VR host lets go of the backbuffers first
+			VKLibretro::NotifyClosing();
 		WaitForGPUIdle();
 		for (std::unique_ptr<GSTextureVK>& bb : s_libretro_bb)
 			bb.reset();
@@ -3535,6 +3537,17 @@ void GSDeviceVK::Destroy()
 
 bool GSDeviceVK::UpdateWindow()
 {
+	if (VKLibretro::ForPsxrHost())
+	{
+		// PSXR desktop: the GS has no surface, but the host's window changes all the same (full
+		// screen and back: pcsx2-qt waits for it before a dialog or a shutdown). The Flat presenter
+		// gets the new window; the GS stays swapchain-less (GSRenderer sizes its canvas again).
+		if (!AcquireWindow(false))
+			return false;
+		VKLibretro::NoteHostWindow(m_window_info);
+		m_window_info.type = m_window_info.pending_type = WindowInfo::Type::Surfaceless;
+		return true;
+	}
 	DestroySurface();
 
 	if (!AcquireWindow(false))
@@ -4222,8 +4235,20 @@ bool GSDeviceVK::CreateDeviceAndSwapChain()
 		return false;
 	}
 
+	// PSXR desktop: pcsx2-qt's VR host turns VKLibretro on with no frontend to wrap the loader, and
+	// a device before this one may have unloaded the library: wrap it now (once; a no-op if done).
+	if (VKLibretro::ForPsxrHost())
+		VKLibretro::InstallWraps();
+
 	if (!AcquireWindow(true))
 		return false;
+	// PSXR desktop: pcsx2-qt still has its window while the headset shows the game; the GS draws
+	// for VKLibretro with no surface (the headset's instance has no window system extensions).
+	if (VKLibretro::ForPsxrHost())
+	{
+		VKLibretro::NoteHostWindow(m_window_info); // the host's Flat presenter draws into it
+		m_window_info.type = m_window_info.pending_type = WindowInfo::Type::Surfaceless;
+	}
 	m_window_system = GetWindowSystemExtensions(m_window_info);
 
 	// Libretro context sharing: the VkInstance comes from the frontend's
@@ -7673,10 +7698,43 @@ bool GSDeviceVK::CompileImGuiPipeline()
 	return true;
 }
 
+// PSXR: where the last frame's OSD (ImGui) was drawn, in its pixels: PsxrDepthDraw marks those
+// rectangles at the screen plane in the depth canvas, so Z-Buffer 3D leaves messages and menus
+// flat and readable instead of bending them with the game under them.
+static std::vector<GSVector4> s_psxr_imgui_rects;
+
+static void PsxrNoteImGuiRects(const ImDrawData* draw_data)
+{
+	s_psxr_imgui_rects.clear();
+	for (int l = 0; l < draw_data->CmdLists.Size; l++)
+	{
+		const ImDrawList* list = draw_data->CmdLists[l];
+		for (const ImDrawCmd& cmd : list->CmdBuffer)
+		{
+			float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+			for (u32 i = 0; i < cmd.ElemCount; i++)
+			{
+				const ImDrawVert& v = list->VtxBuffer[list->IdxBuffer[cmd.IdxOffset + i] + cmd.VtxOffset];
+				x0 = std::min(x0, v.pos.x);
+				y0 = std::min(y0, v.pos.y);
+				x1 = std::max(x1, v.pos.x);
+				y1 = std::max(y1, v.pos.y);
+			}
+			x0 = std::max(x0, cmd.ClipRect.x);
+			y0 = std::max(y0, cmd.ClipRect.y);
+			x1 = std::min(x1, cmd.ClipRect.z);
+			y1 = std::min(y1, cmd.ClipRect.w);
+			if (x1 > x0 && y1 > y0 && s_psxr_imgui_rects.size() < 256)
+				s_psxr_imgui_rects.emplace_back(x0, y0, x1, y1);
+		}
+	}
+}
+
 void GSDeviceVK::RenderImGui()
 {
 	ImGui::Render();
 	const ImDrawData* draw_data = ImGui::GetDrawData();
+	PsxrNoteImGuiRects(draw_data); // PSXR depth: the OSD stays at the screen
 	if (draw_data->CmdLists.Size == 0)
 		return;
 
@@ -7726,7 +7784,7 @@ void GSDeviceVK::RenderImGui()
 		py = phys_h * 0.5f - y;
 	};
 
-	const bool meta_stereo = GSConfig.StereoMode == GSStereoMode::Meta && GSConfig.StereoMetaReady;
+	const bool meta_stereo = GSImGuiPerEye(); // PSXR: a VR frontend's packed eyes too
 	const int eye_count = meta_stereo ? 2 : 1;
 	for (int pass = 0; pass < draw_data->CmdLists.Size * eye_count; pass++)
 	{
@@ -12696,6 +12754,16 @@ void main()
 		SetUtilityPushConstants(k, sizeof(k));
 		DoStretchRect(static_cast<GSTextureVK*>(q.depth), q.uv, canvas.get(), q.canvas, m_psxr_depth_pipeline,
 			Nearest, false);
+	}
+	// PSXR: the OSD's rectangles at 1.0, the near plane the host keeps at the screen (as the game's
+	// HUD): the messages and menus drawn over the picture are not shifted by its depth.
+	for (const GSVector4& r : s_psxr_imgui_rects)
+	{
+		const float k[4] = {0.0f, 1.0f, 0.0f, 0.0f};
+		SetUtilityPushConstants(k, sizeof(k));
+		DoStretchRect(static_cast<GSTextureVK*>(quads.front().depth), GSVector4(0.0f, 0.0f, 1.0f, 1.0f), canvas.get(),
+			r.min(GSVector4(static_cast<float>(pres.x), static_cast<float>(pres.y)).xyxy()).max(GSVector4::zero()),
+			m_psxr_depth_pipeline, Nearest, false);
 	}
 	EndRenderPass();
 	m_psxr_depth_drawn = true;

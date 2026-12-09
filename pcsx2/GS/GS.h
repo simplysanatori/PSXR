@@ -68,6 +68,15 @@ u32 GSClearShaderCacheOnGSThread();
 
 bool GSopen(const Pcsx2Config::GSOptions& config, GSRendererType renderer, u8* basemem,
 	GSVSyncMode vsync_mode, bool allow_present_throttle);
+// PSXR: the OSD (ImGui) is drawn once per eye: Meta's stereo, and a VR frontend's packed Full SBS
+// canvas (VKLibretro, Geometry 3D), where it would otherwise sit in the left eye only. ImGui's
+// display is then one eye wide.
+bool GSImGuiPerEye();
+
+// PSXR desktop: a new device for the running game, its GS state kept (Flat <-> VR in pcsx2-qt).
+// `between` runs on the GS thread once the old device is gone, before the new one is made. GS
+// thread only.
+bool GSSwitchDevice(std::function<void()> between);
 bool GSreopen(bool recreate_device, bool recreate_renderer, GSRendererType new_renderer,
 	std::optional<const Pcsx2Config::GSOptions*> old_config);
 void GSreset(bool hardware_reset);

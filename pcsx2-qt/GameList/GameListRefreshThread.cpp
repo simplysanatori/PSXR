@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0+
 
 #include "GameListRefreshThread.h"
+#ifdef PSXR_DESKTOP
+#include "PSXR/PsxrGameList.h"
+#endif
 
 #include "pcsx2/GameList.h"
 #include "pcsx2/Host.h"
@@ -119,6 +122,9 @@ void GameListRefreshThread::cancel()
 void GameListRefreshThread::run()
 {
 	GameList::Refresh(m_invalidate_cache, false, &m_progress);
+#ifdef PSXR_DESKTOP
+	PsxrGameList::Rescan(); // PSXR qt-cores: the PS1 and PSP games of the same folders
+#endif
 	emit refreshComplete();
 }
 

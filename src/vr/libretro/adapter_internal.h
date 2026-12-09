@@ -88,6 +88,9 @@ struct Vk
   // Recursive: ARMSX2 calls lock_queue, then the vkQueueSubmit it got from us, which locks again.
   PSXR::VR::QueueLock own_queue_lock;
   PSXR::VR::QueueLock* queue_lock = &own_queue_lock; // --xr: the runtime's, shared with the XR thread
+  // PSXR qt-cores: the family's second queue, the Flat window's presents (pcsx2-qt): a core's
+  // vkDeviceWaitIdle takes its lock too.
+  PSXR::VR::QueueLock second_queue_lock;
 };
 extern Vk s_vk;
 
@@ -97,6 +100,16 @@ struct QueueGuard
   ~QueueGuard() { s_vk.queue_lock->Unlock(); }
   QueueGuard(const QueueGuard&) = delete;
   QueueGuard& operator=(const QueueGuard&) = delete;
+};
+
+// PSXR qt-cores: every queue of the device, for vkDeviceWaitIdle (the shared one and the second).
+struct DeviceGuard
+{
+  DeviceGuard() { s_vk.second_queue_lock.Lock(); }
+  ~DeviceGuard() { s_vk.second_queue_lock.Unlock(); }
+  DeviceGuard(const DeviceGuard&) = delete;
+  DeviceGuard& operator=(const DeviceGuard&) = delete;
+  QueueGuard shared;
 };
 
 extern std::map<std::string, unsigned> s_validation_errors;   // per core tag

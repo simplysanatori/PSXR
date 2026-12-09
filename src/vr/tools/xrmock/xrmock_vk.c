@@ -70,6 +70,7 @@ static XrResult XRAPI_CALL vkCreateInstanceXr(XrInstance i, const XrVulkanInstan
     }
     *vr = create(ci->vulkanCreateInfo, ci->vulkanAllocator, out);
     gInstance = *out;
+    gGdpa = NULL; // PSXR desktop: a second instance in the process (VR again after Flat) has its own
     return XR_SUCCESS;
 }
 
@@ -89,6 +90,7 @@ static XrResult XRAPI_CALL vkCreateDeviceXr(XrInstance i, const XrVulkanDeviceCr
     PFN_vkCreateDevice create = (PFN_vkCreateDevice)ci->pfnGetInstanceProcAddr(gInstance, "vkCreateDevice");
     *vr = create(ci->vulkanPhysicalDevice, ci->vulkanCreateInfo, ci->vulkanAllocator, out);
     gDevice = *out;
+    gGdpa = NULL; // the new device's dispatch
     return XR_SUCCESS;
 }
 

@@ -214,7 +214,7 @@ std::string Unescape(const std::string& text, size_t& pos, char stop) {
 
 } // namespace
 
-std::string IniSettingsStore::Format(const std::map<std::string, SettingValue>& values) {
+std::string IniFileSettingsStore::Format(const std::map<std::string, SettingValue>& values) {
     std::map<std::string, std::vector<std::pair<std::string, const SettingValue*>>> sections;
     for (const auto& [key, value] : values) {
         const size_t slash = key.find('/');
@@ -246,7 +246,7 @@ std::string IniSettingsStore::Format(const std::map<std::string, SettingValue>& 
     return out;
 }
 
-std::map<std::string, SettingValue> IniSettingsStore::Parse(const std::string& text) {
+std::map<std::string, SettingValue> IniFileSettingsStore::Parse(const std::string& text) {
     std::map<std::string, SettingValue> values;
     std::istringstream in{text};
     std::string line, section;
@@ -292,15 +292,15 @@ std::map<std::string, SettingValue> IniSettingsStore::Parse(const std::string& t
     return values;
 }
 
-IniSettingsStore::IniSettingsStore() {
+IniFileSettingsStore::IniFileSettingsStore() {
     save_id = memory.Subscribe("", [this](const std::string&, const SettingValue&) { Save(); });
 }
 
-IniSettingsStore::~IniSettingsStore() {
+IniFileSettingsStore::~IniFileSettingsStore() {
     memory.Unsubscribe(save_id);
 }
 
-bool IniSettingsStore::Open(const std::string& file) {
+bool IniFileSettingsStore::Open(const std::string& file) {
     {
         std::scoped_lock lock{save_mutex};
         path.clear(); // no saves while the file's own values come in
@@ -323,7 +323,7 @@ bool IniSettingsStore::Open(const std::string& file) {
     return ok;
 }
 
-bool IniSettingsStore::Save() const {
+bool IniFileSettingsStore::Save() const {
     std::scoped_lock lock{save_mutex};
     if (path.empty()) {
         return true;

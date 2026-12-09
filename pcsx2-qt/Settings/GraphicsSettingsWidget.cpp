@@ -1227,6 +1227,13 @@ void GraphicsSettingsWidget::onClearShaderCacheClicked()
 void GraphicsSettingsWidget::setupStereoscopyTab()
 {
 	setupTab(m_stereo, tr("Stereoscopy"));
+#ifdef PSXR_DESKTOP
+	// PSXR: Mode, Dominant Eye, Swap Eyes, Separation and Convergence are PSXR's 3D rows now (the VR
+	// page sets them for the headset and Flat 3D), and the convergence cycle has no hotkey: those do
+	// nothing here and are hidden. The per-game fixes below stay (owner 2026-12-09).
+	m_stereo.stereoOutputGroup->setVisible(false);
+	m_stereo.stereoDepthGroup->setVisible(false);
+#endif
 	SettingsInterface* sif = dialog()->getSettingsInterface();
 	MemorySettingsInterface defaults;
 	SettingsSaveWrapper save(defaults);
@@ -1372,7 +1379,12 @@ void GraphicsSettingsWidget::setupStereoscopyTab()
 void GraphicsSettingsWidget::updateStereoscopyOptions()
 {
 	Pcsx2Config::GSOptions options;
+#ifdef PSXR_DESKTOP
+	// PSXR's own 3D picks the mode (the VR page): the fixes here always apply to it.
+	options.StereoMode = GSStereoMode::FullSideBySide;
+#else
 	options.StereoMode = dialog()->getEffectiveStringValue("EmuCore/GS", "StereoMode", "Off") == "Off" ? GSStereoMode::Off : GSStereoMode::HalfSideBySide;
+#endif
 	options.StereoPackedEnable = dialog()->getEffectiveBoolValue("EmuCore/GS", "StereoPackedEnable", true);
 	options.StereoUiDetectMode = dialog()->getEffectiveIntValue("EmuCore/GS", "StereoUiDetectMode", 2);
 	for (QWidget* widget : findChildren<QWidget*>())

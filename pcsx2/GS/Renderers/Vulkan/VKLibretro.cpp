@@ -26,6 +26,8 @@ namespace VKLibretro
 	static PFN_vkGetDeviceProcAddr s_vkGetDeviceProcAddr_org;
 	static PFN_vkCreateDevice s_vkCreateDevice_org;
 	static PFN_vkQueueSubmit s_vkQueueSubmit_org;
+	static PFN_vkQueueWaitIdle s_vkQueueWaitIdle_org;
+	static PFN_vkDeviceWaitIdle s_vkDeviceWaitIdle_org;
 
 	static void AddNameUnique(std::vector<const char*>& list, const char* value)
 	{
@@ -105,6 +107,28 @@ namespace VKLibretro
 		return res;
 	}
 
+	// The waits use the queue too (vkDeviceWaitIdle every queue of the device): under the same lock,
+	// so a present on the frontend's thread (pcsx2-qt's Flat presenter) never overlaps them.
+	static VKAPI_ATTR VkResult VKAPI_CALL vkQueueWaitIdle_libretro(VkQueue queue)
+	{
+		if (s_hw_render)
+			s_hw_render->lock_queue(s_hw_render->handle);
+		const VkResult res = s_vkQueueWaitIdle_org(queue);
+		if (s_hw_render)
+			s_hw_render->unlock_queue(s_hw_render->handle);
+		return res;
+	}
+
+	static VKAPI_ATTR VkResult VKAPI_CALL vkDeviceWaitIdle_libretro(VkDevice device)
+	{
+		if (s_hw_render)
+			s_hw_render->lock_queue(s_hw_render->handle);
+		const VkResult res = s_vkDeviceWaitIdle_org(device);
+		if (s_hw_render)
+			s_hw_render->unlock_queue(s_hw_render->handle);
+		return res;
+	}
+
 	static VKAPI_ATTR PFN_vkVoidFunction Intercept(PFN_vkVoidFunction fptr, const char* pName);
 
 	static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr_libretro(VkDevice device, const char* pName)
@@ -141,11 +165,24 @@ namespace VKLibretro
 			s_vkQueueSubmit_org = reinterpret_cast<PFN_vkQueueSubmit>(fptr);
 			return reinterpret_cast<PFN_vkVoidFunction>(vkQueueSubmit_libretro);
 		}
+		if (!std::strcmp(pName, "vkQueueWaitIdle"))
+		{
+			s_vkQueueWaitIdle_org = reinterpret_cast<PFN_vkQueueWaitIdle>(fptr);
+			return reinterpret_cast<PFN_vkVoidFunction>(vkQueueWaitIdle_libretro);
+		}
+		if (!std::strcmp(pName, "vkDeviceWaitIdle"))
+		{
+			s_vkDeviceWaitIdle_org = reinterpret_cast<PFN_vkDeviceWaitIdle>(fptr);
+			return reinterpret_cast<PFN_vkVoidFunction>(vkDeviceWaitIdle_libretro);
+		}
 		return fptr;
 	}
 
 	void InstallWraps()
 	{
+		// PSXR desktop: pcsx2-qt may switch to VR more than once; wrapping the wrapper would recurse.
+		if (vkGetInstanceProcAddr == vkGetInstanceProcAddr_libretro)
+			return;
 		s_vkGetInstanceProcAddr_org = vkGetInstanceProcAddr;
 		vkGetInstanceProcAddr = vkGetInstanceProcAddr_libretro;
 	}
@@ -167,8 +204,83 @@ namespace VKLibretro
 	static u64 s_frame_consumed = 0;
 	static bool s_pacing = false;
 
+	static FrameSink s_sink = nullptr;
+	static void* s_sink_opaque = nullptr;
+
+	void SetFrameSink(FrameSink sink, void* opaque)
+	{
+		std::lock_guard<std::mutex> lock(s_frame_mutex);
+		s_sink = sink;
+		s_sink_opaque = opaque;
+	}
+
+	static HostWindowSink s_window_sink = nullptr;
+	static WindowInfo s_host_window; // s_frame_mutex
+
+	void SetHostWindowSink(HostWindowSink sink)
+	{
+		std::lock_guard<std::mutex> lock(s_frame_mutex);
+		s_window_sink = sink;
+	}
+
+	void NoteHostWindow(const WindowInfo& window)
+	{
+		HostWindowSink sink;
+		{
+			std::lock_guard<std::mutex> lock(s_frame_mutex);
+			sink = s_window_sink;
+			s_host_window = window;
+		}
+		if (sink)
+			sink(window);
+	}
+
+	void NoteHostWindowSize(u32 width, u32 height, float scale)
+	{
+		WindowInfo window;
+		{
+			std::lock_guard<std::mutex> lock(s_frame_mutex);
+			s_host_window.surface_width = width;
+			s_host_window.surface_height = height;
+			s_host_window.surface_scale = scale;
+			window = s_host_window;
+		}
+		NoteHostWindow(window);
+	}
+
+	bool ForPsxrHost()
+	{
+		std::lock_guard<std::mutex> lock(s_frame_mutex);
+		return Active && s_sink != nullptr;
+	}
+
+	void NotifyClosing()
+	{
+		FrameSink sink;
+		void* opaque;
+		{
+			std::lock_guard<std::mutex> lock(s_frame_mutex);
+			sink = s_sink;
+			opaque = s_sink_opaque;
+		}
+		if (sink)
+			sink(Frame{}, opaque);
+	}
+
 	void PublishFrame(const Frame& frame)
 	{
+		{
+			// PSXR desktop: straight to pcsx2-qt's VR host, on this (the GS) thread.
+			FrameSink sink;
+			void* opaque;
+			{
+				std::lock_guard<std::mutex> lock(s_frame_mutex);
+				sink = s_sink;
+				opaque = s_sink_opaque;
+			}
+			if (sink)
+				sink(frame, opaque);
+		}
 		std::unique_lock<std::mutex> lock(s_frame_mutex);
 		s_frame = frame;
 		s_frame_serial++;

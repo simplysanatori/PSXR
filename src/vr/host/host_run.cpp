@@ -4,8 +4,8 @@
 // PSXR: split from src/vr/host/libretro_test_host.cpp
 
 #include "host_run.h"
+#include "core_game.h"
 
-#include "vr/diorama/diorama_settings.h"
 #include "vr/session.h"
 #include "vr/stereo/stereo_screen.h"
 
@@ -412,10 +412,7 @@ bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std
   if (spec.png.size() > 4)
     check.prefix = spec.png.substr(0, spec.png.size() - 4) + "-ctl";
 
-  // PSXR host3d: the 3D (vr/stereo/stereo_screen.h), polled after each frame for the core's read-backs.
-  VR::StereoScreen* three_d = nullptr;
   Libretro::RunHooks hooks;
-  // One writer of the pad: press= and the controllers (through the shell) together.
   hooks.before_frame = [&](LibretroCore& core, unsigned frame) {
     // PSXR ps2-immersive: pose=FRAME:YAW:PITCH, the head from that frame on (the latest one started).
     for (auto it = spec.poses.rbegin(); it != spec.poses.rend(); ++it)
@@ -428,22 +425,8 @@ bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std
         break;
       }
     }
-    if (spec.presses.empty() && !shell)
-      return;
-    Libretro::PadState pad{};
-    if (!spec.presses.empty())
-      pad.buttons = static_cast<uint16_t>(PressedMask(spec, frame));
-    if (shell)
-    {
-      const VR::ShellPad from = shell->Pad();
-      pad.buttons |= static_cast<uint16_t>(from.joypad);
-      std::memcpy(pad.analog, from.analog, sizeof(pad.analog));
-    }
-    core.SetPad(0, pad);
   };
   hooks.after_frame = [&](LibretroCore& core) {
-    if (three_d)
-      three_d->Poll();
     const unsigned frame = static_cast<unsigned>(core.Frames());
     if (!spec.state.empty() && frame == spec.state_at)
       core.SaveState(spec.state);
@@ -465,105 +448,36 @@ bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std
     return image_ok;
   };
 
-  // The game's key for per-game settings, states and screenshots: its serial, else its file's name.
-  const VR::ShellGame game = VR::GameFor(spec.run.game, states_dir);
-  // PSXR vr-stereo: Geometry 3D from the settings into the core's start options, its later changes and the shell's
-  // stereo event to the core.
-  Libretro::RunOptions run = spec.run;
-  std::unique_ptr<VR::StereoScreen> stereo;
-  if (xr && xr->Settings())
-  {
-    // The console from the core's file (its name says it only once loaded).
-    const std::string file = spec.run.core.substr(spec.run.core.find_last_of('/') + 1);
-    const char* console = file.find("ppsspp") != std::string::npos ? "PSP" :
-                          file.find("ps1") != std::string::npos || file.find("duckstation") != std::string::npos ?
-                                                                     "PS1" :
-                                                                     "PS2";
-    // A headset shows each eye its own picture: the cores may send two (PPSSPP draws its stereo only then).
-    if (run.vr_status == 0)
-      run.vr_status = RETRO_VIDEO_VIEWS_STATUS_PRESENTS | RETRO_VIDEO_VIEWS_STATUS_STEREO;
-    stereo = std::make_unique<VR::StereoScreen>(*xr->Settings(), game.key, console);
-    stereo->AddStartOptions(&run.options);
-    stereo->SetZBufferSink([xr](const VR::ZBufferSettings& z) { xr->SetZBuffer(z); });
-    stereo->SetMaxShift([xr] { return xr->MaxShift(); });
-  }
-  // PSXR diorama: psxr_layers from the settings and the core's `<prefix>_has_3d` (read again every
-  // 60 frames: a core may declare its options again once it knows the game).
-  std::unique_ptr<VR::Diorama::DioramaOptions> diorama;
-  if (xr && xr->Settings())
-    diorama = std::make_unique<VR::Diorama::DioramaOptions>(*xr->Settings(), game.key);
-  if (diorama)
-  {
-    const auto after = hooks.after_frame;
-    hooks.after_frame = [after, d = diorama.get()](LibretroCore& core) {
-      if (after)
-        after(core);
-      if (core.Frames() % 60 == 1)
-        d->Poll();
+  // The game's wiring (its key, 3D, Diorama, the shell's pad and menu): core_game.h.
+  CoreGameOptions options;
+  options.run = spec.run;
+  options.xr = xr;
+  options.shell = shell;
+  options.states_dir = states_dir;
+  // press= and the controllers write the pad together.
+  if (!spec.presses.empty())
+    options.pad = [&spec](unsigned frame) {
+      Libretro::PadState pad{};
+      pad.buttons = static_cast<uint16_t>(PressedMask(spec, frame));
+      return pad;
     };
-  }
-  LibretroCore core(run, hooks);
-  if (diorama)
-    diorama->Attach([&core](const std::string& k, const std::string& v) { return core.SetOption(k, v); },
-                    [&core] {
-                      std::vector<VR::Diorama::CoreOptionInfo> out;
-                      for (const Libretro::CoreOption& o : core.Options())
-                        out.push_back({o.key, core.OptionValue(o.key)});
-                      return out;
-                    });
-  if (stereo)
-  {
-    VR::StereoScreen::CoreAccess access;
-    access.set = [&core](const std::string& k, const std::string& v) { return core.SetOption(k, v); };
-    access.values = [&core](const std::string& k) {
-      for (const Libretro::CoreOption& o : core.Options())
-        if (o.key == k)
-          return o.values;
-      return std::vector<std::string>{};
-    };
-    access.read_back = [&core](const std::string& k) { return core.ReadBack(k); };
-    const unsigned base_status = run.vr_status;
-    access.set_hmd = [&core, base_status](bool hmd) {
-      const unsigned want = hmd ? (base_status | RETRO_VIDEO_VIEWS_STATUS_PRESENTS | RETRO_VIDEO_VIEWS_STATUS_STEREO |
-                                   RETRO_VIDEO_VIEWS_STATUS_HMD) :
-                                  base_status;
-      if (core.ViewsStatus() != want)
-        core.SetViewsStatus(want);
-    };
-    stereo->Attach(std::move(access));
-    three_d = stereo.get();
-    if (shell)
-    {
-      shell->SetStereoToggle([s = stereo.get()] { Log("stereo event: %s", VR::ToString(s->Toggle())); });
-      shell->SetThreeDCaps([s = stereo.get()] { return s->Caps(); });
-    }
-  }
-  if (xr)
-    xr->SetGame(game.key);
-  if (shell)
-    shell->SetCore(&core, game);
-  core.Start();
+  CoreGame game(std::move(options), hooks);
+  LibretroCore& core = game.Core();
+  game.Start();
   DriveControl(core, spec, check);
-  const bool ok = core.Join();
-  if (shell)
-    shell->SetCore(nullptr, {});
-  if (shell)
+  const bool ok = game.Join();
+  // A game that couldn't start (a missing disc) or whose core asked to stop: back to the Games tab
+  // with the core's reason, not a black screen.
+  if (core.LoadFailed() || core.ShutdownAsked())
   {
-    shell->SetStereoToggle({});
-    shell->SetThreeDCaps({});
+    std::string reason = core.EndMessage();
+    if (reason.empty() && core.LoadFailed())
+      reason = "The game could not start."; // draft
+    Log("%s%s%s", core.LoadFailed() ? "the game could not start" : "the core stopped the game",
+        reason.empty() ? "" : ": ", reason.c_str());
+    if (shell)
+      shell->GameEnded(reason);
   }
-  three_d = nullptr;
-  if (stereo)
-  {
-    stereo->Attach(VR::StereoScreen::CoreAccess{});
-    stereo->SetZBufferSink({});
-  }
-  if (xr)
-    xr->SetZBuffer({});
-  if (diorama)
-    diorama->Attach({}, {});
-  if (xr)
-    xr->SetGame({});
   return ok;
 }
 

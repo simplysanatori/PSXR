@@ -4,6 +4,9 @@
 #include "GameListModel.h"
 #include "QtHost.h"
 #include "QtUtils.h"
+#ifdef PSXR_DESKTOP
+#include "PSXR/PsxrGameList.h"
+#endif
 #include "common/FileSystem.h"
 #include "common/Path.h"
 #include "common/StringUtil.h"
@@ -18,7 +21,7 @@
 #include <QtGui/QPainter>
 
 static constexpr std::array<const char*, GameListModel::Column_Count> s_column_names = {
-	{"Type", "Code", "Title", "File Title", "CRC", "Time Played", "Last Played", "Size", "Region", "Compatibility", "Cover"}};
+	{"Type", "Code", "Title", "File Title", "CRC", "Time Played", "Last Played", "Size", "Region", "Compatibility", "Cover", "System"}};
 
 static constexpr int COVER_ART_WIDTH = 350;
 static constexpr int COVER_ART_HEIGHT = 512;
@@ -194,6 +197,51 @@ void GameListModel::invalidateCoverForPath(const std::string& path)
 			return;
 		}
 	}
+	for (size_t i = 0; i < m_other_entries.size(); i++)
+	{
+		if (m_other_entries[i].path == path)
+		{
+			const QModelIndex mi(index(static_cast<int>(count + i), Column_Cover));
+			emit dataChanged(mi, mi, {Qt::DecorationRole});
+			return;
+		}
+	}
+}
+
+const GameList::Entry* GameListModel::entryAt(int row) const
+{
+	const int base = static_cast<int>(GameList::GetEntryCount());
+	if (row < 0)
+		return nullptr;
+	if (row < base)
+		return GameList::GetEntryByIndex(row);
+	const size_t other = static_cast<size_t>(row - base);
+	return other < m_other_entries.size() ? &m_other_entries[other] : nullptr;
+}
+
+int GameListModel::systemAt(int row) const
+{
+	const int base = static_cast<int>(GameList::GetEntryCount());
+	if (row >= base && static_cast<size_t>(row - base) < m_other_systems.size())
+		return m_other_systems[static_cast<size_t>(row - base)];
+	return 1; // PsxrGameList::System::PS2
+}
+
+bool GameListModel::isHiddenRow(int row) const
+{
+#ifdef PSXR_DESKTOP
+	if (row < static_cast<int>(GameList::GetEntryCount()))
+	{
+		const GameList::Entry* e = GameList::GetEntryByIndex(row);
+		return e && e->type == GameList::EntryType::PS1Disc;
+	}
+#endif
+	return false;
+}
+
+bool GameListModel::hasOtherSystems() const
+{
+	return !m_other_entries.empty();
 }
 
 int GameListModel::getCoverArtWidth() const
@@ -213,7 +261,7 @@ int GameListModel::getCoverArtSpacing() const
 
 int GameListModel::rowCount(const QModelIndex& parent) const
 {
-	return parent.isValid() ? 0 : static_cast<int>(GameList::GetEntryCount());
+	return parent.isValid() ? 0 : static_cast<int>(GameList::GetEntryCount() + m_other_entries.size());
 }
 
 int GameListModel::columnCount(const QModelIndex& parent) const
@@ -241,13 +289,16 @@ QVariant GameListModel::data(const QModelIndex& index, const int role) const
 		return QVariant();
 
 	const int row = index.row();
-	if (row < 0 || row >= static_cast<int>(GameList::GetEntryCount()))
+	if (row < 0 || row >= rowCount())
 		return QVariant();
 
 	const auto lock = GameList::GetLock();
-	const GameList::Entry* ge = GameList::GetEntryByIndex(row);
+	const GameList::Entry* ge = entryAt(row);
 	if (!ge)
 		return QVariant();
+
+	if (role == SystemRole)
+		return systemAt(row);
 
 	// See: https://doc.qt.io/qt-6/qt.html#ItemDataRole-enum
 	switch (role)
@@ -280,6 +331,11 @@ QVariant GameListModel::data(const QModelIndex& index, const int role) const
 				case Column_Cover:
 					return m_show_titles_for_covers ? QString::fromStdString(ge->GetTitle(m_prefer_english_titles)) : QVariant();
 
+#ifdef PSXR_DESKTOP
+				case Column_System:
+					return QString::fromLatin1(PsxrGameList::SystemName(static_cast<PsxrGameList::System>(systemAt(row))));
+#endif
+
 				default:
 					return QVariant();
 			}
@@ -290,6 +346,10 @@ QVariant GameListModel::data(const QModelIndex& index, const int role) const
 			switch (index.column())
 			{
 				case Column_Type:
+#ifdef PSXR_DESKTOP
+					if (systemAt(row) == static_cast<int>(PsxrGameList::System::PSP))
+						return m_psp_pixmap; // PSXR qt-cores: a handheld, not a disc
+#endif
 					return m_type_pixmaps[static_cast<u32>(ge->type)];
 
 				case Column_Region:
@@ -335,10 +395,10 @@ QVariant GameListModel::data(const QModelIndex& index, const int role) const
 						const QFontMetrics fm(font);
 						int max_text_height = fm.height();
 						const auto lock = GameList::GetLock();
-						const u32 count = GameList::GetEntryCount();
+						const u32 count = static_cast<u32>(rowCount());
 						for (u32 i = 0; i < count; i++)
 						{
-							const GameList::Entry* entry = GameList::GetEntryByIndex(i);
+							const GameList::Entry* entry = entryAt(static_cast<int>(i));
 							if (!entry) continue;
 							const QString title = QString::fromStdString(entry->GetTitle(m_prefer_english_titles));
 							const QRect bound = fm.boundingRect(QRect(0, 0, text_width, 0),
@@ -371,19 +431,24 @@ void GameListModel::refresh()
 {
 	beginResetModel();
 	loadSettings();
+	m_other_entries.clear();
+	m_other_systems.clear();
+#ifdef PSXR_DESKTOP
+	for (const PsxrGameList::Game& g : PsxrGameList::Games())
+	{
+		m_other_entries.push_back(g.entry);
+		m_other_systems.push_back(static_cast<int>(g.system));
+	}
+#endif
 	endResetModel();
 }
 
 bool GameListModel::titlesLessThan(const int left_row, const int right_row) const
 {
-	if (left_row < 0 || left_row >= static_cast<int>(GameList::GetEntryCount()) || right_row < 0 ||
-		right_row >= static_cast<int>(GameList::GetEntryCount()))
-	{
+	const GameList::Entry* left = entryAt(left_row);
+	const GameList::Entry* right = entryAt(right_row);
+	if (!left || !right)
 		return false;
-	}
-
-	const GameList::Entry* left = GameList::GetEntryByIndex(left_row);
-	const GameList::Entry* right = GameList::GetEntryByIndex(right_row);
 	return QtHost::LocaleSensitiveCompare(QString::fromStdString(left->GetTitleSort(m_prefer_english_titles)),
 				QString::fromStdString(right->GetTitleSort(m_prefer_english_titles))) < 0;
 }
@@ -395,15 +460,9 @@ bool GameListModel::lessThan(const QModelIndex& left_index, const QModelIndex& r
 
 	const int left_row = left_index.row();
 	const int right_row = right_index.row();
-	if (left_row < 0 || left_row >= static_cast<int>(GameList::GetEntryCount()) || right_row < 0 ||
-		right_row >= static_cast<int>(GameList::GetEntryCount()))
-	{
-		return false;
-	}
-
 	const auto lock = GameList::GetLock();
-	const GameList::Entry* left = GameList::GetEntryByIndex(left_row);
-	const GameList::Entry* right = GameList::GetEntryByIndex(right_row);
+	const GameList::Entry* left = entryAt(left_row);
+	const GameList::Entry* right = entryAt(right_row);
 	if (!left || !right)
 		return false;
 
@@ -487,6 +546,14 @@ bool GameListModel::lessThan(const QModelIndex& left_index, const QModelIndex& r
 			return (left->last_played_time < right->last_played_time);
 		}
 
+		case Column_System:
+		{
+			if (systemAt(left_row) == systemAt(right_row))
+				return titlesLessThan(left_row, right_row);
+
+			return systemAt(left_row) < systemAt(right_row);
+		}
+
 		default:
 			return false;
 	}
@@ -522,6 +589,7 @@ void GameListModel::loadThemeSpecificImages()
 	for (u32 type = 0; type < static_cast<u32>(GameList::EntryType::Count); type++)
 		m_type_pixmaps[type] = getIconForType(static_cast<GameList::EntryType>(type)).pixmap(QSize(24, 24), m_dpr);
 
+	m_psp_pixmap = QIcon::fromTheme("psxr-handheld-line").pixmap(QSize(24, 24), m_dpr); // PSXR qt-cores
 	for (u32 region = 0; region < static_cast<u32>(GameList::Region::Count); region++)
 		m_region_pixmaps[region] = getIconForRegion(static_cast<GameList::Region>(region)).pixmap(QSize(36, 26), m_dpr);
 }
@@ -549,6 +617,7 @@ void GameListModel::setColumnDisplayNames()
 	m_column_display_names[Column_Size] = tr("Size");
 	m_column_display_names[Column_Region] = tr("Region");
 	m_column_display_names[Column_Compatibility] = tr("Compatibility");
+	m_column_display_names[Column_System] = tr("System");
 }
 
 #include "moc_GameListModel.cpp"

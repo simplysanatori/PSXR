@@ -1,6 +1,11 @@
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 
+#ifdef PSXR_DESKTOP
+#include "PSXR/PsxrCoreHost.h"
+#include "PSXR/PsxrDesktop.h"
+#include "PSXR/PsxrGameList.h"
+#endif
 #include "AboutDialog.h"
 #include "ArcadeLaunch.h"
 #include "ArcadeMenu.h"
@@ -217,6 +222,25 @@ QWidget* MainWindow::getContentParent()
 
 void MainWindow::setupAdditionalUi()
 {
+#ifdef PSXR_DESKTOP
+	PsxrDesktop::AddMenuActions(m_ui.menuView); // PSXR: VR or Flat
+	// PSXR qt-cores: a PS1 or PSP game of the list (its libretro core) in this window.
+	PsxrCoreHost::SetWindowHooks({
+		[this](bool fullscreen) -> DisplaySurface* {
+			acquireRenderWindow(false, fullscreen, g_emu_thread->shouldRenderToMain(), false);
+			updateDisplayRelatedActions(true, g_emu_thread->shouldRenderToMain(), fullscreen);
+			return m_display_surface;
+		},
+		[this]() {
+			releaseRenderWindow();
+			switchToGameListView();
+		},
+		[this](bool running, const std::string& title) { onPsxrCoreState(running, title); },
+		[this](const std::string& text) { statusBar()->showMessage(QString::fromStdString(text), 10000); },
+		[this](const std::string& path, const std::string& console) { playFromVrMenu(path, console); },
+	});
+#endif
+
 	makeIconsMasks(menuBar());
 	updateAdvancedSettingsVisibility();
 	setupStatusBarWidgets();
@@ -665,7 +689,17 @@ void MainWindow::connectVMThreadSignals(EmuThread* thread)
 
 	connect(m_ui.actionReset, &QAction::triggered, this, &MainWindow::requestReset);
 	connect(m_ui.actionPause, &QAction::toggled, thread, &EmuThread::setVMPaused);
+#ifdef PSXR_DESKTOP
+	connect(m_ui.actionPause, &QAction::toggled, this, [](bool paused) { PsxrCoreHost::SetPaused(paused); }); // PSXR qt-cores
+	connect(m_ui.actionToolbarPause, &QAction::toggled, this, [](bool paused) { PsxrCoreHost::SetPaused(paused); });
+#endif
 	connect(m_ui.actionFullscreen, &QAction::triggered, thread, &EmuThread::toggleFullscreen);
+#ifdef PSXR_DESKTOP
+	connect(m_ui.actionFullscreen, &QAction::triggered, this, []() { // PSXR qt-cores
+		if (PsxrCoreHost::Running())
+			PsxrCoreHost::SetFullscreen(!PsxrCoreHost::Fullscreen());
+	});
+#endif
 	connect(m_ui.actionToolbarReset, &QAction::triggered, this, &MainWindow::requestReset);
 	connect(m_ui.actionToolbarPause, &QAction::toggled, thread, &EmuThread::setVMPaused);
 	connect(m_ui.actionToolbarFullscreen, &QAction::triggered, thread, &EmuThread::toggleFullscreen);
@@ -848,6 +882,13 @@ void MainWindow::destroySubWindows()
 
 void MainWindow::onScreenshotActionTriggered()
 {
+#ifdef PSXR_DESKTOP
+	if (PsxrCoreHost::Running())
+	{
+		PsxrCoreHost::Screenshot(); // PSXR qt-cores
+		return;
+	}
+#endif
 	g_emu_thread->queueSnapshot(0);
 }
 
@@ -1244,7 +1285,11 @@ void MainWindow::updateWindowTitle()
 	QString main_title(QtHost::GetAppNameAndVersion() + suffix);
 	QString display_title(s_current_title + suffix);
 
-	if (!s_vm_valid || s_current_title.isEmpty())
+	bool game_runs = s_vm_valid;
+#ifdef PSXR_DESKTOP
+	game_runs |= PsxrCoreHost::Running(); // PSXR qt-cores
+#endif
+	if (!game_runs || s_current_title.isEmpty())
 		display_title = main_title;
 	else if (isRenderingToMain())
 		main_title = display_title;
@@ -1602,6 +1647,13 @@ void MainWindow::runOnUIThread(const std::function<void()>& func)
 
 void MainWindow::requestReset()
 {
+#ifdef PSXR_DESKTOP
+	if (PsxrCoreHost::Running())
+	{
+		PsxrCoreHost::Reset(); // PSXR qt-cores
+		return;
+	}
+#endif
 	if (!s_vm_valid)
 		return;
 
@@ -1618,6 +1670,14 @@ void MainWindow::requestReset()
 
 bool MainWindow::requestShutdown(bool allow_confirm, bool allow_save_to_state, bool default_save_to_state)
 {
+#ifdef PSXR_DESKTOP
+	// PSXR qt-cores: a PS1 or PSP game stops at once (its core keeps its own saves).
+	if (PsxrCoreHost::Running())
+	{
+		PsxrCoreHost::Stop();
+		return true;
+	}
+#endif
 	if (!s_vm_valid)
 		return true;
 
@@ -1742,6 +1802,17 @@ void MainWindow::onGameListEntryActivated()
 	const std::optional<GameList::Entry> entry = m_game_list_widget->getSelectedEntry();
 	if (!entry.has_value())
 		return;
+
+#ifdef PSXR_DESKTOP
+	// PSXR qt-cores: a PS1 or PSP game runs on its libretro core, PCSX2's VM stopped first.
+	if (const std::string console = PsxrGameList::ConsoleOf(entry->path); !console.empty())
+	{
+		startPsxrCoreGame(entry->path, console);
+		return;
+	}
+	if (PsxrCoreHost::Running())
+		PsxrCoreHost::Stop(); // a PS2 game after a PS1 or PSP one
+#endif
 
 	if (s_vm_valid)
 	{
@@ -1932,6 +2003,28 @@ void MainWindow::onRemoveDiscActionTriggered()
 
 void MainWindow::onChangeDiscMenuAboutToShow()
 {
+#ifdef PSXR_DESKTOP
+	// PSXR qt-cores: the discs of a PS1 game's .m3u, as its core counts them.
+	if (PsxrCoreHost::Running())
+	{
+		m_ui.menuChangeDisc->clear();
+		const unsigned count = PsxrCoreHost::DiscCount();
+		if (count < 2)
+		{
+			m_ui.menuChangeDisc->addAction(tr("This game has one disc."))->setEnabled(false); // draft
+			return;
+		}
+		for (unsigned i = 0; i < count; i++)
+		{
+			const std::string label = PsxrCoreHost::DiscLabel(i); // the core's name for it, else its number
+			QAction* a = m_ui.menuChangeDisc->addAction(label.empty() ? tr("Disc %1").arg(i + 1) : QString::fromStdString(label));
+			a->setCheckable(true);
+			a->setChecked(i == PsxrCoreHost::DiscIndex());
+			connect(a, &QAction::triggered, this, [i]() { PsxrCoreHost::ChangeDisc(i); });
+		}
+		return;
+	}
+#endif
 	// TODO: This is where we would populate the playlist if there is one.
 }
 
@@ -1941,12 +2034,26 @@ void MainWindow::onChangeDiscMenuAboutToHide()
 
 void MainWindow::onLoadStateMenuAboutToShow()
 {
+#ifdef PSXR_DESKTOP
+	if (PsxrCoreHost::Running())
+	{
+		populatePsxrStateMenu(m_ui.menuLoadState, false);
+		return;
+	}
+#endif
 	m_ui.menuLoadState->clear();
 	populateLoadStateMenu(m_ui.menuLoadState, s_current_disc_path, s_current_disc_serial, s_current_disc_crc);
 }
 
 void MainWindow::onSaveStateMenuAboutToShow()
 {
+#ifdef PSXR_DESKTOP
+	if (PsxrCoreHost::Running())
+	{
+		populatePsxrStateMenu(m_ui.menuSaveState, true);
+		return;
+	}
+#endif
 	m_ui.menuSaveState->clear();
 	populateSaveStateMenu(m_ui.menuSaveState, s_current_disc_serial, s_current_disc_crc);
 }
@@ -2082,6 +2189,22 @@ void MainWindow::onViewSystemDisplayTriggered()
 
 void MainWindow::onViewGamePropertiesActionTriggered()
 {
+#ifdef PSXR_DESKTOP
+	// PSXR qt-cores: a PS1 or PSP game's Properties, its own VR values in its key's INI.
+	if (PsxrCoreHost::Running())
+	{
+		const std::string path = PsxrCoreHost::GamePath();
+		for (const PsxrGameList::Game& g : PsxrGameList::Games())
+		{
+			if (g.entry.path == path)
+			{
+				SettingsWindow::openGamePropertiesDialog(&g.entry, g.entry.title, g.entry.serial, g.entry.crc, false, nullptr);
+				return;
+			}
+		}
+		return;
+	}
+#endif
 	doGameSettings(nullptr);
 }
 
@@ -2510,6 +2633,16 @@ void MainWindow::onVMStopped()
 	m_status_speed_widget->setText(empty_string);
 	m_status_verbose_widget->setText(empty_string);
 
+#ifdef PSXR_DESKTOP
+	// PSXR qt-cores: a PS1 or PSP game started while this VM went (startPsxrCoreGame): its actions.
+	if (PsxrCoreHost::Running())
+	{
+		updateGameDependentActions();
+		updateInputRecordingActions(false);
+		onPsxrCoreState(true, s_current_title.toStdString());
+		return;
+	}
+#endif
 	updateEmulationActions(false, false, false);
 	updateGameDependentActions();
 	updateWindowTitle();
@@ -3390,6 +3523,15 @@ QString MainWindow::getDiscDevicePath(const QString& title)
 
 void MainWindow::startGameListEntry(const GameList::Entry& entry, std::optional<s32> save_slot, std::optional<bool> fast_boot, bool load_backup)
 {
+#ifdef PSXR_DESKTOP
+	if (const std::string console = PsxrGameList::ConsoleOf(entry.path); !console.empty())
+	{
+		startPsxrCoreGame(entry.path, console); // PSXR qt-cores
+		return;
+	}
+	if (PsxrCoreHost::Running())
+		PsxrCoreHost::Stop();
+#endif
 	std::shared_ptr<VMBootParameters> params = std::make_shared<VMBootParameters>();
 	params->fast_boot = fast_boot;
 
@@ -3409,6 +3551,97 @@ void MainWindow::startGameListEntry(const GameList::Entry& entry, std::optional<
 
 	g_emu_thread->startVM(std::move(params));
 }
+
+#ifdef PSXR_DESKTOP
+void MainWindow::startPsxrCoreGame(const std::string& path, const std::string& console, const std::string& state)
+{
+	afterPsxrVmStops(true, [path, console, state]() { PsxrCoreHost::Start(path, console, state); });
+}
+
+void MainWindow::afterPsxrVmStops(bool allow_confirm, std::function<void()> start)
+{
+	if (s_vm_valid || VMManager::HasValidVM())
+	{
+		// PCSX2's VM goes first; the game starts once it has (PSXR qt-cores).
+		if (s_vm_valid && !requestShutdown(allow_confirm, true, EmuConfig.SaveStateOnShutdown))
+			return;
+		auto* wait = new QTimer(this);
+		connect(wait, &QTimer::timeout, this, [wait, start = std::move(start)]() {
+			if (s_vm_valid || VMManager::HasValidVM())
+				return;
+			wait->deleteLater();
+			start();
+		});
+		wait->start(100);
+		return;
+	}
+	start();
+}
+
+void MainWindow::playFromVrMenu(const std::string& path, const std::string& console)
+{
+	// PSXR qt-cores: Play on the VR menu's Games tab, as a double click on the list's row.
+	if (console == "PS1" || console == "PSP")
+	{
+		afterPsxrVmStops(false, [path, console]() { PsxrCoreHost::Start(path, console); });
+		return;
+	}
+	if (PsxrCoreHost::Running())
+		PsxrCoreHost::Stop();
+	afterPsxrVmStops(false, [this, path]() {
+		std::optional<GameList::Entry> entry;
+		{
+			auto lock = GameList::GetLock();
+			if (const GameList::Entry* e = GameList::GetEntryForPath(path.c_str()))
+				entry = *e;
+		}
+		if (entry)
+		{
+			startGameListEntry(*entry, std::nullopt, std::nullopt);
+			return;
+		}
+		std::shared_ptr<VMBootParameters> params = std::make_shared<VMBootParameters>();
+		params->filename = path;
+		g_emu_thread->startVM(std::move(params));
+	});
+}
+
+void MainWindow::populatePsxrStateMenu(QMenu* menu, bool save)
+{
+	// PSXR qt-cores: the slots of the VR menu's Save page (the same files), for a PS1 or PSP game.
+	menu->clear();
+	for (int slot = 1; slot <= PsxrCoreHost::kSlots; slot++)
+	{
+		const std::string path = PsxrCoreHost::SlotPath(slot);
+		FILESYSTEM_STAT_DATA sd;
+		const bool exists = !path.empty() && FileSystem::StatFile(path.c_str(), &sd);
+		const QString when = exists ? QDateTime::fromSecsSinceEpoch(sd.ModificationTime).toString(QLocale::system().dateTimeFormat(QLocale::ShortFormat)) : tr("Empty");
+		QAction* a = menu->addAction(tr("Slot %1 (%2)").arg(slot).arg(when));
+		a->setEnabled(save || exists);
+		connect(a, &QAction::triggered, this, [slot, save]() {
+			if (save)
+				PsxrCoreHost::SaveSlot(slot);
+			else
+				PsxrCoreHost::LoadSlot(slot);
+		});
+	}
+}
+
+void MainWindow::onPsxrCoreState(bool running, const std::string& title)
+{
+	s_current_title = running ? QString::fromStdString(title) : QString();
+	updateEmulationActions(false, running, false);
+	// What only PCSX2's VM does stays off for a PS1 or PSP game; save states, screenshots,
+	// Properties and Change Disc go to its core (PsxrCoreHost).
+	if (running)
+		m_ui.actionSaveGSDump->setEnabled(false);
+	updateWindowTitle();
+	if (!running && !m_display_surface)
+		switchToGameListView();
+	if (!running && (m_is_closing || Host::InBatchMode()))
+		quit();
+}
+#endif
 
 void MainWindow::setGameListEntryCoverImage(const GameList::Entry& entry)
 {
@@ -3761,6 +3994,10 @@ void MainWindow::doStartFile(std::optional<CDVD_SourceType> source, const QStrin
 {
 	if (s_vm_valid)
 		return;
+#ifdef PSXR_DESKTOP
+	if (PsxrCoreHost::Running())
+		PsxrCoreHost::Stop(); // PSXR qt-cores: PCSX2's VM after a PS1 or PSP game
+#endif
 
 	std::shared_ptr<VMBootParameters> params = std::make_shared<VMBootParameters>();
 	params->source_type = source;

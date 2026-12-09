@@ -107,6 +107,30 @@ bool CreateInstance()
     layers.push_back("VK_LAYER_KHRONOS_validation");
     extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
   }
+  // PSXR qt-cores: the host's own (a window's surface), where the loader has them.
+  if (!s_opt.instance_extensions.empty())
+  {
+    auto enumerate = reinterpret_cast<PFN_vkEnumerateInstanceExtensionProperties>(
+      vk.GetInstanceProcAddr(VK_NULL_HANDLE, "vkEnumerateInstanceExtensionProperties"));
+    uint32_t count = 0;
+    std::vector<VkExtensionProperties> have;
+    if (enumerate && enumerate(nullptr, &count, nullptr) == VK_SUCCESS)
+    {
+      have.resize(count);
+      enumerate(nullptr, &count, have.data());
+    }
+    for (const std::string& want : s_opt.instance_extensions)
+    {
+      const bool there = std::any_of(have.begin(), have.end(),
+                                     [&](const VkExtensionProperties& p) { return want == p.extensionName; });
+      const bool listed = std::any_of(extensions.begin(), extensions.end(),
+                                      [&](const char* e) { return want == e; });
+      if (there && !listed)
+        extensions.push_back(want.c_str());
+      else if (!there)
+        Log("instance extension %s not available here, left out", want.c_str());
+    }
+  }
 
   VkInstanceCreateInfo ici = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
   ici.pApplicationInfo = &app;
@@ -766,10 +790,11 @@ VKAPI_ATTR VkResult VKAPI_CALL HostQueueWaitIdle(VkQueue queue)
 
 VKAPI_ATTR VkResult VKAPI_CALL HostDeviceWaitIdle(VkDevice device)
 {
-  // Needs every queue of the device externally synchronised; the shared one is ours to lock.
+  // Needs every queue of the device externally synchronised; the shared one is ours to lock, and
+  // the second one too (pcsx2-qt's Flat presents on it).
   if (device != s_vk.device)
     return reinterpret_cast<PFN_vkDeviceWaitIdle>(s_vk.GetDeviceProcAddr(device, "vkDeviceWaitIdle"))(device);
-  QueueGuard lock;
+  DeviceGuard lock;
   return s_vk.DeviceWaitIdle(device);
 }
 
@@ -878,6 +903,19 @@ void StopVulkan(std::unique_ptr<VR::Runtime>& xr)
     s_vk.DestroyDebugUtilsMessengerEXT(s_vk.instance, s_vk.messenger, nullptr);
   if (s_vk.instance)
     s_vk.DestroyInstance(s_vk.instance, nullptr);
+  // PSXR qt-cores: a StartVulkan may follow (pcsx2-qt: the headset's device, then a Flat one): nothing of these
+  // is left over.
+  s_vk.device = VK_NULL_HANDLE;
+  s_vk.instance = VK_NULL_HANDLE;
+  s_vk.messenger = VK_NULL_HANDLE;
+  s_vk.gpu = VK_NULL_HANDLE;
+  s_vk.queue = VK_NULL_HANDLE;
+  s_vk.device_is_shared = false;
+  s_vk.device_extensions.clear();
+  s_vk.device_queues.clear();
+  s_vk.available_device_extensions.clear();
+  s_vk.queue_lock = &s_vk.own_queue_lock;
+  s_xr = nullptr;
 }
 
 const std::map<std::string, unsigned>& ValidationErrors()
