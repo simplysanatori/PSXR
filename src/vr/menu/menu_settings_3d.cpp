@@ -90,7 +90,7 @@ void AddThreeDRows(std::vector<SettingRow>& rows) {
         // Owner's tooltip (2026-12-09); Azahar's row has its own kinds (Wide, Full), PSXR's is Off / On.
         SettingRow row = Base(ImmersiveMode, Keys::kImmersiveMode, RowKind::Segmented,
                               "Immersive Mode",
-                              "Draws the game world around you: turn your head to look around it.",
+                              "The game camera follows your head.",
                               Stored::Bool, Keys::kImmersiveModeDefault ? 1.0 : 0.0);
         row.section = MenuSection::Immersive;
         row.options = {{"Off", 0.0, {}}, {"On", 1.0, {}}};
