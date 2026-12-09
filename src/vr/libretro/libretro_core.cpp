@@ -1673,7 +1673,8 @@ bool LibretroCore::Run()
           tries);
     }
 
-    const auto frame_time = std::chrono::duration<double>(1.0 / (av.timing.fps > 1.0 ? av.timing.fps : 60.0));
+    const double pace_fps = spec.pace_fps > 1.0 ? spec.pace_fps : av.timing.fps; // PSXR frame gen, tests
+    const auto frame_time = std::chrono::duration<double>(1.0 / (pace_fps > 1.0 ? pace_fps : 60.0));
     auto next = std::chrono::steady_clock::now();
     const auto run_start = next;
     const unsigned presented_start = session.frames_presented;

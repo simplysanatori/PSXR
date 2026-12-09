@@ -14,7 +14,7 @@
 //             vr=off|stereo|hmd  vrtest=PREFIX (pose/stereo experiment at the end, PNGs PREFIX-*.png)
 //             state_at=N state=PATH (save a state at frame N) | load_state=PATH (load before frame 0)
 //             seconds=S (run for S s of wall time; frames= still caps it) idle_us=N (sleep after a duped frame)
-//             pace=1 (real time at the core's fps) shots=N (PNG every N frames)
+//             pace=1 (real time at the core's fps) pace_fps=HZ (pace at HZ: 50 for PAL timing) shots=N (PNG every N frames)
 //             ctl=FRAME:pause|resume|reset|save:PATH|load:PATH|unload|sleep:MS (repeatable, in order): CoreControl
 //               from the main thread once the core ran FRAME frames (sleep: the main thread waits). After save and
 //               load the first new picture goes to <png>-ctl-after-save/-after-load.png (and -before-load.png),
@@ -177,6 +177,8 @@ bool ParseRunArg(RunSpec& spec, const std::string& arg)
     spec.run.load_state = value;
   else if (key == "pace")
     spec.run.pace = value == "1";
+  else if (key == "pace_fps") // PSXR frame gen, tests: pace=1 at this rate (50: PAL timing)
+    spec.run.pace_fps = std::strtod(value.c_str(), nullptr);
   else if (key == "seconds")
   {
     spec.run.seconds = std::strtod(value.c_str(), nullptr);

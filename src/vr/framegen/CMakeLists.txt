@@ -28,3 +28,8 @@ add_test(NAME frame_gen_logic COMMAND frame_gen_logic_test)
 add_executable(psxr-fake-lossless-dll tests/write_fake_dll.cpp)
 target_include_directories(psxr-fake-lossless-dll PRIVATE "${PSXR_ROOT}/src")
 target_compile_features(psxr-fake-lossless-dll PRIVATE cxx_std_20)
+# The chain with the player's own Lossless.dll (PSXR_LSFG_DLL; skipped without it) on a made-up
+# stereo scene: real pixels, the order, both eyes alike, GPU time.
+add_executable(lsfg_real_test tests/lsfg_real_test.cpp lsfg/lsfg_chain.c)
+target_link_libraries(lsfg_real_test PRIVATE psxr_vr_framegen_cpu psxr_vr_headers ${CMAKE_DL_LIBS})
+add_test(NAME lsfg_real COMMAND lsfg_real_test)
