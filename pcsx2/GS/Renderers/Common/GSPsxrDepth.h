@@ -5,13 +5,16 @@
 // psxr_depth, RETRO_ENVIRONMENT_PSXR_SET_DEPTH_IMAGE; PSXR notes/WAVE2-CONTRACT.md "Depth").
 //
 // Which depth: a game draws its 3D into one target with one depth buffer, then shows it, often
-// through a copy into a display buffer made after it has already cleared the depth buffer for the
-// next frame (Dragon Quest VIII: clear Z, copy to the display buffer, draw the next frame). So the
-// depth is kept at its clear (GSRendererHW::PsxrDepthNoteDraw): a copy of the depth buffer, tagged
-// with the target that took the most depth-writing draws since the clear before, and the 2D drawn
-// on that target without a depth test (the HUD, the text box) as rectangles. A display buffer the
-// tagged target was copied into whole shows it too. A copy older than a few vsyncs is dropped:
-// FMVs and 2D screens get no depth, and the host shows them flat at the screen.
+// after it has already cleared the depth buffer: Dragon Quest VIII clears Z, copies the frame to
+// its display buffer, then draws the next frame; Budokai Tenkaichi 3 clears Z between its 3D and
+// its HUD and shows a double-buffered frame a frame later. So the depth is kept at its clear
+// (GSRendererHW::PsxrDepthNoteDraw): a copy of the depth buffer, tagged with the target that took
+// the most depth-writing draws since the clear before, with the 2D drawn on that target without a
+// depth test (the HUD, the text box) as rectangles, before the clear and after it until the
+// target's next 3D. The last three frames' copies are kept; the present takes the youngest one
+// tagged with the shown target or with a target copied into it whole (a display buffer). A copy
+// older than kMaxAge vsyncs is dropped: FMVs and 2D screens get no depth, and the host shows them
+// flat at the screen.
 //
 // Where: the host wants the depth of the picture it is handed, at the same pixels (the libretro
 // canvas). The picture gets there in two steps, and the depth follows both:
@@ -47,7 +50,7 @@ namespace GSPsxrDepth
 	inline bool Enabled() { return s_enabled.load(std::memory_order_relaxed); }
 
 	/// A kept copy older than this many vsyncs is not shown (FMVs, 2D screens).
-	static constexpr u32 kMaxAge = 4;
+	static constexpr u32 kMaxAge = 6;
 	/// HUD rectangles kept per target and frame.
 	static constexpr size_t kMaxHudRects = 128;
 	/// A draw over this part of its target is a clear, a fade or a full-screen effect: not HUD.
