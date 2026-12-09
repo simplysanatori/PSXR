@@ -68,7 +68,7 @@ CoreLayersState StateFromOptions(const std::vector<CoreOptionInfo>& options) {
             layers = true;
         } else if (o.key.size() > kSuffix.size() &&
                    o.key.compare(o.key.size() - kSuffix.size(), kSuffix.size(), kSuffix) == 0) {
-            has_3d = IsFalse(o.declared) ? 0 : 1;
+            has_3d = IsFalse(o.value) ? 0 : 1;
         }
     }
     if (has_3d == 1) {

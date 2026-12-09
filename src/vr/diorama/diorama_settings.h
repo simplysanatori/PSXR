@@ -3,9 +3,9 @@
 // PSXR diorama: the Diorama's settings (settings_keys.h, the menu's rows in menu_settings.cpp) as
 // Azahar's Common::Diorama::Config, and the core option that makes a core hand over its layers.
 //
-// A core says whether the game is 2D with a core option `<prefix>_has_3d` (WAVE2-CONTRACT.md):
-// the value it declares (SET_VARIABLES' first value, its default; a core that finds out later
-// declares its options again) is read back; "false" means 2D. The core takes `psxr_layers` =
+// A core says whether the game is 2D with a core option `<prefix>_has_3d` (WAVE2-CONTRACT.md): it
+// declares the option and sets its value with RETRO_ENVIRONMENT_SET_VARIABLE once it knows the
+// game; the value is read back (its default until then); "false" means 2D. The core takes `psxr_layers` =
 // enabled only while the game is 2D and Layer Separation is above 0, so a 3D game, or Layer
 // Separation Off, costs nothing.
 
@@ -35,10 +35,10 @@ Common::Diorama::Config ReadConfig(const SettingsStore& settings, const std::str
 /// per eye on the screen; Diorama: Azahar's IsDioramaActive, each at its own distance).
 bool LayersShown(const Common::Diorama::Config& cfg);
 
-/// What a core declares of itself: its option keys and their declared values.
+/// A core's option and its value now (the core's own, SET_VARIABLE, else its default).
 struct CoreOptionInfo {
     std::string key;
-    std::string declared; ///< SET_VARIABLES' first value
+    std::string value;
 };
 /// From a core's options: None, Has3D or Is2D.
 CoreLayersState StateFromOptions(const std::vector<CoreOptionInfo>& options);
@@ -57,8 +57,8 @@ public:
 
     /// The running core (empty functions: none). Reads its state and sets the option.
     void Attach(SetCoreOption set, GetCoreOptions get);
-    /// Reads the core's state again (it may declare its options again once it knows the game);
-    /// the core's thread, every second or so.
+    /// Reads the core's state again (it sets `<prefix>_has_3d` once it knows the game); the core's
+    /// thread, every second or so.
     void Poll();
     /// Whether psxr_layers is on now.
     bool LayersOn() const;

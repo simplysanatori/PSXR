@@ -479,7 +479,7 @@ bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std
                     [&core] {
                       std::vector<VR::Diorama::CoreOptionInfo> out;
                       for (const Libretro::CoreOption& o : core.Options())
-                        out.push_back({o.key, o.default_value});
+                        out.push_back({o.key, core.OptionValue(o.key)});
                       return out;
                     });
   if (stereo)

@@ -570,6 +570,22 @@ bool Environment(unsigned cmd, void* data)
       return true;
     }
 
+    case RETRO_ENVIRONMENT_SET_VARIABLE:
+    {
+      // A core's own value of one of its options (WAVE2-CONTRACT.md: the read-backs
+      // <prefix>_has_3d and <prefix>_immersive_ok). Null: the core asks whether the call is there.
+      const auto* var = static_cast<const retro_variable*>(data);
+      if (!var || !var->key)
+        return true;
+      std::lock_guard lock(s.options_mutex);
+      if (!s.defaults.count(var->key) || !var->value)
+        return false;
+      if (s.options[var->key] != var->value)
+        Log("frame %u: the core sets %s = %s", s.frame, var->key, var->value);
+      s.options[var->key] = var->value; // no GET_VARIABLE_UPDATE: the core knows
+      return true;
+    }
+
     case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
     {
       std::lock_guard lock(s.options_mutex);
@@ -1190,6 +1206,15 @@ std::vector<CoreOption> LibretroCore::Options() const
 {
   std::lock_guard lock(session->options_mutex);
   return session->option_list;
+}
+
+std::string LibretroCore::OptionValue(const std::string& key) const
+{
+  std::lock_guard lock(session->options_mutex);
+  if (auto it = session->options.find(key); it != session->options.end())
+    return it->second;
+  auto it = session->defaults.find(key);
+  return it != session->defaults.end() ? it->second : std::string();
 }
 
 bool LibretroCore::SetOption(const std::string& key, const std::string& value)

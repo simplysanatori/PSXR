@@ -167,6 +167,8 @@ public:
   // Core options, from any thread. SetOption takes effect at the core's next GET_VARIABLE_UPDATE.
   std::vector<CoreOption> Options() const;
   bool SetOption(const std::string& key, const std::string& value); ///< false: not a key the core gave
+  /// An option's value now: the host's, or the core's own (SET_VARIABLE), else its default; empty: none.
+  std::string OptionValue(const std::string& key) const;
 
   // The core's thread only (hooks, Done).
   void RunFrames(unsigned n);
