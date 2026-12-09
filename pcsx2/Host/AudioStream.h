@@ -72,6 +72,12 @@ public:
 
 	u32 GetBufferedFramesRelaxed() const;
 
+	/// PSXR qt-cores: what the device read so far (frames from the ring, frames it got silence
+	/// for, and the times the ring ran dry while playing), for a host's logs.
+	u64 GetReadFrames() const { return m_read_frames.load(std::memory_order_relaxed); }
+	u64 GetSilentFrames() const { return m_silent_frames.load(std::memory_order_relaxed); }
+	u32 GetUnderruns() const { return m_underruns.load(std::memory_order_relaxed); }
+
 	/// Chunks written with WriteChunk() that the stretch worker has not finished yet; always 0 when there is no worker.
 	u32 GetPendingInputChunks() const;
 
@@ -146,6 +152,10 @@ protected:
 	bool m_stretch_enabled = false;
 	bool m_stretch_inactive = false;
 	bool m_filling = false;
+	// PSXR qt-cores: GetReadFrames, GetSilentFrames, GetUnderruns.
+	std::atomic<u64> m_read_frames{0};
+	std::atomic<u64> m_silent_frames{0};
+	std::atomic<u32> m_underruns{0};
 	bool m_paused = false;
 
 private:

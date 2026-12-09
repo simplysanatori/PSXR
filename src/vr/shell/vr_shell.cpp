@@ -83,6 +83,8 @@ const char* CommandName(CoreCommand c) {
         return "screenshot";
     case CoreCommand::Analog:
         return "analog";
+    case CoreCommand::ChangeDisc:
+        return "change disc";
     }
     return "?";
 }

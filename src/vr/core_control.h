@@ -24,6 +24,7 @@ enum class CoreCommand : uint8_t {
     Unload,    ///< the game stops; the core's thread ends
     Screenshot, ///< the last picture as PNG to `path`
     Analog,    ///< the DualShock's Analog button, pressed for a few of the core's frames
+    ChangeDisc, ///< PSXR qt-cores: the disc `path` (its index in the game's .m3u, "0", "1"...)
 };
 
 struct CoreCommandResult {

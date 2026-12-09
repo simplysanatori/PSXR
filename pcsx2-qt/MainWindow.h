@@ -172,6 +172,9 @@ private Q_SLOTS:
 	/// PSXR qt-cores: a PS1 or PSP game of the list on its libretro core (PsxrCoreHost).
 	void startPsxrCoreGame(const std::string& path, const std::string& console);
 	void onPsxrCoreState(bool running, const std::string& title);
+	void playFromVrMenu(const std::string& path, const std::string& console);
+	void populatePsxrStateMenu(QMenu* menu, bool save);
+	void afterPsxrVmStops(bool allow_confirm, std::function<void()> start);
 #endif
 	void onGameListEntryContextMenuRequested(const QPoint& point);
 

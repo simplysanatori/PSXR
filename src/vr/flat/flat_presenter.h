@@ -14,6 +14,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -64,6 +65,10 @@ public:
     /// Waits for the GPU, then frees the swapchain, the surface and the passes.
     void Shutdown();
 
+    /// A queue of the shared queue family for the window's presents only, and its lock (whoever
+    /// waits for the whole device takes it too), before the first Present: a slow present then
+    /// never holds the shared queue's lock. VK_NULL_HANDLE: the shared queue, under its lock.
+    void SetPresentQueue(VkQueue queue, QueueLock* lock);
     /// The window to draw into from the next Present (any thread). Its size can change at any
     /// time: SetWindow again with the new size (Wayland), or the surface says (Xlib).
     void SetWindow(const Window& window);
@@ -79,9 +84,13 @@ public:
     /// One frame of the core (the presenting thread): the passes, then the window, submitted on
     /// the shared queue after the frame's semaphores. One frame in flight, as the headset's
     /// (Runtime::SubmitFrame): the next Present waits for this one's GPU work; the core's next
-    /// frame comes after it in the queue. False: nothing shown (no window, or the swapchain could
-    /// not be made).
+    /// frame comes after it in the queue. The present itself runs on a thread of the presenter's:
+    /// a frame that comes while one is still being presented is not drawn. False: nothing shown
+    /// (no window, the swapchain could not be made, or a present under way).
     bool Present(const CoreFrame& frame);
+    /// The window as the next Present draws it (Flat 3D's layout, letterboxed) to a PNG at `path`;
+    /// `done` with the result, on the presenting thread. Any thread.
+    void RequestScreenshot(const std::string& path, std::function<void(bool)> done = {});
     /// A core stopped (the presenting thread): the passes let go of its images.
     void CoreStopped();
 

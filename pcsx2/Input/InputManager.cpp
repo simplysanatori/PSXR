@@ -21,6 +21,7 @@
 #include "IconsPromptFont.h"
 
 #include "fmt/format.h"
+#include "VR/PsxrHooks.h"
 
 #include <array>
 #include <atomic>
@@ -912,7 +913,12 @@ void InputManager::AddHotkeyBindings(SettingsInterface& si, bool is_profile)
 			if (bindings.empty())
 				continue;
 
-			AddBindings(bindings, InputButtonEventHandler{hotkey->handler}, InputBindingInfo::Type::Button, si, "Hotkeys", hotkey->name, is_profile);
+			// PSXR qt-cores: while pcsx2-qt's PS1/PSP slot plays (no VM), it takes the hotkey first.
+			AddBindings(bindings, InputButtonEventHandler{[handler = hotkey->handler, name = hotkey->name](s32 pressed) {
+				if (PsxrHooks::Hotkey && !VMManager::HasValidVM() && PsxrHooks::Hotkey(name, pressed))
+					return;
+				handler(pressed);
+			}}, InputBindingInfo::Type::Button, si, "Hotkeys", hotkey->name, is_profile);
 		}
 	}
 }

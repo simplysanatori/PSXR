@@ -39,6 +39,9 @@ namespace PsxrGameList
 	std::vector<Game> Games();
 	/// "PS1" or "PSP" for a game of the last scan's path; empty for any other file.
 	std::string ConsoleOf(const std::string& path);
+	/// A PS1 or PSP game's region from its serial's prefix (SLUS NTSC-U, SLES PAL, SLPS NTSC-J,
+	/// ULUS, ULES, ULJM...), else from its file name's region ("USA", "Europe", "Japan").
+	GameList::Region RegionOf(const std::string& serial, const std::string& name_region);
 	/// "PS1", "PS2", "PSP".
 	const char* SystemName(System system);
 } // namespace PsxrGameList

@@ -11,10 +11,18 @@
 #include "vr/flat/flat_presenter.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <thread>
 #include <cmath>
+#include <cstdlib>
+#include <functional>
+#include <utility>
 
 #include "vr/frame_passes.h"
 #include "vr/log.h"
+#include "vr/ui/png_write.h"
 #include "vr/screen_present.h"
 #include "vr/settings_keys.h"
 
@@ -26,7 +34,9 @@ namespace PSXR::VR::Flat {
     X(vkAllocateCommandBuffers) X(vkResetCommandBuffer) X(vkBeginCommandBuffer)                    \
     X(vkEndCommandBuffer) X(vkCmdPipelineBarrier) X(vkQueueSubmit) X(vkCreateFence)                \
     X(vkDestroyFence) X(vkWaitForFences) X(vkResetFences) X(vkDeviceWaitIdle) X(vkCreateSemaphore)              \
-    X(vkDestroySemaphore)
+    X(vkDestroySemaphore) X(vkCreateBuffer) X(vkDestroyBuffer) X(vkGetBufferMemoryRequirements)            \
+    X(vkAllocateMemory) X(vkFreeMemory) X(vkBindBufferMemory) X(vkMapMemory) X(vkUnmapMemory)          \
+    X(vkCmdCopyImageToBuffer)
 
 namespace {
 
@@ -88,6 +98,7 @@ struct FlatPresenter::Impl {
     PFN_vkGetPhysicalDeviceSurfaceFormatsKHR vkGetPhysicalDeviceSurfaceFormatsKHR = nullptr;
     PFN_vkGetPhysicalDeviceSurfacePresentModesKHR vkGetPhysicalDeviceSurfacePresentModesKHR = nullptr;
     PFN_vkGetPhysicalDeviceSurfaceSupportKHR vkGetPhysicalDeviceSurfaceSupportKHR = nullptr;
+    PFN_vkGetPhysicalDeviceMemoryProperties vkGetPhysicalDeviceMemoryProperties = nullptr;
 #if defined(__linux__)
     PFN_vkCreateXlibSurfaceKHR vkCreateXlibSurfaceKHR = nullptr;
     PFN_vkCreateWaylandSurfaceKHR vkCreateWaylandSurfaceKHR = nullptr;
@@ -120,18 +131,86 @@ struct FlatPresenter::Impl {
     std::vector<VkImage> images;
     VkFormat format = VK_FORMAT_UNDEFINED;
     uint32_t width = 0, height = 0;
-    bool stale = false; ///< out of date or suboptimal: made again at the next Present
+    std::atomic<bool> stale{false}; ///< out of date or suboptimal: made again at the next Present
+
+    // The present (vkQueuePresentKHR) on a thread of its own, so a slow window system (an X server
+    // that copies every picture) never holds up the core: while one is under way, the next frames
+    // are not drawn for the window. On its own queue when there is one (no wait on the shared lock).
+    std::thread present_thread;
+    std::mutex present_job_mutex;
+    std::condition_variable present_cv;
+    bool present_busy = false, present_quit = false; ///< present_job_mutex
+    uint32_t present_index = 0;                       ///< present_job_mutex
+    VkQueue present_queue = VK_NULL_HANDLE;           ///< the shared queue when VK_NULL_HANDLE
+    QueueLock* present_queue_lock = nullptr;          ///< present_queue's (SetPresentQueue)
+    unsigned skipped = 0;                             ///< frames not drawn: a present under way
+
+    QueueLock& PresentLock() { return present_queue ? *present_queue_lock : *queue_lock; }
+    VkQueue PresentQueue() const { return present_queue ? present_queue : queue; }
+    bool PresentBusy() {
+        std::scoped_lock lock{present_job_mutex};
+        return present_busy;
+    }
+    void WaitPresentIdle() {
+        std::unique_lock lock{present_job_mutex};
+        present_cv.wait(lock, [this] { return !present_busy; });
+    }
+    void PresentLoop() {
+        for (;;) {
+            uint32_t index = 0;
+            VkSwapchainKHR chain = VK_NULL_HANDLE;
+            {
+                std::unique_lock lock{present_job_mutex};
+                present_cv.wait(lock, [this] { return present_quit || present_busy; });
+                if (present_quit) {
+                    return;
+                }
+                index = present_index;
+                chain = swapchain;
+            }
+            VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+            pi.waitSemaphoreCount = 1;
+            pi.pWaitSemaphores = &rendered[index];
+            pi.swapchainCount = 1;
+            pi.pSwapchains = &chain;
+            pi.pImageIndices = &index;
+            VkResult r;
+            {
+                LockGuard guard{PresentLock()};
+                r = vkQueuePresentKHR(PresentQueue(), &pi);
+            }
+            if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
+                stale = true;
+            } else if (r != VK_SUCCESS) {
+                VR_LOG_ERROR("flat: vkQueuePresentKHR: %d", static_cast<int>(r));
+            }
+            {
+                std::scoped_lock lock{present_job_mutex};
+                present_busy = false;
+            }
+            present_cv.notify_all();
+        }
+    }
+    double time_wait = 0.0, time_passes = 0.0, time_draw = 0.0, time_present = 0.0; ///< the log's sums
+    unsigned timed = 0;
     bool logged_size = false;
 
     std::mutex game_mutex;
     std::string game; ///< game_mutex
 
+    void DeviceWaitIdle() {
+        LockGuard guard{*queue_lock};
+        if (present_queue) {
+            LockGuard present_guard{*present_queue_lock};
+            vkDeviceWaitIdle(device);
+        } else {
+            vkDeviceWaitIdle(device);
+        }
+    }
     void DestroySwapchain() {
         if (swapchain) {
-            {
-                LockGuard guard{*queue_lock};
-                vkDeviceWaitIdle(device);
-            }
+            WaitPresentIdle();
+            DeviceWaitIdle();
             WaitDone();
             screen.ForgetTargets(images);
             for (VkSemaphore sem : rendered) {
@@ -151,6 +230,100 @@ struct FlatPresenter::Impl {
             done_pending = false;
         }
     }
+    // ---- Screenshots of the window: the swapchain image as drawn, copied to the CPU ----
+    bool can_capture = false;
+    std::mutex shot_mutex;
+    std::string shot_path;                   ///< shot_mutex: the next Present writes it
+    std::function<void(bool)> shot_done;     ///< shot_mutex
+    VkCommandBuffer shot_cmd = VK_NULL_HANDLE;
+
+    uint32_t HostMemoryType(uint32_t bits) {
+        VkPhysicalDeviceMemoryProperties mp{};
+        vkGetPhysicalDeviceMemoryProperties(gpu, &mp);
+        for (uint32_t t = 0; t < mp.memoryTypeCount; t++) {
+            const auto want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            if ((bits & (1u << t)) && (mp.memoryTypes[t].propertyFlags & want) == want) {
+                return t;
+            }
+        }
+        return UINT32_MAX;
+    }
+
+    // The drawn image (COLOR_ATTACHMENT_OPTIMAL, left so) to `path` as PNG; waits for the GPU.
+    bool Capture(VkImage image, const std::string& path) {
+        if (!can_capture || !vkGetPhysicalDeviceMemoryProperties) {
+            return false;
+        }
+        const VkDeviceSize size = VkDeviceSize(width) * height * 4;
+        VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+        bci.size = size;
+        bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        if (vkCreateBuffer(device, &bci, nullptr, &buffer) != VK_SUCCESS) {
+            return false;
+        }
+        VkMemoryRequirements req{};
+        vkGetBufferMemoryRequirements(device, buffer, &req);
+        VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        mai.allocationSize = req.size;
+        mai.memoryTypeIndex = HostMemoryType(req.memoryTypeBits);
+        bool ok = mai.memoryTypeIndex != UINT32_MAX &&
+                  vkAllocateMemory(device, &mai, nullptr, &memory) == VK_SUCCESS &&
+                  vkBindBufferMemory(device, buffer, memory, 0) == VK_SUCCESS;
+        if (ok) {
+            vkResetCommandBuffer(shot_cmd, 0);
+            VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            vkBeginCommandBuffer(shot_cmd, &bi);
+            VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+            b.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            b.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.image = image;
+            b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            vkCmdPipelineBarrier(shot_cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+            VkBufferImageCopy region{};
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageExtent = {width, height, 1};
+            vkCmdCopyImageToBuffer(shot_cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer, 1, &region);
+            b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            b.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            b.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            vkCmdPipelineBarrier(shot_cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+            vkEndCommandBuffer(shot_cmd);
+            ok = Submit(shot_cmd, acquire_fence) &&
+                 vkWaitForFences(device, 1, &acquire_fence, VK_TRUE, kWait) == VK_SUCCESS;
+            vkResetFences(device, 1, &acquire_fence);
+        }
+        void* data = nullptr;
+        if (ok && vkMapMemory(device, memory, 0, size, 0, &data) == VK_SUCCESS) {
+            std::vector<uint8_t> rgba(static_cast<size_t>(size));
+            const auto* px = static_cast<const uint8_t*>(data);
+            const bool bgr = format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_B8G8R8A8_UNORM;
+            for (size_t i = 0; i < rgba.size(); i += 4) {
+                rgba[i] = px[i + (bgr ? 2 : 0)];
+                rgba[i + 1] = px[i + 1];
+                rgba[i + 2] = px[i + (bgr ? 0 : 2)];
+                rgba[i + 3] = 255;
+            }
+            vkUnmapMemory(device, memory);
+            ok = Png::Write(path, rgba, width, height);
+        } else {
+            ok = false;
+        }
+        vkDestroyBuffer(device, buffer, nullptr);
+        if (memory) {
+            vkFreeMemory(device, memory, nullptr);
+        }
+        return ok;
+    }
+
     void DestroySurface() {
         DestroySwapchain();
         if (surface) {
@@ -190,6 +363,7 @@ struct FlatPresenter::Impl {
     }
 
     bool MakeSwapchain() {
+        WaitPresentIdle(); // the old chain is the next create's oldSwapchain
         VkSurfaceCapabilitiesKHR caps{};
         if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(gpu, surface, &caps) != VK_SUCCESS) {
             return false;
@@ -241,6 +415,11 @@ struct FlatPresenter::Impl {
         ci.imageExtent = extent;
         ci.imageArrayLayers = 1;
         ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+        // Screenshots of the window (RequestScreenshot) copy from it.
+        can_capture = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
+        if (can_capture) {
+            ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        }
         ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
         ci.preTransform = (caps.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
                               ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
@@ -355,6 +534,7 @@ bool FlatPresenter::Init(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, Vk
     PSXR_FLAT_INSTANCE(vkGetPhysicalDeviceSurfaceFormatsKHR)
     PSXR_FLAT_INSTANCE(vkGetPhysicalDeviceSurfacePresentModesKHR)
     PSXR_FLAT_INSTANCE(vkGetPhysicalDeviceSurfaceSupportKHR)
+    PSXR_FLAT_INSTANCE(vkGetPhysicalDeviceMemoryProperties)
 #if defined(__linux__)
     PSXR_FLAT_INSTANCE(vkCreateXlibSurfaceKHR)
     PSXR_FLAT_INSTANCE(vkCreateWaylandSurfaceKHR)
@@ -374,11 +554,12 @@ bool FlatPresenter::Init(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, Vk
     VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     ai.commandPool = s.pool;
     ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    ai.commandBufferCount = 2;
-    VkCommandBuffer cmds[2] = {};
+    ai.commandBufferCount = 3;
+    VkCommandBuffer cmds[3] = {};
     ok = ok && s.vkAllocateCommandBuffers(device, &ai, cmds) == VK_SUCCESS;
     s.before = cmds[0];
     s.after = cmds[1];
+    s.shot_cmd = cmds[2];
     VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     ok &= s.vkCreateFence(device, &fci, nullptr, &s.acquire_fence) == VK_SUCCESS;
     ok &= s.vkCreateFence(device, &fci, nullptr, &s.done_fence) == VK_SUCCESS;
@@ -389,6 +570,8 @@ bool FlatPresenter::Init(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, Vk
         Shutdown();
         return false;
     }
+    s.present_quit = false;
+    s.present_thread = std::thread([&s] { s.PresentLoop(); });
     return true;
 }
 
@@ -401,6 +584,14 @@ void FlatPresenter::Shutdown() {
         std::scoped_lock lock{s.present_mutex};
         s.DestroySurface();
         s.window = {};
+    }
+    if (s.present_thread.joinable()) {
+        {
+            std::scoped_lock lock{s.present_job_mutex};
+            s.present_quit = true;
+        }
+        s.present_cv.notify_all();
+        s.present_thread.join();
     }
     if (s.vkDeviceWaitIdle) {
         LockGuard guard{*s.queue_lock};
@@ -452,6 +643,20 @@ void FlatPresenter::SetZBuffer(const ZBufferSettings& settings) {
     d->passes.SetZBuffer(settings);
 }
 
+void FlatPresenter::SetPresentQueue(VkQueue queue, QueueLock* lock) {
+    d->present_queue = lock ? queue : VK_NULL_HANDLE;
+    d->present_queue_lock = lock;
+}
+
+void FlatPresenter::RequestScreenshot(const std::string& path, std::function<void(bool)> done) {
+    std::scoped_lock lock{d->shot_mutex};
+    if (d->shot_done) {
+        d->shot_done(false); // replaced by this one
+    }
+    d->shot_path = path;
+    d->shot_done = std::move(done);
+}
+
 void FlatPresenter::SetGame(const std::string& key) {
     std::scoped_lock lock{d->game_mutex};
     d->game = key;
@@ -493,9 +698,20 @@ bool FlatPresenter::PresentLocked(const CoreFrame& frame, bool* waited) {
     if ((!s.swapchain || s.stale) && !s.MakeSwapchain()) {
         return false;
     }
+    using Clock = std::chrono::steady_clock;
+    const auto ms = [](Clock::time_point a, Clock::time_point b) {
+        return std::chrono::duration<double, std::milli>(b - a).count();
+    };
+    const Clock::time_point t0 = Clock::now();
+    // A present still under way: this frame is not drawn for the window (the core goes on).
+    if (s.PresentBusy()) {
+        s.skipped++;
+        return false;
+    }
     // One frame in flight, as the headset's: the one before is done before its command buffers
     // are recorded again.
     s.WaitDone();
+    const Clock::time_point t1 = Clock::now();
     std::string game;
     {
         std::scoped_lock game_lock{s.game_mutex};
@@ -511,6 +727,13 @@ bool FlatPresenter::PresentLocked(const CoreFrame& frame, bool* waited) {
     const CoreFrame& shown = s.passes_ok && s.passes.Shade(eyes, s.settings, game, &shaded) ? shaded : eyes;
     // A pass that drew waited on the frame's semaphores (its output has none).
     *waited = shown.color.image != frame.color.image;
+    const Clock::time_point t2 = Clock::now();
+    // A test of the cost (PSXR_FLAT_NO_WINDOW=1): the passes run, nothing goes to the window.
+    static const bool no_window = std::getenv("PSXR_FLAT_NO_WINDOW") != nullptr;
+    if (no_window) {
+        presented++;
+        return true;
+    }
 
     uint32_t index = 0;
     VkResult r = s.vkAcquireNextImageKHR(s.device, s.swapchain, kWait, VK_NULL_HANDLE, s.acquire_fence, &index);
@@ -548,6 +771,22 @@ bool FlatPresenter::PresentLocked(const CoreFrame& frame, bool* waited) {
                            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_NULL_HANDLE);
     ok = ok && s.screen.Draw(shown, target, regions, n == 2);
     *waited = *waited || ok;
+    {
+        std::string path;
+        std::function<void(bool)> done;
+        {
+            std::scoped_lock shot_lock{s.shot_mutex};
+            path = std::exchange(s.shot_path, {});
+            done = std::exchange(s.shot_done, {});
+        }
+        if (!path.empty()) {
+            const bool shot = ok && s.Capture(target, path);
+            VR_LOG_INFO("flat: screenshot %s %ux%u: %s", path.c_str(), s.width, s.height, shot ? "written" : "FAILED");
+            if (done) {
+                done(shot);
+            }
+        }
+    }
     ok = ok && s.Transition(s.after, target, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                             VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, s.done_fence, s.rendered[index]);
     if (!ok) {
@@ -560,21 +799,28 @@ bool FlatPresenter::PresentLocked(const CoreFrame& frame, bool* waited) {
     // The core draws its next frame meanwhile: the shared queue keeps the order (the headset's
     // way, Runtime::SubmitFrame); the next Present waits for this one first.
     s.done_pending = true;
-    VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-    pi.waitSemaphoreCount = 1;
-    pi.pWaitSemaphores = &s.rendered[index];
-    pi.swapchainCount = 1;
-    pi.pSwapchains = &s.swapchain;
-    pi.pImageIndices = &index;
+    const Clock::time_point t3 = Clock::now();
     {
-        LockGuard guard{*s.queue_lock};
-        r = s.vkQueuePresentKHR(s.queue, &pi);
+        std::scoped_lock lock{s.present_job_mutex};
+        s.present_index = index;
+        s.present_busy = true;
     }
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
-        s.stale = true;
-    } else if (r != VK_SUCCESS) {
-        VR_LOG_ERROR("flat: vkQueuePresentKHR: %d", static_cast<int>(r));
-        return false;
+    s.present_cv.notify_all();
+    const Clock::time_point t4 = Clock::now();
+    s.time_wait += ms(t0, t1);
+    s.time_passes += ms(t1, t2);
+    s.time_draw += ms(t2, t3);
+    (void)t4;
+    s.timed++;
+    if (s.timed == 600) {
+        // Where a Present's time goes, on the presenting thread (the core's): the GPU's last frame,
+        // the passes, the acquire and the drawing's submits, the present call.
+        VR_LOG_INFO("flat: per frame %.2f ms waiting for the last one, %.2f ms passes, %.2f ms acquire and draw "
+                    "(the present on its own thread); %u frames not drawn, a present under way",
+                    s.time_wait / s.timed, s.time_passes / s.timed, s.time_draw / s.timed, s.skipped);
+        s.skipped = 0;
+        s.time_wait = s.time_passes = s.time_draw = s.time_present = 0.0;
+        s.timed = 0;
     }
     if (!s.logged_size || presented % 600 == 0) {
         s.logged_size = true;

@@ -346,6 +346,10 @@ QVariant GameListModel::data(const QModelIndex& index, const int role) const
 			switch (index.column())
 			{
 				case Column_Type:
+#ifdef PSXR_DESKTOP
+					if (systemAt(row) == static_cast<int>(PsxrGameList::System::PSP))
+						return m_psp_pixmap; // PSXR qt-cores: a handheld, not a disc
+#endif
 					return m_type_pixmaps[static_cast<u32>(ge->type)];
 
 				case Column_Region:
@@ -585,6 +589,7 @@ void GameListModel::loadThemeSpecificImages()
 	for (u32 type = 0; type < static_cast<u32>(GameList::EntryType::Count); type++)
 		m_type_pixmaps[type] = getIconForType(static_cast<GameList::EntryType>(type)).pixmap(QSize(24, 24), m_dpr);
 
+	m_psp_pixmap = QIcon::fromTheme("psxr-handheld-line").pixmap(QSize(24, 24), m_dpr); // PSXR qt-cores
 	for (u32 region = 0; region < static_cast<u32>(GameList::Region::Count); region++)
 		m_region_pixmaps[region] = getIconForRegion(static_cast<GameList::Region>(region)).pixmap(QSize(36, 26), m_dpr);
 }

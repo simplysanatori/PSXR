@@ -264,6 +264,11 @@ private:
   uint64_t ff_frames = 0;
   uint64_t ff_pictures = 0; ///< pictures made for the headset when Fast Forward went on
   std::atomic<unsigned> analog_frames{0};
+public:
+  /// PSXR qt-cores: the game's discs as the core counts them (0: it doesn't say), and the one in.
+  std::atomic<unsigned> disk_count{0};
+  std::atomic<unsigned> disk_index{0};
+private:
   std::atomic<uint64_t> frames{0};
   std::atomic<const char*> console{""};
 
