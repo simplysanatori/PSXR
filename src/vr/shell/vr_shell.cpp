@@ -351,6 +351,7 @@ struct VrShell::State {
     int display_subscription = 0;
 
     UI::MenuGames::Popup logged_popup = UI::MenuGames::Popup::None;
+    std::string logged_page; ///< PSXR_MENU_PLACES: the page whose places were logged last
     int sweep_step = -1; ///< -1: not begun; past the pages: done
     uint64_t sweep_next = 0;
     uint64_t draws_logged = 0;
@@ -858,6 +859,28 @@ struct VrShell::State {
         }
     }
 
+    /// PSXR_MENU_PLACES: every widget (and a segmented row's choices), panel dp.
+    static void LogAllPlaces(const std::string& page, const std::vector<UI::MenuWidget>& widgets) {
+        for (const UI::MenuWidget& w : widgets) {
+            std::string choices;
+            if (!w.options.empty() && w.control.W() > 0.0f) {
+                const std::vector<float> e =
+                    FrameXr::Menu::Kit(1.0f).SegmentEdges(w.control, w.options);
+                for (std::size_t i = 0; i + 1 < e.size() && i < w.options.size(); i++) {
+                    char b[96];
+                    std::snprintf(b, sizeof b, " [%s %.0f]", w.options[i].c_str(),
+                                  (e[i] + e[i + 1]) * 0.5f);
+                    choices += b;
+                }
+            }
+            VR_LOG_INFO("shell: places %s: kind %d item %d,%d \"%s\" at %.0f,%.0f%s%s",
+                        page.c_str(), static_cast<int>(w.kind), static_cast<int>(w.item), w.index,
+                        w.label.empty() ? w.value.c_str() : w.label.c_str(), w.rect.Cx(),
+                        (w.rect.y0 + w.rect.y1) * 0.5f, w.disabled ? " (disabled)" : "",
+                        choices.c_str());
+        }
+    }
+
     void SweepPicture(uint64_t frame) {
         const SweepPage& page = kSweep[sweep_step];
         const std::string path = opt.sweep_dir + "/menu-" + page.name + ".png";
@@ -1141,6 +1164,26 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
             }
         }
         st.prev = input;
+        // Test aid (PSXR_MENU_PLACES=1): every control's place, once each time the page changes
+        // (tab, section, page, an open drop-down, scroll), for scripted beams in mock runs.
+        static const bool places_log = std::getenv("PSXR_MENU_PLACES") != nullptr;
+        if (places_log) {
+            const UI::MenuState& ms = st.menu.State();
+            const std::string page =
+                std::to_string(static_cast<int>(ms.tab)) + "/" +
+                std::to_string(static_cast<int>(ms.section)) + "/" +
+                std::to_string(static_cast<int>(ms.page)) + "/" +
+                std::to_string(static_cast<int>(ms.open_setting)) + "/" +
+                std::to_string(static_cast<int>(ms.games.popup)) + "/" +
+                [&ms] {
+                    const auto list = UI::VrMenu::GetList(ms);
+                    return list ? std::to_string(static_cast<int>(UI::GetScroll(ms, *list))) : "-";
+                }();
+            if (page != st.logged_page) {
+                st.logged_page = page;
+                State::LogAllPlaces(page, UI::VrMenu::Layout(ms));
+            }
+        }
         // Test aid: where a popup's options are, once each time one opens.
         const auto popup = st.menu.State().games.popup;
         if (popup != st.logged_popup) {
