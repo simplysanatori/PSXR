@@ -20,6 +20,7 @@
 //             press=FRAME:LEN:btn+btn (repeatable)  mash=FROM:TO:PERIOD:btn+btn (repeatable)
 //             vr=off|stereo|hmd  vrtest=PREFIX (pose/stereo experiment at the end, PNGs PREFIX-*.png)
 //             state_at=N state=PATH (save a state at frame N) | load_state=PATH (load before frame 0)
+//             seconds=S (run for S s of wall time; frames= still caps it) idle_us=N (sleep after a duped frame)
 //   psxr_test_host <core.so> <game> <system dir> <save dir> <frames> <out.png> [--no-serialize]   (old form)
 //
 // Exit code 0 when every run loaded, presented frames and dumped a non-black frame.
@@ -803,6 +804,8 @@ struct RunSpec
   unsigned vr_status = 0;
   unsigned shots = 0; // PNG every N frames: <png without .png>-<frame>.png
   bool pace = false; // real time at the core's fps (ARMSX2 boots on its own thread while retro_run dupes)
+  double seconds = 0.0; // if set: run until this much wall time has passed (frames= still caps it)
+  unsigned idle_us = 0; // sleep after a duped frame (unpaced runs: keeps the host from spinning a core)
 };
 
 struct Pose
@@ -1911,15 +1914,35 @@ bool RunCore(const RunSpec& spec)
 
     const auto frame_time = std::chrono::duration<double>(1.0 / (av.timing.fps > 1.0 ? av.timing.fps : 60.0));
     auto next = std::chrono::steady_clock::now();
-    for (unsigned i = 0; i < spec.frames; i++)
+    const auto run_start = next;
+    const unsigned presented_start = session.frames_presented;
+    auto window_start = run_start;
+    unsigned window_presented = presented_start;
+    const auto elapsed = [&]() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - run_start).count(); };
+    for (unsigned i = 0; i < spec.frames && (spec.seconds <= 0.0 || elapsed() < spec.seconds); i++)
     {
       if (spec.pace)
       {
         next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(frame_time);
         std::this_thread::sleep_until(next);
       }
+      const unsigned presented_before = session.frames_presented;
       c.retro_run();
       session.frame++;
+      if (spec.idle_us && session.frames_presented == presented_before)
+        std::this_thread::sleep_for(std::chrono::microseconds(spec.idle_us));
+      if (spec.seconds > 0.0)
+      {
+        const auto now = std::chrono::steady_clock::now();
+        const double w = std::chrono::duration<double>(now - window_start).count();
+        if (w >= 10.0)
+        {
+          Log("speed: t=%.0fs presented %.2f/s over the last %.1fs", elapsed(),
+              (session.frames_presented - window_presented) / w, w);
+          window_start = now;
+          window_presented = session.frames_presented;
+        }
+      }
       if (!spec.state.empty() && session.frame == spec.state_at)
         SaveState(spec.state);
       if (spec.shots && session.frame % spec.shots == 0 && !spec.png.empty())
@@ -1937,6 +1960,16 @@ bool RunCore(const RunSpec& spec)
 
     Log("frames run %u, presented %u, duped %u, audio frames %zu", session.frame, session.frames_presented,
         session.frames_duped, session.audio_frames);
+    {
+      const double wall = elapsed();
+      const unsigned presented = session.frames_presented - presented_start;
+      Log("SPEED SUMMARY: %u host frames, %u presented in %.2fs wall = %.2f presented/s (%.1f%% of %.3f), "
+          "audio %.0f samples/s (%.1f%% of %.0f Hz)",
+          session.frame, presented, wall, wall > 0 ? presented / wall : 0.0,
+          wall > 0 ? 100.0 * presented / wall / av.timing.fps : 0.0, av.timing.fps,
+          wall > 0 ? session.audio_frames / wall : 0.0, wall > 0 ? 100.0 * session.audio_frames / wall / av.timing.sample_rate : 0.0,
+          av.timing.sample_rate);
+    }
     {
       SignalSnapshot now;
       now.Take();
@@ -2089,6 +2122,14 @@ bool ParseRunArg(RunSpec& spec, const std::string& arg)
     spec.load_state = value;
   else if (key == "pace")
     spec.pace = value == "1";
+  else if (key == "seconds")
+  {
+    spec.seconds = std::strtod(value.c_str(), nullptr);
+    if (spec.seconds > 0.0 && spec.frames == 300)
+      spec.frames = UINT_MAX;
+  }
+  else if (key == "idle_us")
+    spec.idle_us = static_cast<unsigned>(std::strtoul(value.c_str(), nullptr, 10));
   else if (key == "shots")
     spec.shots = static_cast<unsigned>(std::strtoul(value.c_str(), nullptr, 10));
   else if (key == "opt")
