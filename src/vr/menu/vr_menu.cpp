@@ -593,7 +593,7 @@ void AddShortcuts(Builder* builder, const MenuState& state)
     builder->Text("Quick Save", "View, then Right Bumper");
     builder->Text("Quick Load", "View, then Hold Left Bumper");
     builder->Text("Fast Forward", "View, then Right Trigger");
-    builder->Text("Stereo Screen or Immersive", "View, then L3");
+    builder->Text("Stereoscopic 3D or Immersive", "View, then L3");
     builder->Text("Reset Position", "View, then R3");
     builder->Text("VR or Flat", "Both Bumpers, then View and Menu");
     builder->Gap(12.0f);
@@ -605,7 +605,7 @@ void AddShortcuts(Builder* builder, const MenuState& state)
   builder->Text("Quick Save", "Menu, then Right Grip");
   builder->Text("Quick Load", "Menu, then Hold Left Grip");
   builder->Text("Fast Forward", "Menu, then Right Trigger");
-  builder->Text("Stereo Screen or Immersive", "Menu, then B");
+  builder->Text("Stereoscopic 3D or Immersive", "Menu, then B");
   builder->Text("Reset Position", "Menu, then R3");
   builder->Text("Left Stick as Stick or D-Pad", "Menu, then L3");
 }

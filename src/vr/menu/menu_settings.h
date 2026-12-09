@@ -39,13 +39,13 @@ enum class SettingId : int {
     LeftStick,
     // Settings: General
     MenuPausesGame,
-    // Settings: Display
+    // Settings: Graphics
     Display,
     Background,
     KeyColor,
     // Edit Controls
     ShareButtons,
-    Geometry3D, ///< PSXR vr-stereo: Settings, Display (PS2)
+    Geometry3D, ///< PSXR vr-stereo: Settings, Graphics (PS2)
     Count,
 };
 
@@ -63,7 +63,7 @@ constexpr std::size_t NUM_SECTIONS = static_cast<std::size_t>(MenuSection::Count
 MenuTab TabOf(MenuSection section);
 /// The sections of a tab, in order (one for Position and Controls).
 std::vector<MenuSection> SectionsOf(MenuTab tab);
-/// What a section is called on its tab's segmented button ("General", "Display").
+/// What a section is called on its tab's segmented button ("General", "Graphics").
 const char* SectionName(MenuSection section);
 
 enum class RowKind { Header, Switch, Segmented, Dropdown, Slider };
