@@ -79,7 +79,12 @@ void Defaults() {
         }
         CHECK(!a.key.empty() && !a.label.empty() && !a.tooltip.empty());
         for (const SettingRow& b : GetSettingRows()) {
-            CHECK(&a == &b || a.key != b.key);
+            // PSXR diorama: Dominant Eye's one key has two places (never shown together).
+            const bool dominant = (a.id == SettingId::DominantEye &&
+                                   b.id == SettingId::LayerDominantEye) ||
+                                  (a.id == SettingId::LayerDominantEye &&
+                                   b.id == SettingId::DominantEye);
+            CHECK(&a == &b || a.key != b.key || dominant);
         }
     }
 }

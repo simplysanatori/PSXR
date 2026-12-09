@@ -126,6 +126,83 @@ std::vector<SettingRow> MakeRows() {
 
     // ---- Settings, Graphics ----
     AddThreeDRows(rows); // PSXR host3d: Stereoscopic 3D first, Immersive Mode (menu_settings_3d.cpp)
+    // PSXR diorama: 2D games' layers, under the Stereoscopic 3D rows (owner's Graphics layout,
+    // 2026-12-09; Azahar VR's order in tab_menu.cpp: Layer Separation, 3D Style, then Stereo
+    // Screen's Dominant Eye or the Diorama's rows, Invert Depth, Edge Fill). Azahar's names,
+    // choices and tooltips. Offered where the core says <prefix>_has_3d false and hands over its
+    // layers; greyed out while 3D Depth is Off (DioramaLock). The rest drop down under Layer
+    // Separation while it is above 0, the Diorama's under 3D Style: Diorama.
+    {
+        SettingRow separation =
+            Slider(LayerSeparation, Keys::kLayerSeparation, MenuSection::Display,
+                   "Layer Separation", "How far apart the layers are. 0 turns it off.",
+                   Keys::kLayerSeparationDefault, Scope::PerGame, 0, 6, 1, "", 0);
+        separation.stored = Stored::Int;
+        for (int level = 0; level <= 6; level++) {
+            separation.options.push_back(
+                {level == 0 ? "Off" : std::to_string(level), static_cast<double>(level), {}});
+        }
+        rows.push_back(std::move(separation));
+        const auto under_separation = [](SettingRow row) {
+            row.shown_with = LayerSeparation;
+            row.shown_value = 0;
+            row.shown_unless = true;
+            return row;
+        };
+        const auto under_diorama = [&](SettingRow row) {
+            row = under_separation(std::move(row));
+            row.also_shown_with = StereoStyle;
+            row.also_shown_value = Keys::kStereoStyleDiorama;
+            return row;
+        };
+        const auto under_screen = [&](SettingRow row) {
+            row = under_separation(std::move(row));
+            row.also_shown_with = StereoStyle;
+            row.also_shown_value = Keys::kStereoStyleScreen;
+            return row;
+        };
+        rows.push_back(under_separation(Choice(
+            StereoStyle, Keys::kStereoStyle, MenuSection::Display, RowKind::Segmented, "3D Style",
+            "How the layers are shown in 3D.", Keys::kStereoStyleDefault, Scope::PerGame,
+            {{"Stereo Screen", Keys::kStereoStyleScreen, "3D on a flat screen, like a 3D TV."},
+             {"Diorama", Keys::kStereoStyleDiorama, "Each layer floats at its own distance."}})));
+        // host3d's Dominant Eye (one key); in its place here while the layers use it.
+        rows.push_back(under_screen(Choice(
+            LayerDominantEye, Keys::kDominantEye, MenuSection::Display, RowKind::Segmented,
+            "Dominant Eye", "Which eye sees the picture unshifted.", Keys::kDominantEyeDefault,
+            Scope::PerGame,
+            {{"Both Eyes", 0, "Both eyes shift a little."}, {"Left", 1, {}}, {"Right", 2, {}}})));
+        rows.push_back(under_diorama(Choice(
+            LayerThickness, Keys::kLayerThickness, MenuSection::Display, RowKind::Segmented,
+            "Layer Thickness", "Makes the layers thick instead of flat.",
+            Keys::kLayerThicknessDefault, Scope::PerGame,
+            {{"Flat", 0, {}},
+             {"Slices", 1, "Stacks copies."},
+             {"Bas-Relief", 2, "Brighter parts stick out."},
+             {"Extruded", 3, "Adds sides."}})));
+        rows.push_back(under_diorama(Choice(
+            DioramaShadows, Keys::kDioramaShadows, MenuSection::Display, RowKind::Segmented,
+            "Shadows", "Front layers cast shadows on the ones behind.",
+            Keys::kDioramaShadowsDefault, Scope::PerGame,
+            {{"Off", 0, {}}, {"Soft", 1, {}}, {"Strong", 2, {}}})));
+        rows.push_back(under_diorama(Choice(
+            AutoDepth, Keys::kAutoDepth, MenuSection::Display, RowKind::Segmented, "Auto Depth",
+            "Sets each layer's depth from what it shows.", Keys::kAutoDepthDefault,
+            Scope::PerGame,
+            {{"Off", 0, {}}, {"By Role", 1, "Moves layers forward or back by what's on them."}})));
+        rows.push_back(under_separation(
+            Row(InvertDepth, Keys::kInvertDepth, MenuSection::Display, RowKind::Switch,
+                "Invert Depth", "Puts the background in front.", Stored::Bool,
+                Keys::kInvertDepthDefault ? 1.0 : 0.0, Scope::PerGame)));
+        // Azahar's Overscan ("Shows the game's hidden edge.") is left out: the host has only the
+        // game's picture, nothing beyond it.
+        rows.push_back(under_screen(Choice(
+            EdgeFill, Keys::kEdgeFill, MenuSection::Display, RowKind::Segmented, "Edge Fill",
+            "What fills the gap at the screen's sides.", Keys::kEdgeFillDefault, Scope::PerGame,
+            {{"Stretch", Keys::kEdgeFillStretch, "Repeats the edge."},
+             {"Crop", Keys::kEdgeFillCrop, "Trims both sides."},
+             {"Black", Keys::kEdgeFillBlack, "Leaves it black."}})));
+    }
     rows.push_back(Choice(Background, Keys::kBackground, MenuSection::Display,
                           RowKind::Segmented, "Background", "What shows behind the screen.",
                           Keys::kBackgroundBlack, Scope::Global,
@@ -193,6 +270,48 @@ bool ReadNumber(const SettingsStore& store, const std::string& key, double* out)
         return false;
     }
     return true;
+}
+
+/// PSXR diorama: a Diorama row (Layer Separation and the rows under it).
+bool IsDioramaRow(SettingId id) {
+    switch (id) {
+    case SettingId::LayerSeparation:
+    case SettingId::StereoStyle:
+    case SettingId::LayerDominantEye:
+    case SettingId::LayerThickness:
+    case SettingId::DioramaShadows:
+    case SettingId::AutoDepth:
+    case SettingId::InvertDepth:
+    case SettingId::EdgeFill:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/// PSXR diorama: Dominant Eye shows once. Under 3D Style Stereo Screen while a 2D game's layers
+/// use it (Azahar's place); host3d's row in the 3D block otherwise.
+bool DioramaShown(const SettingRow& row, const SettingState& state) {
+    const bool layer_eye = state.layers_ok && state.Get(SettingId::LayerSeparation) != 0.0 &&
+                           state.Get(SettingId::StereoStyle) == Keys::kStereoStyleScreen;
+    if (row.id == SettingId::LayerDominantEye) {
+        return layer_eye;
+    }
+    if (row.id == SettingId::DominantEye) {
+        return !layer_eye;
+    }
+    return true;
+}
+
+/// PSXR diorama: only a 2D game whose core hands over its layers, and only with 3D Depth on.
+Lock DioramaLock(const SettingRow& row, const SettingState& state) {
+    if (!IsDioramaRow(row.id)) {
+        return Lock::None;
+    }
+    if (!state.layers_ok) {
+        return state.game_3d ? Lock::Game3D : Lock::NoLayers;
+    }
+    return state.Get(SettingId::ThreeDDepth) <= 0.0 ? Lock::No3D : Lock::None;
 }
 
 } // namespace
@@ -326,10 +445,15 @@ bool IsShown(const SettingRow& row, const SettingState& state) {
     if ((row.profiles & profile) == 0) {
         return false;
     }
-    if (row.shown_with != SettingId::None && state.Get(row.shown_with) != row.shown_value) {
+    if (row.shown_with != SettingId::None &&
+        (state.Get(row.shown_with) != row.shown_value) == !row.shown_unless) {
         return false;
     }
-    return ThreeDShown(row, state);
+    if (row.also_shown_with != SettingId::None &&
+        state.Get(row.also_shown_with) != row.also_shown_value) {
+        return false; // PSXR diorama
+    }
+    return ThreeDShown(row, state) && DioramaShown(row, state);
 }
 
 std::vector<const SettingRow*> GetRows(MenuSection section, const SettingState& state) {
@@ -355,6 +479,9 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
     if (row.id == SettingId::ScreenCurve && !state.can_curve) {
         return Lock::CannotCurve;
     }
+    if (const Lock lock = DioramaLock(row, state); lock != Lock::None) {
+        return lock;
+    }
     return ThreeDLock(row, state);
 }
 
@@ -371,6 +498,10 @@ std::string ExplainLock(Lock lock) {
     case Lock::No3D:
     case Lock::Not3DMode:
         return ExplainThreeDLock(lock);
+    case Lock::NoLayers: // PSXR diorama, draft
+        return "This game's core doesn't hand over its layers yet.";
+    case Lock::Game3D: // PSXR diorama, draft
+        return "The Diorama is for 2D games; this one is 3D.";
     case Lock::None:
         break;
     }

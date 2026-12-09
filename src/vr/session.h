@@ -41,6 +41,10 @@
 
 namespace PSXR::VR {
 
+namespace Diorama {
+class DioramaHost; // PSXR diorama (vr/diorama/diorama_host.h)
+}
+
 struct RuntimeOptions {
     std::string app_name = "PSXR";
     /// Values the screen reads (settings_keys.h). Null: the defaults.
@@ -122,6 +126,7 @@ public:
     // CoreFrameSink (the core's thread).
     bool WantsFrames() const override;
     void SubmitFrame(const CoreFrame& frame) override;
+    bool SubmitLayers(const CoreLayers& layers) override; ///< PSXR diorama
     void CoreStopped() override;
 
 private:
@@ -186,6 +191,8 @@ private:
     XrCompositionLayerProjection projection{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     XrCompositionLayerProjectionView projection_views[2] = {
         {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}, {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
+    std::unique_ptr<Diorama::DioramaHost> diorama; ///< PSXR diorama: 2D games' layers
+    bool projection_clash_logged = false; ///< the XR thread: tracked frame and Diorama at once
     XrActions actions;    ///< the XR thread, after CreateInstance
     bool actions_ok = false;
     std::string profile;  ///< the XR thread

@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "vr/diorama/diorama_host.h"
 #include "vr/layer_plan.h"
 #include "vr/log.h"
 #include "vr/platform.h"
@@ -251,6 +252,13 @@ bool Runtime::Start(VkQueue queue_) {
                          vulkan->PhysicalDevice(), vulkan->Device(), vulkan->QueueFamily(), queue,
                          &queue_lock)) {
         VR_LOG_ERROR("xr: no Z-Buffer 3D");
+    }
+    // PSXR diorama: 2D games' layers, drawn as Azahar's Diorama instead of the screen's quad.
+    diorama = std::make_unique<Diorama::DioramaHost>();
+    if (!diorama->Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
+                       vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock,
+                       options.settings)) {
+        diorama.reset();
     }
     if (options.hooks &&
         !overlays.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
@@ -718,6 +726,7 @@ void Runtime::FrameLoop() {
     auto second_start = Clock::now();
     std::vector<ScreenLayer> screen_layers;
     std::vector<const XrCompositionLayerBaseHeader*> layers;
+    const XrCompositionLayerBaseHeader* diorama_layer = nullptr; // PSXR diorama
     SettingsStore* settings = options.settings;
     FrameXr::Input::InputFrame input_frame;
     std::string game;
@@ -858,6 +867,24 @@ void Runtime::FrameLoop() {
             std::max(0.0, std::round(number(Keys::kScreenCurve, Keys::kScreenCurveDefault))));
         const bool cylinder_ok = HasExtension(XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
 
+        // PSXR diorama: while it shows, its projection layer is the screen (in the layers' own
+        // shape), drawn at the screen's place and size; outside screens_mutex (it waits for its
+        // GPU work, and the core's thread takes that lock for each frame).
+        diorama_layer = nullptr;
+        if (diorama && fs.shouldRender && screen_live.load()) {
+            float shape = 4.0f / 3.0f;
+            if (diorama->Active(game, &shape)) {
+                // At the screen's place after Reset Position too (Anchored, as the quad).
+                const Screen::Placement place =
+                    Anchored(anchor, Screen::PlaceScreen(distance, offset_y, height, shape));
+                const float radius = cylinder_ok ? Screen::CurveRadius(place.size.width, curve_deg)
+                                                 : 0.0f;
+                diorama_layer = diorama->Frame(session, system, instance, local_space,
+                                               fs.predictedDisplayTime, swapchain_format,
+                                               {place.pose, place.size, radius}, game,
+                                               state.load() == XR_SESSION_STATE_FOCUSED);
+            }
+        }
         uint64_t shown_serial = 0;
         bool shown = false;
         {
@@ -872,7 +899,10 @@ void Runtime::FrameLoop() {
                 const float radius = cylinder_ok ? Screen::CurveRadius(place.size.width, curve_deg)
                                                  : 0.0f;
                 UpdateWindowParallax(place, located, located_ok);
-                const int eyes = c->tracked ? 0 : c->stereo ? 2 : 1;
+                // The one projection layer replaces the screen's quad: a tracked frame's (Immersive) or
+                // the Diorama's (a 2D game's layers). Never both: the Diorama is offered only
+                // where the core says has_3d false, Immersive only where it says immersive_ok.
+                const int eyes = (c->tracked || diorama_layer) ? 0 : c->stereo ? 2 : 1;
                 if (c->tracked) {
                     // host3d: a picture drawn for the head's pose: a projection layer with the
                     // eyes it was drawn for (each eye's half of the chain), not the screen.
@@ -917,11 +947,18 @@ void Runtime::FrameLoop() {
                 q.flags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT; // premultiplied
                 screen_layers.emplace_back(MakeQuad(local_space, q));
             }
-            // layer_plan.h: no passthrough and no models' layer yet; one projection layer at most.
+            // layer_plan.h: no passthrough and no models' layer yet; one projection layer at most,
+            // under the menu's quads: a tracked frame's (host3d) or the Diorama's (PSXR diorama).
+            // They never meet (the Diorama is a 2D game's, Immersive a 3D game's); should they,
+            // the tracked frame wins, as it is what the core drew for the head.
+            const bool tracked_shown = shown && c && c->tracked;
+            if (tracked_shown && diorama_layer && !projection_clash_logged) {
+                projection_clash_logged = true;
+                VR_LOG_WARNING("xr: a tracked frame and the Diorama at once: the tracked frame shows");
+            }
             const XrCompositionLayerBaseHeader* projection_layer =
-                shown && c && c->tracked
-                    ? reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection)
-                    : nullptr;
+                tracked_shown ? reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection)
+                              : diorama_layer;
             Vis::AssembleLayers<const XrCompositionLayerBaseHeader*>(
                 layers, nullptr, projection_layer, 0, screen_layers.size(),
                 [&](std::size_t i) { return screen_layers[i].Header(); });
@@ -981,6 +1018,9 @@ void Runtime::LogSummary(double seconds) {
                 queue_lock.TakeMaxWaitUs() / 1000.0);
     VR_LOG_INFO("xr: XR thread %.1fs: %s", seconds, frame_times.TakeLine().c_str());
     pacing.Second(seconds);
+    if (diorama) {
+        diorama->LogSecond(seconds); // PSXR diorama
+    }
 }
 
 void Runtime::SetGame(const std::string& key) {
@@ -994,6 +1034,14 @@ void Runtime::CoreStopped() {
     screen_live = false; // the last picture of this game goes with it
     presenter.Idle();    // lets go of the views of the core's images
     depth_pass.Idle();
+    if (diorama) {
+        diorama->CoreStopped(); // PSXR diorama
+    }
+}
+
+bool Runtime::SubmitLayers(const CoreLayers& layers) {
+    // PSXR diorama: the core's thread; the XR thread draws them (FrameLoop).
+    return diorama && WantsFrames() && diorama->SubmitLayers(layers);
 }
 
 void Runtime::CoreStarting() {
@@ -1117,6 +1165,9 @@ void Runtime::DestroySession() {
         DestroyChain(chain);
     }
     overlays.DestroySwapchains();
+    if (diorama) {
+        diorama->DestroySwapchain(); // PSXR diorama
+    }
     actions.DetachSession();
     if (view_space) {
         xr.xrDestroySpace(view_space);
@@ -1149,6 +1200,7 @@ void Runtime::Shutdown() {
     }
     depth_pass.Shutdown();
     presenter.Shutdown();
+    diorama.reset(); // PSXR diorama
     overlays.Shutdown();
     if (vulkan) {
         vulkan->Destroy(); // after the session, before the XR instance

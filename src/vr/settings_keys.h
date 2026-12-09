@@ -110,6 +110,7 @@ inline constexpr const char* kDominantEye = "VR/dominant_eye";
 inline constexpr int kDominantBoth = 0;
 inline constexpr int kDominantLeft = 1;
 inline constexpr int kDominantRight = 2;
+inline constexpr int kDominantEyeDefault = kDominantBoth;
 /// 3D Field of View, 100..160 (the 3D world's x and y divided by it / 100).
 inline constexpr const char* kThreeDFov = "VR/3d_fov";
 inline constexpr int kThreeDFovDefault = 100;
@@ -122,5 +123,36 @@ inline constexpr bool kWindowParallaxDefault = false;
 // below it too.
 inline constexpr const char* kGameFolders = "GameList/Paths";
 inline constexpr const char* kGameFoldersRecursive = "GameList/RecursivePaths";
+
+// PSXR diorama: 2D games' layers (Azahar VR's rows and values; vr/diorama). Per game.
+/// Layer Separation: 0 Off, 1..6 (Common::LayerDepth::kMaxLevel).
+inline constexpr const char* kLayerSeparation = "VR/layer_separation";
+inline constexpr int kLayerSeparationDefault = 0;
+/// 3D Style: Stereo Screen or Diorama.
+inline constexpr const char* kStereoStyle = "VR/stereo_style";
+inline constexpr int kStereoStyleScreen = 0;
+inline constexpr int kStereoStyleDiorama = 1;
+inline constexpr int kStereoStyleDefault = kStereoStyleScreen;
+/// Layer Thickness: Flat, Slices, Bas-Relief, Extruded (Common::Diorama::VolumeMode).
+inline constexpr const char* kLayerThickness = "VR/layer_thickness";
+inline constexpr int kLayerThicknessDefault = 3;
+/// Shadows: Off, Soft, Strong.
+inline constexpr const char* kDioramaShadows = "VR/diorama_shadows";
+inline constexpr int kDioramaShadowsDefault = 0;
+/// Auto Depth: Off, By Role.
+inline constexpr const char* kAutoDepth = "VR/auto_depth";
+inline constexpr int kAutoDepthDefault = 0;
+/// Invert Depth.
+inline constexpr const char* kInvertDepth = "VR/invert_depth";
+inline constexpr bool kInvertDepthDefault = false;
+/// Dominant Eye: host3d's kDominantEye above, one key for both (the Diorama's 3D Style Stereo
+/// Screen reads it as Common::LayerDepth::DominantEye: the same 0 Both, 1 Left, 2 Right).
+/// Edge Fill (Stereo Screen), Azahar's values: 0 Stretch, 1 Crop, (2 Overscan: not offered, the
+/// host has nothing beyond the game's picture), 3 Black.
+inline constexpr const char* kEdgeFill = "VR/edge_fill";
+inline constexpr int kEdgeFillStretch = 0;
+inline constexpr int kEdgeFillCrop = 1;
+inline constexpr int kEdgeFillBlack = 3;
+inline constexpr int kEdgeFillDefault = kEdgeFillBlack;
 
 } // namespace PSXR::VR::Keys

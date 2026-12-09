@@ -202,7 +202,7 @@ void ThreeDOptions(const SettingRow& row, const SettingState& state,
         if (o.value == Keys::kThreeDOff) {
             return false;
         }
-        // A 2D game: no 3D to convert (Diorama is offered here once psxr/diorama lands).
+        // A 2D game: no 3D to convert (its layers have the Diorama's rows below instead).
         if (!caps.has_3d) {
             return true;
         }

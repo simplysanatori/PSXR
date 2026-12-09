@@ -54,6 +54,15 @@ enum class SettingId : int {
     DominantEye,
     ThreeDFov,
     WindowParallax,
+    // PSXR diorama: Settings, Graphics, under the Stereoscopic 3D rows (2D games; Azahar VR's rows)
+    LayerSeparation,
+    StereoStyle,
+    LayerDominantEye, ///< Dominant Eye under 3D Style Stereo Screen: host3d's key, shown in its place
+    LayerThickness,
+    DioramaShadows,
+    AutoDepth,
+    InvertDepth,
+    EdgeFill,
     Count,
 };
 
@@ -130,6 +139,12 @@ struct SettingRow {
     /// Shown only while this setting has this value (Key Colour under Chroma Key).
     SettingId shown_with = SettingId::None;
     double shown_value = 0.0;
+    /// PSXR diorama: shown while `shown_with` does NOT have `shown_value` (Azahar's rows under
+    /// Layer Separation, shown while it is above 0).
+    bool shown_unless = false;
+    /// PSXR diorama: and while this one has this value (Layer Thickness under 3D Style: Diorama).
+    SettingId also_shown_with = SettingId::None;
+    double also_shown_value = 0.0;
 };
 
 /// Every row, in menu order.
@@ -158,6 +173,10 @@ struct SettingState {
     bool can_curve = true;       ///< the runtime has cylinder layers
     bool immersive_ok = false;   ///< the core has Immersive (none yet)
     ThreeDCaps three_d;          ///< host3d: what the running core can do in 3D
+    /// PSXR diorama: the core hands over a 2D game's layers (`<prefix>_has_3d` false and
+    /// psxr_layers there); `game_3d`: the core says the game is 3D.
+    bool layers_ok = false;
+    bool game_3d = false;
 
     /// The value shown: the game's in Per-Game, else the global one.
     double Get(SettingId id) const;
@@ -170,7 +189,8 @@ struct SettingState {
 };
 
 /// Why a row can't be changed.
-enum class Lock { None, GlobalOnly, NoGame, CannotCurve, NoImmersive, No3D, Not3DMode };
+enum class Lock { None, GlobalOnly, NoGame, CannotCurve, NoImmersive, No3D, Not3DMode, NoLayers,
+                  Game3D };
 
 /// Whether the row is on the menu at all (console, controllers, shown_with).
 bool IsShown(const SettingRow& row, const SettingState& state);
