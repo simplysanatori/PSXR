@@ -384,6 +384,7 @@ private:
   bool m_frame_probe_found = false;
   u32 m_frame_draws = 0;
   u32 m_frame_draws_3d = 0;
+  u32 m_frame_flushes = 0;           // batches drawn this frame (each a target change in stereo)
   u32 m_frames_without_3d = 0;
   PSXRStereo::DrawTag m_last_draw_tag = {};
 

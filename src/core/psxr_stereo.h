@@ -23,8 +23,11 @@
 //   clip space. 3D batches are exactly the PGXP depth-tested ones (m_batch.use_depth_buffer): polygons with a
 //   valid PGXP w for every vertex. Sprites, rectangles, lines, fills and polygons without PGXP depth stay where
 //   they are (the HUD is on the screen), or move as a whole piece by HUD Depth.
-// - The convergence depth (the subject at the screen) is probed on the CPU: the nearest w of a 3D polygon whose
-//   middle is in the middle third of the picture, eased over frames (ConvergenceEase).
+// - A HUD the game draws through the GTE (Crash's map title: screen-facing quads, one w at every vertex) would
+//   come out of the screen past the near limit. A flat PGXP piece nearer than that is kept at the screen as 2D.
+// - The convergence depth (the subject at the screen) is Azahar's balanced probe (vk_depth_shift.cpp PROBE_FRAG,
+//   W-buffer case), done on the CPU: the nearest w at 5x5 points over 20-80% of the drawing area, from the 3D
+//   polygons covering them; 1 / mix(mean 1/w, largest 1/w, 0.25); eased over frames (ConvergenceEase).
 // - Eyes are drawn alternately first, so a batch flush costs one render target change, not two.
 // - While a game has no 3D (has_3d false: fewer than kHas3DDraws PGXP polygons a frame), the right eye is not
 //   drawn at all and the left eye's picture is shown in both halves: a 2D game looks and costs as in mono. When

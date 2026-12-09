@@ -3678,6 +3678,7 @@ void GPU_HW::FlushRender()
   GL_INS_FMT("Dirty draw area: {}", m_vram_dirty_draw_rect);
 
   // PSXR Geometry 3D: the batch is drawn for each eye, the eye already bound first (one target change a flush).
+  m_frame_flushes++;
   const auto draw_batch = [&]() {
     PSXRSetEyeUniforms(m_stereo_active ? (m_eye_swapped ? 1 : -1) : 0);
     if (m_batch_ubo_dirty)
@@ -4448,15 +4449,16 @@ void GPU_HW::PSXRBeginFrame()
   static u32 s_log_frames = 0;
   if (m_stereo_active && (++s_log_frames % 300) == 1)
   {
-    INFO_LOG("PSXR: {} 3D of {} draws, probe {} ({}), convergence w {:.4f}, shift {:.4f} NDC per eye",
-             m_frame_draws_3d, m_frame_draws, m_frame_probe_w, m_frame_probe_found ? "found" : "none",
-             status.convergence_w, m_eye_shift_ndc);
+    INFO_LOG("PSXR: {} 3D of {} draws in {} batches, probe {} ({}), convergence w {:.4f}, shift {:.4f} NDC per eye",
+             m_frame_draws_3d, m_frame_draws, m_frame_flushes, m_frame_probe_w,
+             m_frame_probe_found ? "found" : "none", status.convergence_w, m_eye_shift_ndc);
   }
 
   m_frame_probe_found = false;
   m_frame_probe_w = 0.0f;
   m_frame_draws = 0;
   m_frame_draws_3d = 0;
+  m_frame_flushes = 0;
 }
 
 bool GPU_HW::PSXRRenderEyes(GPUTexture* color, GPUTexture* depth, bool sbs)
