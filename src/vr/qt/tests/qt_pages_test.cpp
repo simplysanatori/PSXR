@@ -117,6 +117,14 @@ int main(int argc, char** argv)
   CHECK(menu.State().settings.Get(SettingId::Background) == Keys::kBackgroundChromaKey);
   menu.GoTo(MenuTab::Settings);
   menu.MutableState().section = MenuSection::Display;
+  {
+    // PSXR super resolution, frame gen: the Picture block's rows push Key Colour down; the list is
+    // scrolled to it (64 dp a row, vr_menu.cpp ROW_H).
+    const auto rows = GetRows(MenuSection::Display, menu.State().settings);
+    const auto at = std::ranges::find(rows, SettingId::KeyColor, [](const SettingRow* r) { return r->id; });
+    menu.MutableState().scroll[static_cast<std::size_t>(MenuSection::Display)] =
+        std::max(0.0f, 64.0f * static_cast<float>(at - rows.begin()) - 128.0f);
+  }
   bool vr_key_row = false;
   for (const MenuWidget& w : VrMenu::Layout(menu.State()))
     vr_key_row = vr_key_row || (w.item == MenuItem::Setting && w.index == static_cast<int>(SettingId::KeyColor));

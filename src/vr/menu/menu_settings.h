@@ -54,6 +54,10 @@ enum class SettingId : int {
     // PSXR super resolution: Settings, Display, the Picture block before Shader (Azahar's rows)
     SuperResolution,
     SuperResolutionSharpness,
+    // PSXR frame gen: Settings, Display, after Sharpness (Azahar's rows and order)
+    FrameGen,
+    ImportLosslessDll, ///< an action: no key, nothing stored (vr/framegen/dll_files.h)
+    FrameGenFlow,
     Count,
 };
 
@@ -160,6 +164,7 @@ struct SettingState {
     bool passthrough_ok = false; ///< the runtime offers passthrough
     bool can_curve = true;       ///< the runtime has cylinder layers
     bool immersive_ok = false;   ///< the core has Immersive (none yet)
+    bool lossless_dll = false;   ///< PSXR frame gen: the player's Lossless.dll was found
 
     /// The value shown: the game's in Per-Game, else the global one.
     double Get(SettingId id) const;
@@ -172,7 +177,7 @@ struct SettingState {
 };
 
 /// Why a row can't be changed.
-enum class Lock { None, GlobalOnly, NoGame, CannotCurve, NoImmersive, NoScreen };
+enum class Lock { None, GlobalOnly, NoGame, CannotCurve, NoImmersive, NoScreen, NoLosslessDll };
 
 /// Whether the row is on the menu at all (console, controllers, shown_with).
 bool IsShown(const SettingRow& row, const SettingState& state);

@@ -73,7 +73,9 @@ void Defaults() {
     CHECK(store.GetInt(Keys::kBackground, -1) == Keys::kBackgroundBlack);
     // Every row has a key, a label and a tooltip; keys are unique.
     for (const SettingRow& a : GetSettingRows()) {
-        CHECK(!a.key.empty() && !a.label.empty() && !a.tooltip.empty());
+        // PSXR frame gen: Import Lossless.dll is an action; it stores nothing, so has no key.
+        CHECK((!a.key.empty() || a.id == SettingId::ImportLosslessDll) && !a.label.empty() &&
+              !a.tooltip.empty());
         for (const SettingRow& b : GetSettingRows()) {
             CHECK(&a == &b || a.key != b.key);
         }
@@ -196,6 +198,12 @@ void BackgroundShowsKeyColor() {
         Click(m, MenuItem::Setting, static_cast<int>(SettingId::Background), x);
     }
     CHECK(store.GetInt(Keys::kBackground, -1) == Keys::kBackgroundChromaKey);
+    // PSXR super resolution, frame gen: the Picture block's rows push Key Colour down; the list is
+    // scrolled to Background (64 dp a row, vr_menu.cpp ROW_H).
+    if (bg) {
+        m.MutableState().scroll[static_cast<std::size_t>(MenuSection::Display)] =
+            std::max(0.0f, bg->rect.y0 - 200.0f);
+    }
     CHECK(Find(VrMenu::Layout(m.State()), MenuItem::Setting, static_cast<int>(SettingId::KeyColor)));
     // Without passthrough the Background has two choices.
     MenuContext c = Context();

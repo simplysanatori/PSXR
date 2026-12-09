@@ -129,10 +129,58 @@ void MenuRows() {
     CHECK(store.GetDouble(Keys::kSuperResolutionSharpness, 0) == 75.0);
 }
 
+// PSXR frame gen: its rows after Sharpness (Azahar's order), locked until a Lossless.dll is found,
+// Import shown then; nothing stored for Import.
+void FrameGenRows() {
+    using namespace PSXR::VR;
+    using namespace PSXR::VR::UI;
+    g_name = "frame gen rows";
+    SettingState state;
+    const auto index = [&](SettingId id) {
+        const auto rows = GetRows(MenuSection::Display, state);
+        const auto it = std::find_if(rows.begin(), rows.end(),
+                                     [&](const SettingRow* r) { return r->id == id; });
+        return it == rows.end() ? -1 : static_cast<int>(it - rows.begin());
+    };
+    const SettingRow& fg = GetSettingRow(SettingId::FrameGen);
+    CHECK(fg.label == "Frame Generation" && fg.options.size() == 6 && fg.options[5].label == "120");
+    CHECK(GetSettingRow(SettingId::FrameGenFlow).label == "Flow Scale");
+    CHECK(GetSettingRow(SettingId::ImportLosslessDll).label == "Import Lossless.dll");
+    // No DLL: Frame Generation locked with Azahar's note, Import shown and open, no Flow Scale.
+    CHECK(GetLock(fg, state) == Lock::NoLosslessDll);
+    CHECK(ExplainLock(Lock::NoLosslessDll) == "Missing Lossless.dll");
+    CHECK(index(SettingId::ImportLosslessDll) == index(SettingId::FrameGen) + 1);
+    CHECK(GetLock(GetSettingRow(SettingId::ImportLosslessDll), state) == Lock::None);
+    CHECK(index(SettingId::FrameGenFlow) == -1);
+    CHECK(index(SettingId::SuperResolution) < index(SettingId::FrameGen));
+    CHECK(index(SettingId::FrameGen) < index(SettingId::Shader));
+    // Found: open; Import only while it is on (Azahar), then Flow Scale.
+    state.lossless_dll = true;
+    CHECK(GetLock(fg, state) == Lock::None);
+    CHECK(index(SettingId::ImportLosslessDll) == -1);
+    state.Set(SettingId::FrameGen, 1);
+    CHECK(index(SettingId::ImportLosslessDll) == index(SettingId::FrameGen) + 1);
+    CHECK(index(SettingId::FrameGenFlow) == index(SettingId::FrameGen) + 2);
+    CHECK(FormatValue(GetSettingRow(SettingId::FrameGenFlow), 75) == "75%");
+    // Immersive: the approved hint.
+    state.Set(SettingId::Display, Keys::kDisplayImmersive);
+    CHECK(GetLock(fg, state) == Lock::NoScreen);
+    CHECK(GetLock(GetSettingRow(SettingId::FrameGenFlow), state) == Lock::NoScreen);
+    // Per game, Off by default; Import stores nothing.
+    MemorySettingsStore store;
+    SetDefaults(store);
+    CHECK(store.GetInt(Keys::kFrameGen, -1) == 0 && fg.scope == Scope::PerGame);
+    CHECK(store.GetDouble(Keys::kFrameGenFlow, 0) == 75.0);
+    WriteSetting(store, SettingId::ImportLosslessDll, 0, Scope::Global, "");
+    SettingValue v;
+    CHECK(!store.Get("", &v));
+}
+
 } // namespace
 
 int main() {
     MenuRows();
+    FrameGenRows();
     Scale();
     OutputSize();
     Compiles();
