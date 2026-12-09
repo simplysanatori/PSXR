@@ -1461,7 +1461,7 @@ static int gPoseSets = 0, gPoseSameTime = 0, gPoseEarlier = 0, gPoseLater = 0, g
 #define FIRST_LO (-4)
 #define FIRST_HI 8
 static int gFirstAge[FIRST_HI - FIRST_LO + 1];
-static int gFirstSets = 0, gFirstUnknown = 0;
+static int gFirstSets = 0, gFirstUnknown = 0, gPoseCentre = 0;
 static double gFirstSum = 0.0;
 static XrPosef gLastProjPose[2];
 static int gLastProjSet = 0;
@@ -1632,8 +1632,9 @@ static XrResult XRAPI_CALL mEndSession(XrSession s) {
         }
         fprintf(stderr,
                 "xrmock: tracked pictures at their first display, refreshes from the time their eyes were located for (actual minus "
-                "predicted): %s; median %d, mean %.2f; %d pictures, %d with poses not from a locate\n",
-                hist, median, known ? gFirstSum / known : 0.0, gFirstSets, gFirstUnknown);
+                "predicted): %s; median %d, mean %.2f; %d pictures, %d with poses not from a locate (%d projection layers with both eyes "
+                "at the centre eye)\n",
+                hist, known ? median : 0, known ? gFirstSum / known : 0.0, gFirstSets, gFirstUnknown, gPoseCentre);
     }
     if (gReleases) {
         fprintf(stderr, "xrmock: queue drain time at the releases: <0.5 ms %d, 0.5-1 %d, 1-2 %d, 2-4 %d, >4 %d\n", gWaitHist[0], gWaitHist[1], gWaitHist[2],
@@ -2058,12 +2059,33 @@ static void checkPoses(const XrCompositionLayerProjection* p, XrTime displayTime
             if (samePose(&gLocates[i].pose[1], &p->views[1].pose) && (both < 0 || gLocates[i].seq > gLocates[both].seq)) both = i;
         }
     }
+    // PSXR imm-polish: one picture both eyes share (PS1's mono Immersive) is sent with both eyes at the
+    // point between the located eyes, the left eye's orientation.
+    if (both < 0 && left < 0) {
+        for (int i = 0; i < LOCATES; i++) {
+            if (!gLocates[i].time || (both >= 0 && gLocates[i].seq < gLocates[both].seq)) continue;
+            const XrVector3f a = gLocates[i].pose[0].position, b = gLocates[i].pose[1].position;
+            const XrVector3f mid = {0.5f * (a.x + b.x), 0.5f * (a.y + b.y), 0.5f * (a.z + b.z)};
+            int ok = !memcmp(&gLocates[i].pose[0].orientation, &p->views[0].pose.orientation, sizeof(XrQuaternionf));
+            for (int e = 0; e < 2 && ok; e++) ok = !memcmp(&mid, &p->views[e].pose.position, sizeof(mid));
+            if (ok) both = i;
+        }
+        if (both >= 0) gPoseCentre++;
+    }
     if (both < 0) {
         if (left >= 0) {
             gPoseSplit++;
             mock_error("projection layer eyes from different locates");
         } else {
             gPoseUnknown++;
+            if (gPoseUnknown <= 3) {
+                const XrPosef* a = &p->views[0].pose;
+                const XrPosef* b = &gLocates[(gLocateNext + LOCATES - 1) % LOCATES].pose[0];
+                trace("projection pose not from a locate: left eye q %.6f %.6f %.6f %.6f p %.4f %.4f %.4f; newest locate q %.6f %.6f %.6f %.6f p "
+                      "%.4f %.4f %.4f",
+                      a->orientation.x, a->orientation.y, a->orientation.z, a->orientation.w, a->position.x, a->position.y, a->position.z,
+                      b->orientation.x, b->orientation.y, b->orientation.z, b->orientation.w, b->position.x, b->position.y, b->position.z);
+            }
         }
         if (first) gFirstUnknown++;
         return;
