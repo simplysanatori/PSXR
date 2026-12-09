@@ -1,42 +1,37 @@
 # PSXR
 
-PlayStation, PlayStation 2 and PSP games in VR, for the Valve Steam Frame first, then PC VR, Meta Quest and Vive XR Elite.
-From the developer of [Azahar VR](https://github.com/simplysanatori/AzaharVR) and [Boto VR](https://github.com/simplysanatori/BotoVR).
+PS1, PS2 and PSP games in VR, running on the Valve Steam Frame. PC VR, Meta Quest and Vive XR Elite builds are coming.
 
-PS2 is [ARMSX2](https://github.com/ARMSX2/ARMSX2), the PCSX2 fork with ARM64 recompilers. PS1 is DuckStation's GPL-3.0 code from September 2024. PSP is [PPSSPP](https://github.com/hrydgard/ppsspp).
+It's my own project, built on [ARMSX2](https://github.com/ARMSX2/ARMSX2) (the PCSX2 fork with ARM64 recompilers) for PS2, DuckStation's GPL-3.0 code from September 2024 for PS1, and [PPSSPP](https://github.com/hrydgard/ppsspp) for PSP. I also make [Azahar VR](https://github.com/simplysanatori/AzaharVR) for 3DS, DS and GBA games and [Boto VR](https://github.com/simplysanatori/BotoVR) for GameCube and Wii.
 
 ![PSXR](docs/images/cover.png)
 
-PSXR is in early development. There is no release yet.
+Not released yet.
 
-## Plan
+## Features
 
-- Stereo Screen and Geometry 3D for all three consoles
-- Azahar VR's VR menu, with the same tabs in the desktop window
-- Live switching between VR and Flat
-- Mods, cheats and patches in the app
-- Controls drawn for every console, for Steam Frame, Quest and XR Elite controllers
-
-## Where it's at
-
-- One program runs PS1, PS2 and PSP games, one after another
-- All three show on a VR screen in a simulated headset
-- PSP stereo 3D works through PPSSPP's own VR support
-- PS2 stereo 3D from AndrewGDX's fork builds and passes its tests
-- PS1, PS2 and the VR layer build for x86 PCs and for the Frame from one source
+- Stereo Screen for PS2 and PSP games
+- VR menu with global and per-game settings
+- Start another game without leaving VR
+- Quick Save and Quick Load
+- **Edit Controls**, with **Share Buttons**
+- Controls drawn for Steam Frame, Quest and XR Elite controllers, with L3 and R3 always the game's
 
 ## How it works
 
-The games run on the headset itself. One program holds all three emulators and draws both eyes in the headset. You supply your own games and BIOS; nothing is streamed from a PC.
+- The game runs on the Frame itself and draws both eyes. Nothing is streamed from a PC.
+- One app holds all three emulators.
+- You supply your own games and the BIOS from your own consoles.
 
 ## Requirements
 
+- A Steam Frame
 - Your own PS1, PS2 and PSP games
 - The BIOS from your own PS1 and PS2
 
 ## Controls
 
-One drawing covers PS1, PS2 and PS3 controllers. The PSP has its own.
+One drawing covers the PS1, PS2 and PS3 controllers. The PSP has its own.
 
 <img src="docs/images/controls.png" width="49%" alt="Steam Frame"> <img src="docs/images/controls-quest.png" width="49%" alt="Quest and XR Elite">
 
@@ -53,8 +48,16 @@ L3 and R3 always go to the game. Shortcuts sit behind **View** on the Frame and 
 | **View**, then **R3** | **Menu**, then **R3** | Reset the screen or view |
 | D-Pad | Left stick on **Auto** or **D-Pad** | D-Pad |
 | Hold **View** for 1.5 seconds | VR menu | Stop the game |
+| Grip | VR menu, **Move Screens** | Move the screen |
 
 These are the defaults. The full list is in [docs/CONTROLS.md](docs/CONTROLS.md).
+
+## Roadmap (planned)
+
+- Geometry 3D for all three consoles, and Stereo Screen for PS1
+- A **Mods** tab with the patches, cheats and texture packs from [PlayStation Game Fixes](https://github.com/simplysanatori/ps-game-fixes)
+- PC VR, then Meta Quest and Vive XR Elite
+- PS3, as a separate program
 
 ## More
 
@@ -73,7 +76,7 @@ https://ko-fi.com/sana748653
 - [PPSSPP](https://github.com/hrydgard/ppsspp) by Henrik Rydgård and contributors: PSP emulation and its VR support
 - [pcsx2-stereoscopic](https://github.com/AndrewGDX/pcsx2-stereoscopic) by AndrewGDX: PS2 stereo 3D
 - [Azahar VR](https://github.com/simplysanatori/AzaharVR): the VR layer and menu
-- [Outfit](https://github.com/google/fonts/tree/main/ofl/outfit) (SIL OFL 1.1): the PSXR wordmark
+- [Exo 2](https://github.com/google/fonts/tree/main/ofl/exo2) (SIL OFL 1.1): the PSXR wordmark
 
 ## Licence
 
