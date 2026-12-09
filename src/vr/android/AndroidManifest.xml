@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- PSXR on Meta Quest (2, 3, 3S, Pro). build-apk.sh makes the VIVE XR Elite's from this one. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.github.simplysanatori.psxr">
+
+    <uses-sdk android:minSdkVersion="32" android:targetSdkVersion="34" />
+
+    <!-- OpenXR runtime broker permissions (Meta Horizon OS, HTC VIVE OS, Khronos loader) -->
+    <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />
+    <uses-permission android:name="org.khronos.openxr.permission.OPENXR_SYSTEM" />
+
+    <!-- Network (later: covers), storage (/sdcard/PSXR) -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+
+    <uses-feature android:name="android.hardware.vr.headtracking" android:version="1" android:required="true" />
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x401000" android:required="true" />
+
+    <!-- Without these the Khronos loader finds no runtime on Android 11 and newer -->
+    <queries>
+        <provider android:authorities="org.khronos.openxr.runtime_broker;org.khronos.openxr.system_runtime_broker" />
+        <intent>
+            <action android:name="org.khronos.openxr.OpenXRRuntimeService" />
+        </intent>
+        <intent>
+            <action android:name="org.khronos.openxr.OpenXRApiLayerService" />
+        </intent>
+    </queries>
+
+    <application
+        android:label="PSXR"
+        android:hasCode="true"
+        android:extractNativeLibs="true"
+        android:requestLegacyExternalStorage="true"
+        android:allowBackup="false">
+
+        <!-- Meta Quest Horizon OS metadata -->
+        <meta-data android:name="com.oculus.supportedDevices" android:value="quest2|questpro|quest3|quest3s" />
+        <meta-data android:name="com.oculus.vr.focusaware" android:value="true" />
+
+        <activity
+            android:name=".PsxrActivity"
+            android:label="PSXR"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="landscape"
+            android:configChanges="density|keyboard|keyboardHidden|navigation|orientation|screenLayout|screenSize|uiMode"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="com.oculus.intent.category.VR" />
+                <category android:name="com.htc.intent.category.VRAPP" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
