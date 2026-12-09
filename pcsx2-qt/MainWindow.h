@@ -168,6 +168,11 @@ private Q_SLOTS:
 	void onGameListRefreshProgress(const QString& status, int current, int total);
 	void onGameListSelectionChanged();
 	void onGameListEntryActivated();
+#ifdef PSXR_DESKTOP
+	/// PSXR qt-cores: a PS1 or PSP game of the list on its libretro core (PsxrCoreHost).
+	void startPsxrCoreGame(const std::string& path, const std::string& console);
+	void onPsxrCoreState(bool running, const std::string& title);
+#endif
 	void onGameListEntryContextMenuRequested(const QPoint& point);
 
 	void onStartFileActionTriggered();

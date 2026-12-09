@@ -1,0 +1,441 @@
+// SPDX-FileCopyrightText: 2026 PSXR contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "PsxrCoreHost.h"
+#include "PsxrDesktop.h"
+#include "PsxrVrHost.h"
+
+#include "DisplayWidget.h"
+#include "QtHost.h"
+
+#include "pcsx2/Config.h"
+#include "pcsx2/Host.h"
+#include "pcsx2/SIO/Pad/Pad.h"
+#include "pcsx2/SIO/Pad/PadDualshock2.h"
+
+#include "common/Console.h"
+#include "common/FileSystem.h"
+#include "common/Path.h"
+
+#include "adapter_internal.h" // vr/libretro: the shared Vulkan device
+#include "core_game.h"        // vr/host: psxr-vrhost's game wiring
+#include "vr/flat/flat_presenter.h"
+#include "vr/input/bindings.h"
+#include "vr/session.h"
+#include "vr/shell/vr_shell.h"
+#include "vr/stereo/stereo_screen.h"
+
+#include <QtCore/QCoreApplication>
+#include <QtCore/QMetaObject>
+#include <QtCore/QObject>
+#include <QtCore/QTimer>
+
+#include <atomic>
+#include <climits>
+#include <cmath>
+#include <cstdlib>
+#include <memory>
+
+namespace
+{
+namespace VR = PSXR::VR;
+namespace In = PSXR::VR::Input;
+using PSXR::Host::CoreGame;
+using PSXR::Host::CoreGameOptions;
+
+PsxrCoreHost::WindowHooks s_hooks;
+std::unique_ptr<CoreGame> s_game;            // the Qt thread
+std::unique_ptr<VR::Flat::FlatPresenter> s_flat; // Flat: the core's picture in the display window
+DisplaySurface* s_surface = nullptr;          // Flat: the display window
+QMetaObject::Connection s_resize;
+bool s_own_device = false; // Flat: StartVulkan without a runtime, ours to stop
+bool s_vr = false;         // the running game shows in the headset
+std::atomic<bool> s_running{false};
+bool s_switching = false;
+std::string s_path, s_console; // the Qt thread
+QTimer* s_watch = nullptr;
+std::atomic<bool> s_paused{false};
+
+void OnQtThread(std::function<void()> job)
+{
+	QMetaObject::invokeMethod(qApp, std::move(job), Qt::QueuedConnection);
+}
+
+// The core's file for a console: PSXR_CORE_PS1 / PSXR_CORE_PSP, else beside the program (its lib/
+// folder, then its own).
+std::string CorePath(const std::string& console)
+{
+	const char* env = std::getenv(console == "PSP" ? "PSXR_CORE_PSP" : "PSXR_CORE_PS1");
+	if (env && *env)
+		return env;
+	const std::string file = console == "PSP" ? "ppsspp_libretro.so" : "psxr_ps1_libretro.so";
+	for (const std::string& dir : {Path::Combine(EmuFolders::AppRoot, "../lib"), Path::Combine(EmuFolders::AppRoot, "lib"),
+			 EmuFolders::AppRoot})
+	{
+		const std::string path = Path::Combine(dir, file);
+		if (FileSystem::FileExists(path.c_str()))
+			return path;
+	}
+	return {};
+}
+
+VR::Flat::Window FlatWindowOf(const WindowInfo& wi)
+{
+	VR::Flat::Window w;
+	if (wi.type == WindowInfo::Type::X11)
+		w.type = VR::Flat::Window::Type::Xlib;
+	else if (wi.type == WindowInfo::Type::Wayland)
+		w.type = VR::Flat::Window::Type::Wayland;
+	w.display = wi.display_connection;
+	w.window = wi.window_handle;
+	w.width = wi.surface_width;
+	w.height = wi.surface_height;
+	return w;
+}
+
+// ---- The pad: PCSX2's controller 1 as its bindings have it (the core's thread) ----
+
+// A DualShock 2 input and the control it is on the console's pad (vr/input/bindings.h: the
+// joypad button, and whether the PSP has it).
+struct PadMap
+{
+	u32 bind;
+	In::PadTarget target;
+};
+constexpr PadMap kButtons[] = {{PadDualshock2::PAD_CROSS, In::PadTarget::Cross},
+	{PadDualshock2::PAD_CIRCLE, In::PadTarget::Circle}, {PadDualshock2::PAD_SQUARE, In::PadTarget::Square},
+	{PadDualshock2::PAD_TRIANGLE, In::PadTarget::Triangle}, {PadDualshock2::PAD_L1, In::PadTarget::L1},
+	{PadDualshock2::PAD_R1, In::PadTarget::R1}, {PadDualshock2::PAD_L2, In::PadTarget::L2},
+	{PadDualshock2::PAD_R2, In::PadTarget::R2}, {PadDualshock2::PAD_L3, In::PadTarget::L3},
+	{PadDualshock2::PAD_R3, In::PadTarget::R3}, {PadDualshock2::PAD_SELECT, In::PadTarget::Select},
+	{PadDualshock2::PAD_START, In::PadTarget::Start}, {PadDualshock2::PAD_UP, In::PadTarget::Up},
+	{PadDualshock2::PAD_DOWN, In::PadTarget::Down}, {PadDualshock2::PAD_LEFT, In::PadTarget::Left},
+	{PadDualshock2::PAD_RIGHT, In::PadTarget::Right}};
+
+std::atomic<int> s_family{static_cast<int>(In::PadFamily::DualShock)};
+
+PSXR::Libretro::PadState DesktopPad(unsigned)
+{
+	PSXR::Libretro::PadState out{};
+	PadBase* pad = Pad::GetPad(0);
+	if (!pad || pad->GetType() != Pad::ControllerType::DualShock2)
+		return out;
+	const auto family = static_cast<In::PadFamily>(s_family.load());
+	for (const PadMap& m : kButtons)
+	{
+		if (In::HasTarget(family, m.target) && pad->GetEffectiveInput(m.bind) >= 0.5f)
+			out.buttons |= 1u << In::GetJoypadId(m.target);
+	}
+	// Each axis as libretro has it: -32767 left/up .. 32767 right/down (the left half is negative).
+	const auto axis = [pad](u32 negative, u32 positive) {
+		const float v = pad->GetEffectiveInput(positive) + pad->GetEffectiveInput(negative);
+		return static_cast<int16_t>(std::lround(std::clamp(v, -1.0f, 1.0f) * 32767.0f));
+	};
+	out.analog[0][0] = axis(PadDualshock2::PAD_L_LEFT, PadDualshock2::PAD_L_RIGHT);
+	out.analog[0][1] = axis(PadDualshock2::PAD_L_UP, PadDualshock2::PAD_L_DOWN);
+	if (family != In::PadFamily::Psp) // one stick on the PSP
+	{
+		out.analog[1][0] = axis(PadDualshock2::PAD_R_LEFT, PadDualshock2::PAD_R_RIGHT);
+		out.analog[1][1] = axis(PadDualshock2::PAD_R_UP, PadDualshock2::PAD_R_DOWN);
+	}
+	return out;
+}
+
+void ShowToast(const std::string& text)
+{
+	VR::VrShell* shell = PsxrVrHost::Shell();
+	if (s_vr && shell)
+		shell->ShowToast(text);
+	else
+		Host::AddKeyedOSDMessage("PSXRToast", text, Host::OSD_QUICK_DURATION);
+}
+
+void Finish();
+
+// Makes the device the game goes on and starts its core (the Qt thread). `state`: a state to load
+// once the core runs (a VR <-> Flat switch), empty none.
+bool Launch(bool vr, const std::string& state)
+{
+	PSXR::Libretro::FrontendOptions fo;
+	PsxrVrHost::FillFrontendOptions(&fo);
+	if (vr && !PsxrVrHost::StartXrForCore())
+	{
+		Host::AddKeyedOSDMessage("PSXRFlat", "VR needs an OpenXR runtime and a headset: Flat.", Host::OSD_INFO_DURATION); // draft (PsxrVrHost's)
+		PsxrDesktop::FallBackToFlat();
+		vr = false;
+	}
+	VR::Runtime* xr = nullptr;
+	VR::VrShell* shell = nullptr;
+	if (vr)
+	{
+		xr = PsxrVrHost::Xr();
+		shell = PsxrVrHost::Shell();
+	}
+	else
+	{
+		// Flat: a device of the game's own with the window system's surface (the headset's
+		// session goes: one Vulkan frontend in the process).
+		PsxrVrHost::StopXrForCore();
+		for (const char* e : VR::Flat::InstanceExtensions())
+			fo.instance_extensions.push_back(e);
+		if (!PSXR::Libretro::StartVulkan(fo, nullptr))
+		{
+			std::unique_ptr<VR::Runtime> none;
+			PSXR::Libretro::StopVulkan(none);
+			Host::AddKeyedOSDMessage("PSXRCore", "No Vulkan device for the game.", Host::OSD_ERROR_DURATION); // draft
+			return false;
+		}
+		s_own_device = true;
+		const auto& vk = PSXR::Libretro::s_vk;
+		s_flat = std::make_unique<VR::Flat::FlatPresenter>();
+		if (!s_flat->Init(vk.GetInstanceProcAddr, vk.instance, vk.gpu, vk.device, vk.queue_family, vk.queue,
+				vk.queue_lock, PsxrDesktop::Store()))
+		{
+			Console.Error("PSXR: no Flat presenter: the game runs unseen");
+		}
+		s_surface = s_hooks.acquire ? s_hooks.acquire() : nullptr;
+		if (s_surface)
+		{
+			if (const std::optional<WindowInfo> wi = s_surface->getWindowInfo())
+				s_flat->SetWindow(FlatWindowOf(*wi));
+			s_resize = QObject::connect(s_surface, &DisplaySurface::windowResizedEvent, qApp, [](u32, u32, float) {
+				if (s_surface && s_flat)
+					if (const std::optional<WindowInfo> wi = s_surface->getWindowInfo())
+						s_flat->SetWindow(FlatWindowOf(*wi));
+			});
+		}
+	}
+	s_vr = vr;
+	PsxrVrHost::SetCoreMode(vr);
+
+	CoreGameOptions o;
+	o.run.core = CorePath(s_console);
+	o.run.game = s_path;
+	o.run.pace = true;
+	o.run.idle_us = 500;
+	o.run.load_state = state;
+	o.xr = xr;
+	o.shell = shell;
+	o.settings = PsxrDesktop::Store();
+	o.states_dir = EmuFolders::Savestates;
+	o.pad = DesktopPad;
+	o.toggled = [](VR::StereoScreen::Result r) {
+		switch (r)
+		{
+			case VR::StereoScreen::Result::On: ShowToast("Immersive Mode: On"); break;
+			case VR::StereoScreen::Result::Off: ShowToast("Immersive Mode: Off"); break;
+			case VR::StereoScreen::Result::NoStereo:
+				ShowToast(VR::UI::ExplainLock(VR::UI::Lock::NoImmersive));
+				break;
+			case VR::StereoScreen::Result::NoCore: break;
+		}
+	};
+	s_family = static_cast<int>(In::FamilyOf(s_console == "PSP" ? In::Console::PSP : In::Console::PS1));
+	PSXR::Libretro::RunHooks hooks;
+	if (s_flat)
+	{
+		VR::Flat::FlatPresenter* flat = s_flat.get();
+		hooks.presented = [flat](PSXR::Libretro::LibretroCore&, const VR::CoreFrame& f) { flat->Present(f); };
+		hooks.stopped = [flat](PSXR::Libretro::LibretroCore&) { flat->CoreStopped(); };
+	}
+	Console.WriteLn("PSXR: %s %s in %s with %s%s", s_console.c_str(), s_path.c_str(), vr ? "VR" : "Flat",
+		o.run.core.c_str(), state.empty() ? "" : " (its state from the other mode)");
+	s_game = std::make_unique<CoreGame>(std::move(o), hooks);
+	if (s_flat)
+	{
+		s_flat->SetGame(s_game->Game().key);
+		if (VR::StereoScreen* stereo = s_game->Stereo())
+			stereo->SetZBufferSink([flat = s_flat.get()](const VR::ZBufferSettings& z) { flat->SetZBuffer(z); });
+	}
+	s_paused = false;
+	s_game->Start();
+	return true;
+}
+
+// The core's thread is over (Stop, the VR menu's Close Game, the headset's quit, a core that would
+// not load): what Launch made goes (the Qt thread).
+void TearDown()
+{
+	if (s_game)
+	{
+		s_game->Join();
+		s_game.reset();
+	}
+	QObject::disconnect(s_resize);
+	if (s_flat)
+	{
+		s_flat->ClearWindow();
+		s_flat->Shutdown();
+		s_flat.reset();
+	}
+	if (s_surface)
+	{
+		s_surface = nullptr;
+		if (s_hooks.release)
+			s_hooks.release();
+	}
+	if (s_own_device)
+	{
+		std::unique_ptr<VR::Runtime> none;
+		PSXR::Libretro::StopVulkan(none);
+		s_own_device = false;
+	}
+	for (const auto& [tag, n] : PSXR::Libretro::ValidationErrors())
+		Console.WriteLn("PSXR: validation errors %s: %u", tag.c_str(), n);
+}
+
+void Finish()
+{
+	if (!s_running)
+		return;
+	TearDown();
+	s_running = false;
+	s_vr = false;
+	s_path.clear();
+	s_console.clear();
+	if (s_watch)
+		s_watch->stop();
+	PsxrVrHost::CoreEnded();
+	Console.WriteLn("PSXR: the game stopped");
+	if (s_hooks.state)
+		s_hooks.state(false, {});
+}
+
+void Watch()
+{
+	if (!s_watch)
+	{
+		s_watch = new QTimer(qApp);
+		s_watch->setInterval(100);
+		QObject::connect(s_watch, &QTimer::timeout, qApp, [] {
+			if (s_running && !s_switching && s_game && s_game->Core().ThreadEnded())
+				Finish();
+		});
+	}
+	s_watch->start();
+}
+} // namespace
+
+namespace PsxrCoreHost
+{
+	void SetWindowHooks(WindowHooks hooks)
+	{
+		s_hooks = std::move(hooks);
+	}
+
+	bool Start(const std::string& path, const std::string& console)
+	{
+		if (s_running)
+			Stop();
+		const std::string core = CorePath(console);
+		if (core.empty())
+		{
+			Host::AddKeyedOSDMessage("PSXRCore",
+				console == "PSP" ? "No PSP core (ppsspp_libretro.so) beside PSXR." : "No PS1 core (psxr_ps1_libretro.so) beside PSXR.", // draft
+				Host::OSD_ERROR_DURATION);
+			return false;
+		}
+		s_path = path;
+		s_console = console;
+		s_running = true;
+		if (!Launch(!PsxrDesktop::IsFlat(), {}))
+		{
+			s_running = false;
+			TearDown();
+			return false;
+		}
+		Watch();
+		if (s_hooks.state)
+		{
+			std::string title = s_game ? s_game->Game().title : std::string();
+			s_hooks.state(true, title.empty() ? Path::GetFileTitle(path).data() : title);
+		}
+		return true;
+	}
+
+	void Stop()
+	{
+		if (!s_running || !s_game)
+			return;
+		s_game->Core().Request(VR::CoreCommand::Unload);
+		Finish();
+	}
+
+	bool Running()
+	{
+		return s_running;
+	}
+
+	bool Paused()
+	{
+		return s_running && s_paused;
+	}
+
+	void SetPaused(bool paused)
+	{
+		if (!s_running || !s_game)
+			return;
+		s_game->Core().Request(paused ? VR::CoreCommand::Pause : VR::CoreCommand::Resume);
+		s_paused = paused;
+	}
+
+	void Reset()
+	{
+		if (s_running && s_game)
+			s_game->Core().Request(VR::CoreCommand::Reset);
+	}
+
+	void LoadState(const std::string& path)
+	{
+		if (!s_running || !s_game)
+			return;
+		s_game->Core().Request(VR::CoreCommand::LoadState, path, [path](const VR::CoreCommandResult& r) {
+			::Console.WriteLn("PSXR: state %s: %s", path.c_str(), r.ok ? "loaded" : "NOT loaded");
+		});
+	}
+
+	std::string Console()
+	{
+		return s_running ? s_console : std::string();
+	}
+
+	PSXR::VR::StereoScreen* Stereo()
+	{
+		return s_game ? s_game->Stereo() : nullptr;
+	}
+
+	void FollowFlat()
+	{
+		const bool want_vr = !PsxrDesktop::IsFlat();
+		if (!s_running || s_switching || want_vr == s_vr)
+			return;
+		s_switching = true;
+		// The game's state goes over: saved by this core, loaded by the next one on the other device.
+		const std::string state = Path::Combine(EmuFolders::Cache, "psxr-switch.state");
+		FileSystem::DeleteFilePath(state.c_str());
+		::Console.WriteLn("PSXR: %s -> %s", s_vr ? "VR" : "Flat", want_vr ? "VR" : "Flat");
+		s_game->Core().Request(VR::CoreCommand::SaveState, state);
+		s_game->Core().Request(VR::CoreCommand::Unload);
+		TearDown();
+		const bool saved = FileSystem::FileExists(state.c_str());
+		if (!saved)
+			::Console.Warning("PSXR: the game's state was not saved: it starts again");
+		const bool ok = Launch(want_vr, saved ? state : std::string());
+		s_switching = false;
+		if (!ok)
+		{
+			Finish();
+			return;
+		}
+		// A change while switching.
+		OnQtThread([] { FollowFlat(); });
+	}
+
+	void Shutdown()
+	{
+		Stop();
+		delete s_watch;
+		s_watch = nullptr;
+		s_hooks = {};
+	}
+} // namespace PsxrCoreHost

@@ -18,6 +18,16 @@
 #include "vr/menu/menu_settings.h"
 #include "vr/settings_store.h"
 
+namespace PSXR::VR
+{
+	class Runtime;
+	class VrShell;
+}
+namespace PSXR::Libretro
+{
+	struct FrontendOptions;
+}
+
 namespace PsxrVrHost
 {
 	void Initialize(PSXR::VR::SettingsStore& store);
@@ -34,4 +44,21 @@ namespace PsxrVrHost
 	void GameChanged(const std::string& serial);
 	/// The test driver: a DualShock button pressed for a few frames ("cross", "start", "up"...).
 	bool TestPress(const std::string& button);
+
+	// PSXR qt-cores: the PS1/PSP slot (PsxrCoreHost) on the same runtime, shell and frontend.
+	/// The frontend's options for either device (the headset's, or the slot's Flat one): the same
+	/// folders, validation and Vulkan version.
+	void FillFrontendOptions(PSXR::Libretro::FrontendOptions* options);
+	/// The headset's session and device, made if there is none (the Qt thread). False: no runtime
+	/// or headset.
+	bool StartXrForCore();
+	/// The headset's session and device go (the slot's Flat device takes the frontend; no PS2
+	/// game runs).
+	void StopXrForCore();
+	PSXR::VR::Runtime* Xr();
+	PSXR::VR::VrShell* Shell();
+	/// The slot's game shows in the headset (true) or the window: toasts and the menu follow.
+	void SetCoreMode(bool vr);
+	/// The slot's game stopped: the shell and the 3D are PS2's again.
+	void CoreEnded();
 } // namespace PsxrVrHost
