@@ -223,6 +223,10 @@ namespace PSXRImmersive
 		}
 		retro_vr_frame_state fs = h->fs;
 		fs.flags = 0; // what it was drawn for, not news (RECENTERED was for the frame that asked)
+		// One picture for both eyes, drawn for the head (eye 0's orientation, BeforeFrame) from between the eyes.
+		for (int i = 0; i < 3; i++)
+			fs.eyes[0].position[i] = fs.eyes[1].position[i] = 0.5f * (h->fs.eyes[0].position[i] + h->fs.eyes[1].position[i]);
+		std::memcpy(fs.eyes[1].orientation, fs.eyes[0].orientation, sizeof(fs.eyes[1].orientation));
 		if (t.fov_tan_v > 0.0f)
 		{
 			// The game's own lens: both eyes see the one picture at it.
