@@ -2493,6 +2493,8 @@ RETRO_API void retro_run(void)
 				info.reference_space = RETRO_VR_REFERENCE_SPACE_LOCAL;
 				environ_cb(RETRO_ENVIRONMENT_SET_VIDEO_VIEWS, &info);
 			}
+			if (tracked)
+				PSXRImmersive::ShownFrame(environ_cb, frame.take); // PSXR Immersive: the poses it was drawn for
 			static retro_vulkan_image vkimage;
 			vkimage = {};
 			vkimage.image_view = frame.view;

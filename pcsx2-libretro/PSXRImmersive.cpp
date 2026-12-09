@@ -40,6 +40,11 @@ struct retro_vr_frame_state
   uint32_t flags;
 };
 #endif
+#ifndef RETRO_ENVIRONMENT_PSXR_SET_VIEW_POSES
+// PSXR Wave 2 (notes/WAVE2-CONTRACT.md, "Poses of the shown frame"): data const struct retro_vr_frame_state *, sent
+// once per presented tracked frame before it is shown.
+#define RETRO_ENVIRONMENT_PSXR_SET_VIEW_POSES (0x505A | RETRO_ENVIRONMENT_PRIVATE)
+#endif
 
 namespace PSXRImmersive
 {
@@ -51,6 +56,29 @@ namespace PSXRImmersive
 		bool s_ok_reported = false;
 		unsigned s_frame_state_retry = 0; // retro_runs until GET_VR_FRAME_STATE is asked again after a refusal
 		bool s_frame_state_said = false;
+
+		// The frame states handed out, by HeadSnapshot::serial, for the frame that shows each (ShownFrame).
+		constexpr u32 kHanded = 64;
+		struct Handed
+		{
+			u32 serial = 0;
+			retro_vr_frame_state fs = {};
+		};
+		Handed s_handed[kHanded];
+		u32 s_serial = 0;
+		bool s_poses_refused = false; // the frontend said no to SET_VIEW_POSES: not sent again
+		u32 s_poses_sent = 0, s_poses_missed = 0;
+
+		// Camera takes between the vsync's take and the one the presented frame shows (the step test in
+		// bin/resources/vr-profiles/SLUS-21207.md). PSXR_IMMERSIVE_TAKES_BACK overrides it (development).
+		u32 TakesBack()
+		{
+			static const u32 back = [] {
+				const char* env = std::getenv("PSXR_IMMERSIVE_TAKES_BACK");
+				return env && *env ? static_cast<u32>(std::strtoul(env, nullptr, 10)) : 2u;
+			}();
+			return back;
+		}
 
 		// PSXR_IMMERSIVE_POSE=yaw,pitch[,x,y,z] (degrees, metres): a fixed head for desktop runs without a frontend
 		// pose. Development only.
@@ -142,6 +170,10 @@ namespace PSXRImmersive
 			retro_vr_frame_state fs = {};
 			if (env(RETRO_ENVIRONMENT_GET_VR_FRAME_STATE, &fs))
 			{
+				if (++s_serial == 0)
+					++s_serial;
+				s_handed[s_serial % kHanded] = {s_serial, fs};
+				head.serial = s_serial;
 				// The head: between the eyes, turned as the eyes are (both carry the head's orientation).
 				for (int i = 0; i < 3; i++)
 					head.position[i] = 0.5f * (fs.eyes[0].position[i] + fs.eyes[1].position[i]);
@@ -165,6 +197,50 @@ namespace PSXRImmersive
 	{
 		s_tracked = s_enabled && VR::CameraDriver::GetStatus().tracking;
 		return s_tracked;
+	}
+
+	void ShownFrame(retro_environment_t env, unsigned take)
+	{
+		if (s_poses_refused || !s_enabled)
+			return;
+		VR::CameraDriver::Take t;
+		const Handed* h = nullptr;
+		if (VR::CameraDriver::TakeBefore(take, TakesBack(), &t))
+		{
+			const Handed& c = s_handed[t.serial % kHanded];
+			if (t.serial && c.serial == t.serial)
+				h = &c;
+		}
+		static const bool log = std::getenv("PSXR_IMMERSIVE_LOG") != nullptr;
+		if (log)
+			Console.WriteLnFmt("(VR) shown: head now {}, vsync take {}, shows take {} (head {}), lens tan {:.4f} x {:.4f}",
+				s_serial, take, h ? t.id : 0, h ? t.serial : 0, h ? t.fov_tan_h : 0.0f, h ? t.fov_tan_v : 0.0f);
+		if (!h)
+		{
+			// Not kept any more (or none yet): the frontend uses the latest frame state it handed out.
+			s_poses_missed++;
+			return;
+		}
+		retro_vr_frame_state fs = h->fs;
+		fs.flags = 0; // what it was drawn for, not news (RECENTERED was for the frame that asked)
+		if (t.fov_tan_v > 0.0f)
+		{
+			// The game's own lens: both eyes see the one picture at it.
+			for (int e = 0; e < 2; e++)
+			{
+				fs.eyes[e].fov_tan[0] = fs.eyes[e].fov_tan[1] = t.fov_tan_h;
+				fs.eyes[e].fov_tan[2] = fs.eyes[e].fov_tan[3] = t.fov_tan_v;
+			}
+		}
+		if (!env(RETRO_ENVIRONMENT_PSXR_SET_VIEW_POSES, &fs))
+		{
+			s_poses_refused = true;
+			Console.WriteLn("(VR) Immersive: the frontend takes no SET_VIEW_POSES; it shows frames with its latest pose.");
+			return;
+		}
+		if (s_poses_sent++ == 0)
+			Console.WriteLnFmt("(VR) Immersive: first shown frame's poses sent (head {}, lens tan {:.3f} x {:.3f})", t.serial,
+				t.fov_tan_h, t.fov_tan_v);
 	}
 
 	void AfterFrame(retro_environment_t env)
@@ -191,6 +267,8 @@ namespace PSXRImmersive
 	void Reset()
 	{
 		s_tracked = false;
+		s_poses_refused = false;
+		s_poses_sent = s_poses_missed = 0;
 		s_ok_sent = false;
 		s_frame_state_retry = 0;
 		s_frame_state_said = false;
