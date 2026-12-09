@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2023-2026 Citra Emulator Project / Azahar Emulator Project
 // SPDX-FileCopyrightText: 2026 AzaharVR contributors
 // SPDX-FileCopyrightText: 2026 PSXR contributors
 // SPDX-License-Identifier: GPL-3.0

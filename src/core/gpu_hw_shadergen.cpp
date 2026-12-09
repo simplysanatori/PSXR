@@ -1,5 +1,9 @@
 // SPDX-FileCopyrightText: 2019-2024 Connor McLaughlin <stenzek@gmail.com>
+// SPDX-FileCopyrightText: 2023-2026 Citra Emulator Project / Azahar Emulator Project (EyeShift, glsl_shader_gen.cpp)
+// SPDX-FileCopyrightText: 2026 PSXR contributors
 // SPDX-License-Identifier: (GPL-3.0 OR CC-BY-NC-ND-4.0)
+// The PSXR Geometry 3D eye shift in the batch vertex shader is GPL-3.0 only: Azahar VR's code is GPLv3 or any
+// later version.
 
 #include "gpu_hw_shadergen.h"
 

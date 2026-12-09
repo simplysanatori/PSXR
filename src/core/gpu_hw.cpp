@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: 2019-2024 Connor McLaughlin <stenzek@gmail.com>
+// SPDX-FileCopyrightText: 2026 AzaharVR contributors (PSXR Geometry 3D's convergence probe, from vk_depth_shift.cpp)
+// SPDX-FileCopyrightText: 2026 PSXR contributors
 // SPDX-License-Identifier: (GPL-3.0 OR CC-BY-NC-ND-4.0)
+// The PSXR Geometry 3D parts (marked PSXR) are GPL-3.0 only: Azahar VR's code is GPLv3 or any later version.
 
 #include "gpu_hw.h"
 #include "cpu_core.h"
@@ -2484,8 +2487,11 @@ void GPU_HW::LoadVertices()
         }
       }
 
+      // Use PGXP to exclude primitives that are definitely 3D.
+      const bool is_3d = (vertices[0].w != vertices[1].w || vertices[0].w != vertices[2].w);
       // PSXR: one draw for has_3d and the layer split; 3D ones probe the convergence depth.
-      PSXRTagDraw(1, textured, rc.transparency_enable, pgxp && valid_w);
+      // Flat pieces (one w at every vertex: sprites and text a 2D game sends through the GTE) don't make a game 3D.
+      PSXRTagDraw(1, textured, rc.transparency_enable, pgxp && valid_w && is_3d);
       if (pgxp && valid_w && m_stereo_wanted)
         PSXRProbeConvergence(vertices.data(), num_vertices);
       if (pgxp && valid_w && m_stereo_active)
@@ -2498,8 +2504,6 @@ void GPU_HW::LoadVertices()
         SetBatchPSXRFlatNear(flat && conv > 0.0f && w0 * (1.0f + PSXRStereo::kNearLimit) < conv);
       }
 
-      // Use PGXP to exclude primitives that are definitely 3D.
-      const bool is_3d = (vertices[0].w != vertices[1].w || vertices[0].w != vertices[2].w);
       if (m_resolution_scale > 1 && !is_3d && rc.quad_polygon)
         HandleFlippedQuadTextureCoordinates(vertices.data());
       else if (m_allow_sprite_mode)
@@ -4472,8 +4476,9 @@ bool GPU_HW::PSXRRenderEyes(GPUTexture* color, GPUTexture* depth, bool sbs)
   CalculateDrawRect(eye_width, eye_height, true, false, &display_rect, &draw_rect);
 
   // 3D Convergence: each eye's picture moves sideways (Azahar's ConvergenceOffset), clipped to its half.
+  const bool right_valid = m_right_display_valid && m_stereo_active;
   const s32 conv_px =
-    sbs ? static_cast<s32>(std::lround(PSXRStereo::ConvergenceShare(PSXRStereo::GetConfig().convergence) *
+    (sbs && right_valid) ? static_cast<s32>(std::lround(PSXRStereo::ConvergenceShare(PSXRStereo::GetConfig().convergence) *
                                        static_cast<float>(draw_rect.width()))) :
           0;
 
@@ -4485,7 +4490,6 @@ bool GPU_HW::PSXRRenderEyes(GPUTexture* color, GPUTexture* depth, bool sbs)
   GPUTexture* const left_depth = m_left_display_depth;
   const s32 left_view[4] = {m_display_texture_view_x, m_display_texture_view_y, m_display_texture_view_width,
                             m_display_texture_view_height};
-  const bool right_valid = m_right_display_valid && m_stereo_active;
 
   bool ok = true;
   for (u32 eye = 0; eye < (sbs ? 2u : 1u); eye++)

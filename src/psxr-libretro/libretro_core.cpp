@@ -128,7 +128,7 @@ static void LibretroLogCallback(void* user, const char* channel, const char* fun
 static const retro_variable s_core_variables[] = {
   {"psxr_ps1_renderer", "Renderer; vulkan|software"},
   {"psxr_ps1_resolution_scale", "Internal Resolution; 1|2|3|4|5|6|8"},
-  {"psxr_ps1_pgxp", "PGXP Geometry Correction; disabled|enabled"},
+  {"psxr_ps1_pgxp", "PGXP Geometry Correction; enabled|disabled"},
   // PSXR Geometry 3D (core/psxr_stereo.h). geometry and zbuffer turn PGXP and its depth buffer on.
   {"psxr_ps1_stereo", "Stereoscopic 3D; disabled|geometry|zbuffer"},
   {"psxr_ps1_stereo_separation",
@@ -175,6 +175,7 @@ static bool ApplyCoreOptions()
     changed = true;
   }
 
+  // PGXP is on by default: has_3d (psxr_ps1_has_3d) counts PGXP polygons, so it reads false while PGXP is off.
   // PSXR Geometry 3D and depth: live, read by the GPU each frame. They need PGXP with its depth buffer (and the
   // texture correction that gives the per-vertex w), and progressive output.
   PSXRStereo::Config& cfg = PSXRStereo::GetConfig();
@@ -195,7 +196,7 @@ static bool ApplyCoreOptions()
   const bool needs_depth_buffer = (cfg.mode != PSXRStereo::Mode::Disabled || cfg.depth);
 
   const char* pgxp_value = GetCoreVariable("psxr_ps1_pgxp");
-  const bool pgxp = needs_depth_buffer || (pgxp_value && std::strcmp(pgxp_value, "enabled") == 0);
+  const bool pgxp = needs_depth_buffer || (!pgxp_value || std::strcmp(pgxp_value, "enabled") == 0);
   const auto set_bool = [&si, &changed](const char* section, const char* key, bool value, bool def) {
     if (si.GetBoolValue(section, key, def) != value)
     {
