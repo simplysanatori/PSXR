@@ -22,6 +22,9 @@ namespace PsxrWindow
 	void SetMenuOpen(bool open);
 	/// The in-game menu's PSXR's Window tile (the VR shell's show_window).
 	void ShowInMenu();
+	// PSXR next-picture: Azahar's MenuCommand::About: the window in the in-game menu (as
+	// ShowInMenu; at home it shows anyway), then pcsx2-qt's About over it once that has run.
+	void ShowAbout();
 	/// B in Flat (Azahar's FrameMirror::Back): Escape to the open popup or dialog.
 	void Back();
 	/// The game list takes the pad's steps now (Azahar's ListTakesPad).

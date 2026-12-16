@@ -1846,6 +1846,18 @@ static XrResult XRAPI_CALL mEndFrame(XrSession s, const XrFrameEndInfo* ei) {
     int shown[32];
     int nshown = 0;
     XrResult res = XR_SUCCESS;
+    // PSXR next-picture: the blend mode, as a runtime checks it: only the ones mEnumBlend offers
+    // (XRMOCK_ALPHA_BLEND=1 adds alpha blending). Named in the trace when not opaque.
+    if (ei->environmentBlendMode != XR_ENVIRONMENT_BLEND_MODE_OPAQUE) {
+        const char* alpha_env = getenv("XRMOCK_ALPHA_BLEND");
+        const int alpha_ok = alpha_env && alpha_env[0] == '1';
+        if (ei->environmentBlendMode != XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND || !alpha_ok) {
+            mock_error("endFrame: environment blend mode %d is not offered", (int)ei->environmentBlendMode);
+            UNLOCK();
+            return XR_ERROR_ENVIRONMENT_BLEND_MODE_UNSUPPORTED;
+        }
+        strcat(buf, " blend=alpha_blend");
+    }
     for (uint32_t i = 0; i < ei->layerCount; i++) {
         const XrCompositionLayerBaseHeader* l = ei->layers[i];
         char t[320];
@@ -2167,10 +2179,15 @@ static void checkPoses(const XrCompositionLayerProjection* p, XrTime displayTime
 static XrResult XRAPI_CALL mReqRefresh(XrSession s, float hz) {
     (void)s;
     trace("requestRefreshRate %.0f", hz);
-    // PSXR display: an offered rate takes effect, as on a real runtime.
-    if (hz == 72.0f || hz == 90.0f || hz == 120.0f) {
-        gPeriod = (int64_t)(1e9 / hz);
-        gResync = 1; // the frame count starts again at the new period
+    // PSXR display: an offered rate takes effect, as on a real runtime. PSXR next-picture: by
+    // nearness, not ==: the rate an app read back (xrGetDisplayRefreshRateFB, 1e9 / the period)
+    // is 120.0000048, and asking for it again kept the old rate.
+    static const float kOffered[] = {72.0f, 90.0f, 120.0f};
+    for (int k = 0; k < 3; k++) {
+        if (fabsf(hz - kOffered[k]) < 0.5f) {
+            gPeriod = (int64_t)(1e9 / kOffered[k]);
+            gResync = 1; // the frame count starts again at the new period
+        }
     }
     return XR_SUCCESS;
 }

@@ -154,6 +154,17 @@ std::vector<SettingRow> MakeRows() {
         audio.names = {"sped_up", "normal_pitch", "normal_speed", "muted"};
         rows.push_back(std::move(audio));
     }
+    // PSXR next-picture: Azahar VR's Use All CPU Cores (tab_menu.cpp: after Menu Sounds, only
+    // where the session narrowed the CPUs; label and tooltip as patch 0004 gives them).
+    {
+        SettingRow cpu = Row(UseAllCpuCores, Keys::kUseAllCpuCores, MenuSection::General,
+                             RowKind::Switch, "Use All CPU Cores",
+                             "Lets PSXR use all 8 of the Frame's CPU cores, the fastest one too.",
+                             Stored::Bool, Keys::kUseAllCpuCoresDefault ? 1.0 : 0.0,
+                             Scope::Global);
+        cpu.shown_if = [](const SettingState& state) { return state.cpu_narrowed; };
+        rows.push_back(std::move(cpu));
+    }
     // PSXR next-controls: Azahar VR's Saves rows (tab_menu.cpp: labels, tooltips, Every's stops)
     rows.push_back(Row(Autosave, Keys::kAutosave, MenuSection::General, RowKind::Switch,
                        "Autosave",
@@ -398,17 +409,18 @@ std::vector<SettingRow> MakeRows() {
         rows.push_back(std::move(curvature));
     }
 
-    rows.push_back(Choice(Background, Keys::kBackground, MenuSection::Display,
+    // PSXR next-picture: Settings, General and per game, as Azahar's (tab_menu.cpp, PerGameSetting)
+    rows.push_back(Choice(Background, Keys::kBackground, MenuSection::General,
                           RowKind::Segmented, "Background", "What shows behind the screen.",
-                          Keys::kBackgroundBlack, Scope::Global,
+                          Keys::kBackgroundBlack, Scope::PerGame,
                           {{"Black", Keys::kBackgroundBlack, {}},
                            {"Passthrough", Keys::kBackgroundPassthrough, {}},
                            {"Chroma Key", Keys::kBackgroundChromaKey, {}}}));
     {
-        SettingRow key = Choice(KeyColor, Keys::kKeyColor, MenuSection::Display,
+        SettingRow key = Choice(KeyColor, Keys::kKeyColor, MenuSection::General,
                                 RowKind::Segmented, "Key Colour",
                                 "The colour Virtual Desktop or OBS removes to show your room.",
-                                Keys::kKeyColorGreen, Scope::Global,
+                                Keys::kKeyColorGreen, Scope::PerGame,
                                 {{"Green", Keys::kKeyColorGreen, {}},
                                  {"Blue", Keys::kKeyColorBlue, {}},
                                  {"Magenta", Keys::kKeyColorMagenta, {}}});
@@ -483,6 +495,15 @@ std::vector<SettingRow> MakeRows() {
         swap.shown_unless = true;
         rows.push_back(std::move(swap));
     }
+
+    // PSXR next-picture: Azahar VR's Black Frame Insertion (tab_menu.cpp: the Graphics section's
+    // last row, never locked; the tooltip is a draft: PSXR has no Off and Wide modes nor a Primary
+    // screen, and its Immersive is a projection layer, which Azahar's never flashes).
+    rows.push_back(Row(MotionClarityNormal, Keys::kMotionClarityNormal, MenuSection::Display,
+                       RowKind::Switch, "Black Frame Insertion",
+                       "Experimental. Adds a black frame after each picture on the screen for "
+                       "clearer motion. Not in Immersive Mode. May flicker. Needs a 120 Hz display.",
+                       Stored::Bool, Keys::kMotionClarityNormalDefault ? 1.0 : 0.0, Scope::PerGame));
 
     return rows;
 }

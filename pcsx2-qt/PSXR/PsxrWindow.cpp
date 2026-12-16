@@ -27,6 +27,7 @@
 namespace
 {
 QPointer<FrameMirror> s_mirror;
+QPointer<QWidget> s_main; // PSXR next-picture: pcsx2-qt's MainWindow (its Help > About)
 QPointer<QTimer> s_follow;
 bool s_vr = false;
 bool s_game = false;
@@ -208,6 +209,7 @@ namespace PsxrWindow
 		if (s_mirror || !main_window || !FrameMirror::Wanted())
 			return;
 		QPointer<QWidget> main = main_window;
+		s_main = main_window; // PSXR next-picture: About
 		QTimer::singleShot(0, main_window, [main] {
 			if (!main || s_mirror)
 				return;
@@ -246,6 +248,18 @@ namespace PsxrWindow
 	{
 		if (s_mirror && s_mirror->MenuOpen())
 			s_mirror->SetMenuWindow(true);
+	}
+
+	void ShowAbout()
+	{
+		if (s_mirror && s_mirror->MenuOpen())
+			s_mirror->SetMenuWindow(true);
+		// Azahar: QTimer::singleShot(0, ...) after SetMenuWindow; MainWindow's own Help > About.
+		if (s_main)
+		{
+			LOG_INFO(Frontend, "xr: in-game menu: About (pcsx2-qt's, in PSXR's window)");
+			QMetaObject::invokeMethod(s_main.data(), "onAboutActionTriggered", Qt::QueuedConnection);
+		}
 	}
 
 	void Back()

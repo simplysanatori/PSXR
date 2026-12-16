@@ -24,6 +24,7 @@
 #include <thread>
 #include <vector>
 
+#include "frame_xr/motion_clarity.h" // PSXR next-picture: Black Frame Insertion (vr_shared)
 #include "vr/core_frame.h"
 #include "vr/eye_size.h"
 #include "vr/refresh_rate.h"
@@ -88,6 +89,9 @@ inline uint32_t LayerLimitFor(const std::string& system_name, uint32_t reported)
                       system_name.find("Quest") != std::string::npos;
     return meta && reported > 16 ? 16 : reported;
 }
+
+/// PSXR next-picture: the last session offered Background Passthrough (the Qt page's choices).
+bool PassthroughOffered();
 
 /// One XR session showing one core's picture on a floating screen. Start order: CreateInstance,
 /// then the host makes its Vulkan instance and device through Vulkan() (VulkanHooks), then
@@ -208,7 +212,7 @@ private:
     // PSXR display: Refresh Rate (Azahar VR's, refresh_rate.h), the XR thread.
     int ReadRefreshSetting();
     /// Each frame: `game_live` a game's pictures are coming, `dt_sec` since the frame before.
-    void FollowRefreshRate(bool game_live, double dt_sec);
+    void FollowRefreshRate(bool game_live, bool bfi_on, double dt_sec); // next-picture: bfi_on
     int refresh_setting = Keys::kRefreshRateDefault; ///< VR/refresh_rate, read once a second
     int chosen_hz = 0;              ///< the rate asked for last (0: the session's own)
     float native_refresh_hz = 0.0f; ///< the rate the session started at
@@ -296,6 +300,26 @@ private:
     void DestroyPassthrough();
     bool fb_passthrough_supported = false;
     bool htc_passthrough_supported = false;
+    // PSXR next-picture: Azahar VR's alpha-blend passthrough (session.cpp CreateXrInstance, hud.cpp
+    // PassthroughLayer, app.cpp's frame end): the runtime offers XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND
+    // (SteamVR on the Frame), and the room shows behind a clear projection layer. An extension, where
+    // there is one, shows it instead (Azahar's standalone builds).
+    bool alpha_blend_supported = false;
+    bool PassthroughSupported() const {
+        return alpha_blend_supported || fb_passthrough_supported || htc_passthrough_supported;
+    }
+    int backdrop_uploaded = -1; ///< what OverlayImage::Backdrop holds: 0 clear, 1 + the Key Colour
+    // PSXR next-picture: Black Frame Insertion (Azahar VR's app.cpp Motion Clarity block, the Off
+    // and Wide modes' row): the scheduler, its log, the 120 Hz gate, the layer room; the XR thread.
+    bool BfiSetting(const std::string& game) const;
+    FrameXr::MotionClarity::Scheduler clarity;
+    FrameXr::MotionClarity::Log clarity_log;
+    FrameXr::MotionClarity::RateGate clarity_rate;
+    FrameXr::MotionClarity::BackingRoom backing_room;
+    uint32_t backing_room_logged = 0;
+    bool backing_uploaded = false;
+    std::size_t others_last = 0; ///< the last frame's layers besides the screens and backings
+    int background_logged = -1; ///< the last background line's state (Azahar's, once per change)
     XrPassthroughFB fb_passthrough = XR_NULL_HANDLE;
     XrPassthroughLayerFB fb_passthrough_layer = XR_NULL_HANDLE;
     bool fb_passthrough_running = false;

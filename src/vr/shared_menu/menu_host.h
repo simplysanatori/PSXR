@@ -37,6 +37,7 @@ enum class Action {
     ResetPosition, ///< the Position tab's Reset Position: the screen back in front of the head
     ConsoleButton, ///< Settings, Console: the console's own button (PS2: Analog)
     Window,       ///< PSXR display: PSXR's Window (Azahar's window in the in-game menu)
+    About,        ///< PSXR next-picture: PSXR's Window with pcsx2-qt's About open (Azahar's About)
     PlayGame,     ///< path
     SettingChanged, ///< setting: already in the store; index 1: the game's own value
     // PSXR covers: a tile's Options and Settings' Download Thumbnails (Azahar's FavouriteGame,
@@ -66,6 +67,10 @@ struct HostState {
     bool can_flat = false;       ///< Switch to Flat has a host (the desktop)
     bool can_window = false;     ///< PSXR display: PSXR's Window has a Qt window (the desktop)
     bool passthrough_ok = false;
+    bool cpu_narrowed = false; ///< PSXR next-picture: common/cpu_affinity.h Narrowed()
+    /// PSXR next-picture: the display's rate when it is not a whole number of refreshes a 60 fps
+    /// picture (MotionClarity::UnevenHz), else 0: Black Frame Insertion's "Needs 120 Hz" note.
+    int bfi_uneven_hz = 0;
     ThreeDCaps three_d;          ///< the running core's 3D
     bool quick_save = false;     ///< the game's quick save is there
     std::array<std::string, kSlots> slots; ///< each slot's time ("" empty)

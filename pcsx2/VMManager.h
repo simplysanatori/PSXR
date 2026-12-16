@@ -459,6 +459,10 @@ namespace VMManager
 		/// processor. For measurement tools.
 		void SetGSBackThreadAffinity(u64 mask);
 
+		/// PSXR next-picture: places the emulation threads again (EE, VU1, GS, IOP), as on boot, after the host set
+		/// every thread's CPUs (Use All CPU Cores). CPU thread only; does nothing without a VM.
+		void ReapplyThreadPlacement();
+
 		/// Re-derives the GS back thread's placement from where the MTGS thread is allowed to run
 		/// now, for tools that move the MTGS thread themselves. Returns the mask applied.
 		u64 PlaceGSBackThreadNearGSThread();

@@ -33,6 +33,21 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
+std::atomic<bool> g_passthrough_offered{false}; // PSXR next-picture: PassthroughOffered()
+
+/// PSXR next-picture: Azahar VR's VideoCore::SeeThrough::KeyColorBytes (Green, Blue, Magenta) as
+/// one premultiplied RGBA8 pixel, R in the low byte (OverlayPixels).
+uint32_t KeyColorPixel(int key_color) {
+    switch (key_color) {
+    case 1:
+        return 0xFFFF0000u; // blue
+    case 2:
+        return 0xFFFF00FFu; // magenta
+    default:
+        return 0xFF00FF00u; // green
+    }
+}
+
 /// The screen's placement moved from LOCAL's origin to `anchor` (Reset Position).
 Screen::Placement Anchored(const XrPosef& anchor, Screen::Placement place) {
     const XrQuaternionf& a = anchor.orientation;
@@ -304,6 +319,34 @@ bool Runtime::CreateInstance() {
         VR_LOG_INFO("xr: passthrough available (%s)",
                     fb_passthrough_supported ? "XR_FB_passthrough" : "XR_HTC_passthrough");
     }
+    // PSXR next-picture: Azahar VR's CreateXrInstance: the environment blend modes, and with alpha
+    // blending Background Passthrough (SteamVR on the Frame: "opaque alpha_blend").
+    {
+        uint32_t modes = 0;
+        std::vector<XrEnvironmentBlendMode> blend;
+        if (XR_SUCCEEDED(xr.xrEnumerateEnvironmentBlendModes(
+                instance, system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &modes, nullptr)) &&
+            modes > 0) {
+            blend.resize(modes);
+            xr.xrEnumerateEnvironmentBlendModes(instance, system,
+                                                XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, modes,
+                                                &modes, blend.data());
+            blend.resize(modes);
+        }
+        std::string text;
+        bool alpha = false;
+        for (const auto mode : blend) {
+            text += mode == XR_ENVIRONMENT_BLEND_MODE_OPAQUE        ? " opaque"
+                    : mode == XR_ENVIRONMENT_BLEND_MODE_ADDITIVE    ? " additive"
+                    : mode == XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND ? " alpha_blend"
+                                                                    : " other";
+            alpha |= mode == XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND;
+        }
+        alpha_blend_supported = alpha;
+        VR_LOG_INFO("xr: environment blend modes:%s (passthrough background %s)", text.c_str(),
+                    alpha ? "available" : "not available");
+    }
+    g_passthrough_offered.store(PassthroughSupported(), std::memory_order_relaxed);
     system_name = sys.systemName;
     max_layers = std::max<uint32_t>(1, LayerLimitFor(system_name, sys.graphicsProperties.maxLayerCount));
     max_width = std::max<uint32_t>(256, sys.graphicsProperties.maxSwapchainImageWidth);
@@ -490,7 +533,7 @@ void Runtime::RequestRefreshRate() {
     auto_refresh.Reset();
     RefreshRate::g_offered = RefreshRate::Mask(rates);
     refresh_setting = ReadRefreshSetting();
-    FollowRefreshRate(false, 0.0);
+    FollowRefreshRate(false, false, 0.0);
 }
 
 // PSXR display: VR/refresh_rate, the game's own, else the global one (the XR thread, once a second).
@@ -515,7 +558,7 @@ int Runtime::ReadRefreshSetting() {
 // the highest offered rate up to the setting; asked for only when it changes. PSXR: not while
 // Frame Generation holds a rate of its own; Motion Clarity is not in PSXR (false). The XR thread,
 // each frame.
-void Runtime::FollowRefreshRate(bool game_live, double dt_sec) {
+void Runtime::FollowRefreshRate(bool game_live, bool bfi_on, double dt_sec) {
     auto& xr = Xr();
     const unsigned offered = RefreshRate::g_offered.load(std::memory_order_relaxed);
     if (offered == 0 || !xr.xrRequestDisplayRefreshRateFB || !options.frame_120hz ||
@@ -539,7 +582,7 @@ void Runtime::FollowRefreshRate(bool game_live, double dt_sec) {
     }
     const bool automatic = want == RefreshRate::kAutoSetting;
     if (automatic) {
-        want = auto_refresh.Update(offered, pacing.GameSwaps(), game_live, false, dt_sec);
+        want = auto_refresh.Update(offered, pacing.GameSwaps(), game_live, bfi_on, dt_sec);
     } else {
         auto_refresh.Reset();
     }
@@ -969,7 +1012,17 @@ void Runtime::FrameLoop() {
                                   ? 0.0
                                   : std::chrono::duration<double>(now - last_follow).count();
             last_follow = now;
-            FollowRefreshRate(running.load(), dt);
+            // PSXR next-picture: Azahar's: Auto keeps 120 Hz for Black Frame Insertion
+            static thread_local bool bfi_on = false;
+            if (seconds >= 1.0 || dt == 0.0) {
+                std::string g;
+                {
+                    std::scoped_lock lock{game_mutex};
+                    g = game_key;
+                }
+                bfi_on = BfiSetting(g);
+            }
+            FollowRefreshRate(running.load(), bfi_on, dt);
         }
         if (session_ended.load() || lost.load()) {
             break;
@@ -1016,7 +1069,7 @@ void Runtime::FrameLoop() {
                             Clock::now().time_since_epoch())
                             .count();
             in.frame = xr_frame;
-            in.passthrough_ok = fb_passthrough_supported || htc_passthrough_supported; // PSXR android
+            in.passthrough_ok = PassthroughSupported(); // PSXR android; next-picture: alpha blend
             in.display_period_ns = fs.predictedDisplayPeriod; // PSXR display
             in.screen = screen_shown;
             // PSXR next-rows: Screen Curve's lock (a cylinder layer).
@@ -1204,6 +1257,7 @@ void Runtime::FrameLoop() {
         const bool fg_shown = FrameGenRefresh(game, fs.predictedDisplayPeriod, fs.shouldRender);
         uint64_t shown_serial = 0;
         bool shown = false;
+        std::size_t screen_eyes_now = 0; // PSXR next-picture: the screens' layers and backings
         {
             std::scoped_lock lock{screens_mutex};
             pacing.NoteLatchTime();
@@ -1253,6 +1307,75 @@ void Runtime::FrameLoop() {
                     pose_lead.NoteShown(c->view, fs.predictedDisplayTime,
                                         fs.predictedDisplayPeriod);
                 }
+                // PSXR next-picture: Black Frame Insertion, as Azahar VR's app.cpp does it for the
+                // Off and Wide modes' screen (motion_clarity.h): each game picture on the first
+                // refresh it is on view only, at 120 Hz; an opaque black backing of the screen's
+                // pose, size and shape under each eye's screen on every refresh while in effect,
+                // and on a dark refresh the screen only shrunk to nothing (TopLayersFor). Not with
+                // a projection layer (Immersive, the Diorama: Azahar's proj_mode) nor Frame
+                // Generation (a picture every refresh).
+                namespace MC = FrameXr::MotionClarity;
+                MC::TopLayers top_layers;
+                {
+                    const bool asked = eyes > 0 && !fg_shown && BfiSetting(game);
+                    const MC::RateGate::Out rate = clarity_rate.Next(asked, fs.predictedDisplayPeriod);
+                    if (rate.say == MC::RateGate::Say::Held) {
+                        VR_LOG_INFO("xr: Black Frame Insertion not in effect: the display runs at "
+                                    "%.0f Hz, %.2f refreshes a 60 fps picture; it flashes only at "
+                                    "a whole number of 2 or more (120 Hz)",
+                                    fs.predictedDisplayPeriod > 0
+                                        ? 1e9 / static_cast<double>(fs.predictedDisplayPeriod)
+                                        : 0.0,
+                                    MC::RefreshesPerPicture(fs.predictedDisplayPeriod));
+                    } else if (rate.say == MC::RateGate::Say::Again) {
+                        VR_LOG_INFO("xr: Black Frame Insertion: the display's rate allows it again");
+                    }
+                    if (rate.on && !backing_uploaded) {
+                        std::array<uint32_t, 16 * 16> px{};
+                        px.fill(0xFF000000u); // opaque black
+                        OverlayPixels pixels;
+                        pixels.pixels = px.data();
+                        pixels.width = 16;
+                        pixels.height = 16;
+                        pixels.fresh = true;
+                        backing_uploaded =
+                            overlays.Upload(session, swapchain_format, OverlayImage::Backing, pixels);
+                    }
+                    const XrSwapchain backing_sc = overlays.Swapchain(OverlayImage::Backing);
+                    // fixa: the backing only while its layers fit under the runtime's limit (the
+                    // last frame's other layers); held while they don't.
+                    const bool room =
+                        !rate.on || backing_room.Next(MC::BackingRoom::Fits(
+                                        max_layers, static_cast<std::size_t>(eyes) + others_last, 2));
+                    if (!room && backing_room.TimesOut() != backing_room_logged) {
+                        backing_room_logged = backing_room.TimesOut();
+                        VR_LOG_INFO("xr: Motion Clarity held: its backing would go over the "
+                                    "runtime's %u layers (%d screens, %zu panels and controllers)",
+                                    max_layers, eyes, others_last);
+                    }
+                    MC::Refresh rf;
+                    rf.on = rate.on && room;
+                    // flash2: played only while nothing is over the game (the menu shut)
+                    rf.steady = !overlay.quads[static_cast<std::size_t>(kQuadPanel)].visible;
+                    rf.time_ns = fs.predictedDisplayTime;
+                    rf.period_ns = fs.predictedDisplayPeriod;
+                    rf.picture = MC::PictureId(0, c->serial); // the picture the layer shows now
+                    const MC::Decision d = clarity.Next(rf);
+                    top_layers = MC::TopLayersFor(rf.on, true, backing_sc != XR_NULL_HANDLE, !d.show);
+                    clarity_log.Note(top_layers.omit || top_layers.collapse ? MC::Why::Dark
+                                     : d.show                               ? d.why
+                                                                            : MC::Why::Off);
+                    if (seconds >= 1.0) {
+                        const std::string line = clarity_log.Second(
+                            clarity.Mean(), fs.predictedDisplayPeriod,
+                            backing_sc != XR_NULL_HANDLE, clarity.Hitches());
+                        if (!line.empty()) {
+                            VR_LOG_INFO("xr: %s", line.c_str());
+                        }
+                    }
+                }
+                const XrSwapchain backing_sc =
+                    top_layers.backing ? overlays.Swapchain(OverlayImage::Backing) : XR_NULL_HANDLE;
                 for (int e = 0; e < eyes; e++) {
                     Quad q;
                     q.swapchain = c->handle;
@@ -1265,12 +1388,31 @@ void Runtime::FrameLoop() {
                     q.eye = !c->stereo ? XR_EYE_VISIBILITY_BOTH
                             : e == 0   ? XR_EYE_VISIBILITY_LEFT
                                        : XR_EYE_VISIBILITY_RIGHT;
+                    if (backing_sc) { // PSXR next-picture: the backing, the screen's shape
+                        Quad b = q;
+                        b.swapchain = backing_sc;
+                        b.image_rect = {{0, 0}, {16, 16}};
+                        b.array_index = 0;
+                        b.flags = 0; // opaque
+                        if (radius > 0.0f) {
+                            screen_layers.emplace_back(MakeCylinder(local_space, b, radius));
+                        } else {
+                            screen_layers.emplace_back(MakeQuad(local_space, b));
+                        }
+                    }
+                    if (top_layers.omit) {
+                        continue;
+                    }
+                    if (top_layers.collapse) { // a dark refresh: the screen shrunk to nothing
+                        q.size = {q.size.width * MC::kCollapse, q.size.height * MC::kCollapse};
+                    }
                     if (radius > 0.0f) {
                         screen_layers.emplace_back(MakeCylinder(local_space, q, radius));
                     } else {
                         screen_layers.emplace_back(MakeQuad(local_space, q));
                     }
                 }
+                screen_eyes_now = screen_layers.size(); // PSXR next-picture: the first layers in it
                 shown_serial = fg_shown ? chain.serial : c->serial; // PSXR frame gen: the gate's
                 shown = true;
             }
@@ -1374,14 +1516,88 @@ void Runtime::FrameLoop() {
                 }
                 controllers->SetOccluders(std::move(occ));
             }
+            // PSXR next-picture: the Background, the game's own or the global one (Azahar VR's
+            // per-game vr_background and vr_chroma_key_color).
+            const auto whole = [&](const char* key, int fallback) {
+                if (!settings) {
+                    return fallback;
+                }
+                const int global = static_cast<int>(settings->GetInt(key, fallback));
+                return game.empty() ? global
+                                    : static_cast<int>(settings->GetInt(PerGameKey(key, game), global));
+            };
+            const int background = std::clamp(whole(Keys::kBackground, Keys::kBackgroundBlack), 0, 2);
+            const int key_color = std::clamp(whole(Keys::kKeyColor, Keys::kKeyColorGreen), 0, 2);
+            const bool ext_passthrough = fb_passthrough_supported || htc_passthrough_supported;
+            // Azahar VR's hud.cpp PassthroughActive / PassthroughLayer: without an extension, the
+            // alpha blend mode and a clear projection layer for this frame's eyes (the 16 x 16
+            // Backdrop), sent only on frames without another projection layer (layer_plan.h);
+            // the frame is ended with the alpha blend mode either way.
+            const bool alpha_wanted = background == Keys::kBackgroundPassthrough &&
+                                      !ext_passthrough && alpha_blend_supported;
+            const bool key_wanted = background == Keys::kBackgroundChromaKey;
+            const int backdrop = alpha_wanted ? 0 : key_wanted ? 1 + key_color : -1;
+            if (backdrop >= 0 && backdrop != backdrop_uploaded) {
+                std::array<uint32_t, 16 * 16> px{};
+                px.fill(backdrop == 0 ? 0u : KeyColorPixel(key_color));
+                OverlayPixels pixels;
+                pixels.pixels = px.data();
+                pixels.width = 16;
+                pixels.height = 16;
+                pixels.fresh = true;
+                if (overlays.Upload(session, swapchain_format, OverlayImage::Backdrop, pixels)) {
+                    backdrop_uploaded = backdrop;
+                    static const char* const kKeyNames[] = {"green", "blue", "magenta"};
+                    VR_LOG_INFO("xr: background image: %s", backdrop == 0 ? "clear (passthrough)"
+                                                                       : kKeyNames[key_color]);
+                }
+            }
+            const XrSwapchain backdrop_sc = backdrop >= 0 && backdrop == backdrop_uploaded
+                                                ? overlays.Swapchain(OverlayImage::Backdrop)
+                                                : XR_NULL_HANDLE;
+            XrCompositionLayerProjection square{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+            XrCompositionLayerProjectionView square_views[2]{};
+            bool square_filled = false;
+            if (alpha_wanted && backdrop_sc && located_ok && fs.shouldRender) {
+                for (int e = 0; e < 2; e++) {
+                    square_views[e] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
+                    square_views[e].pose = located[e].pose;
+                    square_views[e].fov = located[e].fov;
+                    square_views[e].subImage.swapchain = backdrop_sc;
+                    square_views[e].subImage.imageRect = {{0, 0}, {16, 16}};
+                    square_views[e].subImage.imageArrayIndex = 0;
+                }
+                square.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+                square.space = local_space;
+                square.viewCount = 2;
+                square.views = square_views;
+                square_filled = true;
+            }
             Vis::AssembleLayers<const XrCompositionLayerBaseHeader*>(
-                layers, nullptr, projection_layer, 0, screen_layers.size(),
+                layers,
+                square_filled ? reinterpret_cast<const XrCompositionLayerBaseHeader*>(&square)
+                              : nullptr,
+                projection_layer, 0, screen_layers.size(),
                 [&](std::size_t i) { return screen_layers[i].Header(); });
+            // Azahar VR's hud.cpp KeyQuad: Chroma Key, one opaque quad of the Key Colour 10 m
+            // ahead, 200 m square (past the edge of any headset's view), under every other layer.
+            XrCompositionLayerQuad key_layer{XR_TYPE_COMPOSITION_LAYER_QUAD};
+            const bool key_shown = key_wanted && backdrop_sc && fs.shouldRender;
+            if (key_shown) {
+                key_layer.layerFlags = 0; // opaque
+                key_layer.space = view_space;
+                key_layer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+                key_layer.subImage.swapchain = backdrop_sc;
+                key_layer.subImage.imageRect = {{0, 0}, {16, 16}};
+                key_layer.subImage.imageArrayIndex = 0;
+                key_layer.pose = {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, -10.0f}};
+                key_layer.size = {200.0f, 200.0f};
+                layers.insert(layers.begin(),
+                              reinterpret_cast<const XrCompositionLayerBaseHeader*>(&key_layer));
+            }
             // PSXR android: Background Passthrough, under every other layer (Azahar VR's).
             const bool pt_wanted =
-                (fb_passthrough_supported || htc_passthrough_supported) && options.settings &&
-                options.settings->GetInt(Keys::kBackground, Keys::kBackgroundBlack) ==
-                    Keys::kBackgroundPassthrough;
+                ext_passthrough && background == Keys::kBackgroundPassthrough;
             const bool pt_on = SyncPassthrough(pt_wanted);
             XrCompositionLayerPassthroughFB fb_pt_layer{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
             XrCompositionLayerPassthroughHTC htc_pt_layer{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_HTC};
@@ -1398,6 +1614,9 @@ void Runtime::FrameLoop() {
                 layers.insert(layers.begin(),
                               reinterpret_cast<const XrCompositionLayerBaseHeader*>(&htc_pt_layer));
             }
+            // PSXR next-picture: Black Frame Insertion's room, for the next frame: every layer
+            // but the screens' and their backings'.
+            others_last = layers.size() > screen_eyes_now ? layers.size() - screen_eyes_now : 0;
             // VIVE WAVE's compositor runs cleanly up to 8 layers with HTC passthrough (Azahar VR).
             const uint32_t frame_limit =
                 pt_on && htc_passthrough && runtime_name.find("VIVE WAVE") != std::string::npos
@@ -1408,7 +1627,29 @@ void Runtime::FrameLoop() {
             }
             XrFrameEndInfo fei{XR_TYPE_FRAME_END_INFO};
             fei.displayTime = fs.predictedDisplayTime;
-            fei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+            // Azahar VR's frame end: the alpha blend mode while the square is sent (or would be,
+            // under another projection layer), else opaque.
+            const bool alpha_blend = alpha_wanted && square_filled;
+            fei.environmentBlendMode =
+                alpha_blend ? XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND : XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+            // Azahar VR's background line, once per change.
+            if (fs.shouldRender) {
+                const int logged = background + (alpha_blend ? 4 : 0) + (pt_on ? 8 : 0) +
+                                   (projection_layer ? 16 : 0) + (key_shown ? 32 : 0);
+                if (logged != background_logged) {
+                    background_logged = logged;
+                    VR_LOG_INFO("xr: background: %s, blend mode %s, projection layer: %s%s%s",
+                                background == Keys::kBackgroundPassthrough ? "Passthrough"
+                                : background == Keys::kBackgroundChromaKey ? "Chroma Key"
+                                                                           : "Black",
+                                alpha_blend ? "alpha_blend" : "opaque",
+                                projection_layer ? "the game's or the controllers'"
+                                : square_filled  ? "the clear square"
+                                                 : "none",
+                                pt_on ? ", the passthrough extension's layer" : "",
+                                key_shown ? ", the key colour's quad under the rest" : "");
+                }
+            }
             fei.layerCount = static_cast<uint32_t>(layers.size());
             fei.layers = layers.empty() ? nullptr : layers.data();
             r = queue_lock.With([&] { return xr.xrEndFrame(session, &fei); });
@@ -1485,6 +1726,20 @@ bool Runtime::ShadeFrame(const CoreFrame& in, CoreFrame* out) {
         game = game_key;
     }
     return passes.Shade(in, options.settings, game, out);
+}
+
+// PSXR next-picture: VR/motion_clarity_normal, the game's own, else the global one.
+bool Runtime::BfiSetting(const std::string& game) const {
+    SettingsStore* st = options.settings;
+    if (!st) {
+        return Keys::kMotionClarityNormalDefault;
+    }
+    const bool global = st->GetBool(Keys::kMotionClarityNormal, Keys::kMotionClarityNormalDefault);
+    return game.empty() ? global : st->GetBool(PerGameKey(Keys::kMotionClarityNormal, game), global);
+}
+
+bool PassthroughOffered() {
+    return g_passthrough_offered.load(std::memory_order_relaxed);
 }
 
 void Runtime::SetGame(const std::string& key) {
@@ -1642,6 +1897,8 @@ void Runtime::DestroySession() {
     }
     DestroyFgChain(); // PSXR frame gen
     overlays.DestroySwapchains();
+    backdrop_uploaded = -1; // PSXR next-picture: uploaded again into the next session's
+    backing_uploaded = false;
     if (diorama) {
         diorama->DestroySwapchain(); // PSXR diorama
     }

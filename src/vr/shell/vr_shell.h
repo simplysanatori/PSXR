@@ -43,6 +43,9 @@ struct ShellOptions {
     /// PSXR display: the menu's PSXR's Window tile (Azahar's window for the in-game menu,
     /// FrameMirror::SetMenuWindow(true)). Called on the XR thread: post it on.
     std::function<void()> show_window;
+    /// PSXR next-picture: Settings, General's About (Azahar's MenuCommand::About): PSXR's Window
+    /// as show_window does, with pcsx2-qt's About open in it. Called on the XR thread: post it on.
+    std::function<void()> show_about;
 };
 
 /// The game the shell works for.

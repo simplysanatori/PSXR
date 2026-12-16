@@ -30,6 +30,7 @@ UI::SettingState StateFor(const SettingsStore& store, const HostState& host, int
     s.console = host.console;
     s.profile = host.profile;
     s.passthrough_ok = host.passthrough_ok;
+    s.cpu_narrowed = host.cpu_narrowed; // PSXR next-picture
     s.three_d = host.three_d;
     s.immersive_ok = host.three_d.immersive_ok;
     s.can_curve = host.can_curve;
@@ -122,6 +123,18 @@ void Fill(Menu::MenuModel& m, Id id, double stored, const HostState& host) {
     switch (id) {
     case Id::MenuPausesGame:
         m.menu_pauses_game = v != 0;
+        break;
+    case Id::UseAllCpuCores: // PSXR next-picture
+        m.use_all_cpu_cores = v != 0;
+        break;
+    case Id::Background: // PSXR next-picture: vr_background's value (the menu maps its index)
+        m.background = std::clamp(static_cast<int>(std::lround(v)), 0, 2);
+        break;
+    case Id::KeyColor:
+        m.key_color = std::clamp(static_cast<int>(std::lround(v)), 0, 2);
+        break;
+    case Id::MotionClarityNormal: // PSXR next-picture
+        m.motion_clarity_normal = v != 0;
         break;
     case Id::FastForwardSpeed:
         m.fast_forward_speed = NearestIndex(kFastForwardSpeeds, stored);
@@ -282,6 +295,9 @@ bool ToStored(Id id, int value, const HostState& host, const UI::SettingRow& row
     case Id::ScreenCurve:
         *out = kCurveDegrees[static_cast<std::size_t>(std::clamp(value, 0, 6))];
         return true;
+    case Id::Background: // PSXR next-picture: an index of BackgroundOptions (Azahar's mapping)
+        *out = Menu::BackgroundValue(host.passthrough_ok, value);
+        return true;
     case Id::PrimaryScreenSize:
         *out = std::clamp(value / 100.0 * Keys::kScreenHeightDefault, row.minimum, row.maximum);
         return true;
@@ -336,6 +352,8 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
         m.locked[static_cast<std::size_t>(Id::Scope)] = Menu::Lock::NoGame;
     }
     m.passthrough_ok = host.passthrough_ok;
+    m.cpu_narrowed = host.cpu_narrowed; // PSXR next-picture: Use All CPU Cores shows
+    m.bfi_uneven_hz = host.bfi_uneven_hz; // PSXR next-picture: Black Frame Insertion's note
     m.quick_load_available = host.quick_save;
     m.save_slots.clear();
     for (int i = 0; i < kSlots; i++) {
@@ -360,8 +378,11 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
             shown = playing && host.console != UI::Console::PSP;
             m.locked[i] = host.pad_mode_locked ? MenuLock(UI::Lock::PadModeLocked) : Menu::Lock::None;
         } else if (r.setting == SettingId::None) {
-            shown = r.id == Id::ResetPosition ||
-                    (playing && (r.id != Id::SwitchToFlat || host.can_flat) &&
+            // PSXR next-picture: About with or without a game, as Azahar's (its window shows at
+            // home), where PSXR's Window has a Qt window (the desktop).
+            shown = r.id == Id::ResetPosition || (r.id == Id::AboutApp && host.can_window) ||
+                    (playing && r.id != Id::AboutApp &&
+                     (r.id != Id::SwitchToFlat || host.can_flat) &&
                      (r.id != Id::AzaharWindow || host.can_window));
         } else {
             const RowNow now = Evaluate(r, s, host);
@@ -389,6 +410,19 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     // PSXR next-controls: Azahar's Saves header over Autosave, and Load State's Autosave card
     ShowRow(m.core, Id::SavesHeader, RowShown(m.core, Id::Autosave));
     ShowRow(m.core, Id::AutosaveCard, playing);
+    // PSXR next-picture: Azahar's menu_panel.cpp: no controller models in passthrough (layer_plan.h);
+    // the switch keeps its saved value, greyed. The game's own Background, as the session reads it.
+    if (host.passthrough_ok &&
+        std::lround(s.values.game[static_cast<std::size_t>(SettingId::Background)]) ==
+            Keys::kBackgroundPassthrough) {
+        for (const Id id : {Id::ShowControllers, Id::ControllersInFront}) {
+            if (m.locked[static_cast<std::size_t>(id)] == Menu::Lock::None) {
+                m.locked[static_cast<std::size_t>(id)] = Menu::Lock::InPassthrough;
+            }
+        }
+    }
+    // PSXR next-picture: Azahar's Help header over About
+    ShowRow(m.core, Id::HelpHeader, RowShown(m.core, Id::AboutApp));
     // PSXR covers: Azahar's Games header over Download Game Covers
     ShowRow(m.core, Id::GamesHeader, RowShown(m.core, Id::DownloadGameCovers));
     // and Download Thumbnails under it (Azahar's; the covers feed asks, then downloads)

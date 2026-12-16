@@ -108,6 +108,10 @@ enum class SettingId : int {
     Autosave,
     AutosaveEvery,
     AutosaveKeep,
+    // PSXR next-picture: Azahar VR's Use All CPU Cores (Settings, General; global)
+    UseAllCpuCores,
+    // PSXR next-picture: Azahar VR's Black Frame Insertion (Settings, Graphics, last; per game)
+    MotionClarityNormal,
     Count,
 };
 
@@ -238,6 +242,8 @@ struct SettingState {
     /// PSXR menu-fix: the refresh rates the runtime offers (bit i: kRefreshRates[i]); Refresh Rate
     /// shows with two or more, as Azahar's (RefreshRate::Shown).
     unsigned refresh_rates = 0;
+    /// PSXR next-picture: the session gave fewer CPUs than are online (Use All CPU Cores shows).
+    bool cpu_narrowed = false;
 
     /// The value shown: the game's in Per-Game, else the global one.
     double Get(SettingId id) const;

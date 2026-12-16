@@ -166,6 +166,13 @@ bool Threading::ThreadHandle::SetAffinity(u64 processor_mask) const
 	cpu_set_t set;
 	CPU_ZERO(&set);
 
+	// PSXR next-picture: the CPUs the process may use now, the main thread's (Use All CPU Cores sets every thread's,
+	// and no placement here moves the main thread). "Every CPU" (0) means these, and a mask keeps to them: with the
+	// setting off, a thread placed or made later stays on the session's CPUs. Unchanged where nothing narrowed them.
+	cpu_set_t allowed;
+	CPU_ZERO(&allowed);
+	const bool have_allowed = sched_getaffinity(getpid(), sizeof(allowed), &allowed) == 0 && CPU_COUNT(&allowed) > 0;
+
 	if (processor_mask != 0)
 	{
 		for (u32 i = 0; i < 64; i++)
@@ -175,6 +182,16 @@ bool Threading::ThreadHandle::SetAffinity(u64 processor_mask) const
 				CPU_SET(i, &set);
 			}
 		}
+		if (have_allowed)
+		{
+			cpu_set_t both;
+			CPU_AND(&both, &set, &allowed);
+			set = CPU_COUNT(&both) > 0 ? both : allowed;
+		}
+	}
+	else if (have_allowed)
+	{
+		set = allowed;
 	}
 	else
 	{

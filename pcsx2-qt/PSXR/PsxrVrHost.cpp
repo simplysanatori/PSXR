@@ -41,6 +41,7 @@
 #define RETRO_VIDEO_VIEWS_STATUS_HMD (1 << 2)
 #endif
 #include "vr/libretro/libretro_frontend.h"
+#include "common/cpu_affinity.h" // PSXR next-picture: Use All CPU Cores (vr_shared)
 #include "vr/dynamic_res.h" // PSXR next-rows: Dynamic Resolution
 #include "vr/flat/flat_presenter.h"
 #include "vr/framegen/dll_files.h"
@@ -741,6 +742,7 @@ bool StartXr()
 	// PSXR display: PSXR's window in the in-game menu (Azahar's SetInGameMenu, the window's tile).
 	so.menu_open_changed = [](bool open) { OnQtThread([open] { PsxrWindow::SetMenuOpen(open); }); };
 	so.show_window = [] { OnQtThread([] { PsxrWindow::ShowInMenu(); }); };
+	so.show_about = [] { OnQtThread([] { PsxrWindow::ShowAbout(); }); }; // PSXR next-picture
 	s_shell = std::make_unique<VR::VrShell>(so);
 	// The Games tab's list from the same folders (psxr-vrhost's GameLibrary).
 	s_library = std::make_unique<VR::Games::GameLibrary>(*s_store, PsxrMods::Covers(*s_store, [](FrameXr::Menu::GamesList list) {
@@ -1144,6 +1146,8 @@ namespace PsxrVrHost
 	{
 		PSXR::VR::UI::SettingState state;
 		state.console = PSXR::VR::UI::Console::PS2;
+		state.cpu_narrowed = Common::CpuAffinity::Narrowed(); // PSXR next-picture
+		state.passthrough_ok = PSXR::VR::PassthroughOffered(); // the last headset session's
 		if (const std::string console = PsxrCoreHost::Console(); !console.empty())
 		{
 			// PSXR qt-cores: the PS1 or PSP game of the second slot.

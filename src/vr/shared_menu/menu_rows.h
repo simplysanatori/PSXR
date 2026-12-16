@@ -46,12 +46,28 @@ UI::SettingId SettingOf(const RowEntry& row, UI::Console console);
 const std::vector<RowEntry>& Rows();
 const RowEntry* FindRow(Menu::Id id);
 
-/// Rows Azahar's menu has for a game like PSXR's that don't show yet, and why.
+/// Rows Azahar's menu has for a game like PSXR's that don't show yet, and why: every id of
+/// tab_menu.h that is no table row, isn't drawn and handled elsewhere (OtherPlaces) and isn't
+/// purely another console's (OtherConsoles). shared_menu_test fails on an id in none of them.
 struct LeftOut {
+    std::vector<Menu::Id> ids;
     const char* row;
     const char* why;
 };
 const std::vector<LeftOut>& LeftOutRows();
+
+/// Ids PSXR has, drawn and handled outside the table: the tabs, pages, scope and slots
+/// (menu_panel.cpp), Edit Controls (menu_edit.cpp), the Mods tab (menu_mods.cpp), the Games tab,
+/// the headers menu_host.cpp shows over their rows.
+struct OtherPlace {
+    Menu::Id id;
+    const char* where;
+};
+const std::vector<OtherPlace>& OtherPlaces();
+
+/// Ids only a 3DS, DS, GBA or Game Boy game, Kid Icarus: Uprising, PokeDaisy or the Homebrew tab
+/// has (no reason each: the console or game says it).
+const std::vector<Menu::Id>& OtherConsoles();
 
 /// The shared menu's host rules (core_rows.h SetHostRules): rows and tabs from the bits below.
 void InstallHostRules();

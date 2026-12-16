@@ -25,6 +25,13 @@ enum class OverlayImage : int {
     KbKeys, ///< PSXR display: the headset keyboard's keys (vr/keyboard), under the window
     KbRing, ///< ... the ring on the key under the beam
     KbPill, ///< ... its move bar
+    /// PSXR next-picture: the Background (Azahar VR's hud.cpp): 16 x 16 clear for Passthrough's
+    /// square (a projection layer under the alpha blend mode), or the Key Colour for Chroma Key's
+    /// quad. The session uploads it itself.
+    Backdrop,
+    /// PSXR next-picture: Black Frame Insertion's backing (Azahar VR's Hud::BackingImage): 16 x 16
+    /// opaque black, under each eye's screen while it is in effect. The session uploads it.
+    Backing,
     Count,
 };
 constexpr int kOverlayImages = static_cast<int>(OverlayImage::Count);
@@ -116,7 +123,9 @@ struct FrameInput {
     std::string profile;     ///< the interaction profile's path, empty for none
     int64_t now_ns = 0;      ///< steady clock
     uint64_t frame = 0;      ///< XR frames since the session began
-    bool passthrough_ok = false; ///< Background Passthrough can show (PSXR android: Meta's, HTC's)
+    /// Background Passthrough can show (PSXR android: Meta's, HTC's; PSXR next-picture: the alpha
+    /// blend mode, SteamVR's on the Frame).
+    bool passthrough_ok = false;
     /// PSXR display: the runtime's display period this frame (predictedDisplayPeriod), ns.
     int64_t display_period_ns = 0;
     /// PSXR display: the game's screen as shown on the frame before.

@@ -577,8 +577,42 @@ int main() {
         SM::SetSetting(store, host, 0, Id::Convergence, 100, &ev);
         CHECK(store.GetInt(Keys::kConvergence, -1) == 100);
         // A row PSXR doesn't show writes nothing.
-        keys = Written(store, [&] { SM::SetSetting(store, host, 0, Id::Background, 1, &ev); });
+        keys = Written(store, [&] { SM::SetSetting(store, host, 0, Id::MenuSounds, 1, &ev); });
         CHECK(keys.empty());
+        // PSXR next-picture: Background's index is Azahar's BackgroundOptions': without
+        // passthrough the second choice is Chroma Key; with it, Passthrough.
+        SM::SetSetting(store, host, 0, Id::Background, 1, &ev);
+        CHECK(store.GetInt(Keys::kBackground, -1) == Keys::kBackgroundChromaKey);
+        SM::HostState pt = host;
+        pt.passthrough_ok = true;
+        SM::SetSetting(store, pt, 0, Id::Background, 1, &ev);
+        CHECK(store.GetInt(Keys::kBackground, -1) == Keys::kBackgroundPassthrough);
+        {
+            // and Show Controllers greys in passthrough (Azahar's Lock::InPassthrough)
+            Menu::MenuModel m;
+            SM::BuildModel(store, pt, 0, &m);
+            CHECK(m.background == Keys::kBackgroundPassthrough);
+            CHECK(m.locked[static_cast<std::size_t>(Id::ShowControllers)] ==
+                  Menu::Lock::InPassthrough);
+            SM::BuildModel(store, host, 0, &m); // no passthrough offered: not locked for it
+            CHECK(m.locked[static_cast<std::size_t>(Id::ShowControllers)] !=
+                  Menu::Lock::InPassthrough);
+        }
+        SM::SetSetting(store, host, 0, Id::Background, 0, &ev);
+        CHECK(store.GetInt(Keys::kBackground, -1) == Keys::kBackgroundBlack);
+        {
+            // PSXR next-picture: Use All CPU Cores shows only where the session narrowed the CPUs
+            Menu::MenuModel m;
+            SM::BuildModel(store, host, 0, &m);
+            CHECK(!SM::RowShown(m.core, Id::UseAllCpuCores));
+            SM::HostState narrowed = host;
+            narrowed.cpu_narrowed = true;
+            SM::BuildModel(store, narrowed, 0, &m);
+            CHECK(SM::RowShown(m.core, Id::UseAllCpuCores) && m.use_all_cpu_cores);
+            keys = Written(store, [&] { SM::SetSetting(store, narrowed, 1, Id::UseAllCpuCores, 0, &ev); });
+            CHECK(keys == std::vector<std::string>{Keys::kUseAllCpuCores}); // global, in Per-Game too
+            CHECK(!store.GetBool(Keys::kUseAllCpuCores, true));
+        }
         // Use Global Value: the game's own value goes.
         panel.ClickForTest(host, {Id::Scope, 1});
         panel.ClickForTest(host, {Id::Synthetic3d, 0});
@@ -660,6 +694,69 @@ int main() {
             CHECK(r.reader && *r.reader && r.proof && *r.proof);
         }
         CHECK(!SM::LeftOutRows().empty());
+    }
+
+    // ---- Every id of tab_menu.h is a table row, drawn and handled elsewhere, left out with its
+    // reason, or another console's: once, never none (a new Azahar id fails here until it is
+    // placed). What is left out or another console's never shows on PS1, PS2 or PSP. ----
+    {
+        std::vector<int> bucket(static_cast<std::size_t>(Menu::kIdCount), 0);
+        std::vector<std::string> where(static_cast<std::size_t>(Menu::kIdCount));
+        const auto put = [&](Id id, const char* list) {
+            const auto i = static_cast<std::size_t>(id);
+            if (i >= bucket.size()) {
+                CHECK(!"an id past Id::Count");
+                return;
+            }
+            bucket[i]++;
+            where[i] += where[i].empty() ? list : std::string(", ") + list;
+        };
+        for (const SM::RowEntry& r : SM::Rows()) {
+            put(r.id, "Rows");
+        }
+        for (const SM::OtherPlace& o : SM::OtherPlaces()) {
+            put(o.id, "OtherPlaces");
+            CHECK(o.where && *o.where);
+        }
+        std::set<Id> hidden;
+        for (const SM::LeftOut& l : SM::LeftOutRows()) {
+            CHECK(l.row && *l.row && l.why && *l.why);
+            for (const Id id : l.ids) {
+                put(id, "LeftOutRows");
+                hidden.insert(id);
+            }
+        }
+        for (const Id id : SM::OtherConsoles()) {
+            put(id, "OtherConsoles");
+            hidden.insert(id);
+        }
+        int unplaced = 0;
+        for (int i = 0; i < Menu::kIdCount; i++) {
+            const auto n = static_cast<std::size_t>(i);
+            if (bucket[n] != 1) {
+                unplaced++;
+                std::printf("id %d (\"%s\"): %s\n", i, Menu::LabelFor(static_cast<Id>(i)).c_str(),
+                            bucket[n] == 0 ? "in no list: add it to Rows, OtherPlaces, LeftOutRows "
+                                             "or OtherConsoles (menu_rows.cpp)"
+                                           : ("in " + where[n]).c_str());
+            }
+        }
+        CHECK(unplaced == 0);
+        for (const UI::Console console : {UI::Console::PS1, UI::Console::PS2, UI::Console::PSP}) {
+            for (const bool playing : {false, true}) {
+                MemorySettingsStore store;
+                UI::SetDefaults(store);
+                Menu::MenuModel m;
+                SM::BuildModel(store, HostFor(console, playing), 1, &m);
+                for (const Id id : hidden) {
+                    if (SM::RowShown(m.core, id)) {
+                        std::printf("id %d (\"%s\") is listed as not in PSXR, but shows\n",
+                                    static_cast<int>(id), Menu::LabelFor(id).c_str());
+                        CHECK(!SM::RowShown(m.core, id));
+                    }
+                }
+            }
+        }
     }
 
     std::printf("shared_menu_test: %d checks, %d failed\n", g_checks, g_failed);

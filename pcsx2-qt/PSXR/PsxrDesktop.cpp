@@ -25,6 +25,7 @@
 #include "common/Path.h"
 
 #include "vr/menu/menu_settings.h"
+#include "common/cpu_affinity.h" // PSXR next-picture: Use All CPU Cores (vr_shared)
 #include "vr/pcsx2/ini_settings_store.h"
 #include "vr/qt/pad_nav.h"
 #include "vr/qt/pad_sweep.h"
@@ -814,6 +815,21 @@ std::atomic<bool> s_flat_fallback{false};
 int s_flat_subscription = 0;
 std::unique_ptr<IniSettingsStore> s_store;
 std::unique_ptr<PSXR::VR::QtUi::StoreBridge> s_bridge;
+int s_cpu_subscription = 0;
+
+// PSXR next-picture: Use All CPU Cores, as Azahar's citra_qt.cpp applies it (once the window is
+// up, and on each change): every thread of the program on every online CPU or the session's. Then
+// PCSX2 places its emulation threads again as on boot (EE, VU1, GS, IOP; VMManager), since the
+// line above set every thread, theirs too. Nothing happens where the session didn't narrow the
+// CPUs (Common::CpuAffinity::Narrowed).
+void ApplyCpuCores(bool all)
+{
+	if (!Common::CpuAffinity::Narrowed())
+		return;
+	Common::CpuAffinity::Apply(all);
+	if (VMManager::HasValidVM())
+		Host::RunOnCPUThread([] { VMManager::Internal::ReapplyThreadPlacement(); });
+}
 } // namespace
 
 namespace PsxrDesktop
@@ -839,6 +855,14 @@ namespace PsxrDesktop
 				s_flat_fallback = false; // the player asks for VR: try again
 		});
 		s_bridge = std::make_unique<PSXR::VR::QtUi::StoreBridge>(*s_store);
+		// PSXR next-picture: Use All CPU Cores (Azahar: Apply, then the start note in the log)
+		ApplyCpuCores(s_store->GetBool(PSXR::VR::Keys::kUseAllCpuCores, PSXR::VR::Keys::kUseAllCpuCoresDefault));
+		if (const std::string& note = Common::CpuAffinity::StartNote(); !note.empty())
+			Console.WriteLn("PSXR: %s", note.c_str());
+		s_cpu_subscription = s_store->Subscribe(PSXR::VR::Keys::kUseAllCpuCores, [](const std::string&, const PSXR::VR::SettingValue& v) {
+			const bool* b = std::get_if<bool>(&v);
+			ApplyCpuCores(b ? *b : PSXR::VR::Keys::kUseAllCpuCoresDefault);
+		});
 		PsxrVrHost::Initialize(*s_store);
 #ifdef PSXR_DESKTOP_TEST_DRIVER
 		if (const char* script = std::getenv("PSXR_DESKTOP_SCRIPT"); script && *script)
@@ -856,7 +880,10 @@ namespace PsxrDesktop
 		s_pad_nav = nullptr;
 		PsxrVrHost::Shutdown();
 		if (s_store)
+		{
 			s_store->Unsubscribe(s_flat_subscription);
+			s_store->Unsubscribe(s_cpu_subscription); // PSXR next-picture
+		}
 		s_bridge.reset();
 		s_store.reset();
 		s_backend.reset();

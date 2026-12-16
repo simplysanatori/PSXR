@@ -5269,6 +5269,12 @@ void VMManager::Internal::SetGSBackThreadAffinity(u64 mask)
 	SetGSBackThreadAffinityLocked(mask);
 }
 
+void VMManager::Internal::ReapplyThreadPlacement()
+{
+	if (HasValidVM())
+		SetEmuThreadAffinities();
+}
+
 // Where the MTGS thread is pinned now, and the processors the other busy emu threads are pinned to (with the MTGS
 // thread's own): the inputs of the back thread's placement.
 static void GetGSBackThreadPlacementInputs(u64* gs_mask, u64* occupied)

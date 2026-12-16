@@ -70,6 +70,7 @@
 #include "PSXR/PsxrDesktop.h"
 #include "PSXR/PsxrGameList.h"
 #include "PSXR/PsxrVrHost.h"
+#include "common/cpu_affinity.h" // PSXR next-picture: Azahar's, in src/vr_shared
 #endif
 
 static constexpr u32 SETTINGS_SAVE_DELAY = 1000;
@@ -2492,6 +2493,11 @@ public:
 
 int main(int argc, char* argv[])
 {
+#ifdef PSXR_DESKTOP
+	// PSXR next-picture: Azahar's citra_meta/main.cpp: the session's CPU mask recorded, then every
+	// online CPU, before any thread is made (they inherit it). Use All CPU Cores applies it later.
+	Common::CpuAffinity::WidenAtStart();
+#endif
 	CrashHandler::Install();
 
 // Exceptions are disabled, so we can't try/catch this.
