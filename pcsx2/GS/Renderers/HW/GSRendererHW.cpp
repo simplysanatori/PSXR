@@ -14169,7 +14169,15 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 				                                                                                    0.0f;
 				if (psxr_eyes)
 				{
-					const bool hud = m_conf.cb_vs.stereo_depth.w > 0.5f; // set above for ui_detect, not for the sky
+					// The HUD: what ui_detect found above (not the sky), and anything flat put over the picture without
+					// a depth test. Not a fade or a backdrop over the whole screen, whose edges would come in, and not
+					// a clear or a piece still in its scratch target.
+					const GSVector4i& screen = m_context->scissor.in;
+					const bool whole = m_r.width() * 10 >= screen.width() * 9 && m_r.height() * 2 >= screen.height();
+					const bool flat = m_vt.m_eq.z && (PRIM->FST || m_vt.m_eq.q || !PRIM->TME) &&
+					                  !m_cached_ctx.DepthRead() && (PRIM->TME || PRIM->ABE) && !sbs_remap_fix &&
+					                  m_cached_ctx.FRAME.Block() != m_stereo_piece.fbp && !whole;
+					const bool hud = m_conf.cb_vs.stereo_depth.w > 0.5f || (flat && !ui_detect);
 					m_conf.cb_vs.stereo_depth = hud ? GSPsxrEyes::Hud() :
 					                            ui_detect ? GSPsxrEyes::World(std::nullopt) : stereo_projection_depth;
 					if (separation > 0.000001f)
