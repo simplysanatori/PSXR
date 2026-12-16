@@ -417,27 +417,50 @@ public:
 	{
 		s_fast_forward = on;
 		const int speed = s_ff_speed.load();
-		// PSXR next-rows: Fast Forward Audio (VR/fast_forward_audio) through PCSX2's own sound
-		// (SPU2): Muted is the fast-forward volume at 0; Normal Pitch stretches the sound to the
-		// game's speed (time stretch, PCSX2's default); Normal Speed plays it as it comes, without
-		// stretching; Sped Up has no resampler in SPU2 and plays as Normal Pitch.
-		const std::string audio = PsxrDesktop::Store()->GetString(VR::Keys::kFastForwardAudio,
-			VR::Keys::kFastForwardAudioDefault);
-		Host::RunOnCPUThread([on, speed, audio] {
+		// PSXR next-rows: Fast Forward Audio (VR/fast_forward_audio, the game's own value else the
+		// global one) through PCSX2's own sound (SPU2): Muted is the fast-forward volume at 0;
+		// Normal Pitch stretches the sound to the game's speed (time stretch, PCSX2's default);
+		// Normal Speed plays it as it comes, without stretching; Sped Up has no resampler in SPU2
+		// and plays as Normal Pitch. Off again: PCSX2's own values back.
+		VR::SettingsStore* store = PsxrDesktop::Store();
+		const std::string global = store->GetString(VR::Keys::kFastForwardAudio, VR::Keys::kFastForwardAudioDefault);
+		const std::string game = PsxrCoreHost::GameKey();
+		const std::string audio =
+			game.empty() ? global : store->GetString(VR::PerGameKey(VR::Keys::kFastForwardAudio, game), global);
+		Host::RunOnCPUThread([this, on, speed, audio] {
+			const Pcsx2Config old = EmuConfig;
+			if (on && !m_ff_saved)
+			{
+				m_ff_saved = true;
+				m_ff_volume = EmuConfig.SPU2.FastForwardVolume;
+				m_ff_sync = EmuConfig.SPU2.SyncMode;
+				m_ff_turbo = EmuConfig.EmulationSpeed.TurboScalar;
+			}
 			if (on)
 			{
-				const Pcsx2Config old = EmuConfig;
 				EmuConfig.SPU2.FastForwardVolume = audio == "muted" ? 0 : EmuConfig.SPU2.StandardVolume;
 				EmuConfig.SPU2.SyncMode = audio == "normal_speed" ? Pcsx2Config::SPU2Options::SPU2SyncMode::Disabled :
 				                                                    Pcsx2Config::SPU2Options::SPU2SyncMode::TimeStretch;
-				SPU2::CheckForConfigChanges(old);
 				EmuConfig.EmulationSpeed.TurboScalar = speed / 100.0f;
-				::Console.WriteLn("PSXR: fast forward at %d%%, sound %s (volume %u, time stretch %s)", speed, audio.c_str(),
-					EmuConfig.SPU2.FastForwardVolume, EmuConfig.SPU2.IsTimeStretchEnabled() ? "on" : "off");
 			}
+			else if (m_ff_saved)
+			{
+				m_ff_saved = false;
+				EmuConfig.SPU2.FastForwardVolume = m_ff_volume;
+				EmuConfig.SPU2.SyncMode = m_ff_sync;
+				EmuConfig.EmulationSpeed.TurboScalar = m_ff_turbo;
+			}
+			SPU2::CheckForConfigChanges(old);
 			VMManager::SetLimiterMode(on ? LimiterModeType::Turbo : LimiterModeType::Nominal);
+			::Console.WriteLn("PSXR: fast forward %s at %.0f%%, sound %s (volume %u, time stretch %s), frame %llu", on ? "on" : "off",
+				EmuConfig.EmulationSpeed.TurboScalar * 100.0f, on ? audio.c_str() : "as set", EmuConfig.SPU2.FastForwardVolume,
+				EmuConfig.SPU2.IsTimeStretchEnabled() ? "on" : "off", static_cast<unsigned long long>(s_frames));
 		});
 	}
+	bool m_ff_saved = false; // the CPU thread's
+	u32 m_ff_volume = 0;
+	Pcsx2Config::SPU2Options::SPU2SyncMode m_ff_sync = Pcsx2Config::SPU2Options::DEFAULT_SYNC_MODE;
+	float m_ff_turbo = 2.0f;
 	bool FastForward() const override { return s_fast_forward; }
 	void SetFastForwardSpeed(int percent) override { s_ff_speed = std::clamp(percent, 100, 1000); }
 	std::atomic<int> s_ff_speed{200};

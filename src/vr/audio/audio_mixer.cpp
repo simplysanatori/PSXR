@@ -118,6 +118,8 @@ void Mixer::Push(const int16_t* stereo, size_t frames) {
         peak = std::max(peak, std::fabs(convert[i]));
     }
     stats.peak_in = peak;
+    // Normal Speed (PSXR next-rows) takes this plain path as normal play does: the queue plays at
+    // the device's rate and what overflows it is dropped (Queue).
     if (!(fast_forward && ff_mode == FastForwardMode::NormalPitch)) {
         Queue(convert.data(), frames);
         return;

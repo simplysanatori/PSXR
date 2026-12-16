@@ -23,6 +23,8 @@ static_assert(static_cast<int>(Menu::Tab::Count) <= 32);
 // the beam on the row as the menu draws it, the write logged, then the reader's own log line.
 // gates.py fails a row shown on a console that its run doesn't use.
 constexpr const char* kGate = "gate rows-<console>: beam, write, the reader's log line";
+// A row whose drawing is the window lane's: the gate proves the beam and the write only.
+constexpr const char* kWindowLane = "gate rows-<console>: beam and write only (the window lane draws it)";
 
 const std::vector<RowEntry> kRows = {
     // Main tab: the tiles (Azahar's), each a shell action.
@@ -48,16 +50,16 @@ const std::vector<RowEntry> kRows = {
      "session.cpp cylinder layer (VR/screen_curve, degrees)", kGate},
     // Controls: Show Controllers (the drawing is the window lane's).
     {Id::ShowControllers, SettingId::ShowControllers, Kind::Switch,
-     "VR/show_controllers (the window lane draws the controllers)", kGate},
+     "VR/show_controllers (the window lane draws the controllers)", kWindowLane},
     {Id::ControllersInFront, SettingId::ControllersInFront, Kind::Choice,
-     "VR/controllers_in_front (the window lane draws the controllers)", kGate},
+     "VR/controllers_in_front (the window lane draws the controllers)", kWindowLane},
     // Stats tab: the rows are the stats themselves (menu_host.cpp FillStats).
     {Id::ShowStats, SettingId::ShowStats, Kind::Switch,
-     "VR/show_stats (the window lane draws the panel)", kGate},
+     "VR/show_stats (the window lane draws the panel)", kWindowLane},
     {Id::StatsPosition, SettingId::StatsPosition, Kind::Choice,
-     "VR/stats_position (the window lane draws the panel)", kGate},
+     "VR/stats_position (the window lane draws the panel)", kWindowLane},
     {Id::WristSide, SettingId::WristSide, Kind::Choice,
-     "VR/wrist_side (the window lane's wrist displays)", kGate},
+     "VR/wrist_side (the window lane's wrist displays)", kWindowLane},
     // Settings, General
     {Id::MenuPausesGame, SettingId::MenuPausesGame, Kind::Switch,
      "vr_shell.cpp ApplyPause (VR/menu_pauses_game)", kGate},
@@ -79,8 +81,6 @@ const std::vector<RowEntry> kRows = {
     // Settings, Graphics: the picture
     {Id::InternalResolution, SettingId::InternalResolutionPs2, Kind::Menu,
      "stereo_screen.cpp ScaleFor (VR/internal_resolution_ps1, _ps2, _psp)", kGate},
-    {Id::DynamicResolution, SettingId::DynamicResolution, Kind::Switch,
-     "dynamic_resolution.cpp Controller (VR/dynamic_resolution) -> stereo_screen.cpp drop", kGate},
     {Id::RefreshRate, SettingId::RefreshRate, Kind::Choice,
      "session.cpp FollowRefreshRate (VR/refresh_rate)", kGate},
     {Id::SuperResolution, SettingId::SuperResolution, Kind::Choice,
@@ -112,37 +112,24 @@ const std::vector<RowEntry> kRows = {
 };
 
 const std::vector<LeftOut> kLeftOut = {
-    {"Main: PSXR's Window (Azahar's Window tile)",
-     "PSXR's Qt window in the headset (src/vr/qt_mirror) isn't built yet"},
-    {"Controls tab (Face Buttons, Show Controllers, Controllers in Front, Edit Controls, pages)",
-     "Face Buttons is the Quest's only in PSXR; Show Controllers and Controllers in Front have "
-     "no PSXR row or reader; Azahar's Edit Controls is the 3DS's remap: PSXR's chips "
-     "(controls_page) need their page in the shared menu"},
-    {"Position tab", "Distance and Size have no Azahar row; Screen Curve needs Azahar's steps checked"},
-    {"Stats tab", "Show Stats, Stats Position and Wrist Side have no PSXR row or reader"},
-    {"Settings, General: Background, Key Colour", "Chroma Key has no reader; Passthrough is Android only"},
-    {"Settings, General: Fast Forward Speed, Fast Forward Audio, Window Scale",
-     "no PSXR row (menu-fix declared their ids only); vr/audio reads Fast Forward Audio's key, "
-     "nothing reads the other two"},
-    {"Settings, General: Autosave, Menu Sounds", "not in PSXR yet (PLAN-2: they come along later)"},
+    {"Main: PSXR's Window (Azahar's Window tile)", "the window lane's (src/vr/qt_mirror)"},
+    {"Controls tab: the picture, its pages, Face Buttons, Edit Controls; Settings, Console: "
+     "Analog, Home",
+     "not done in this lane yet: PSXR's mapping (notes/PLAN.md Controls) and its bindings "
+     "(controls_page) still need their page in the shared menu"},
+    {"Position tab: Distance, Window Scale",
+     "Distance has no Azahar row; Window Scale is the window lane's (not landed)"},
+    {"Stats tab: Azahar RC3's 17 stats",
+     "stats_rows, frame_gen_logic.h and thermal_stats.h aren't in vr_shared yet, and PSXR measures "
+     "no GPU time for them"},
+    {"Settings, General: Background, Key Colour", "no reader in PSXR (Passthrough is Android only)"},
+    {"Settings, General: Autosave, Menu Sounds", "not in PSXR yet"},
     {"Settings, General: Report a Problem, About", "Report a Problem is hidden (PLAN-2); no About page in VR"},
-    {"Settings, Graphics: Internal Resolution",
-     "no PSXR row (ids only; the stereo screen reads the keys); PS1 goes to 16x and PSP to 10x, "
-     "Azahar's choices stop at 8x"},
-    {"Settings, Graphics: Refresh Rate",
-     "no PSXR row (id only); the session reads Hz, Azahar's row is a choice of the runtime's rates"},
-    {"Settings, Graphics: Dynamic Resolution", "no PSXR row or reader"},
-    {"Settings, Graphics: Shader, Custom Shader, Shader Strength, CRT Curvature",
-     "PSXR's shader list isn't Azahar's ShadersFor(core) list"},
-    {"Settings, Graphics: Super Resolution, Sharpness, Frame Gen, Flow, Import Lossless.dll",
-     "values to check against Azahar's choices, and Frame Gen's states"},
-    {"Settings, Graphics: Foveated Rendering and its four rows", "values to check against Azahar's"},
-    {"Settings, Graphics: Layer Separation, 3D Style, Shadows, Auto Depth, Invert Depth, Edge Fill",
-     "Azahar's Layer Depth rows are the DS's: their values to map"},
-    {"Settings, Graphics: Dominant Eye, 3D Field of View, Window Parallax",
-     "Dominant Eye is in Azahar's Layer Depth block only; the other two have no Azahar row"},
-    {"Settings, Immersive: Immersive Mode",
-     "Azahar's choices name Ocarina of Time and Kid Icarus; PSXR's is On or Off"},
+    {"Settings, Graphics: Dynamic Resolution",
+     "Azahar's controller (dynamic_resolution.cpp) needs each second's GPU time from submit to "
+     "fence; PSXR measures none yet, so nothing would move the resolution"},
+    {"Settings, Graphics: Custom Shader, Import Lossless.dll", "need Azahar's file browser in VR"},
+    {"Settings, Graphics: Edge Fill's Overscan", "no PSXR value: the choice writes nothing"},
     {"Games tab: Search, Add Folder, a tile's Options (covers, Favourite)",
      "no keyboard on the shared menu yet, no folder picker in VR, no covers or favourites"},
 };
