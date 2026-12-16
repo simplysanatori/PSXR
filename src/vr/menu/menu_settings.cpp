@@ -769,11 +769,6 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
         !state.three_d.immersive_ok) {
         return Lock::NoImmersive;
     }
-    // The PS1 core builds its pipelines again for each Internal Resolution (5336 of them): the
-    // game stops about 2 s at each step (gate dynres-ps1), a hitch Dynamic Resolution can't take.
-    if (row.id == SettingId::DynamicResolution && state.console == Console::PS1) {
-        return Lock::SlowResolutionChange;
-    }
     if (const Lock lock = DioramaLock(row, state); lock != Lock::None) {
         return lock;
     }
@@ -809,8 +804,6 @@ std::string ExplainLock(Lock lock) {
         return "This headset's runtime can't curve the screen.";
     case Lock::NoImmersive:
         return "This game has no Immersive yet.";
-    case Lock::SlowResolutionChange: // PSXR next-rows, draft
-        return "On PS1 each resolution change pauses the game for about 2 seconds.";
     case Lock::PadModeLocked: // PSXR next-rows, draft
         return "This game keeps the controller in its mode.";
     case Lock::No3D:
