@@ -689,8 +689,17 @@ void Panel::LogPlaces() {
                   static_cast<int>(view.section), static_cast<int>(view.page),
                   static_cast<int>(view.open_menu),
                   view.scroll[static_cast<std::size_t>(view.tab)]);
-    // The table's rows that show now and their locks (0: none; 128 and up: PSXR's own), each
-    // time that changes: gates.py runs every one of them.
+    // Every row of the table once (gates.py fails one that no console ever ran unlocked), then the
+    // rows that show now and their locks (0: none; 128 and up: PSXR's own), each time that
+    // changes: gates.py runs every one of them.
+    if (!table_logged) {
+        table_logged = true;
+        std::string all;
+        for (const RowEntry& r : Rows()) {
+            all += (all.empty() ? "" : "|") + Menu::LabelFor(r.id);
+        }
+        VR_LOG_INFO("menu: table rows: %s", all.c_str());
+    }
     std::string shown;
     for (const RowEntry& r : Rows()) {
         if (RowShown(model.core, r.id)) {
