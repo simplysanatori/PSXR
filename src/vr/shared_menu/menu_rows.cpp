@@ -292,8 +292,8 @@ const std::vector<LeftOut> kLeftOut = {
      "Mods tab: Optimize for Frame",
      "not in PSXR yet: only PCSX2 reads Azahar's KTX copies as they are; it takes the converter and "
      "astcenc (notes/handoff/files.md)"},
-    {{Id::TurnBackOn, Id::DialogExtra, Id::DialogCheck},
-     "Mods tab: the Turned Off snackbar's Turn Back On, a dialog's third button and checkbox",
+    {{Id::TurnBackOn, Id::DialogCheck},
+     "Mods tab: the Turned Off snackbar's Turn Back On, a dialog's checkbox",
      "not wired in menu_mods.cpp ModsClick"},
 };
 
@@ -312,6 +312,7 @@ const std::vector<OtherPlace> kOtherPlaces = {
     {Id::SettingsSection, "menu_panel.cpp Click: the Settings sections"},
     {Id::UseGlobal, "menu_panel.cpp: a row's Use Global Value (Use Global Values for All)"},
     {Id::Scrollbar, "menu_panel.cpp Click: a long list's scrollbar"},
+    {Id::DialogExtra, "menu_panel.cpp: a dialog's third button (the memory question's)"},
     {Id::DialogConfirm, "menu_panel.cpp and menu_mods.cpp: a question's yes"},
     {Id::DialogCancel, "menu_panel.cpp and menu_mods.cpp: a question's no"},
     {Id::ControlsSection, "the Controls tab's one section (Buttons): no section buttons"},
