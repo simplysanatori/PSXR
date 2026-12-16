@@ -409,17 +409,18 @@ std::vector<SettingRow> MakeRows() {
         rows.push_back(std::move(curvature));
     }
 
-    rows.push_back(Choice(Background, Keys::kBackground, MenuSection::Display,
+    // PSXR next-picture: Settings, General and per game, as Azahar's (tab_menu.cpp, PerGameSetting)
+    rows.push_back(Choice(Background, Keys::kBackground, MenuSection::General,
                           RowKind::Segmented, "Background", "What shows behind the screen.",
-                          Keys::kBackgroundBlack, Scope::Global,
+                          Keys::kBackgroundBlack, Scope::PerGame,
                           {{"Black", Keys::kBackgroundBlack, {}},
                            {"Passthrough", Keys::kBackgroundPassthrough, {}},
                            {"Chroma Key", Keys::kBackgroundChromaKey, {}}}));
     {
-        SettingRow key = Choice(KeyColor, Keys::kKeyColor, MenuSection::Display,
+        SettingRow key = Choice(KeyColor, Keys::kKeyColor, MenuSection::General,
                                 RowKind::Segmented, "Key Colour",
                                 "The colour Virtual Desktop or OBS removes to show your room.",
-                                Keys::kKeyColorGreen, Scope::Global,
+                                Keys::kKeyColorGreen, Scope::PerGame,
                                 {{"Green", Keys::kKeyColorGreen, {}},
                                  {"Blue", Keys::kKeyColorBlue, {}},
                                  {"Magenta", Keys::kKeyColorMagenta, {}}});

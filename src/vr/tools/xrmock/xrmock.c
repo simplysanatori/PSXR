@@ -1846,6 +1846,18 @@ static XrResult XRAPI_CALL mEndFrame(XrSession s, const XrFrameEndInfo* ei) {
     int shown[32];
     int nshown = 0;
     XrResult res = XR_SUCCESS;
+    // PSXR next-picture: the blend mode, as a runtime checks it: only the ones mEnumBlend offers
+    // (XRMOCK_ALPHA_BLEND=1 adds alpha blending). Named in the trace when not opaque.
+    if (ei->environmentBlendMode != XR_ENVIRONMENT_BLEND_MODE_OPAQUE) {
+        const char* alpha_env = getenv("XRMOCK_ALPHA_BLEND");
+        const int alpha_ok = alpha_env && alpha_env[0] == '1';
+        if (ei->environmentBlendMode != XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND || !alpha_ok) {
+            mock_error("endFrame: environment blend mode %d is not offered", (int)ei->environmentBlendMode);
+            UNLOCK();
+            return XR_ERROR_ENVIRONMENT_BLEND_MODE_UNSUPPORTED;
+        }
+        strcat(buf, " blend=alpha_blend");
+    }
     for (uint32_t i = 0; i < ei->layerCount; i++) {
         const XrCompositionLayerBaseHeader* l = ei->layers[i];
         char t[320];

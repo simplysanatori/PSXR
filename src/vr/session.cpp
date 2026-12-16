@@ -33,6 +33,21 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
+std::atomic<bool> g_passthrough_offered{false}; // PSXR next-picture: PassthroughOffered()
+
+/// PSXR next-picture: Azahar VR's VideoCore::SeeThrough::KeyColorBytes (Green, Blue, Magenta) as
+/// one premultiplied RGBA8 pixel, R in the low byte (OverlayPixels).
+uint32_t KeyColorPixel(int key_color) {
+    switch (key_color) {
+    case 1:
+        return 0xFFFF0000u; // blue
+    case 2:
+        return 0xFFFF00FFu; // magenta
+    default:
+        return 0xFF00FF00u; // green
+    }
+}
+
 /// The screen's placement moved from LOCAL's origin to `anchor` (Reset Position).
 Screen::Placement Anchored(const XrPosef& anchor, Screen::Placement place) {
     const XrQuaternionf& a = anchor.orientation;
@@ -304,6 +319,34 @@ bool Runtime::CreateInstance() {
         VR_LOG_INFO("xr: passthrough available (%s)",
                     fb_passthrough_supported ? "XR_FB_passthrough" : "XR_HTC_passthrough");
     }
+    // PSXR next-picture: Azahar VR's CreateXrInstance: the environment blend modes, and with alpha
+    // blending Background Passthrough (SteamVR on the Frame: "opaque alpha_blend").
+    {
+        uint32_t modes = 0;
+        std::vector<XrEnvironmentBlendMode> blend;
+        if (XR_SUCCEEDED(xr.xrEnumerateEnvironmentBlendModes(
+                instance, system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0, &modes, nullptr)) &&
+            modes > 0) {
+            blend.resize(modes);
+            xr.xrEnumerateEnvironmentBlendModes(instance, system,
+                                                XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, modes,
+                                                &modes, blend.data());
+            blend.resize(modes);
+        }
+        std::string text;
+        bool alpha = false;
+        for (const auto mode : blend) {
+            text += mode == XR_ENVIRONMENT_BLEND_MODE_OPAQUE        ? " opaque"
+                    : mode == XR_ENVIRONMENT_BLEND_MODE_ADDITIVE    ? " additive"
+                    : mode == XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND ? " alpha_blend"
+                                                                    : " other";
+            alpha |= mode == XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND;
+        }
+        alpha_blend_supported = alpha;
+        VR_LOG_INFO("xr: environment blend modes:%s (passthrough background %s)", text.c_str(),
+                    alpha ? "available" : "not available");
+    }
+    g_passthrough_offered.store(PassthroughSupported(), std::memory_order_relaxed);
     system_name = sys.systemName;
     max_layers = std::max<uint32_t>(1, LayerLimitFor(system_name, sys.graphicsProperties.maxLayerCount));
     max_width = std::max<uint32_t>(256, sys.graphicsProperties.maxSwapchainImageWidth);
@@ -1016,7 +1059,7 @@ void Runtime::FrameLoop() {
                             Clock::now().time_since_epoch())
                             .count();
             in.frame = xr_frame;
-            in.passthrough_ok = fb_passthrough_supported || htc_passthrough_supported; // PSXR android
+            in.passthrough_ok = PassthroughSupported(); // PSXR android; next-picture: alpha blend
             in.display_period_ns = fs.predictedDisplayPeriod; // PSXR display
             in.screen = screen_shown;
             // PSXR next-rows: Screen Curve's lock (a cylinder layer).
@@ -1374,14 +1417,85 @@ void Runtime::FrameLoop() {
                 }
                 controllers->SetOccluders(std::move(occ));
             }
+            // PSXR next-picture: the Background, the game's own or the global one (Azahar VR's
+            // per-game vr_background and vr_chroma_key_color).
+            const auto whole = [&](const char* key, int fallback) {
+                if (!settings) {
+                    return fallback;
+                }
+                const int global = static_cast<int>(settings->GetInt(key, fallback));
+                return game.empty() ? global
+                                    : static_cast<int>(settings->GetInt(PerGameKey(key, game), global));
+            };
+            const int background = std::clamp(whole(Keys::kBackground, Keys::kBackgroundBlack), 0, 2);
+            const int key_color = std::clamp(whole(Keys::kKeyColor, Keys::kKeyColorGreen), 0, 2);
+            const bool ext_passthrough = fb_passthrough_supported || htc_passthrough_supported;
+            // Azahar VR's hud.cpp PassthroughActive / PassthroughLayer: without an extension, the
+            // alpha blend mode and a clear projection layer for this frame's eyes (the 16 x 16
+            // Backdrop), sent only on frames without another projection layer (layer_plan.h);
+            // the frame is ended with the alpha blend mode either way.
+            const bool alpha_wanted = background == Keys::kBackgroundPassthrough &&
+                                      !ext_passthrough && alpha_blend_supported;
+            const bool key_wanted = background == Keys::kBackgroundChromaKey;
+            const int backdrop = alpha_wanted ? 0 : key_wanted ? 1 + key_color : -1;
+            if (backdrop >= 0 && backdrop != backdrop_uploaded) {
+                std::array<uint32_t, 16 * 16> px{};
+                px.fill(backdrop == 0 ? 0u : KeyColorPixel(key_color));
+                OverlayPixels pixels;
+                pixels.pixels = px.data();
+                pixels.width = 16;
+                pixels.height = 16;
+                pixels.fresh = true;
+                if (overlays.Upload(session, swapchain_format, OverlayImage::Backdrop, pixels)) {
+                    backdrop_uploaded = backdrop;
+                }
+            }
+            const XrSwapchain backdrop_sc = backdrop >= 0 && backdrop == backdrop_uploaded
+                                                ? overlays.Swapchain(OverlayImage::Backdrop)
+                                                : XR_NULL_HANDLE;
+            XrCompositionLayerProjection square{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+            XrCompositionLayerProjectionView square_views[2]{};
+            bool square_filled = false;
+            if (alpha_wanted && backdrop_sc && located_ok && fs.shouldRender) {
+                for (int e = 0; e < 2; e++) {
+                    square_views[e] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
+                    square_views[e].pose = located[e].pose;
+                    square_views[e].fov = located[e].fov;
+                    square_views[e].subImage.swapchain = backdrop_sc;
+                    square_views[e].subImage.imageRect = {{0, 0}, {16, 16}};
+                    square_views[e].subImage.imageArrayIndex = 0;
+                }
+                square.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+                square.space = local_space;
+                square.viewCount = 2;
+                square.views = square_views;
+                square_filled = true;
+            }
             Vis::AssembleLayers<const XrCompositionLayerBaseHeader*>(
-                layers, nullptr, projection_layer, 0, screen_layers.size(),
+                layers,
+                square_filled ? reinterpret_cast<const XrCompositionLayerBaseHeader*>(&square)
+                              : nullptr,
+                projection_layer, 0, screen_layers.size(),
                 [&](std::size_t i) { return screen_layers[i].Header(); });
+            // Azahar VR's hud.cpp KeyQuad: Chroma Key, one opaque quad of the Key Colour 10 m
+            // ahead, 200 m square (past the edge of any headset's view), under every other layer.
+            XrCompositionLayerQuad key_layer{XR_TYPE_COMPOSITION_LAYER_QUAD};
+            const bool key_shown = key_wanted && backdrop_sc && fs.shouldRender;
+            if (key_shown) {
+                key_layer.layerFlags = 0; // opaque
+                key_layer.space = view_space;
+                key_layer.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
+                key_layer.subImage.swapchain = backdrop_sc;
+                key_layer.subImage.imageRect = {{0, 0}, {16, 16}};
+                key_layer.subImage.imageArrayIndex = 0;
+                key_layer.pose = {{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, -10.0f}};
+                key_layer.size = {200.0f, 200.0f};
+                layers.insert(layers.begin(),
+                              reinterpret_cast<const XrCompositionLayerBaseHeader*>(&key_layer));
+            }
             // PSXR android: Background Passthrough, under every other layer (Azahar VR's).
             const bool pt_wanted =
-                (fb_passthrough_supported || htc_passthrough_supported) && options.settings &&
-                options.settings->GetInt(Keys::kBackground, Keys::kBackgroundBlack) ==
-                    Keys::kBackgroundPassthrough;
+                ext_passthrough && background == Keys::kBackgroundPassthrough;
             const bool pt_on = SyncPassthrough(pt_wanted);
             XrCompositionLayerPassthroughFB fb_pt_layer{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
             XrCompositionLayerPassthroughHTC htc_pt_layer{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_HTC};
@@ -1408,7 +1522,29 @@ void Runtime::FrameLoop() {
             }
             XrFrameEndInfo fei{XR_TYPE_FRAME_END_INFO};
             fei.displayTime = fs.predictedDisplayTime;
-            fei.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+            // Azahar VR's frame end: the alpha blend mode while the square is sent (or would be,
+            // under another projection layer), else opaque.
+            const bool alpha_blend = alpha_wanted && square_filled;
+            fei.environmentBlendMode =
+                alpha_blend ? XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND : XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+            // Azahar VR's background line, once per change.
+            if (fs.shouldRender) {
+                const int logged = background + (alpha_blend ? 4 : 0) + (pt_on ? 8 : 0) +
+                                   (projection_layer ? 16 : 0) + (key_shown ? 32 : 0);
+                if (logged != background_logged) {
+                    background_logged = logged;
+                    VR_LOG_INFO("xr: background: %s, blend mode %s, projection layer: %s%s%s",
+                                background == Keys::kBackgroundPassthrough ? "Passthrough"
+                                : background == Keys::kBackgroundChromaKey ? "Chroma Key"
+                                                                           : "Black",
+                                alpha_blend ? "alpha_blend" : "opaque",
+                                projection_layer ? "the game's or the controllers'"
+                                : square_filled  ? "the clear square"
+                                                 : "none",
+                                pt_on ? ", the passthrough extension's layer" : "",
+                                key_shown ? ", the key colour's quad under the rest" : "");
+                }
+            }
             fei.layerCount = static_cast<uint32_t>(layers.size());
             fei.layers = layers.empty() ? nullptr : layers.data();
             r = queue_lock.With([&] { return xr.xrEndFrame(session, &fei); });
@@ -1485,6 +1621,10 @@ bool Runtime::ShadeFrame(const CoreFrame& in, CoreFrame* out) {
         game = game_key;
     }
     return passes.Shade(in, options.settings, game, out);
+}
+
+bool PassthroughOffered() {
+    return g_passthrough_offered.load(std::memory_order_relaxed);
 }
 
 void Runtime::SetGame(const std::string& key) {

@@ -89,6 +89,9 @@ inline uint32_t LayerLimitFor(const std::string& system_name, uint32_t reported)
     return meta && reported > 16 ? 16 : reported;
 }
 
+/// PSXR next-picture: the last session offered Background Passthrough (the Qt page's choices).
+bool PassthroughOffered();
+
 /// One XR session showing one core's picture on a floating screen. Start order: CreateInstance,
 /// then the host makes its Vulkan instance and device through Vulkan() (VulkanHooks), then
 /// Start(queue). Stop order: the core stops (CoreStopped), RequestExit + WaitEnded, Shutdown. Between games
@@ -296,6 +299,16 @@ private:
     void DestroyPassthrough();
     bool fb_passthrough_supported = false;
     bool htc_passthrough_supported = false;
+    // PSXR next-picture: Azahar VR's alpha-blend passthrough (session.cpp CreateXrInstance, hud.cpp
+    // PassthroughLayer, app.cpp's frame end): the runtime offers XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND
+    // (SteamVR on the Frame), and the room shows behind a clear projection layer. An extension, where
+    // there is one, shows it instead (Azahar's standalone builds).
+    bool alpha_blend_supported = false;
+    bool PassthroughSupported() const {
+        return alpha_blend_supported || fb_passthrough_supported || htc_passthrough_supported;
+    }
+    int backdrop_uploaded = -1; ///< what OverlayImage::Backdrop holds: 0 clear, 1 + the Key Colour
+    int background_logged = -1; ///< the last background line's state (Azahar's, once per change)
     XrPassthroughFB fb_passthrough = XR_NULL_HANDLE;
     XrPassthroughLayerFB fb_passthrough_layer = XR_NULL_HANDLE;
     bool fb_passthrough_running = false;

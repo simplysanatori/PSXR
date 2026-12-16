@@ -1296,10 +1296,9 @@ struct VrShell::State {
         const auto value = [&](UI::SettingId id) {
             return static_cast<int>(std::lround(v.game[static_cast<size_t>(id)]));
         };
+        // PSXR next-picture: the game's own Background, as Azahar's per-game vr_background
         const bool passthrough_shown =
-            opt.settings->GetInt(Keys::kBackground, Keys::kBackgroundBlack) ==
-                Keys::kBackgroundPassthrough &&
-            fin.passthrough_ok;
+            value(UI::SettingId::Background) == Keys::kBackgroundPassthrough && fin.passthrough_ok;
         // Azahar VR's g_frame_controller_models: no Steam Frame controllers in other
         // controllers' place (its controls' scheme; here the bound interaction profile).
         cf.wanted = profile == UI::Profile::Frame &&

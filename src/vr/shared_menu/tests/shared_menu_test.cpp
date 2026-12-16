@@ -577,8 +577,42 @@ int main() {
         SM::SetSetting(store, host, 0, Id::Convergence, 100, &ev);
         CHECK(store.GetInt(Keys::kConvergence, -1) == 100);
         // A row PSXR doesn't show writes nothing.
-        keys = Written(store, [&] { SM::SetSetting(store, host, 0, Id::Background, 1, &ev); });
+        keys = Written(store, [&] { SM::SetSetting(store, host, 0, Id::MenuSounds, 1, &ev); });
         CHECK(keys.empty());
+        // PSXR next-picture: Background's index is Azahar's BackgroundOptions': without
+        // passthrough the second choice is Chroma Key; with it, Passthrough.
+        SM::SetSetting(store, host, 0, Id::Background, 1, &ev);
+        CHECK(store.GetInt(Keys::kBackground, -1) == Keys::kBackgroundChromaKey);
+        SM::HostState pt = host;
+        pt.passthrough_ok = true;
+        SM::SetSetting(store, pt, 0, Id::Background, 1, &ev);
+        CHECK(store.GetInt(Keys::kBackground, -1) == Keys::kBackgroundPassthrough);
+        {
+            // and Show Controllers greys in passthrough (Azahar's Lock::InPassthrough)
+            Menu::MenuModel m;
+            SM::BuildModel(store, pt, 0, &m);
+            CHECK(m.background == Keys::kBackgroundPassthrough);
+            CHECK(m.locked[static_cast<std::size_t>(Id::ShowControllers)] ==
+                  Menu::Lock::InPassthrough);
+            SM::BuildModel(store, host, 0, &m); // no passthrough offered: not locked for it
+            CHECK(m.locked[static_cast<std::size_t>(Id::ShowControllers)] !=
+                  Menu::Lock::InPassthrough);
+        }
+        SM::SetSetting(store, host, 0, Id::Background, 0, &ev);
+        CHECK(store.GetInt(Keys::kBackground, -1) == Keys::kBackgroundBlack);
+        {
+            // PSXR next-picture: Use All CPU Cores shows only where the session narrowed the CPUs
+            Menu::MenuModel m;
+            SM::BuildModel(store, host, 0, &m);
+            CHECK(!SM::RowShown(m.core, Id::UseAllCpuCores));
+            SM::HostState narrowed = host;
+            narrowed.cpu_narrowed = true;
+            SM::BuildModel(store, narrowed, 0, &m);
+            CHECK(SM::RowShown(m.core, Id::UseAllCpuCores) && m.use_all_cpu_cores);
+            keys = Written(store, [&] { SM::SetSetting(store, narrowed, 1, Id::UseAllCpuCores, 0, &ev); });
+            CHECK(keys == std::vector<std::string>{Keys::kUseAllCpuCores}); // global, in Per-Game too
+            CHECK(!store.GetBool(Keys::kUseAllCpuCores, true));
+        }
         // Use Global Value: the game's own value goes.
         panel.ClickForTest(host, {Id::Scope, 1});
         panel.ClickForTest(host, {Id::Synthetic3d, 0});

@@ -1147,6 +1147,7 @@ namespace PsxrVrHost
 		PSXR::VR::UI::SettingState state;
 		state.console = PSXR::VR::UI::Console::PS2;
 		state.cpu_narrowed = Common::CpuAffinity::Narrowed(); // PSXR next-picture
+		state.passthrough_ok = PSXR::VR::PassthroughOffered(); // the last headset session's
 		if (const std::string console = PsxrCoreHost::Console(); !console.empty())
 		{
 			// PSXR qt-cores: the PS1 or PSP game of the second slot.

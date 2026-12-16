@@ -84,6 +84,14 @@ const std::vector<RowEntry> kRows = {
     // Settings, General
     {Id::MenuPausesGame, SettingId::MenuPausesGame, Kind::Switch,
      "vr_shell.cpp ApplyPause (VR/menu_pauses_game)", kGate},
+    // PSXR next-picture: Azahar's Background and Key Colour (Settings, General; per game)
+    {Id::Background, SettingId::Background, Kind::Choice,
+     "session.cpp: Passthrough's clear square and the alpha blend mode, or the extension's layer; "
+     "Chroma Key's quad (VR/background)",
+     "gate bg-<console>: the layers and blend mode in xrmock's trace (XRMOCK_ALPHA_BLEND=1 and not)"},
+    {Id::KeyColor, SettingId::KeyColor, Kind::Choice,
+     "session.cpp: the Backdrop image's colour under Chroma Key (VR/chroma_key_color)",
+     "gate bg-<console>: the key quad's picture (xrmock's dump of what it shows)"},
     // PSXR next-picture: Azahar's Use All CPU Cores (only where the session narrowed the CPUs)
     {Id::UseAllCpuCores, SettingId::UseAllCpuCores, Kind::Switch,
      "PsxrDesktop.cpp ApplyCpuCores: Common::CpuAffinity::Apply, then PCSX2's own thread placement "
@@ -206,8 +214,6 @@ const std::vector<LeftOut> kLeftOut = {
     {{Id::WindowScale}, "Settings, General: Window Scale",
      "the window lane reads VR/window_scale (frame_mirror.cpp WindowSizeFor), but the row isn't "
      "in this table nor run by the beam yet"},
-    {{Id::Background, Id::KeyColor}, "Settings, General: Background, Key Colour",
-     "no reader on the Frame or the desktop (Passthrough is Android only)"},
     {{Id::MenuSounds}, "Settings, General: Menu Sounds",
      "where its sounds come from is the owner's call"},
     {{Id::MoreSettings}, "Settings, General: More Settings",
