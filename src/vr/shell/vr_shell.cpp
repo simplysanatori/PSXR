@@ -19,13 +19,18 @@
 #include "frame_xr/input/geometry.h"
 #include "frame_xr/menu/md3.h"
 #include "vr/controls/controls_page.h"
+#include "vr/diorama/core_layers_state.h"
+#include "vr/foveation/foveation_state.h"
+#include "vr/framegen/dll_files.h"
 #include "vr/input/pad_filter.h"
 #include "vr/log.h"
 #include "vr/menu/menu_settings.h"
 #include "vr/menu/toast_fit.h"
+#include "vr/platform.h"
 #include "vr/pointer/beam.h"
 #include "vr/pointer/panel_grab.h"
 #include "vr/qt_mirror/window_panel.h" // PSXR display
+#include "vr/refresh_rate.h"
 #include "vr/settings_keys.h"
 #include "vr/shared_menu/menu_panel.h"
 #include "vr/shared_menu/menu_rows.h"
@@ -281,6 +286,9 @@ struct VrShell::State {
     UI::Profile profile = UI::Profile::Frame;
     std::string profile_path;
     bool passthrough_ok = false; // PSXR android: the session's FrameInput
+    bool can_curve = true;       // PSXR next-rows: the session's FrameInput
+    bool screen_logged = false;  // PSXR next-rows: the screen as last logged
+    ScreenShown screen_seen;
     std::string console;
     bool had_input = false;
 
@@ -421,8 +429,12 @@ struct VrShell::State {
             VR_LOG_WARNING("shell: fast forward: no game runs");
             return;
         }
+        // PSXR next-rows: Azahar's Fast Forward Speed (Settings, General).
+        const int speed = static_cast<int>(
+            opt.settings->GetInt(Keys::kFastForwardSpeed, Keys::kFastForwardSpeedDefault));
+        core->SetFastForwardSpeed(speed);
         core->SetFastForward(!core->FastForward());
-        VR_LOG_INFO("shell: fast forward %s", core->FastForward() ? "on" : "off");
+        VR_LOG_INFO("shell: fast forward %s (%d%%)", core->FastForward() ? "on" : "off", speed);
         // Azahar VR's SetFastForwardShown (app.cpp): the toast of the speed it is now.
         ShowToastText(core->FastForward() ? "Fast Forward" : "Normal Speed");
     }
@@ -530,6 +542,15 @@ struct VrShell::State {
         }
         host.games = CurrentGames();
         host.running = playing ? game.path : std::string();
+        // PSXR next-rows: what the device and the core can do, for PSXR's locks.
+        host.can_curve = can_curve;
+        host.can_foveate = Foveation::DeviceCanFoveate();
+        const auto layers = Diorama::CurrentCoreState();
+        host.layers_ok = playing && layers == Diorama::CoreLayersState::Is2D;
+        host.game_3d = playing && layers == Diorama::CoreLayersState::Has3D;
+        host.lossless_dll = FrameGen::LosslessDllFound();
+        host.refresh_rates = RefreshRate::g_offered.load(std::memory_order_relaxed);
+        host.android = Platform::kAndroid;
     }
 
     /// Azahar VR's quick save (citra_qt's g_frame_xr_quick_save): "Quick Saved" once it is
@@ -656,6 +677,10 @@ struct VrShell::State {
                 break;
             case Action::PlayGame:
                 Play(e.path);
+                break;
+            case Action::ResetPosition: // Azahar's Reset Position: as View + Right Stick Click
+                VR_LOG_INFO("shell: Reset Position");
+                recentre = true;
                 break;
             case Action::SwitchToFlat: // PSXR desktop
                 VR_LOG_INFO("shell: Switch to Flat");
@@ -874,6 +899,25 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     std::scoped_lock lock{core_mutex};
     State& st = *s;
     st.passthrough_ok = in.passthrough_ok; // PSXR android
+    st.can_curve = in.can_curve;           // PSXR next-rows
+    // PSXR next-rows: the screen as shown, each time its size, curve or place changes (Primary
+    // Screen Size, Screen Curve and Reset Position's effect).
+    if (in.screen.visible) {
+        const ScreenShown& sh = in.screen;
+        const auto far_from = [](const XrVector3f& a, const XrVector3f& b) {
+            return std::abs(a.x - b.x) + std::abs(a.y - b.y) + std::abs(a.z - b.z) > 0.01f;
+        };
+        if (!st.screen_logged || std::abs(sh.width_m - st.screen_seen.width_m) > 0.005f ||
+            std::abs(sh.height_m - st.screen_seen.height_m) > 0.005f ||
+            std::abs(sh.curve_radius_m - st.screen_seen.curve_radius_m) > 0.005f ||
+            far_from(sh.pose.position, st.screen_seen.pose.position)) {
+            st.screen_logged = true;
+            st.screen_seen = sh;
+            VR_LOG_INFO("shell: screen shown %.2f x %.2f m, curve radius %.2f m, at %.2f, %.2f, %.2f",
+                        sh.width_m, sh.height_m, sh.curve_radius_m, sh.pose.position.x,
+                        sh.pose.position.y, sh.pose.position.z);
+        }
+    }
     {
         std::deque<DoneResult> results;
         {

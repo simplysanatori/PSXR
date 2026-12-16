@@ -1,0 +1,187 @@
+--- a/frame_xr/menu/core_rows.h
++++ b/frame_xr/menu/core_rows.h
+@@ -9,7 +9,10 @@
+ 
+ #pragma once
+ 
++#include <cstdint>
+ #include <optional>
++#include <string>
++#include <vector>
+ 
+ #include "common/alt_core_types.h"
+ 
+@@ -40,10 +43,34 @@
+ struct HostRules {
+     bool (*row)(Id id, const CoreCaps& core) = nullptr;
+     bool (*tab)(Tab tab, const CoreCaps& core) = nullptr;
++    /// A lock of the host's own (a Lock at kHostLock or above, its value the host's): its
++    /// tooltip.
++    std::string (*lock_text)(uint8_t lock) = nullptr;
++    /// A row's tooltip for the host's console ("" or null: Azahar's).
++    std::string (*explain)(Id id, const CoreCaps& core) = nullptr;
++    /// A choice's tooltip for the host's console ("" or null: Azahar's).
++    std::string (*explain_option)(Id id, int index, const CoreCaps& core) = nullptr;
++    /// Immersive Mode's choices for the host's console (empty or null: Azahar's).
++    std::vector<std::string> (*immersive_choices)(const CoreCaps& core) = nullptr;
++    /// The shaders the Shader row offers for the host's console, as Shader values (empty or
++    /// null: Azahar's ShadersFor).
++    std::vector<int> (*shaders)(const CoreCaps& core) = nullptr;
++    /// The host locks Dynamic Resolution itself (its floor is not 1x, so the menu adds no
++    /// AtLowest of its own).
++    bool own_dynamic_resolution_lock = false;
+ };
+ void SetHostRules(const HostRules& rules);
+ /// The host's rules leave out an item drawn for every console (a Main tab tile, the Controls
+ /// tab's own items, the Games tab's buttons). False without host rules.
+ bool HostLeavesOut(Id id, const CoreCaps& core);
++/// Locks from here up are the host's own (HostRules::lock_text says why).
++inline constexpr uint8_t kHostLock = 0x80;
++/// The host's texts and choices (empty without them: Azahar's own are used).
++std::string HostLockText(uint8_t lock);
++std::string HostExplain(Id id, const CoreCaps& core);
++std::string HostExplainOption(Id id, int index, const CoreCaps& core);
++std::vector<std::string> HostImmersiveChoices(const CoreCaps& core);
++std::vector<int> HostShaders(const CoreCaps& core);
++bool HostLocksDynamicResolution();
+ 
+ } // namespace FrameXr::Menu
+--- a/frame_xr/menu/core_rows.cpp
++++ b/frame_xr/menu/core_rows.cpp
+@@ -278,6 +278,33 @@
+     return g_host_rules.row && !g_host_rules.row(id, core);
+ }
+ 
++std::string HostLockText(uint8_t lock) {
++    return g_host_rules.lock_text && lock >= kHostLock ? g_host_rules.lock_text(lock)
++                                                       : std::string{};
++}
++
++std::string HostExplain(Id id, const CoreCaps& core) {
++    return g_host_rules.explain ? g_host_rules.explain(id, core) : std::string{};
++}
++
++std::string HostExplainOption(Id id, int index, const CoreCaps& core) {
++    return g_host_rules.explain_option ? g_host_rules.explain_option(id, index, core)
++                                       : std::string{};
++}
++
++std::vector<std::string> HostImmersiveChoices(const CoreCaps& core) {
++    return g_host_rules.immersive_choices ? g_host_rules.immersive_choices(core)
++                                          : std::vector<std::string>{};
++}
++
++std::vector<int> HostShaders(const CoreCaps& core) {
++    return g_host_rules.shaders ? g_host_rules.shaders(core) : std::vector<int>{};
++}
++
++bool HostLocksDynamicResolution() {
++    return g_host_rules.own_dynamic_resolution_lock;
++}
++
+ bool RowApplies(Id id, const CoreCaps& core) {
+     if (g_host_rules.row) {
+         return g_host_rules.row(id, core);
+--- a/frame_xr/menu/tab_menu.cpp
++++ b/frame_xr/menu/tab_menu.cpp
+@@ -718,7 +718,8 @@
+             rows.push_back(res);
+             // Internal Resolution is its ceiling and 1x its floor: at 1x it has nothing to do.
+             Row dynamic = row(Id::DynamicResolution, RowKind::Switch, 0, m.dynamic_resolution);
+-            if (dynamic.lock == Lock::None && m.internal_resolution == 1) {
++            if (dynamic.lock == Lock::None && m.internal_resolution == 1 &&
++                !HostLocksDynamicResolution()) {
+                 dynamic.lock = Lock::AtLowest;
+             }
+             rows.push_back(dynamic);
+@@ -2116,6 +2117,9 @@
+ }
+ 
+ std::vector<int> ShadersFor(const CoreCaps& core) {
++    if (std::vector<int> own = HostShaders(core); !own.empty()) {
++        return own;
++    }
+     if (core.kind == Common::AltCore::CoreKind::GB) {
+         return {0, 1, 2, 3, 4, 8, 5, 7}; // Off, Dot Matrix, LCD3x, LCD Grid, SimpleTex, CRT Geom, CRT, Custom
+     }
+@@ -3013,6 +3017,9 @@
+ }
+ 
+ std::string ExplainFor(Id id, const CoreCaps& core) {
++    if (std::string own = HostExplain(id, core); !own.empty()) {
++        return own;
++    }
+     if (id == Id::FaceButtons && !Is3ds(core)) {
+         return "How A, B, X and Y map to the game's buttons.";
+     }
+@@ -3498,7 +3505,7 @@
+     case Lock::GbcEnhanced:
+         return "This game runs in Game Boy Color mode and uses its own colour palettes.";
+     default:
+-        return {};
++        return HostLockText(static_cast<uint8_t>(lock));
+     }
+ }
+ 
+@@ -5392,6 +5399,8 @@
+                                                0.5f,
+                                            r.id == Id::Background
+                                                ? BackgroundOptionTip(model.passthrough_ok, i)
++                                           : !HostExplainOption(r.id, i, model.core).empty()
++                                               ? HostExplainOption(r.id, i, model.core)
+                                                : ExplainOption(r.id, i)});
+                     }
+                 }
+@@ -5431,12 +5440,17 @@
+             break;
+         }
+         case RowKind::MenuButton: {
++            const std::vector<std::string> host_modes =
++                r.id == Id::ImmersiveMode ? HostImmersiveChoices(model.core)
++                                          : std::vector<std::string>();
+             const std::vector<std::string> own_opts =
+                 r.id == Id::InternalResolution ? ResolutionOptions(model.core)
+                 : r.id == Id::Shader           ? ShaderOptions(model.core)
+-                                               : std::vector<std::string>();
+-            const auto& opts =
+-                (r.id == Id::InternalResolution || r.id == Id::Shader) ? own_opts : OptionsFor(r.id);
++                                               : host_modes;
++            const auto& opts = (r.id == Id::InternalResolution || r.id == Id::Shader ||
++                                !host_modes.empty())
++                                   ? own_opts
++                                   : OptionsFor(r.id);
+             const Rect mb{std::max(ctl.x0, ctl.x1 - 420.0f), ctl.y0, ctl.x1, ctl.y1};
+             const std::size_t sel =
+                 std::min(static_cast<std::size_t>(std::max(r.selected, 0)), opts.size() - 1);
+@@ -5502,12 +5516,16 @@
+     if (view.open_menu != Id::None && open_anchor.W() > 0.0f) {
+         const bool resolution = view.open_menu == Id::InternalResolution;
+         const bool shader_menu = view.open_menu == Id::Shader;
++        const std::vector<std::string> host_modes = view.open_menu == Id::ImmersiveMode
++                                                        ? HostImmersiveChoices(model.core)
++                                                        : std::vector<std::string>();
+         const std::vector<std::string> own_opts =
+             resolution ? ResolutionOptions(model.core)
+             : shader_menu ? ShaderOptions(model.core)
+-                          : std::vector<std::string>();
+-        const std::vector<std::string>& opts =
+-            (resolution || shader_menu) ? own_opts : OptionsFor(view.open_menu);
++                          : host_modes;
++        const std::vector<std::string>& opts = (resolution || shader_menu || !host_modes.empty())
++                                                   ? own_opts
++                                                   : OptionsFor(view.open_menu);
+         const float item = Kit::MenuItemHeight();
+         const float h = item * static_cast<float>(opts.size()) + 16.0f;
+         float y0 = open_anchor.y1 + 4.0f;
+@@ -5529,7 +5547,10 @@
+             if (HasOptionTips(view.open_menu)) { // a choice's own tooltip, over its item
+                 anchors.push_back({view.open_menu, box.x0,
+                                    box.y0 + 8.0f + item * static_cast<float>(i) + 6.0f, Lock::None, i,
+-                                   (box.x0 + box.x1) * 0.5f, ExplainOption(view.open_menu, i)});
++                                   (box.x0 + box.x1) * 0.5f,
++                                   !HostExplainOption(view.open_menu, i, model.core).empty()
++                                       ? HostExplainOption(view.open_menu, i, model.core)
++                                       : ExplainOption(view.open_menu, i)});
+             }
+         }
+     }

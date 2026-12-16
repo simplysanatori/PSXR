@@ -4,6 +4,7 @@
 #include "vr/stereo/stereo_screen.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cmath>
 #include <cstdlib>
 #include <utility>
@@ -340,7 +341,19 @@ void StereoScreen::Apply() {
     const bool immersive = ImmersiveActive();
     std::scoped_lock lock{mutex};
     if (zbuffer_sink) {
-        zbuffer_sink(ZBufferFor(mode, immersive));
+        const ZBufferSettings z = ZBufferFor(mode, immersive);
+        zbuffer_sink(z);
+        // PSXR next-rows: what Z-Buffer 3D draws with, each time it changes.
+        char line[160];
+        std::snprintf(line, sizeof line,
+                      "%s, depth %d%%, convergence %d, HUD depth %d, dominant eye %d, window "
+                      "parallax %s",
+                      z.on ? "on" : "off", z.depth_pct, z.convergence, z.hud_depth,
+                      static_cast<int>(z.dominant), z.parallax ? "on" : "off");
+        if (zbuffer_logged != line) {
+            zbuffer_logged = line;
+            VR_LOG_INFO("3D: Z-Buffer 3D %s", line);
+        }
     }
     if (!core.set) {
         return;

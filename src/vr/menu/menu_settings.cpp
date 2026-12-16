@@ -133,9 +133,78 @@ std::vector<SettingRow> MakeRows() {
                        RowKind::Switch, "Menu Pauses Game",
                        "Pauses the game while this menu is open.", Stored::Bool,
                        Keys::kMenuPausesGameDefault ? 1.0 : 0.0, Scope::Global));
+    // PSXR next-rows: Azahar VR's Fast Forward rows (tab_menu.cpp: names, choices, tooltips; Fast
+    // Forward Audio is per game there, Fast Forward Speed global).
+    rows.push_back(Choice(FastForwardSpeed, Keys::kFastForwardSpeed, MenuSection::General,
+                          RowKind::Segmented, "Fast Forward Speed",
+                          "How fast View + Right Trigger runs the game.",
+                          Keys::kFastForwardSpeedDefault, Scope::Global,
+                          {{"150%", 150, {}}, {"200%", 200, {}}, {"300%", 300, {}},
+                           {"400%", 400, {}}}));
+    {
+        SettingRow audio = Choice(
+            FastForwardAudio, Keys::kFastForwardAudio, MenuSection::General, RowKind::Dropdown,
+            "Fast Forward Audio", "How the sound plays while fast forwarding.", 1,
+            Scope::PerGame,
+            {{"Sped Up", 0, "The sound plays faster and higher."},
+             {"Normal Pitch", 1, "The sound plays faster at its own pitch."},
+             {"Normal Speed (Experimental)", 2, "The sound plays at normal speed."},
+             {"Muted", 3, "No sound while fast forwarding."}});
+        audio.stored = Stored::Name; // vr/audio's words
+        audio.names = {"sped_up", "normal_pitch", "normal_speed", "muted"};
+        rows.push_back(std::move(audio));
+    }
 
     // ---- Settings, Graphics ----
     AddThreeDRows(rows); // PSXR host3d: Stereoscopic 3D first, Immersive Mode (menu_settings_3d.cpp)
+    // PSXR next-rows: Azahar VR's Internal Resolution (one row per console: its own key and
+    // steps, "Nx (W x H)" from the console's own pixels), Dynamic Resolution and Refresh Rate,
+    // right under the 3D block as under Azahar's 3D Depth.
+    {
+        struct Res {
+            SettingId id;
+            const char* key;
+            int fallback, max, w, h;
+            uint8_t console;
+        };
+        for (const Res& r : {Res{InternalResolutionPs1, Keys::kInternalResolutionPs1,
+                                 Keys::kInternalResolutionPs1Default,
+                                 Keys::kInternalResolutionPs1Max, 320, 240, Consoles::PS1},
+                             Res{InternalResolutionPs2, Keys::kInternalResolutionPs2,
+                                 Keys::kInternalResolutionPs2Default,
+                                 Keys::kInternalResolutionPs2Max, 640, 448, Consoles::PS2},
+                             Res{InternalResolutionPsp, Keys::kInternalResolutionPsp,
+                                 Keys::kInternalResolutionPspDefault,
+                                 Keys::kInternalResolutionPspMax, 480, 272, Consoles::PSP}}) {
+            std::vector<SettingOption> steps;
+            for (int n = 1; n <= r.max; n++) {
+                steps.push_back({std::to_string(n) + "x (" + std::to_string(r.w * n) + " x " +
+                                     std::to_string(r.h * n) + ")",
+                                 static_cast<double>(n), {}});
+            }
+            SettingRow row = Choice(r.id, r.key, MenuSection::Display, RowKind::Dropdown,
+                                    "Internal Resolution",
+                                    "How sharp the game is drawn. Higher needs more of the GPU.",
+                                    r.fallback, Scope::PerGame, std::move(steps));
+            row.consoles = r.console;
+            rows.push_back(std::move(row));
+        }
+    }
+    rows.push_back(Row(DynamicResolution, Keys::kDynamicResolution, MenuSection::Display,
+                       RowKind::Switch, "Dynamic Resolution",
+                       "Lowers the resolution a step while the GPU cannot keep up.", Stored::Bool,
+                       Keys::kDynamicResolutionDefault ? 1.0 : 0.0, Scope::Global));
+    {
+        std::vector<SettingOption> rates{{"Off", 0, {}}, {"Auto", 1, {}}};
+        for (const int hz : kRefreshRates) {
+            rates.push_back({std::to_string(hz) + " Hz", static_cast<double>(hz), {}});
+        }
+        rows.push_back(Choice(RefreshRate, Keys::kRefreshRate, MenuSection::Display,
+                              RowKind::Dropdown, "Refresh Rate",
+                              "Off keeps the headset rate. Auto picks 120 Hz for 60 FPS and 90 or "
+                              "120 Hz for 30 FPS.",
+                              Keys::kRefreshRateDefault, Scope::PerGame, std::move(rates)));
+    }
     // PSXR diorama: 2D games' layers, under the Stereoscopic 3D rows (owner's Graphics layout,
     // 2026-12-09; Azahar VR's order in tab_menu.cpp: Layer Separation, 3D Style, then Stereo
     // Screen's Dominant Eye or the Diorama's rows, Invert Depth, Edge Fill). Azahar's names,
@@ -326,6 +395,43 @@ std::vector<SettingRow> MakeRows() {
         rows.push_back(std::move(key));
     }
 
+    // ---- PSXR next-rows: Azahar VR's Show Controllers and Controllers in Front of Screen
+    // (Controls, under Face Buttons; per game, as Azahar's). The controllers' drawing is the
+    // window lane's; PSXR has one screen, so Controllers in Front is Off or Both here. ----
+    rows.push_back(Row(ShowControllers, Keys::kShowControllers, MenuSection::Buttons,
+                       RowKind::Switch, "Show Controllers", "Shows the controllers in VR.",
+                       Stored::Bool, Keys::kShowControllersDefault ? 1.0 : 0.0, Scope::PerGame));
+    {
+        SettingRow front = Choice(
+            ControllersInFront, Keys::kControllersInFront, MenuSection::Buttons,
+            RowKind::Segmented, "Controllers in Front of Screen",
+            "Shows the controllers in front of a screen when they are nearer to you than it.",
+            Keys::kControllersInFrontDefault, Scope::PerGame,
+            {{"Off", 0, "The screens and menus always cover the controllers."},
+             {"Primary", 1, "In front of the Primary Screen only."},
+             {"Secondary", 2, "In front of the Secondary Screen only."},
+             {"Both", 3, "In front of either screen."}});
+        front.shown_with = ShowControllers;
+        front.shown_value = 1.0;
+        rows.push_back(std::move(front));
+    }
+    // ---- The Stats tab: Azahar VR's Show Stats and Stats Position (global). The panel itself
+    // is the window lane's. ----
+    rows.push_back(Row(ShowStats, Keys::kShowStats, MenuSection::Stats, RowKind::Switch,
+                       "Show Stats", "Shows the stats while you play.", Stored::Bool,
+                       Keys::kShowStatsDefault ? 1.0 : 0.0, Scope::Global));
+    rows.push_back(Choice(StatsPosition, Keys::kStatsPosition, MenuSection::Stats,
+                          RowKind::Segmented, "Stats Position",
+                          "Where the stats show: in front of you, or on your left wrist.",
+                          Keys::kStatsPositionDefault, Scope::Global,
+                          {{"In Front", Keys::kStatsInFront, {}},
+                           {"On Wrist", Keys::kStatsOnWrist, {}}}));
+    rows.push_back(Choice(WristSide, Keys::kWristSide, MenuSection::Stats, RowKind::Segmented,
+                          "Wrist Side",
+                          "Where wrist displays sit: on the back of your wrist, or on the inside.",
+                          Keys::kWristSideDefault, Scope::Global,
+                          {{"Back", 0, {}}, {"Inside", 1, {}}}));
+
     // ---- Edit Controls' own row, at the start of its bar (Boto VR's, f0bafa0d4d) ----
     rows.push_back(Row(ShareButtons, Keys::kShareButtons, MenuSection::EditControls,
                        RowKind::Switch, "Share Buttons",
@@ -377,10 +483,24 @@ SettingValue ToStored(const SettingRow& row, double value) {
         return value != 0.0;
     case Stored::Int:
         return static_cast<int64_t>(std::llround(value));
+    case Stored::Name: { // the word of the option value (0, 1, 2...)
+        const auto i = static_cast<std::size_t>(std::max<long long>(0, std::llround(value)));
+        return row.names.empty() ? std::string{} : row.names[std::min(i, row.names.size() - 1)];
+    }
     case Stored::Double:
         break;
     }
     return value;
+}
+
+/// Stored::Name: the option value of a stored word (-1: none).
+double FromName(const SettingRow& row, const std::string& name) {
+    for (std::size_t i = 0; i < row.names.size(); i++) {
+        if (row.names[i] == name) {
+            return static_cast<double>(i);
+        }
+    }
+    return -1.0;
 }
 
 bool ReadNumber(const SettingsStore& store, const std::string& key, double* out) {
@@ -453,6 +573,8 @@ MenuTab TabOf(MenuSection section) {
         return MenuTab::Controls;
     case MenuSection::Desktop:
         return MenuTab::Main; // PSXR desktop: Main has no settings list, so the VR menu never shows it
+    case MenuSection::Stats:
+        return MenuTab::Stats;
     case MenuSection::General:
     case MenuSection::Display:
     case MenuSection::Immersive:
@@ -488,6 +610,8 @@ const char* SectionName(MenuSection section) {
         return "Edit Controls";
     case MenuSection::Desktop:
         return "Flat";
+    case MenuSection::Stats:
+        return "Stats";
     case MenuSection::Count:
         break;
     }
@@ -519,6 +643,20 @@ Console ConsoleFromName(const std::string& name) {
         return Console::PSP;
     }
     return Console::None;
+}
+
+SettingId InternalResolutionRow(Console console) {
+    switch (console) {
+    case Console::PS1:
+        return SettingId::InternalResolutionPs1;
+    case Console::PS2:
+        return SettingId::InternalResolutionPs2;
+    case Console::PSP:
+        return SettingId::InternalResolutionPsp;
+    case Console::None:
+        break;
+    }
+    return SettingId::None;
 }
 
 const std::vector<SettingRow>& GetSettingRows() {
@@ -820,6 +958,24 @@ SettingValues ReadSettings(const SettingsStore& store, const std::string& game) 
                 std::holds_alternative<std::string>(v)) {
                 out.game[i] = Post::CustomShaderNumber(std::get<std::string>(v));
                 out.own.set(i);
+            }
+            continue;
+        }
+        if (row.stored == Stored::Name) { // PSXR next-rows: a word (Fast Forward Audio)
+            SettingValue v;
+            double global = row.default_value;
+            if (store.Get(row.key, &v) && std::holds_alternative<std::string>(v)) {
+                const double at = FromName(row, std::get<std::string>(v));
+                global = at >= 0.0 ? at : global;
+            }
+            out.global[i] = out.game[i] = global;
+            if (!game.empty() && row.scope == Scope::PerGame &&
+                store.Get(PerGameKey(row.key, game), &v) && std::holds_alternative<std::string>(v)) {
+                const double at = FromName(row, std::get<std::string>(v));
+                if (at >= 0.0) {
+                    out.game[i] = at;
+                    out.own.set(i);
+                }
             }
             continue;
         }

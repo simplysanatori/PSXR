@@ -19,12 +19,25 @@ namespace PSXR::VR::SharedMenu {
 
 namespace Menu = FrameXr::Menu;
 
+/// What a click on the row does (Azahar's MenuPanel::Click for the row's RowKind).
+enum class Kind {
+    Action, ///< a Main tab tile or a button: the shell does it
+    Switch, ///< on and off
+    Choice, ///< a segmented row: the choice's index
+    Slider, ///< pressed, dragged and let go: one write
+    Menu,   ///< opens its menu; an item is the choice's index
+};
+
 struct RowEntry {
     Menu::Id id;
-    UI::SettingId setting; ///< None: an action (a Main tab tile), not a setting
+    UI::SettingId setting; ///< None: an action; Internal Resolution: the console's (SettingOf)
+    Kind kind;
     const char* reader;    ///< what does it at run time
-    const char* proof;     ///< how it is shown to work
+    const char* proof;     ///< how it is shown to work (the gate run, gates.py)
 };
+
+/// The setting a row writes for the running console (Internal Resolution has one per console).
+UI::SettingId SettingOf(const RowEntry& row, UI::Console console);
 
 /// Every row PSXR shows, in no order (the menu has Azahar's).
 const std::vector<RowEntry>& Rows();

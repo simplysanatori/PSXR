@@ -34,6 +34,9 @@ FastForwardMode FastForwardModeFromName(const std::string& name) {
     if (name == "muted") {
         return FastForwardMode::Muted;
     }
+    if (name == "normal_speed") {
+        return FastForwardMode::NormalSpeed;
+    }
     return FastForwardMode::NormalPitch;
 }
 
@@ -43,6 +46,8 @@ const char* FastForwardModeName(FastForwardMode mode) {
         return "sped_up";
     case FastForwardMode::Muted:
         return "muted";
+    case FastForwardMode::NormalSpeed:
+        return "normal_speed";
     case FastForwardMode::NormalPitch:
         break;
     }

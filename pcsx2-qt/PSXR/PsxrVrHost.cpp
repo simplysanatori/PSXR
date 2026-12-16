@@ -14,6 +14,7 @@
 #include "pcsx2/MTGS.h"
 #include "pcsx2/SIO/Pad/Pad.h"
 #include "pcsx2/SIO/Pad/PadDualshock2.h"
+#include "pcsx2/SPU2/spu2.h"
 #include "pcsx2/VMManager.h"
 #include "pcsx2/VR/PsxrHooks.h"
 #include "pcsx2/VR/PsxrFrameCalls.h" // before any other libretro header (its include order)
@@ -415,9 +416,31 @@ public:
 	void SetFastForward(bool on) override
 	{
 		s_fast_forward = on;
-		Host::RunOnCPUThread([on] { VMManager::SetLimiterMode(on ? LimiterModeType::Turbo : LimiterModeType::Nominal); });
+		const int speed = s_ff_speed.load();
+		// PSXR next-rows: Fast Forward Audio (VR/fast_forward_audio) through PCSX2's own sound
+		// (SPU2): Muted is the fast-forward volume at 0; Normal Pitch stretches the sound to the
+		// game's speed (time stretch, PCSX2's default); Normal Speed plays it as it comes, without
+		// stretching; Sped Up has no resampler in SPU2 and plays as Normal Pitch.
+		const std::string audio = PsxrDesktop::Store()->GetString(VR::Keys::kFastForwardAudio,
+			VR::Keys::kFastForwardAudioDefault);
+		Host::RunOnCPUThread([on, speed, audio] {
+			if (on)
+			{
+				const Pcsx2Config old = EmuConfig;
+				EmuConfig.SPU2.FastForwardVolume = audio == "muted" ? 0 : EmuConfig.SPU2.StandardVolume;
+				EmuConfig.SPU2.SyncMode = audio == "normal_speed" ? Pcsx2Config::SPU2Options::SPU2SyncMode::Disabled :
+				                                                    Pcsx2Config::SPU2Options::SPU2SyncMode::TimeStretch;
+				SPU2::CheckForConfigChanges(old);
+				EmuConfig.EmulationSpeed.TurboScalar = speed / 100.0f;
+				::Console.WriteLn("PSXR: fast forward at %d%%, sound %s (volume %u, time stretch %s)", speed, audio.c_str(),
+					EmuConfig.SPU2.FastForwardVolume, EmuConfig.SPU2.IsTimeStretchEnabled() ? "on" : "off");
+			}
+			VMManager::SetLimiterMode(on ? LimiterModeType::Turbo : LimiterModeType::Nominal);
+		});
 	}
 	bool FastForward() const override { return s_fast_forward; }
+	void SetFastForwardSpeed(int percent) override { s_ff_speed = std::clamp(percent, 100, 1000); }
+	std::atomic<int> s_ff_speed{200};
 };
 PcsxCore s_core;
 

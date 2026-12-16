@@ -104,6 +104,8 @@ struct FrameInput {
     int64_t display_period_ns = 0;
     /// PSXR display: the game's screen as shown on the frame before.
     ScreenShown screen;
+    /// PSXR next-rows: the runtime has cylinder layers (Screen Curve can bend the screen).
+    bool can_curve = true;
 };
 
 class FrameHooks {

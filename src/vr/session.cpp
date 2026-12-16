@@ -997,6 +997,8 @@ void Runtime::FrameLoop() {
             in.passthrough_ok = fb_passthrough_supported || htc_passthrough_supported; // PSXR android
             in.display_period_ns = fs.predictedDisplayPeriod; // PSXR display
             in.screen = screen_shown;
+            // PSXR next-rows: Screen Curve's lock (a cylinder layer).
+            in.can_curve = HasExtension(XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
             const auto hooks_start = Clock::now();
             options.hooks->OnFrame(in, &overlay);
             overlays.Poll(); // copies that finished are released, queued ones start

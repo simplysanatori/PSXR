@@ -53,6 +53,9 @@ public:
     /// takes effect at its next frame.
     virtual void SetFastForward(bool on) = 0;
     virtual bool FastForward() const = 0;
+    /// PSXR next-rows: Fast Forward Speed, in percent of the game's own (VR/fast_forward_speed:
+    /// 150, 200, 300, 400). Any thread; takes effect when Fast Forward is on.
+    virtual void SetFastForwardSpeed(int percent) { (void)percent; }
 };
 
 } // namespace PSXR::VR

@@ -4,10 +4,13 @@
 #include "vr/shared_menu/menu_host.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include "vr/log.h"
 #include "vr/menu/menu_settings_3d.h"
+#include "vr/refresh_rate.h"
+#include "vr/settings_keys.h"
 #include "vr/shared_menu/menu_rows.h"
 
 namespace PSXR::VR::SharedMenu {
@@ -27,27 +30,267 @@ UI::SettingState StateFor(const SettingsStore& store, const HostState& host, int
     s.passthrough_ok = host.passthrough_ok;
     s.three_d = host.three_d;
     s.immersive_ok = host.three_d.immersive_ok;
+    s.can_curve = host.can_curve;
+    s.can_foveate = host.can_foveate;
+    s.layers_ok = host.layers_ok;
+    s.game_3d = host.game_3d;
+    s.lossless_dll = host.lossless_dll;
+    s.refresh_rates = host.refresh_rates;
     return s;
 }
 
-/// The row's value as Azahar's model has it (a choice's index, a switch, a slider's value).
-int ModelValue(const UI::SettingState& s, SettingId id) {
-    return static_cast<int>(std::lround(s.Get(id)));
-}
-
-/// A row's setting is shown when PSXR's own rules show it unlocked (menu_settings.cpp
-/// IsShown, GetLock): Azahar's menu has no words for PSXR's locks, so a locked row hides (3D
-/// Depth at Off, a 3D row the core's mode has no option for). The rules read the values of the
-/// scope the row writes: a Per-Game row in Per-Game the game's (its 3D Conversion), a global
-/// row the global ones. The scope isn't a lock here: as Azahar's, a global row shows in
-/// Per-Game too and writes the global value (SetSetting).
-bool SettingShown(const UI::SettingState& s, SettingId id) {
-    const UI::SettingRow& row = UI::GetSettingRow(id);
+/// The rules read the values of the scope the row writes: a Per-Game row in Per-Game the game's
+/// (its 3D Conversion), a global row the global ones. As Azahar's, a global row shows in Per-Game
+/// too and writes the global value (SetSetting): GlobalOnly is no lock here.
+UI::SettingState ScopeFor(const UI::SettingState& s, const UI::SettingRow& row) {
     UI::SettingState in = s;
     if (row.scope == UI::Scope::Global) {
         in.scope = UI::Scope::Global;
     }
-    return UI::IsShown(row, in) && UI::GetLock(row, in) == UI::Lock::None;
+    return in;
+}
+
+/// A PSXR lock as Azahar's menu shows it: Azahar's own where it means the same, else a host lock
+/// (core_rows.h kHostLock) that menu_rows.cpp explains with PSXR's words.
+Menu::Lock MenuLock(UI::Lock lock) {
+    switch (lock) {
+    case UI::Lock::None:
+    case UI::Lock::GlobalOnly:
+        return Menu::Lock::None;
+    case UI::Lock::NoGame:
+        return Menu::Lock::NoGame;
+    case UI::Lock::CannotCurve:
+        return Menu::Lock::Unavailable;
+    case UI::Lock::AtLowest:
+        return Menu::Lock::AtLowest;
+    default:
+        return static_cast<Menu::Lock>(Menu::kHostLock + static_cast<uint8_t>(lock));
+    }
+}
+
+/// A row as PSXR's rules have it now: shown, its lock, its stored value (the scope's).
+struct RowNow {
+    bool shown = false;
+    Menu::Lock lock = Menu::Lock::None;
+    double stored = 0.0;
+    bool own = false; ///< the game has its own value
+};
+
+RowNow Evaluate(const RowEntry& r, const UI::SettingState& s, const HostState& host) {
+    RowNow now;
+    const SettingId id = SettingOf(r, host.console);
+    const UI::SettingRow& row = UI::GetSettingRow(id);
+    const UI::SettingState in = ScopeFor(s, row);
+    now.shown = UI::IsShown(row, in);
+    UI::Lock lock = now.shown ? UI::GetLock(row, in) : UI::Lock::None;
+    // Dominant Eye: one key, two places in PSXR's table (the 3D block's, the layers'); Azahar's
+    // menu has the row in each block too.
+    if (r.id == Id::DominantEye && !now.shown) {
+        const UI::SettingRow& layer = UI::GetSettingRow(SettingId::LayerDominantEye);
+        now.shown = UI::IsShown(layer, in);
+        lock = now.shown ? UI::GetLock(layer, in) : UI::Lock::None;
+    }
+    now.lock = MenuLock(lock);
+    // Dynamic Resolution only takes Immersive's steps off, and Quest / XR Elite take none.
+    if (r.id == Id::DynamicResolution && host.android && now.lock == Menu::Lock::None) {
+        now.lock = Menu::Lock::Unavailable;
+    }
+    now.stored = in.Get(id);
+    now.own = !host.game.empty() && row.scope == UI::Scope::PerGame &&
+              s.values.own.test(static_cast<std::size_t>(id));
+    return now;
+}
+
+constexpr std::array<int, 4> kFastForwardSpeeds{150, 200, 300, 400}; // Azahar's choices
+constexpr std::array<int, 7> kCurveDegrees{0, 15, 30, 45, 60, 75, 90}; // Azahar's stops
+
+int NearestIndex(const auto& steps, double v) {
+    int best = 0;
+    for (int i = 1; i < static_cast<int>(steps.size()); i++) {
+        if (std::abs(steps[i] - v) < std::abs(steps[best] - v)) {
+            best = i;
+        }
+    }
+    return best;
+}
+
+/// Azahar's model field of a row from PSXR's stored value.
+void Fill(Menu::MenuModel& m, Id id, double stored, const HostState& host) {
+    const int v = static_cast<int>(std::lround(stored));
+    switch (id) {
+    case Id::MenuPausesGame:
+        m.menu_pauses_game = v != 0;
+        break;
+    case Id::FastForwardSpeed:
+        m.fast_forward_speed = NearestIndex(kFastForwardSpeeds, stored);
+        break;
+    case Id::FastForwardAudio:
+        m.fast_forward_audio = std::clamp(v, 0, 3);
+        break;
+    case Id::Depth3d:
+        m.depth_3d = v;
+        break;
+    case Id::Synthetic3d:
+        m.synthetic_3d = std::clamp(v, 0, 2);
+        break;
+    case Id::HudDepth:
+        m.hud_depth = v;
+        break;
+    case Id::Convergence:
+        m.convergence = v;
+        break;
+    case Id::HoloWindow:
+        m.holo_window = v != 0;
+        break;
+    case Id::CameraZoom:
+        m.camera_zoom = v;
+        break;
+    case Id::DominantEye:
+        m.dominant_eye = std::clamp(v, 0, 2);
+        break;
+    case Id::InternalResolution:
+        m.internal_resolution = v;
+        break;
+    case Id::DynamicResolution:
+        m.dynamic_resolution = v != 0;
+        break;
+    case Id::RefreshRate:
+        m.refresh_rates = host.refresh_rates;
+        m.refresh_rate = RefreshRate::IndexOf(host.refresh_rates, v);
+        break;
+    case Id::SuperResolution:
+        m.super_resolution = v;
+        break;
+    case Id::SuperResolutionSharpness:
+        m.super_resolution_sharpness = v;
+        break;
+    case Id::FrameGen:
+        m.frame_gen = v;
+        m.frame_gen_state = host.frame_gen_state;
+        break;
+    case Id::FrameGenFlow:
+        m.frame_gen_flow = v;
+        break;
+    case Id::FoveatedRendering:
+        m.foveated_rendering = v;
+        break;
+    case Id::FoveationInnerRadius:
+        m.foveation_inner_radius = v;
+        break;
+    case Id::FoveationMiddleRadius:
+        m.foveation_middle_radius = v;
+        break;
+    case Id::FoveationMiddleRate:
+        m.foveation_middle_rate = v;
+        break;
+    case Id::FoveationOuterRate:
+        m.foveation_outer_rate = v;
+        break;
+    case Id::Shader:
+        m.shader = v;
+        break;
+    case Id::ShaderStrength:
+        m.shader_strength = v;
+        break;
+    case Id::CrtCurvature:
+        m.crt_curvature = v;
+        break;
+    case Id::LayerDepth:
+        m.layer_depth = v;
+        break;
+    case Id::StereoStyle:
+        m.stereo_style = v;
+        break;
+    case Id::DioramaVolume:
+        m.diorama_volume = v;
+        break;
+    case Id::DioramaShadows:
+        m.diorama_shadows = v;
+        break;
+    case Id::DioramaAutoDepth:
+        m.diorama_auto_depth = v;
+        break;
+    case Id::InvertDepth:
+        m.invert_depth = v != 0;
+        break;
+    case Id::DepthEdges:
+        m.depth_edges = v;
+        break;
+    case Id::ImmersiveMode:
+        m.immersive_mode = std::clamp(v, 0, 1);
+        break;
+    case Id::ShowStats:
+        m.show_stats = v != 0;
+        break;
+    case Id::StatsPosition:
+        m.stats_position = v;
+        break;
+    case Id::ShowControllers:
+        m.show_controllers = v != 0;
+        break;
+    case Id::ControllersInFront:
+        m.controllers_in_front = v;
+        break;
+    case Id::ScreenCurve:
+        m.screen_curve = NearestIndex(kCurveDegrees, stored);
+        break;
+    case Id::PrimaryScreenSize: // PSXR's Size is the screen's height: 1.0 m is 100 %
+        m.primary_screen_size = static_cast<int>(std::lround(stored / Keys::kScreenHeightDefault * 100.0));
+        break;
+    default:
+        break;
+    }
+}
+
+/// PSXR's stored value of a row's new value (a choice's or menu item's index, a switch's 0 or 1,
+/// a slider's value). False: the choice has nothing behind it in PSXR.
+bool ToStored(Id id, int value, const HostState& host, const UI::SettingRow& row, double* out) {
+    switch (id) {
+    case Id::FastForwardSpeed:
+        *out = kFastForwardSpeeds[static_cast<std::size_t>(std::clamp(value, 0, 3))];
+        return true;
+    case Id::InternalResolution: // the menu's item: Nx is item N - 1
+        *out = std::clamp(static_cast<double>(value + 1), row.minimum, row.options.empty()
+                                                                         ? row.maximum
+                                                                         : row.options.back().value);
+        return true;
+    case Id::RefreshRate:
+        *out = RefreshRate::HzOf(host.refresh_rates, value);
+        return true;
+    case Id::Shader: { // the menu's item of the console's list (menu_rows.cpp HostShaders)
+        const std::vector<int> list = Menu::ShadersFor(CapsFor(host.console));
+        if (value < 0 || value >= static_cast<int>(list.size())) {
+            return false;
+        }
+        *out = list[static_cast<std::size_t>(value)];
+        return true;
+    }
+    case Id::ScreenCurve:
+        *out = kCurveDegrees[static_cast<std::size_t>(std::clamp(value, 0, 6))];
+        return true;
+    case Id::PrimaryScreenSize:
+        *out = std::clamp(value / 100.0 * Keys::kScreenHeightDefault, row.minimum, row.maximum);
+        return true;
+    case Id::DepthEdges: // Overscan: PSXR has only the game's picture, nothing beyond its edge
+        if (value == 2) {
+            return false;
+        }
+        *out = value;
+        return true;
+    default:
+        break;
+    }
+    if (row.kind == UI::RowKind::Switch) {
+        *out = value != 0 ? 1.0 : 0.0;
+    } else if (row.kind == UI::RowKind::Slider) {
+        *out = std::clamp(static_cast<double>(value), row.minimum, row.maximum);
+    } else { // Azahar's choices are PSXR's values, in order
+        *out = value;
+        if (!row.options.empty() && UI::FindOption(row.options, value) < 0) {
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace
@@ -86,26 +329,24 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     }
     m.games.list = host.games;
     m.games.running = host.running;
-    // The rows' values (menu_rows.h): the game's in Per-Game, else the global ones.
-    m.menu_pauses_game = s.IsOn(SettingId::MenuPausesGame);
-    m.depth_3d = ModelValue(s, SettingId::ThreeDDepth);
-    m.synthetic_3d = std::clamp(ModelValue(s, SettingId::ThreeDConversion), 0, 2);
-    m.hud_depth = ModelValue(s, SettingId::HudDepth);
-    m.convergence = ModelValue(s, SettingId::Convergence);
-    // Which rows show: the table's, each by PSXR's own rules; the tiles while a game runs.
+    m.stats = host.stats;
+    m.refresh_rates = host.refresh_rates;
+    // Which rows show and their locks: the table's, each by PSXR's own rules (a row the game or
+    // mode can't use shows locked with its reason); the tiles while a game runs.
     m.core.host_rows = {};
     m.core.host_tabs = 0;
     for (const RowEntry& r : Rows()) {
         bool shown = false;
+        const auto i = static_cast<std::size_t>(r.id);
         if (r.setting == SettingId::None) {
-            shown = playing && (r.id != Id::SwitchToFlat || host.can_flat);
+            shown = r.id == Id::ResetPosition || (playing && (r.id != Id::SwitchToFlat || host.can_flat));
         } else {
-            shown = SettingShown(s, r.setting);
-            const UI::SettingRow& row = UI::GetSettingRow(r.setting);
-            const auto i = static_cast<std::size_t>(r.id);
-            m.game_value[i] = playing && row.scope == UI::Scope::PerGame &&
-                              s.values.own.test(static_cast<std::size_t>(r.setting));
-            if (m.game_value[i] && m.scope == 0) {
+            const RowNow now = Evaluate(r, s, host);
+            shown = now.shown;
+            Fill(m, r.id, now.stored, host);
+            m.locked[i] = now.lock;
+            m.game_value[i] = now.own;
+            if (now.own && m.scope == 0 && now.lock == Menu::Lock::None) {
                 m.locked[i] = Menu::Lock::GameValue;
             }
         }
@@ -113,6 +354,18 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     }
     ShowTab(m.core, Menu::Tab::Main, playing);
     ShowTab(m.core, Menu::Tab::Settings, true);
+    ShowTab(m.core, Menu::Tab::Position, true);
+    ShowTab(m.core, Menu::Tab::Controls, true);
+    ShowTab(m.core, Menu::Tab::Stats, true);
+}
+
+int CurrentValue(const SettingsStore& store, const HostState& host, int scope, Menu::Id id) {
+    const RowEntry* entry = FindRow(id);
+    if (!entry || entry->setting == SettingId::None) {
+        return 0;
+    }
+    const UI::SettingState s = StateFor(store, host, scope);
+    return static_cast<int>(std::lround(Evaluate(*entry, s, host).stored));
 }
 
 void SetSetting(SettingsStore& store, const HostState& host, int scope, Menu::Id id, int value,
@@ -122,25 +375,19 @@ void SetSetting(SettingsStore& store, const HostState& host, int scope, Menu::Id
         VR_LOG_WARNING("menu: %s has no setting in PSXR", Menu::LabelFor(id).c_str());
         return;
     }
-    const UI::SettingRow& row = UI::GetSettingRow(entry->setting);
-    double stored = value;
-    switch (id) {
-    case Id::MenuPausesGame:
-        stored = value != 0 ? 1.0 : 0.0;
-        break;
-    case Id::Synthetic3d:
-        stored = std::clamp(value, 0, 2); // Off, Z-Buffer 3D, Geometry 3D: PSXR's values too
-        break;
-    default: // the sliders: Azahar's ranges are PSXR's (3D Depth 0-100, HUD Depth, Convergence)
-        stored = std::clamp(static_cast<double>(value), row.minimum, row.maximum);
-        break;
+    const SettingId setting = SettingOf(*entry, host.console);
+    const UI::SettingRow& row = UI::GetSettingRow(setting);
+    double stored = 0.0;
+    if (!ToStored(id, value, host, row, &stored)) {
+        VR_LOG_INFO("menu: %s choice %d has nothing behind it in PSXR", row.key.c_str(), value);
+        return;
     }
     const bool per_game =
         scope == 1 && !host.game.empty() && row.scope == UI::Scope::PerGame;
-    UI::WriteSetting(store, entry->setting, stored,
-                     per_game ? UI::Scope::PerGame : UI::Scope::Global, host.game);
+    UI::WriteSetting(store, setting, stored, per_game ? UI::Scope::PerGame : UI::Scope::Global,
+                     host.game);
     VR_LOG_INFO("menu: %s = %g (%s)", row.key.c_str(), stored, per_game ? "this game" : "global");
-    events->push_back({Action::SettingChanged, 0, {}, entry->setting});
+    events->push_back({Action::SettingChanged, 0, {}, setting});
 }
 
 void UseGlobal(SettingsStore& store, const HostState& host, Menu::Id id,
@@ -149,10 +396,11 @@ void UseGlobal(SettingsStore& store, const HostState& host, Menu::Id id,
     if (!entry || entry->setting == SettingId::None || host.game.empty()) {
         return;
     }
-    const UI::SettingRow& row = UI::GetSettingRow(entry->setting);
+    const SettingId setting = SettingOf(*entry, host.console);
+    const UI::SettingRow& row = UI::GetSettingRow(setting);
     store.Erase(PerGameKey(row.key, host.game));
     VR_LOG_INFO("menu: %s follows the global value again", row.key.c_str());
-    events->push_back({Action::SettingChanged, 0, {}, entry->setting});
+    events->push_back({Action::SettingChanged, 0, {}, setting});
 }
 
 } // namespace PSXR::VR::SharedMenu

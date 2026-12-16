@@ -131,7 +131,11 @@ void Look(const Menu::MenuModel& m, Menu::MenuView v, Seen* seen) {
             seen->ids.insert(h.t.id);
             seen->texts.insert(Menu::LabelFor(h.t.id));
             seen->texts.insert(Menu::ExplainFor(h.t.id, m.core));
-            for (const std::string& o : Menu::OptionsFor(h.t.id)) {
+            // The choices as the menu has them for the host's console (Immersive Mode's own).
+            const std::vector<std::string> own = h.t.id == Id::ImmersiveMode
+                                                     ? Menu::HostImmersiveChoices(m.core)
+                                                     : std::vector<std::string>{};
+            for (const std::string& o : own.empty() ? Menu::OptionsFor(h.t.id) : own) {
                 seen->texts.insert(o);
             }
             // The tooltip the beam resting on it shows (a choice's, a lock's, the Per-Game
@@ -217,13 +221,16 @@ int main() {
             Menu::MenuModel m;
             SM::BuildModel(store, host, 1, &m);
             const std::vector<Menu::Tab> tabs = Menu::RailTabs(m);
-            // Azahar's tabs, PSXR's three: Main while a game runs, Settings, Games.
+            // Azahar's tabs PSXR has rows for: Main while a game runs, Position, Controls,
+            // Stats, Settings, Games.
             std::vector<Menu::Tab> want;
             if (playing) {
                 want.push_back(Menu::Tab::Main);
             }
-            want.push_back(Menu::Tab::Settings);
-            want.push_back(Menu::Tab::Games);
+            for (const Menu::Tab t : {Menu::Tab::Position, Menu::Tab::Controls, Menu::Tab::Stats,
+                                      Menu::Tab::Settings, Menu::Tab::Games}) {
+                want.push_back(t);
+            }
             std::set<Menu::Tab> got(tabs.begin(), tabs.end());
             CHECK(got == std::set<Menu::Tab>(want.begin(), want.end()));
 
@@ -327,7 +334,9 @@ int main() {
         CHECK(LookEverywhere(per_game).ids.count(Id::HudDepth));  // the game's Z-Buffer 3D
         Menu::MenuModel global;
         SM::BuildModel(store, host, 0, &global);
-        CHECK(!LookEverywhere(global).ids.count(Id::HudDepth));   // the global Geometry 3D
+        // The global Geometry 3D: shown, locked with PSXR's reason (Azahar's Lock).
+        CHECK(global.locked[static_cast<std::size_t>(Id::HudDepth)] ==
+              static_cast<Menu::Lock>(Menu::kHostLock + static_cast<uint8_t>(UI::Lock::Not3DMode)));
         CHECK(LookEverywhere(per_game).ids.count(Id::MenuPausesGame)); // a global row, Per-Game
     }
 
