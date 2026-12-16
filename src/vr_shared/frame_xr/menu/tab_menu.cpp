@@ -5312,7 +5312,8 @@ float TabMenu::DrawRowItems(Kit& kit, const MenuModel& model, const MenuView& vi
         if (r.kind == RowKind::Button) {
             // AzaharFrame menuux: a full-width tonal button (Fill View), no label.
             const Rect b{c.x0, cy - 28.0f, c.x1, cy + 28.0f};
-            if (r.id == Id::DsMicBlow && row.y1 > list.y0 && row.y0 < list.y1) {
+            if ((r.id == Id::DsMicBlow || r.id == Id::HostConsoleButton) && row.y1 > list.y0 &&
+                row.y0 < list.y1) { // the tooltip, locked or not
                 anchors.push_back({r.id, c.x0, std::max(row.y0, list.y0) + 6.0f, r.lock, -1, b.Cx()});
             }
             kit.Button(b, ButtonStyle::Tonal,
