@@ -9,8 +9,10 @@
 #include <fstream>
 #include <vector>
 
+#if PSXR_HAVE_LIBARCHIVE
 #include <archive.h>
 #include <archive_entry.h>
+#endif
 
 namespace PSXR::VR::Mods::Archive {
 
@@ -48,6 +50,7 @@ const char* KindName(Kind kind) {
     }
 }
 
+#if PSXR_HAVE_LIBARCHIVE
 namespace {
 
 /// A safe relative path of the entry's, or "" (Azahar's archive.cpp SafeEntryPath rules).
@@ -194,5 +197,14 @@ std::string Extract(const std::string& path, const std::string& out_dir, uint64_
     }
     return error;
 }
+
+#else
+// No libarchive for this build (Android: build-native.sh's deps have none yet): a pack or a mod
+// that comes as an archive says so, a plain file still installs.
+std::string Extract(const std::string&, const std::string&, uint64_t, const std::atomic_bool*,
+                    std::atomic_int*) {
+    return "Not Supported";
+}
+#endif
 
 } // namespace PSXR::VR::Mods::Archive

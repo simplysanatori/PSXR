@@ -133,6 +133,12 @@ std::vector<SettingRow> MakeRows() {
                        RowKind::Switch, "Menu Pauses Game",
                        "Pauses the game while this menu is open.", Stored::Bool,
                        Keys::kMenuPausesGameDefault ? 1.0 : 0.0, Scope::Global));
+    // PSXR covers: Azahar's row and words (common/cover_strings.h)
+    rows.push_back(Row(DownloadGameCovers, Keys::kDownloadGameCovers, MenuSection::General,
+                       RowKind::Switch, "Download Game Covers",
+                       "Covers of the games in your list for the VR menu's Games tab, downloaded "
+                       "from libretro-thumbnails on GitHub.",
+                       Stored::Bool, Keys::kDownloadGameCoversDefault ? 1.0 : 0.0, Scope::Global));
 
     // ---- Settings, Graphics ----
     AddThreeDRows(rows); // PSXR host3d: Stereoscopic 3D first, Immersive Mode (menu_settings_3d.cpp)

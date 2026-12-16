@@ -543,10 +543,10 @@ bool StartXr()
 	};
 	s_shell = std::make_unique<VR::VrShell>(so);
 	// The Games tab's list from the same folders (psxr-vrhost's GameLibrary).
-	s_library = std::make_unique<VR::Games::GameLibrary>(*s_store, [](FrameXr::Menu::GamesList list) {
+	s_library = std::make_unique<VR::Games::GameLibrary>(*s_store, PsxrMods::Covers(*s_store, [](FrameXr::Menu::GamesList list) {
 		if (VR::VrShell* shell = s_shell.get())
 			shell->SetGames(std::move(list));
-	});
+	}));
 	s_library->Start();
 	VR::RuntimeOptions xo;
 	xo.app_name = "PSXR";
@@ -562,6 +562,7 @@ bool StartXr()
 		if (instance)
 			PSXR::Libretro::StopVulkan(s_xr); // the bridge made what there is
 		s_library.reset();
+		PsxrMods::StopCovers();
 		s_xr.reset();
 		s_shell.reset();
 		s_available = false;
@@ -582,6 +583,7 @@ void StopXr()
 	if (!s_xr)
 		return;
 	s_library.reset(); // its scan thread publishes to the shell
+	PsxrMods::StopCovers(); // and the covers' thread
 	s_shell->SetCore(nullptr, {});
 	s_xr->RequestExit();
 	s_xr->WaitEnded(5000);

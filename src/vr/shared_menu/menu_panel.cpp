@@ -210,6 +210,9 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
     case Id::MenuPausesGame: // a switch
         SetSetting(store, host, scope, t.id, model.menu_pauses_game ? 0 : 1, events);
         break;
+    case Id::DownloadGameCovers: // PSXR covers: a switch
+        SetSetting(store, host, scope, t.id, model.games.download_covers ? 0 : 1, events);
+        break;
     case Id::Synthetic3d: // a segmented row: the choice's index
         if (t.index >= 0) {
             SetSetting(store, host, scope, t.id, t.index, events);

@@ -45,6 +45,7 @@
 
 #include "host_run.h"
 
+#include "vr/covers/cover_feed.h"
 #include "vr/audio/audio_output.h" // PSXR audio
 #include "vr/framegen/dll_files.h" // PSXR frame gen
 #include "vr/post/shader_files.h"
@@ -482,10 +483,14 @@ int RunHost(int argc, char* argv[])
 
   // The Games tab's list, scanned off this thread (and again when the folders change).
   std::unique_ptr<PSXR::VR::Games::GameLibrary> library;
+  std::unique_ptr<PSXR::VR::Covers::CoverFeed> covers; // PSXR covers: <user folder>/covers/vr/
   if (s_shell)
   {
+    covers = std::make_unique<PSXR::VR::Covers::CoverFeed>(
+      s_vr_settings, (std::filesystem::path(s_opt.save_dir) / "covers" / "vr").string() + "/",
+      [](FrameXr::Menu::GamesList list) { s_shell->SetGames(std::move(list)); });
     library = std::make_unique<PSXR::VR::Games::GameLibrary>(
-      s_vr_settings, [](FrameXr::Menu::GamesList list) { s_shell->SetGames(std::move(list)); });
+      s_vr_settings, [&covers](FrameXr::Menu::GamesList list) { covers->Listed(std::move(list)); });
     library->Start();
   }
 
@@ -544,6 +549,7 @@ int RunHost(int argc, char* argv[])
     results.push_back(std::string(ok ? "PASS " : "FAIL ") + next->run.core + " " + next->run.game);
   }
   library.reset();
+  covers.reset();
   PSXR::Libretro::SetAudioOutput(nullptr); // PSXR audio
   s_audio.reset();
   PSXR::Host::EndSession(s_xr.get());

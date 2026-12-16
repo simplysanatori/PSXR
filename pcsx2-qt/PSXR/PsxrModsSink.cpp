@@ -19,9 +19,12 @@
 #include "common/Path.h"
 #include "common/StringUtil.h"
 
+#include "vr/covers/cover_feed.h"
 #include "vr/mods/mods_service.h"
 
 #include <atomic>
+#include <memory>
+#include <mutex>
 #include <cstdlib>
 
 namespace Mods = PSXR::VR::Mods;
@@ -128,4 +131,36 @@ void PsxrMods::VSync()
 			*value = memRead32(addr);
 		return true;
 	});
+}
+
+namespace
+{
+	std::mutex s_covers_mutex;
+	std::unique_ptr<PSXR::VR::Covers::CoverFeed> s_covers;
+} // namespace
+
+std::function<void(FrameXr::Menu::GamesList)> PsxrMods::Covers(PSXR::VR::SettingsStore& store,
+	std::function<void(FrameXr::Menu::GamesList)> to_shell)
+{
+	std::string dir = Path::Combine(Path::Combine(EmuFolders::DataRoot, "covers"), "vr");
+	dir += '/';
+	{
+		std::scoped_lock lock(s_covers_mutex);
+		s_covers = std::make_unique<PSXR::VR::Covers::CoverFeed>(store, dir, std::move(to_shell));
+	}
+	return [](FrameXr::Menu::GamesList list) {
+		std::scoped_lock lock(s_covers_mutex);
+		if (s_covers)
+			s_covers->Listed(std::move(list));
+	};
+}
+
+void PsxrMods::StopCovers()
+{
+	std::unique_ptr<PSXR::VR::Covers::CoverFeed> gone;
+	{
+		std::scoped_lock lock(s_covers_mutex);
+		gone = std::move(s_covers);
+	}
+	gone.reset(); // joins its thread, outside the lock
 }

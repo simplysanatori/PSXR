@@ -88,6 +88,7 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     m.games.running = host.running;
     // The rows' values (menu_rows.h): the game's in Per-Game, else the global ones.
     m.menu_pauses_game = s.IsOn(SettingId::MenuPausesGame);
+    m.games.download_covers = s.IsOn(SettingId::DownloadGameCovers);
     m.depth_3d = ModelValue(s, SettingId::ThreeDDepth);
     m.synthetic_3d = std::clamp(ModelValue(s, SettingId::ThreeDConversion), 0, 2);
     m.hud_depth = ModelValue(s, SettingId::HudDepth);
@@ -113,6 +114,8 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     }
     ShowTab(m.core, Menu::Tab::Main, playing);
     ShowTab(m.core, Menu::Tab::Settings, true);
+    // PSXR covers: Azahar's Games header over Download Game Covers
+    ShowRow(m.core, Id::GamesHeader, SettingShown(s, SettingId::DownloadGameCovers));
 }
 
 void SetSetting(SettingsStore& store, const HostState& host, int scope, Menu::Id id, int value,
@@ -126,6 +129,7 @@ void SetSetting(SettingsStore& store, const HostState& host, int scope, Menu::Id
     double stored = value;
     switch (id) {
     case Id::MenuPausesGame:
+    case Id::DownloadGameCovers:
         stored = value != 0 ? 1.0 : 0.0;
         break;
     case Id::Synthetic3d:

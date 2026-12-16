@@ -8,7 +8,15 @@
 
 #pragma once
 
+#include <functional>
 #include <string>
+
+#include "frame_xr/menu/games_snapshot.h"
+
+namespace PSXR::VR
+{
+	class SettingsStore;
+}
 
 namespace PsxrMods
 {
@@ -18,4 +26,10 @@ namespace PsxrMods
 	void GameChanged(const std::string& serial);
 	/// The CPU thread, each vsync: the test peeks (PSXR_MODS_PEEK).
 	void VSync();
+
+	/// PSXR covers: the Games tab's list through the covers (vr/covers/cover_feed.h), in
+	/// <data>/covers/vr/, on to `to_shell`. Stop it after the library and before the shell.
+	std::function<void(FrameXr::Menu::GamesList)> Covers(PSXR::VR::SettingsStore& store,
+		std::function<void(FrameXr::Menu::GamesList)> to_shell);
+	void StopCovers();
 } // namespace PsxrMods

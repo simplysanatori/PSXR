@@ -31,7 +31,13 @@ else()
 	find_package(CURL REQUIRED)
 	set(PSXR_MODS_HTTP http_curl.cpp)
 endif()
-find_package(LibArchive REQUIRED)
+# Android: build-native.sh's deps have no libarchive yet, so archives aren't opened there
+# (archive.cpp says "Not Supported"); the desktop and the Frame need it.
+if(ANDROID)
+	find_package(LibArchive)
+else()
+	find_package(LibArchive REQUIRED)
+endif()
 add_library(psxr_vr_mods_backend STATIC
 	mods_util.cpp
 	${PSXR_MODS_HTTP}
@@ -43,7 +49,11 @@ target_include_directories(psxr_vr_mods_backend PUBLIC "${PSXR_ROOT}/src")
 target_include_directories(psxr_vr_mods_backend PRIVATE "${PSXR_ROOT}/3rdparty/rapidjson/include")
 target_compile_features(psxr_vr_mods_backend PUBLIC cxx_std_20)
 target_link_libraries(psxr_vr_mods_backend PUBLIC psxr_vr_disc_patch psxr_vr_log Threads::Threads
-	PRIVATE LibArchive::LibArchive ZLIB::ZLIB)
+	PRIVATE ZLIB::ZLIB)
+if(LibArchive_FOUND)
+	target_link_libraries(psxr_vr_mods_backend PRIVATE LibArchive::LibArchive)
+	target_compile_definitions(psxr_vr_mods_backend PRIVATE PSXR_HAVE_LIBARCHIVE=1)
+endif()
 if(ANDROID)
 	target_link_libraries(psxr_vr_mods_backend PRIVATE log)
 else()
