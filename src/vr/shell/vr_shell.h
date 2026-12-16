@@ -16,7 +16,7 @@
 
 #include "vr/core_control.h"
 #include "vr/frame_hooks.h"
-#include "vr/menu/games_snapshot.h"
+#include "frame_xr/menu/games_snapshot.h"
 #include "vr/settings_store.h"
 #include "vr/stereo/three_d_caps.h"
 
@@ -24,11 +24,7 @@ namespace PSXR::VR {
 
 struct ShellOptions {
     SettingsStore* settings = nullptr;
-    float px_per_dp = 1.5f;
-    /// Test: at this XR frame the menu opens and goes through its tabs and the Save page, each
-    /// drawn to <sweep_dir>/menu-<page>.png. 0: no sweep.
-    uint64_t sweep_at = 0;
-    std::string sweep_dir;
+    float px_per_dp = 1.75f; ///< the menu's texture: Azahar VR's kPxPerDp
     /// Screenshot: <screenshots_dir>/<game key>-<YYYYMMDD-HHMMSS>.png.
     std::string screenshots_dir;
     /// Play on the Games tab: start this game (its path as the list has it; its console "PS1",
@@ -94,9 +90,13 @@ private:
     std::mutex core_mutex; ///< held through OnFrame
     std::function<void()> stereo_toggle; ///< core_mutex
     std::function<ThreeDCaps()> three_d_caps; ///< core_mutex
-    // Done callbacks, from the core's thread.
+    // Done callbacks, from the core's thread; `quick`: Quick Save's or Quick Load's.
+    struct DoneResult {
+        CoreCommandResult result;
+        bool quick = false;
+    };
     std::mutex done_mutex;
-    std::deque<CoreCommandResult> done;
+    std::deque<DoneResult> done;
 };
 
 } // namespace PSXR::VR

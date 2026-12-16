@@ -15,7 +15,7 @@
 #include <optional>
 
 #include "vr/frame_hooks.h"
-#include "vr/pointer/input_frame.h"
+#include "frame_xr/input/input_frame.h"
 #include "vr/qt_mirror/frame_xr_shim.h"
 
 namespace PSXR::VR::WindowPanel {

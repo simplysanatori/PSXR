@@ -24,8 +24,8 @@
 #include <filesystem>
 #endif
 #include "vr/keyboard/layout.h"
-#include "vr/ui/stb_truetype.h"
-#include "vr/ui/ui_canvas.h"
+#include "frame_xr/keyboard/stb_truetype.h"
+#include "frame_xr/ui/ui_canvas.h"
 
 namespace FrameXr::Keyboard {
 

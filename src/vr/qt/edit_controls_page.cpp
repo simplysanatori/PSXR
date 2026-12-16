@@ -19,7 +19,7 @@
 #include <cstring>
 
 #include "vr/input/controls_edit.h"
-#include "vr/menu/md3.h"
+#include "frame_xr/menu/md3.h"
 #include "vr/padart/pad_art.h"
 #include "vr/qt/settings_page.h"
 #include "vr/qt/store_bridge.h"

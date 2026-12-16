@@ -394,14 +394,6 @@ int RunHost(int argc, char* argv[])
     xo.settings = &s_vr_settings;
     PSXR::VR::ShellOptions so;
     so.settings = &s_vr_settings;
-    if (const char* at = std::getenv("PSXR_TEST_MENU_SWEEP"))
-    {
-      so.sweep_at = std::strtoull(at, nullptr, 10);
-      const char* dir = std::getenv("PSXR_TEST_MENU_SWEEP_DIR");
-      if (!dir || !*dir)
-        dir = std::getenv("MOCK_XR_DUMP_DIR");
-      so.sweep_dir = dir && *dir ? dir : s_opt.save_dir;
-    }
     so.screenshots_dir = s_opt.save_dir + "/screenshots";
     {
       // PSXR shaders: Custom Shader's files, the player's own folder first, then the set that

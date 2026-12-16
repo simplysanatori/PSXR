@@ -381,14 +381,14 @@ void TestScan(const fs::path& dir) {
     Write(dir / "lib/other/notes.txt", Bytes(10, 'a'));
     Write(dir / "lib/.stversions/Game Four (Europe).iso", ps2);
 
-    const std::vector<FrameXr::Menu::GameEntry> games =
+    const std::vector<Found> games =
         ScanFolders({(dir / "lib/other").string()}, {(dir / "lib").string()});
-    std::map<std::string, const FrameXr::Menu::GameEntry*> by_title;
+    std::map<std::string, const Found*> by_title;
     for (const auto& g : games) {
         by_title[g.title] = &g;
     }
     CHECK(games.size() == 7);
-    using FrameXr::Menu::GameSystem;
+    using Common::GameSystem;
     const auto is = [&](const char* title, GameSystem system) {
         return by_title.count(title) && by_title[title]->system == system;
     };

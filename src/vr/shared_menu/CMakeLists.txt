@@ -1,0 +1,38 @@
+# SPDX-FileCopyrightText: 2026 PSXR contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Azahar VR's VR menu, shared (src/vr_shared, byte for byte at Azahar's paths: MANIFEST), built
+# with PSXR's own versions of the headers it reads from Azahar's common/ (host/common), and
+# PSXR's side of it: the row table, the adapter and the input (menu_rows, menu_host, menu_panel).
+
+set(PSXR_VR_SHARED "${PSXR_ROOT}/src/vr_shared")
+file(GLOB_RECURSE PSXR_VR_SHARED_SOURCES CONFIGURE_DEPENDS "${PSXR_VR_SHARED}/frame_xr/*.cpp")
+add_library(vr_shared_menu STATIC ${PSXR_VR_SHARED_SOURCES})
+# The host's headers first: common/alt_core_types.h and the rest are PSXR's, not Azahar's.
+target_include_directories(vr_shared_menu PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/host" "${PSXR_VR_SHARED}")
+target_compile_features(vr_shared_menu PUBLIC cxx_std_20)
+target_link_libraries(vr_shared_menu PUBLIC Threads::Threads)
+# Azahar's files as they are: their warnings are Azahar's (stb_truetype's are stb's).
+if(NOT MSVC)
+	target_compile_options(vr_shared_menu PRIVATE -w)
+endif()
+
+# PSXR's side: the rows PSXR shows (menu_rows), the model and what a click does (menu_host),
+# Azahar's MenuPanel input and drawing thread (menu_panel).
+add_library(psxr_vr_shared_menu STATIC menu_rows.cpp menu_rows.h menu_host.cpp menu_host.h
+	menu_panel.cpp menu_panel.h)
+target_link_libraries(psxr_vr_shared_menu PUBLIC vr_shared_menu psxr_vr_menu psxr_vr_settings psxr_vr_log)
+target_include_directories(psxr_vr_shared_menu PUBLIC "${PSXR_ROOT}/src")
+if(NOT MSVC)
+	target_compile_options(psxr_vr_shared_menu PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+endif()
+
+# The shared files are Azahar's as MANIFEST has them (refresh.py makes them, never an edit).
+add_test(NAME vr_shared_manifest
+	COMMAND ${CMAKE_COMMAND} -DDIR=${PSXR_VR_SHARED} -P ${PSXR_VR_SHARED}/check_manifest.cmake)
+
+# The rows, labels, tooltips and choices PSXR shows for a PS1, PS2 and PSP game (no 3DS, DS, GBA
+# or Azahar word), what each row writes, and the tabs' pictures (psxr-shared-menu-dump).
+add_executable(shared_menu_test tests/shared_menu_test.cpp)
+target_link_libraries(shared_menu_test PRIVATE psxr_vr_shared_menu)
+add_test(NAME shared_menu COMMAND shared_menu_test)

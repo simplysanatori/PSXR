@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // The Qt pages open, and a value changed on either side (the Qt widgets, the VR menu) shows on the
-// other through the one settings store. Offscreen (QT_QPA_PLATFORM=offscreen).
+// other through the one settings store. Offscreen (QT_QPA_PLATFORM=offscreen). PSXR next: the VR
+// side is Azahar VR's shared menu through PSXR's adapter (vr/shared_menu/menu_host.h): its rows
+// are read and written there; a setting it doesn't show is checked in the store it reads.
 #include <QtCore/QCoreApplication>
 #include <QtWidgets/QAbstractButton>
 #include <QtWidgets/QApplication>
@@ -16,8 +18,7 @@
 #include <string>
 
 #include "vr/controls/controls_page.h"
-#include "vr/menu/menu_controller.h"
-#include "vr/menu/vr_menu.h"
+#include "vr/shared_menu/menu_host.h"
 #include "vr/qt/edit_controls_page.h"
 #include "vr/qt/games_folders_page.h"
 #include "vr/qt/settings_page.h"
@@ -50,22 +51,14 @@ void Pump()
     QCoreApplication::processEvents();
 }
 
-// The VR menu's click on a widget: on the item (and index), at `fx` across it.
-std::vector<MenuEvent> Click(MenuController& menu, MenuItem item, int index, float fx = 0.5f)
+// What the VR side reads for a setting (the game's in Per-Game, else the global one).
+double VrValue(const SettingsStore& store, SettingId id, const std::string& game = {})
 {
-  for (const MenuWidget& w : VrMenu::Layout(menu.State()))
-  {
-    if (w.item == item && (index < 0 || w.index == index))
-    {
-      const FrameXr::Menu::Rect r = w.control.W() > 0.0f ? w.control : w.rect;
-      const float x = r.x0 + r.W() * fx;
-      menu.Pointer(x, r.Cy(), true);
-      return menu.Pointer(x, r.Cy(), false);
-    }
-  }
-  std::printf("no VR widget %d/%d\n", static_cast<int>(item), index);
-  ++g_failed;
-  return {};
+  SettingState state;
+  state.values = ReadSettings(store, game);
+  state.has_game = !game.empty();
+  state.scope = game.empty() ? Scope::Global : Scope::PerGame;
+  return state.Get(id);
 }
 
 int Checked(QButtonGroup* group)
@@ -100,10 +93,8 @@ int main(int argc, char** argv)
   // ---- Qt to VR: Background Chroma Key in Qt; the VR menu has it, and Key Colour shows on both ----
   SettingsPage display(&bridge, {MenuSection::General, MenuSection::Display});
   display.show();
-  MenuController menu(store);
-  MenuContext ctx;
-  ctx.console = Console::PS2;
-  menu.Open(ctx);
+  SharedMenu::HostState vr_host;
+  vr_host.console = Console::PS2;
   CHECK(!display.IsRowShown(SettingId::KeyColor));
   {
     QButtonGroup* background = display.FindChoices(SettingId::Background);
@@ -113,37 +104,31 @@ int main(int argc, char** argv)
   Pump();
   CHECK(store.GetInt(Keys::kBackground, -1) == Keys::kBackgroundChromaKey);
   CHECK(display.IsRowShown(SettingId::KeyColor));
-  menu.Refresh();
-  CHECK(menu.State().settings.Get(SettingId::Background) == Keys::kBackgroundChromaKey);
-  menu.GoTo(MenuTab::Settings);
-  menu.MutableState().section = MenuSection::Display;
-  // PSXR host3d: the Graphics list starts with the 3D rows; scrolled down to Key Colour.
-  bool vr_key_row = false;
-  float& scroll = menu.MutableState().scroll[static_cast<std::size_t>(MenuSection::Display)];
-  for (scroll = 0.0f; scroll < 4000.0f && !vr_key_row; scroll += 20.0f)
-    for (const MenuWidget& w : VrMenu::Layout(menu.State()))
-      vr_key_row = vr_key_row || (w.item == MenuItem::Setting && w.index == static_cast<int>(SettingId::KeyColor));
-  scroll += 100.0f; // the whole row in view, not clipped at the list's edge
-  CHECK(vr_key_row);
+  CHECK(VrValue(store, SettingId::Background) == Keys::kBackgroundChromaKey);
   // Passthrough is not offered where the runtime has none: its button is hidden.
   CHECK(!display.FindChoices(SettingId::Background)->button(1)->isVisibleTo(&display));
 
-  // ---- VR to Qt: Key Colour Blue in the VR menu; the Qt button follows ----
-  Click(menu, MenuItem::Setting, static_cast<int>(SettingId::KeyColor), 0.5f);
-  CHECK(store.GetInt(Keys::kKeyColor, -1) == Keys::kKeyColorBlue);
+  // ---- Store to Qt: Key Colour Blue (the shared menu has no Key Colour row yet); the Qt button follows ----
+  WriteSetting(store, SettingId::KeyColor, Keys::kKeyColorBlue, Scope::Global, {});
   Pump();
   CHECK(Checked(display.FindChoices(SettingId::KeyColor)) == 1);
   // Menu Pauses Game off in the VR menu: the Qt checkbox follows; on again in Qt.
-  menu.MutableState().section = MenuSection::General;
-  Click(menu, MenuItem::Setting, static_cast<int>(SettingId::MenuPausesGame));
+  {
+    std::vector<SharedMenu::Event> events;
+    SharedMenu::SetSetting(store, vr_host, 0, FrameXr::Menu::Id::MenuPausesGame, 0, &events);
+    CHECK(events.size() == 1 && events[0].setting == SettingId::MenuPausesGame);
+  }
   Pump();
   auto* pauses = qobject_cast<QAbstractButton*>(display.FindControl(SettingId::MenuPausesGame));
   CHECK(pauses && !pauses->isChecked());
   pauses->click();
   Pump();
   CHECK(store.GetBool(Keys::kMenuPausesGame, false));
-  menu.Refresh();
-  CHECK(menu.State().settings.IsOn(SettingId::MenuPausesGame));
+  {
+    FrameXr::Menu::MenuModel model;
+    SharedMenu::BuildModel(store, vr_host, 0, &model);
+    CHECK(model.menu_pauses_game);
+  }
 
   // ---- A slider: Distance from the store shows in Qt; moved in Qt, the VR menu has it ----
   SettingsPage position(&bridge, {MenuSection::Screen});
@@ -155,8 +140,7 @@ int main(int argc, char** argv)
   if (distance)
     distance->setValue(35);
   Pump();
-  menu.Refresh();
-  CHECK(std::abs(menu.State().settings.Get(SettingId::Distance) - 4.0) < 1e-6);
+  CHECK(std::abs(VrValue(store, SettingId::Distance) - 4.0) < 1e-6);
 
   // ---- Per-Game in Qt: the game's own value, the VR menu reads it for that game ----
   {
@@ -166,12 +150,7 @@ int main(int argc, char** argv)
     position.SetContext(state, "SLUS-20946");
     position.FindChoices(SettingId::AspectRatio)->button(2)->click();
     Pump();
-    MenuController game_menu(store);
-    MenuContext game_ctx;
-    game_ctx.game = "SLUS-20946";
-    game_ctx.console = Console::PS2;
-    game_menu.Open(game_ctx);
-    const SettingValues v = game_menu.State().settings.values;
+    const SettingValues v = ReadSettings(store, "SLUS-20946");
     CHECK(v.own.test(static_cast<std::size_t>(SettingId::AspectRatio)));
     CHECK(v.game[static_cast<std::size_t>(SettingId::AspectRatio)] == Keys::kAspectWide);
     CHECK(v.global[static_cast<std::size_t>(SettingId::AspectRatio)] == Keys::kAspectRatioDefault);
@@ -201,56 +180,22 @@ int main(int argc, char** argv)
     Pump();
     CHECK(edit.FindButton(In::PadTarget::Cross)->text() == QStringLiteral("B"));
     CHECK(edit.FindButton(In::PadTarget::Circle)->text() == QStringLiteral("A"));
-    // The VR menu's Edit Controls shows it.
-    MenuController vr(store);
-    Controls::ControlsPage page(store);
-    MenuContext c;
-    c.console = Console::PS2;
-    vr.Open(c);
-    page.Open(c, &vr.MutableState());
-    const auto binding = [&](In::PadTarget t) {
-      for (const MenuEditChip& chip : vr.State().edit.chips)
-      {
-        if (chip.target == static_cast<int>(t))
-          return chip.binding;
-      }
-      return std::string("?");
-    };
-    CHECK(binding(In::PadTarget::Cross) == "B");
-    // Share Buttons on in Qt: the VR menu's switch is on, and a press adds.
+    CHECK(Controls::CurrentBindings(store, Profile::Frame, Console::PS2, {})[In::PadTarget::Cross] ==
+          std::vector<In::Source>{*In::FindSource(In::Profile::Frame, "B")});
+    // Share Buttons on in Qt: the store has it, and a press adds.
     auto* share = qobject_cast<QAbstractButton*>(
         edit.findChild<SettingsPage*>()->FindControl(SettingId::ShareButtons));
     CHECK(share && !share->isChecked());
     share->click();
     Pump();
     CHECK(store.GetBool(Keys::kShareButtons, false));
-    vr.Refresh();
-    CHECK(vr.State().settings.IsOn(SettingId::ShareButtons));
+    CHECK(VrValue(store, SettingId::ShareButtons) != 0.0);
     edit.Choose(In::PadTarget::Cross, "A");
     Pump();
     CHECK(edit.FindButton(In::PadTarget::Cross)->text() == QStringLiteral("B or A"));
     CHECK(edit.FindButton(In::PadTarget::Circle)->text() == QStringLiteral("A"));
-    // VR to Qt: the VR menu's Edit Controls listens for Square, Right Bumper is pressed.
-    page.Refresh(&vr.MutableState());
-    vr.GoTo(MenuTab::Controls);
-    bool changed = false;
-    for (const MenuEvent& e : Click(vr, MenuItem::EditControls, -1))
-      page.Handle(e, &vr.MutableState(), &changed);
-    int square = -1;
-    for (std::size_t i = 0; i < vr.State().edit.chips.size(); ++i)
-    {
-      if (vr.State().edit.chips[i].target == static_cast<int>(In::PadTarget::Square))
-        square = static_cast<int>(i);
-    }
-    for (const MenuEvent& e : Click(vr, MenuItem::EditChip, square))
-      page.Handle(e, &vr.MutableState(), &changed);
-    CHECK(page.IsListening());
-    In::ControllerState pads;
-    page.Update(pads, 0.01f, false, &vr.MutableState(), &changed);
-    pads.right.buttons = In::Bit(In::kBumper);
-    page.Update(pads, 0.01f, false, &vr.MutableState(), &changed);
-    Pump();
-    CHECK(edit.FindButton(In::PadTarget::Square)->text() == QStringLiteral("X or Right Bumper"));
+    // (VR to Qt, the VR menu's Edit Controls listening: back with Edit Controls in the shared
+    // menu, PLAN-2 step 3.)
     // Quest's PSP table in Qt.
     edit.SetTable(In::Profile::Quest, In::PadFamily::Psp);
     Pump();

@@ -1,0 +1,39 @@
+--- a/src/common/game_system.h
++++ b/src/common/game_system.h
+@@ -29,4 +29,36 @@
+     }
+ }
+ 
++/// The VR menu's Games tab: a chip's name.
++constexpr const char* FilterName(SystemFilter filter) {
++    switch (filter) {
++    case SystemFilter::N3DS:
++        return "3DS";
++    case SystemFilter::DS:
++        return "DS";
++    case SystemFilter::GBA:
++        return "GBA";
++    case SystemFilter::GB:
++        return "GB/GBC";
++    default:
++        return "All";
++    }
++}
++
++/// The VR menu's Games tab: a game's system on its tile.
++constexpr const char* GameSystemName(GameSystem system) {
++    switch (system) {
++    case GameSystem::DS:
++        return "DS";
++    case GameSystem::GBA:
++        return "GBA";
++    case GameSystem::GB: // owner 2026-12-09: short in the VR menu, full names in Qt
++        return "GB";
++    case GameSystem::GBC:
++        return "GBC";
++    default:
++        return "3DS";
++    }
++}
++
+ } // namespace Common

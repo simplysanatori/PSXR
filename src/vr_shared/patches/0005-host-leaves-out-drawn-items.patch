@@ -1,0 +1,136 @@
+--- a/frame_xr/menu/tab_menu.cpp
++++ b/frame_xr/menu/tab_menu.cpp
+@@ -3851,6 +3859,9 @@
+         const float x = c.x0 + static_cast<float>(i % kColumns) * (tw + gap);
+         const float ty = y + static_cast<float>(i / kColumns) * (th + gap);
+         const Rect r{x, ty, x + tw, ty + th};
++        if (HostLeavesOut(tiles[i].id, model.core)) { // its place stays empty
++            continue;
++        }
+         const bool enabled = tiles[i].id != Id::QuickLoad || model.quick_load_available;
+         kit.Tile(r, tiles[i].style, tiles[i].icon, LabelFor(tiles[i].id),
+                  StateOf(view, {tiles[i].id}, enabled));
+@@ -4807,18 +4818,22 @@
+         edit.y1 = edit.y0 + kControlH;
+         const int hover = view.hover.id == Id::ControlsPage ? view.hover.index : -1;
+         const int pressed = view.pressed.id == Id::ControlsPage ? view.pressed.index : -1;
+-        kit.Clip(one_section ? pane : list);
+-        kit.Segmented(seg, pages, model.controls_page, hover, pressed);
+-        kit.Clip(list);
+-        const auto pe = kit.SegmentEdges(seg, pages);
+-        for (int i = 0; i < static_cast<int>(pages.size()); i++) {
+-            AddHit({pe[static_cast<std::size_t>(i)], seg.y0, pe[static_cast<std::size_t>(i + 1)],
+-                    seg.y1},
+-                   {Id::ControlsPage, i}, one_section ? pane : list);
+-        }
+-        kit.Button(edit, ButtonStyle::Tonal, Sym::kEdit, LabelFor(Id::EditControls),
+-                   StateOf(view, {Id::EditControls}));
+-        AddHit(edit, {Id::EditControls}, list);
++        if (!HostLeavesOut(Id::ControlsPage, model.core)) {
++            kit.Clip(one_section ? pane : list);
++            kit.Segmented(seg, pages, model.controls_page, hover, pressed);
++            kit.Clip(list);
++            const auto pe = kit.SegmentEdges(seg, pages);
++            for (int i = 0; i < static_cast<int>(pages.size()); i++) {
++                AddHit({pe[static_cast<std::size_t>(i)], seg.y0,
++                        pe[static_cast<std::size_t>(i + 1)], seg.y1},
++                       {Id::ControlsPage, i}, one_section ? pane : list);
++            }
++        }
++        if (!HostLeavesOut(Id::EditControls, model.core)) {
++            kit.Button(edit, ButtonStyle::Tonal, Sym::kEdit, LabelFor(Id::EditControls),
++                       StateOf(view, {Id::EditControls}));
++            AddHit(edit, {Id::EditControls}, list);
++        }
+     }
+     const auto visible = [&list](const Rect& r) { return r.y1 > list.y0 && r.y0 < list.y1; };
+     // Touchpad: a label and its two choices; AzaharFrame menuux: under them one line saying what
+@@ -4832,6 +4847,9 @@
+         if (!shared) {
+             right = c.x1;
+         }
++        if (HostLeavesOut(id, model.core)) { // no height: the next row takes its place
++            return Rect{c.x0 - 12.0f, y0, right + 12.0f, y0};
++        }
+         const Rect row{c.x0 - 12.0f, y0, right + 12.0f, y0 + kControlH + 8.0f};
+         const Lock lock = model.locked[static_cast<std::size_t>(id)];
+         const bool enabled = lock == Lock::None;
+@@ -4907,6 +4925,9 @@
+     // AzaharFrame kiugyro: C-Stick at Edge (AzaharFrame kiu) is shelved: no row (Gyro Aim
+     // replaces it; AZAHARFRAME_CSTICK_EDGE=1 brings back its behaviour, not its row).
+     const auto switch_half = [&](Id id, const Rect& half, bool on) {
++        if (HostLeavesOut(id, model.core)) {
++            return;
++        }
+         const Lock lock = model.locked[static_cast<std::size_t>(id)];
+         const bool enabled = lock == Lock::None;
+         const State st = StateOf(view, {id}, enabled);
+@@ -4926,6 +4947,9 @@
+     Rect open_anchor{};
+     int open_selected = 0;
+     const auto menu_row = [&](Id id, float y0, int value) {
++        if (HostLeavesOut(id, model.core)) {
++            return Rect{c.x0 - 12.0f, y0, c.x1 + 12.0f, y0};
++        }
+         const Rect row{c.x0 - 12.0f, y0, c.x1 + 12.0f, y0 + kControlH + 8.0f};
+         const Lock lock = model.locked[static_cast<std::size_t>(id)];
+         const bool enabled = lock == Lock::None;
+--- a/frame_xr/menu/games_tab.cpp
++++ b/frame_xr/menu/games_tab.cpp
+@@ -161,11 +161,13 @@
+             out.push_back({Id::GameChip, static_cast<int>(chip)});
+         }
+     }
+-    if (m.search.empty()) {
++    if (m.search.empty() && !HostLeavesOut(Id::GamesSearch, CoreCaps{})) {
+         out.push_back({Id::GamesSearch});
+     }
+     out.push_back({Id::GamesSort});
+-    out.push_back({Id::GamesAddFolder});
++    if (!HostLeavesOut(Id::GamesAddFolder, CoreCaps{})) {
++        out.push_back({Id::GamesAddFolder});
++    }
+     return out;
+ }
+ 
+@@ -506,7 +508,8 @@
+     if (g.two_screens) {
+         DrawPill(kit, g, r, tile_rgb, running, op);
+     }
+-    if (pointed) {
++    const bool options_shown = !HostLeavesOut(Id::GameOptions, CoreCaps{});
++    if (pointed && options_shown) {
+         const float cx = r.x1 - kMarkAt, cy = r.y0 + kMarkAt;
+         MarkCircle(kit, cx, cy, kOptionsR);
+         kit.StateLayer({cx - kOptionsR, cy - kOptionsR, cx + kOptionsR, cy + kOptionsR}, kOptionsR,
+@@ -516,9 +519,11 @@
+         }
+     }
+     const Rect o{r.x1 - kOptionsTarget, r.y0, r.x1, r.y0 + kOptionsTarget};
+-    AddHit(o, options, clip);
+-    anchors.push_back({Id::GameOptions, o.x0, std::max(o.y0, clip.y0), Lock::None, index, o.Cx(),
+-                       "Options"});
++    if (options_shown) {
++        AddHit(o, options, clip);
++        anchors.push_back({Id::GameOptions, o.x0, std::max(o.y0, clip.y0), Lock::None, index,
++                           o.Cx(), "Options"});
++    }
+     if (menu_open) {
+         games_menu_at_ = o;
+     }
+@@ -643,11 +648,13 @@
+             FocusRing(kit, r, kRoundR);
+         }
+     };
+-    if (!searching) {
++    if (!searching && !HostLeavesOut(Id::GamesSearch, CoreCaps{})) {
+         round(Id::GamesSearch, kSearchCx);
+     }
+     round(Id::GamesSort, kSortCx);
+-    round(Id::GamesAddFolder, kAddFolderCx);
++    if (!HostLeavesOut(Id::GamesAddFolder, CoreCaps{})) {
++        round(Id::GamesAddFolder, kAddFolderCx);
++    }
+ 
+     // ---- Count line ----
+     const auto shown = GamesShown(m, view.games);

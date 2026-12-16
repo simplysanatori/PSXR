@@ -1,0 +1,733 @@
+// SPDX-FileCopyrightText: 2026 PSXR contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// PSXR next: Azahar VR's MenuPanel (src/frame_xr/menu_panel.cpp, c00087c07), the parts PSXR's
+// rows use, function by function. Left out with the rows they serve: the Mods, Homebrew and
+// Angel's Aim tabs, Edit Controls (remap), the Controls tab's drawings, Optimize, the keyboard,
+// the menu sounds (PLAN-2: later).
+
+#include "vr/shared_menu/menu_panel.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+
+#include "frame_xr/menu/games_tab.h"
+#include "frame_xr/menu/md3.h"
+#include "vr/log.h"
+
+namespace PSXR::VR::SharedMenu {
+
+namespace {
+
+using Menu::Id;
+using Menu::Target;
+
+constexpr float kPress = 0.55f, kLetGo = 0.40f; ///< trigger hysteresis (Azahar's)
+constexpr float kTooltipRest = 0.6f;            ///< seconds (Azahar's, owner option A)
+
+constexpr const char* kTabNames[] = {"Main",     "Position", "Stats",    "Controls",
+                                     "Mods",     "Homebrew", "Settings", "Games"};
+static_assert(std::size(kTabNames) == static_cast<std::size_t>(Menu::Tab::Count));
+
+} // namespace
+
+// MenuPanel::Shared: what the drawing thread and the XR thread share.
+struct Panel::Shared {
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool quit = false;
+    bool job = false;
+    uint64_t job_seq = 0;
+    Menu::MenuModel job_model;
+    Menu::MenuView job_view;
+    uint64_t done_seq = 0;
+    std::vector<uint32_t> pixels;
+    Menu::MenuLayout layout;
+};
+
+Panel::Panel(SettingsStore& store_, float px_per_dp_)
+    : store{store_}, px_per_dp{px_per_dp_},
+      tex_w{static_cast<int>(std::lround(Menu::kPanelW * px_per_dp_))},
+      tex_h{static_cast<int>(std::lround(Menu::kPanelH * px_per_dp_))},
+      shared{std::make_unique<Shared>()} {
+    worker = std::thread([this] { Worker(); });
+}
+
+Panel::~Panel() {
+    {
+        std::scoped_lock lock{shared->mutex};
+        shared->quit = true;
+    }
+    shared->cv.notify_all();
+    if (worker.joinable()) {
+        worker.join();
+    }
+}
+
+// MenuPanel::Open, then Resume.
+void Panel::Open(const Fx::Posef& at, float width, Menu::Tab tab) {
+    pose = at;
+    width_m = width;
+    open = true;
+    view.tab = tab;
+    view.page = Menu::Page::Tabs;
+    // Per-Game every time the menu opens (Azahar's owner rule); BuildModel makes it Global when
+    // no game runs.
+    scope = Menu::OpeningScope(true);
+    view.hover = view.pressed = {};
+    view.open_menu = view.tooltip = view.dragging = Id::None;
+    view.tooltip_index = -1;
+    // Resume
+    press_hand = -1;
+    rest_id = Id::None;
+    view.pressed = {};
+    bar_press.End();
+    list_drag.Cancel();
+    stick_scroll.Reset();
+    // Buttons held from opening (Menu, a trigger, B) click nothing until let go.
+    a_down = b_down = true;
+    trigger_down = {true, true};
+    posted_any = false;
+    open_seq = posted + 1;
+    places_logged.clear();
+    VR_LOG_INFO("menu: opened on the %s tab", kTabNames[static_cast<int>(tab)]);
+}
+
+// MenuPanel::Close.
+void Panel::Close() {
+    if (!open) {
+        return;
+    }
+    open = false;
+    view.open_menu = view.dragging = Id::None;
+    press_hand = -1;
+    bar_press.End();
+    list_drag.Cancel();
+    VR_LOG_INFO("menu: closed");
+}
+
+// MenuPanel::Click, for PSXR's rows and actions.
+void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
+    const auto ask = [events](Action a, int index = 0) { events->push_back({a, index, {}, {}}); };
+    // A click anywhere but on the open menu's items closes it (and does nothing else).
+    if (view.open_menu != Id::None) {
+        const Id menu = view.open_menu;
+        view.open_menu = Id::None;
+        if (t.id == menu && t.index >= 0) {
+            if (menu == Id::ScopeMore && t.index == 0) {
+                for (const Id id : Menu::GameValueRows(model, view.tab, view.section,
+                                                       view.mods_segment)) {
+                    UseGlobal(store, host, id, events);
+                }
+            } else if (menu == Id::GamesSort) {
+                view.games.sort = static_cast<Menu::GamesSort>(t.index);
+            } else if (menu == Id::GameOption) {
+                GamesAction(t.index, events);
+            } else {
+                SetSetting(store, host, scope, menu, t.index, events);
+            }
+        }
+        return;
+    }
+    if (t.index == Menu::kLabelIndex || t.index == Menu::kMenuAreaIndex) {
+        return;
+    }
+    if (t.id == Id::TabButton) {
+        VR_LOG_INFO("menu: %s tab",
+                    kTabNames[std::clamp(t.index, 0, static_cast<int>(std::size(kTabNames)) - 1)]);
+    } else {
+        VR_LOG_INFO("menu: %s%s", Menu::LabelFor(t.id).c_str(),
+                    t.index >= 0 ? (" (" + std::to_string(t.index) + ")").c_str() : "");
+    }
+    if (GamesClick(t, host, events)) {
+        return;
+    }
+    switch (t.id) {
+    case Id::TabButton:
+        view.tab = static_cast<Menu::Tab>(t.index);
+        view.page = Menu::Page::Tabs;
+        break;
+    case Id::Continue:
+        ask(Action::Continue);
+        break;
+    case Id::QuickSave:
+        ask(Action::QuickSave);
+        break;
+    case Id::QuickLoad:
+        ask(Action::QuickLoad);
+        break;
+    case Id::SaveState:
+        view.page = Menu::Page::SaveSlots;
+        break;
+    case Id::LoadState:
+        view.page = Menu::Page::LoadSlots;
+        break;
+    case Id::SlotsBack:
+        view.page = Menu::Page::Tabs;
+        break;
+    case Id::Slot:
+        ask(view.page == Menu::Page::SaveSlots ? Action::SaveSlot : Action::LoadSlot, t.index);
+        view.page = Menu::Page::Tabs;
+        break;
+    case Id::UseGlobal:
+        if (t.index > 0 && t.index < Menu::kIdCount) {
+            UseGlobal(store, host, static_cast<Id>(t.index), events);
+        }
+        break;
+    case Id::Screenshot:
+        ask(Action::Screenshot);
+        break;
+    case Id::Restart:
+        ask(Action::Restart);
+        break;
+    case Id::SwitchToFlat:
+        ask(Action::SwitchToFlat);
+        break;
+    case Id::CloseGame:
+        ask(Action::CloseGame);
+        break;
+    case Id::Scope: // the scope toggle (Global, Per-Game)
+        if (t.index >= 0) {
+            scope = std::clamp(t.index, 0, 1);
+            VR_LOG_INFO("menu: scope: %s", scope ? "Per-Game" : "Global");
+        }
+        break;
+    case Id::ScopeMore: // ⋮: Use Global Values for All
+        view.open_menu = Id::ScopeMore;
+        break;
+    case Id::SettingsSection:
+        if (t.index >= 0 && t.index < static_cast<int>(Menu::SettingsSection::Count) &&
+            static_cast<Menu::SettingsSection>(t.index) != view.section) {
+            view.section = static_cast<Menu::SettingsSection>(t.index);
+            view.scroll[static_cast<std::size_t>(Menu::Tab::Settings)] = 0.0f;
+        }
+        break;
+    case Id::MenuPausesGame: // a switch
+        SetSetting(store, host, scope, t.id, model.menu_pauses_game ? 0 : 1, events);
+        break;
+    case Id::Synthetic3d: // a segmented row: the choice's index
+        if (t.index >= 0) {
+            SetSetting(store, host, scope, t.id, t.index, events);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+// MenuPanel::GamesClick: the Games tab's part of Click; whether it was its own.
+bool Panel::GamesClick(Target t, const HostState&, std::vector<Event>* events) {
+    Menu::GamesView& v = view.games;
+    switch (t.id) {
+    case Id::TabButton:
+        if (t.index == static_cast<int>(Menu::Tab::Games)) {
+            Menu::GamesOpened(model.games, v);
+        }
+        return false;
+    case Id::GameTile:
+    case Id::GameOptions: // of the game as drawn, whatever the list is by now
+        if (layout.games && t.index >= 0 &&
+            t.index < static_cast<int>(layout.games->games.size())) {
+            v.menu_game = layout.games->games[static_cast<std::size_t>(t.index)].path;
+            v.menu_item = 0;
+            v.menu_covers = false;
+            if (t.id == Id::GameOptions) {
+                view.open_menu = Id::GameOption;
+            } else {
+                GamesAction(static_cast<int>(Menu::GameAction::Play), events);
+            }
+        }
+        return true;
+    case Id::GameChip: {
+        const auto chip = static_cast<Common::SystemFilter>(t.index);
+        v.chip = chip == v.chip && !model.games.search.empty() ? Common::SystemFilter::All : chip;
+        return true;
+    }
+    case Id::GamesSort:
+        view.open_menu = Id::GamesSort;
+        v.menu_item = static_cast<int>(v.sort);
+        return true;
+    default:
+        return false;
+    }
+}
+
+// MenuPanel::GamesAction: an item of a tile's Options. PSXR has Play only (no covers or
+// favourites yet: menu_rows.cpp LeftOutRows).
+void Panel::GamesAction(int item, std::vector<Event>* events) {
+    if (static_cast<Menu::GameAction>(item) != Menu::GameAction::Play) {
+        return;
+    }
+    const std::string& path = view.games.menu_game;
+    events->push_back({path == model.games.running ? Action::Continue : Action::PlayGame, 0, path,
+                       {}});
+}
+
+// MenuPanel::GamesTitleScroll: the pointed at tile's cut title.
+void Panel::GamesTitleScroll(float dt) {
+    Menu::GamesView& v = view.games;
+    Target at{};
+    if (view.tab == Menu::Tab::Games && view.open_menu == Id::None) {
+        at = v.focus.shown ? Menu::GamesFocused(model, view) : view.hover;
+    }
+    if (at.id == Id::GameOptions) {
+        at.id = Id::GameTile;
+    }
+    games_pointed_s = at == games_pointed ? games_pointed_s + dt : 0.0f;
+    games_pointed = at;
+    v.title_scroll = 0.0f;
+    for (const auto& [index, overflow] : layout.cut_titles) {
+        if (at == Target{Id::GameTile, index}) {
+            v.title_scroll = Menu::TitleScroll(games_pointed_s, overflow);
+        }
+    }
+}
+
+// MenuPanel::GamesInput: before the press, the left stick and the D-pad move the Games tab's
+// focus and A presses it. Returns whether A was the focus's.
+bool Panel::GamesInput(const Fx::InputFrame& in, bool enabled, bool on_panel, float x, float y,
+                       bool a_edge, const HostState& host, std::vector<Event>* events) {
+    namespace Focus = Menu::Focus;
+    Menu::GamesView& v = view.games;
+    // Another list, chip, sort or search: the focus stays on its game
+    if (!(model.games == games_seen) || v.chip != games_view_seen.chip ||
+        v.sort != games_view_seen.sort) {
+        Menu::GamesChanged(model.games, v);
+        if (v.chip != games_view_seen.chip || v.sort != games_view_seen.sort ||
+            model.games.search != games_seen.search) {
+            view.scroll[static_cast<std::size_t>(Menu::Tab::Games)] = 0.0f;
+        }
+        games_seen = model.games;
+        games_view_seen = v;
+    }
+    enabled = enabled && view.tab == Menu::Tab::Games &&
+              model.notice.kind == Menu::ModsDialogKind::None;
+    const bool x_edge = enabled && in.x && !games_x_down;
+    games_x_down = in.x;
+    const Focus::Dir dpad = !enabled        ? Focus::Dir::None
+                            : in.dpad_up    ? Focus::Dir::Up
+                            : in.dpad_down  ? Focus::Dir::Down
+                            : in.dpad_left  ? Focus::Dir::Left
+                            : in.dpad_right ? Focus::Dir::Right
+                                            : Focus::Dir::None;
+    const Focus::Dir dir = games_dir.Update(enabled, dpad, in.hand[0].stick.x, in.hand[0].stick.y,
+                                            in.time_ns);
+    if (!enabled) {
+        return false;
+    }
+    if (dir != Focus::Dir::None) {
+        Menu::GamesMove(dir, model, view, layout);
+        games_x = x;
+        games_y = y;
+        games_shown = on_panel;
+        return false;
+    }
+    if (!v.focus.shown) {
+        return false;
+    }
+    // The beam moved, or came onto the panel: it points again
+    constexpr float kMoved = 16.0f; // dp, over a hand's trembling
+    if (on_panel && (!games_shown || std::hypot(x - games_x, y - games_y) > kMoved)) {
+        v.focus.shown = false;
+        return false;
+    }
+    if (!on_panel) {
+        games_shown = false;
+    }
+    if (x_edge && model.games.list == layout.games && view.open_menu == Id::None) { // Options
+        if (const Target t = Menu::GamesFocused(model, view); t.id == Id::GameTile) {
+            Click({Id::GameOptions, t.index}, host, events);
+        }
+        return a_edge;
+    }
+    if (!a_edge || model.games.list != layout.games) {
+        return a_edge;
+    }
+    const Target t = Menu::GamesFocused(model, view);
+    if (t.id != Id::None) {
+        Click(t, host, events);
+    }
+    return true;
+}
+
+// MenuPanel::Frame's tooltip: a beam resting on a setting.
+void Panel::Tooltip(Target hover, float dt) {
+    const Target rests = view.tab == Menu::Tab::Games && view.games.focus.shown
+                             ? Menu::GamesFocused(model, view) // its focus rests too
+                             : hover;
+    const Id rest = rests.id;
+    const bool indexed = rest == Id::GameTile || rest == Id::GameOptions ||
+                         rest == Id::UseGlobal || rest == Id::Scope || Menu::HasOptionTips(rest);
+    const int rest_idx = indexed ? rests.index : -1;
+    if (rest != rest_id || rest_idx != rest_index) {
+        rest_id = rest;
+        rest_index = rest_idx;
+        rest_s = 0.0f;
+        view.tooltip = Id::None;
+        view.tooltip_index = -1;
+    } else if (rest != Id::None && view.pressed.id == Id::None) {
+        rest_s += dt;
+        bool row_text = false;
+        if (rest == Id::GameTile || rest == Id::GameOptions || rest == Id::UseGlobal) {
+            row_text = true;
+        } else if (rest == Id::Scope) {
+            row_text = rest_idx == 1 && model.scope == 1 &&
+                       model.locked[static_cast<std::size_t>(Id::Scope)] == Menu::Lock::None;
+        } else if (Menu::HasOptionTips(rest)) {
+            row_text = rest_idx >= 0 ? !Menu::ExplainOption(rest, rest_idx).empty()
+                                     : !Menu::ExplainFor(rest).empty();
+        }
+        const bool has_text =
+            row_text || (!indexed && !Menu::ExplainFor(rest, model.core).empty()) ||
+            model.locked[static_cast<std::size_t>(rest)] != Menu::Lock::None;
+        if (rest_s >= kTooltipRest && has_text) {
+            view.tooltip = rest;
+            view.tooltip_index = rest_idx;
+        }
+    }
+    if (view.pressed.id != Id::None) {
+        view.tooltip = Id::None;
+        view.tooltip_index = -1;
+    }
+}
+
+// MenuPanel::Frame.
+std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in, bool have_input,
+                                int64_t now_ns, Output* out) {
+    std::vector<Event> events;
+    if (!open) {
+        return events;
+    }
+    const float dt =
+        last_ns ? std::min(0.1f, static_cast<float>(now_ns - last_ns) * 1e-9f) : 0.0f;
+    last_ns = now_ns;
+    BuildModel(store, host, scope, &model);
+    if (!Menu::TabShown(view.tab, model)) { // a tab that went (the game ended): the first one
+        const auto tabs = Menu::RailTabs(model);
+        view.tab = tabs.empty() ? Menu::Tab::Settings : tabs.front();
+    }
+
+    // ---- The beams ----
+    const Fx::PanelQuad quad{pose, width_m, Height(), true};
+    std::array<Fx::QuadHit, 2> hit{};
+    std::array<bool, 2> edge{};
+    for (int h = 0; h < 2; h++) {
+        const auto& hand = in.hand[static_cast<std::size_t>(h)];
+        const bool down = have_input && hand.trigger > (trigger_down[h] ? kLetGo : kPress);
+        edge[h] = down && !trigger_down[h];
+        trigger_down[h] = down;
+        if (have_input && hand.active) {
+            hit[h] = Fx::IntersectQuad(Fx::RayFromPose(hand.aim), quad);
+        }
+        if (edge[h] && hit[h].in_bounds) {
+            active_hand = h;
+        }
+        if (hit[h].in_bounds) {
+            out->ends[static_cast<std::size_t>(h)] = hit[h].point_world;
+        }
+    }
+    out->active_hand = active_hand;
+    int p = -1;
+    if (press_hand >= 0) {
+        p = press_hand;
+    } else if (hit[active_hand].in_bounds) {
+        p = active_hand;
+    } else if (hit[1 - active_hand].in_bounds) {
+        p = 1 - active_hand;
+    }
+    Target hover{};
+    float x = 0.0f, y = 0.0f;
+    if (p >= 0 && hit[p].on_plane) {
+        x = hit[p].u * Menu::kPanelW;
+        y = hit[p].v * Menu::kPanelH;
+        if (hit[p].in_bounds) {
+            hover = layout.HitTest(x, y);
+        }
+    }
+    // A (right controller) clicks too, for the hand that points.
+    const bool a = have_input && in.a;
+    bool a_edge = a && !a_down;
+    a_down = a;
+    const bool b = have_input && in.b;
+    const bool b_edge = b && !b_down;
+    b_down = b;
+
+    // ---- The Games tab's focus ----
+    if (GamesInput(in, have_input && press_hand < 0, p >= 0 && hit[p].in_bounds, x, y, a_edge,
+                   host, &events)) {
+        a_edge = false;
+    }
+    if (view.games.focus.shown && view.tab == Menu::Tab::Games) {
+        hover = {}; // one or the other
+    }
+
+    // ---- Press, drag, release ----
+    // The list of the tab shown; another tab (or a click that moved it) stops a fling and a
+    // stick's build-up.
+    const auto list_scroll = [this]() -> float& {
+        return view.scroll[static_cast<std::size_t>(view.tab)];
+    };
+    if (view.tab != scroll_tab || list_scroll() != scroll_seen) {
+        scroll_tab = view.tab;
+        list_drag.Stop();
+        stick_scroll.Reset();
+    }
+    const bool can_scroll =
+        layout.max_scroll > 0.0f && !layout.scroll_locked && view.open_menu == Id::None;
+    const bool press_edge = press_hand < 0 && p >= 0 && (edge[p] || a_edge);
+    if (press_edge) {
+        list_drag.Stop(); // a press catches a coasting list
+    }
+    // A press in the list's empty space can drag it too
+    const bool on_list = press_edge && can_scroll && layout.bar.Valid() && hit[p].in_bounds &&
+                         layout.bar.list.Contains(x, y);
+    if (press_edge && hover.id == Id::Scrollbar && can_scroll && layout.bar.Valid()) {
+        // The thumb held (it follows the beam), or the track paged
+        press_hand = p;
+        view.pressed = hover;
+        list_scroll() = bar_press.Begin(layout.bar, list_scroll(), y);
+    } else if (press_edge && ((hover.id != Id::None && hover.id != Id::Scrollbar) || on_list)) {
+        press_hand = p;
+        view.pressed = hover;
+        press_s = 0.0f;
+        list_drag.Press(y, list_scroll(), press_s); // a press that moves scrolls the list
+        if (Menu::SliderFor(hover.id).max > 1.0f && hover.index != Menu::kLabelIndex &&
+            view.open_menu == Id::None) {
+            view.dragging = hover.id;
+        }
+    }
+    if (press_hand >= 0) {
+        press_s += dt;
+        if (bar_press.Active()) {
+            if (p == press_hand && hit[p].on_plane && layout.bar.Valid()) {
+                list_scroll() = bar_press.Update(layout.bar, list_scroll(), y, dt);
+            }
+        } else if (view.dragging != Id::None) {
+            const float t = layout.SliderAt(view.dragging, x);
+            if (t >= 0.0f) {
+                view.drag_t = t;
+            }
+        } else if (can_scroll && p == press_hand && hit[p].on_plane) {
+            // Dragged past the slop: the list follows the beam and nothing is clicked.
+            float s = list_scroll();
+            if (list_drag.Move(y, press_s, s, layout.max_scroll)) {
+                list_scroll() = s;
+                view.pressed = {};
+            }
+        }
+        const bool let_go = !trigger_down[press_hand] && !a_down; // both let go
+        if (let_go) {
+            if (bar_press.Active()) {
+                bar_press.End();
+            } else if (list_drag.Dragging()) {
+                // Let go while moving, it coasts on (no snapping to a row).
+            } else if (view.dragging != Id::None) {
+                const Menu::SliderRange r = Menu::SliderFor(view.dragging);
+                const float value =
+                    r.min + std::round(view.drag_t * (r.max - r.min) / r.step) * r.step;
+                SetSetting(store, host, scope, view.dragging, static_cast<int>(value), &events);
+                view.dragging = Id::None;
+            } else if (view.pressed.id != Id::None && hover == view.pressed) {
+                Click(hover, host, &events);
+            } else if (view.open_menu != Id::None && hover.id == Id::None) {
+                view.open_menu = Id::None; // pressed off the menu
+            }
+            list_drag.Release(press_s);
+            view.pressed = {};
+            press_hand = -1;
+        }
+    } else if (p < 0 && (edge[0] || edge[1] || a_edge) && view.open_menu != Id::None) {
+        view.open_menu = Id::None; // a click beside the panel closes a drop-down menu
+    }
+    if (bar_press.Active()) {
+        hover = {Id::Scrollbar}; // held, it stays wide wherever the beam is
+    } else if (list_drag.Dragging()) {
+        hover = {}; // no row lights up under a dragging beam
+    }
+    view.hover = hover;
+
+    // ---- B: back ----
+    if (b_edge) {
+        if (view.open_menu != Id::None) {
+            view.open_menu = Id::None;
+        } else if (view.page != Menu::Page::Tabs) {
+            view.page = Menu::Page::Tabs;
+        } else {
+            VR_LOG_INFO("menu: B continues the game");
+            Click({Id::Continue}, host, &events);
+        }
+    }
+
+    // ---- Sticks: scroll the list (list_scroll.h) ----
+    float sy = 0.0f;
+    if (have_input) {
+        for (const auto& hand : in.hand) {
+            if (view.tab == Menu::Tab::Games && &hand == &in.hand[0]) {
+                continue; // the left one moves its focus
+            }
+            if (std::fabs(hand.stick.y) > std::fabs(sy)) {
+                sy = hand.stick.y;
+            }
+        }
+    }
+    {
+        // Either stick; the further it is pushed the faster, and held over it speeds up. A
+        // held thumb or a dragged list has the scroll to itself; let go, the stick stops it.
+        float& s = list_scroll();
+        const bool can = layout.max_scroll > 0.0f && !layout.scroll_locked &&
+                         view.open_menu == Id::None && !bar_press.Active() &&
+                         !list_drag.Dragging();
+        if (can) {
+            const float view_h = layout.bar.Valid() ? layout.bar.list.H() : Menu::kPanelH * 0.6f;
+            s = stick_scroll.Update(sy, dt, s, layout.max_scroll, view_h, layout.scroll_step);
+            if (stick_scroll.Active()) {
+                list_drag.Stop();
+            }
+            s = list_drag.Coast(s, layout.max_scroll, dt);
+        } else {
+            stick_scroll.Reset();
+            if (layout.scroll_locked || view.open_menu != Id::None) {
+                list_drag.Stop();
+            }
+        }
+        s = std::clamp(s, 0.0f, layout.max_scroll);
+        if (view.tab == Menu::Tab::Games && can && !stick_scroll.Active() &&
+            !list_drag.Flinging() && press_hand < 0) { // rests on a row's edge
+            const float rest_at = Menu::GamesRestScroll(s, layout.max_scroll);
+            s += (rest_at - s) * std::min(1.0f, dt * 14.0f);
+            if (std::fabs(rest_at - s) < 0.5f) {
+                s = rest_at;
+            }
+        }
+        scroll_seen = s;
+    }
+
+    Tooltip(hover, dt);
+    GamesTitleScroll(dt);
+
+    // ---- A redraw when anything changed; the newest drawing ----
+    if (!posted_any || !(model == posted_model) || !(view == posted_view)) {
+        posted_any = true;
+        posted_model = model;
+        posted_view = view;
+        {
+            std::scoped_lock lock{shared->mutex};
+            shared->job = true;
+            shared->job_seq = ++posted;
+            shared->job_model = model;
+            shared->job_view = view;
+        }
+        shared->cv.notify_one();
+    }
+    {
+        std::scoped_lock lock{shared->mutex};
+        if (shared->done_seq != uploaded && !shared->pixels.empty()) {
+            uploaded = shared->done_seq;
+            front.swap(shared->pixels);
+            layout = shared->layout;
+            out->pixels = front.data();
+        }
+    }
+    out->shown = uploaded >= open_seq;
+    if (out->pixels && out->shown) {
+        LogPlaces();
+    }
+    return events;
+}
+
+// PSXR_MENU_PLACES=1 (test aid): every target's place on the panel (dp from its top left) as
+// drawn, once each time the page changes, for scripted beams in mock runs.
+void Panel::LogPlaces() {
+    static const bool wanted = std::getenv("PSXR_MENU_PLACES") != nullptr;
+    if (!wanted) {
+        return;
+    }
+    char page[96];
+    std::snprintf(page, sizeof page, "%d/%d/%d/%d/%.0f", static_cast<int>(view.tab),
+                  static_cast<int>(view.section), static_cast<int>(view.page),
+                  static_cast<int>(view.open_menu),
+                  view.scroll[static_cast<std::size_t>(view.tab)]);
+    if (places_logged == page) {
+        return;
+    }
+    places_logged = page;
+    for (const Menu::MenuLayout::Hit& h : layout.hits) {
+        VR_LOG_INFO("menu: places %s: %d,%d \"%s\" at %.0f,%.0f (%.0f-%.0f, %.0f-%.0f)", page,
+                    static_cast<int>(h.t.id), h.t.index,
+                    h.t.id == Id::TabButton
+                        ? kTabNames[std::clamp(h.t.index, 0, 7)]
+                        : Menu::LabelFor(h.t.id).c_str(),
+                    h.r.Cx(), (h.r.y0 + h.r.y1) * 0.5f, h.r.x0, h.r.x1, h.r.y0, h.r.y1);
+    }
+    for (const Menu::MenuLayout::SliderTrack& s : layout.sliders) {
+        VR_LOG_INFO("menu: places %s: slider %d \"%s\" track %.0f-%.0f", page,
+                    static_cast<int>(s.id), Menu::LabelFor(s.id).c_str(), s.x0, s.x1);
+    }
+}
+
+std::vector<Event> Panel::ClickForTest(const HostState& host, Target t) {
+    std::vector<Event> events;
+    BuildModel(store, host, scope, &model);
+    Click(t, host, &events);
+    BuildModel(store, host, scope, &model);
+    return events;
+}
+
+std::vector<uint32_t> Panel::DrawNow(Menu::MenuLayout* layout_out) const {
+    Menu::Kit kit(px_per_dp);
+    Menu::TabMenu menu;
+    frame_xr::ui::Canvas canvas;
+    canvas.Init(tex_w, tex_h);
+    kit.Begin(canvas);
+    menu.Draw(kit, model, view);
+    if (layout_out) {
+        *layout_out = menu.Layout();
+    }
+    return std::move(canvas.px);
+}
+
+// MenuPanel::Worker: draws what Frame posted, on its own thread (a drawing takes a few ms).
+void Panel::Worker() {
+    Menu::Kit kit(px_per_dp);
+    Menu::TabMenu menu;
+    frame_xr::ui::Canvas canvas;
+    bool logged = false;
+    while (true) {
+        Menu::MenuModel m;
+        Menu::MenuView v;
+        uint64_t seq;
+        {
+            std::unique_lock lock{shared->mutex};
+            shared->cv.wait(lock, [this] { return shared->quit || shared->job; });
+            if (shared->quit) {
+                return;
+            }
+            shared->job = false;
+            seq = shared->job_seq;
+            m = shared->job_model;
+            v = shared->job_view;
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        canvas.Init(tex_w, tex_h);
+        kit.Begin(canvas);
+        menu.Draw(kit, m, v);
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - t0)
+                            .count();
+        {
+            std::scoped_lock lock{shared->mutex};
+            shared->pixels.swap(canvas.px);
+            shared->layout = menu.Layout();
+            shared->done_seq = seq;
+        }
+        if (!logged) {
+            logged = true;
+            VR_LOG_INFO("menu: first drawing in %lld ms", static_cast<long long>(ms));
+        }
+    }
+}
+
+} // namespace PSXR::VR::SharedMenu

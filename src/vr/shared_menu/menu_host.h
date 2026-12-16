@@ -1,0 +1,80 @@
+// SPDX-FileCopyrightText: 2026 PSXR contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// PSXR next: the adapter between Azahar VR's shared menu and PSXR. It fills Azahar's MenuModel
+// from PSXR's settings store, the running game and its saves (Azahar's MenuPanel::BuildModel
+// does this for Azahar), and turns a row's new value into PSXR's setting (Azahar's SetSetting
+// and UseGlobal). The rows it fills are menu_rows.h's, no others.
+
+#pragma once
+
+#include <array>
+#include <string>
+#include <vector>
+
+#include "frame_xr/menu/tab_menu.h"
+#include "vr/menu/menu_settings.h"
+#include "vr/settings_store.h"
+#include "vr/stereo/three_d_caps.h"
+
+namespace PSXR::VR::SharedMenu {
+
+namespace Menu = FrameXr::Menu;
+
+constexpr int kSlots = 10; ///< Save State and Load State: two columns of five (Azahar's)
+
+/// What the shell does for a click (Azahar's MenuRequest, for PSXR's actions).
+enum class Action {
+    Continue,     ///< the menu closes
+    QuickSave,
+    QuickLoad,
+    SaveSlot,     ///< index: 1 to kSlots
+    LoadSlot,     ///< index: 1 to kSlots
+    Restart,
+    Screenshot,
+    CloseGame,
+    SwitchToFlat,
+    PlayGame,     ///< path
+    SettingChanged, ///< setting: already in the store
+};
+
+struct Event {
+    Action action = Action::Continue;
+    int index = 0;
+    std::string path;
+    UI::SettingId setting = UI::SettingId::None;
+};
+
+/// What the shell knows of the running game when the menu shows.
+struct HostState {
+    std::string game;  ///< the per-game key (serial or file name); "" no game runs
+    std::string title;
+    UI::Console console = UI::Console::None;
+    UI::Profile profile = UI::Profile::Frame;
+    bool can_flat = false;       ///< Switch to Flat has a host (the desktop)
+    bool passthrough_ok = false;
+    ThreeDCaps three_d;          ///< the running core's 3D
+    bool quick_save = false;     ///< the game's quick save is there
+    std::array<std::string, kSlots> slots; ///< each slot's time ("" empty)
+    Menu::GamesList games;
+    std::string running;         ///< the running game's path in `games`
+};
+
+/// Azahar's MenuPanel::BuildModel for PSXR: the rows of menu_rows.h, the scope (0 Global,
+/// 1 Per-Game), the saves and the games; which rows and tabs show (Capabilities::host_rows).
+void BuildModel(const SettingsStore& store, const HostState& host, int scope,
+                Menu::MenuModel* model);
+
+/// Azahar's MenuPanel::SetSetting for PSXR: `value` is the row's (a choice's index, a switch's
+/// 0 or 1, a slider's value); written for the scope. Adds SettingChanged.
+void SetSetting(SettingsStore& store, const HostState& host, int scope, Menu::Id id, int value,
+                std::vector<Event>* events);
+
+/// Azahar's MenuPanel::UseGlobal: the row's setting follows the global value again.
+void UseGlobal(SettingsStore& store, const HostState& host, Menu::Id id,
+               std::vector<Event>* events);
+
+/// The shared menu's CoreKind of a PSXR console.
+Menu::CoreCaps CapsFor(UI::Console console);
+
+} // namespace PSXR::VR::SharedMenu

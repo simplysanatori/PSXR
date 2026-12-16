@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-#include "vr/ui/ui_canvas.h"
+#include "frame_xr/ui/ui_canvas.h"
 
 namespace PSXR::VR::Png {
 

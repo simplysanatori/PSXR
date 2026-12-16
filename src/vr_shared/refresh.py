@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 PSXR contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Copies Azahar VR's VR menu into src/vr_shared, byte for byte, at Azahar's own paths.
+
+Desktop dev tool. Reads Azahar with `git show` only (its folders are never written).
+
+  refresh.py                      copy again at MANIFEST's commit, apply patches/, write MANIFEST
+  refresh.py --commit REV         the same from another Azahar commit
+  refresh.py --closure            the file list again too: menu/tab_menu.cpp and every file it
+                                  includes, as MANIFEST lists them (a .cpp for each .h of frame_xr)
+  refresh.py --check              copy nothing: fail if a file here is not Azahar's at MANIFEST's
+                                  commit with patches/ applied (the ctest check needs no Azahar)
+
+What is copied: frame_xr/menu/tab_menu.cpp's include closure inside frame_xr/ (and EXTRA_SOURCES,
+.cpp files named after no header), and the headers
+outside frame_xr/ it includes, except those the host supplies itself (HOST_HEADERS: PSXR's own
+are in src/vr/shared_menu/host/). Patches are applied in name order with `patch -p1` from this
+folder; PATCHES.md says why each one is there.
+"""
+
+import argparse
+import hashlib
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+MANIFEST = os.path.join(HERE, "MANIFEST")
+PATCHES = os.path.join(HERE, "patches")
+DEFAULT_AZAHAR = os.path.expanduser("~/Documents/Projects/AzaharVR/worktrees/rc3")
+DEFAULT_COMMIT = "c00087c07"
+ROOT_FILE = "frame_xr/menu/tab_menu.cpp"
+# Sources whose header has another name: gba_drawing.cpp defines what ds_drawing.h declares.
+EXTRA_SOURCES = ["frame_xr/menu/gba_drawing.cpp"]
+# Outside frame_xr/: the host's own versions (they name a host's consoles, product and settings).
+HOST_HEADERS = {
+    "common/alt_core_types.h",
+    "common/frame_product.h",
+    "common/game_system.h",
+    "common/console_group.h",
+}
+# What this tool writes besides the copies.
+OWN_FILES = {"MANIFEST", "PATCHES.md", "README.md", "refresh.py", "check_manifest.cmake",
+             "CMakeLists.txt"}
+INCLUDE = re.compile(rb'^\s*#\s*include\s+"([^"]+)"', re.M)
+
+
+def git_show(azahar, commit, path):
+    r = subprocess.run(["git", "-C", azahar, "show", f"{commit}:src/{path}"],
+                       capture_output=True)
+    return r.stdout if r.returncode == 0 else None
+
+
+def closure(azahar, commit):
+    seen = {}
+    todo = [ROOT_FILE] + EXTRA_SOURCES
+    while todo:
+        f = todo.pop()
+        if f in seen:
+            continue
+        data = git_show(azahar, commit, f)
+        if data is None:
+            continue
+        seen[f] = data
+        if not f.startswith("frame_xr/"):
+            continue  # the boundary: an outside header's own includes are the host's
+        for inc in INCLUDE.findall(data):
+            inc = inc.decode()
+            todo.append(inc)
+            if inc.startswith("frame_xr/") and inc.endswith(".h"):
+                cpp = inc[:-2] + ".cpp"
+                if git_show(azahar, commit, cpp) is not None:
+                    todo.append(cpp)
+    return sorted(f for f in seen if f not in HOST_HEADERS)
+
+
+def read_manifest():
+    entries, commit = [], None
+    if not os.path.exists(MANIFEST):
+        return entries, commit
+    for line in open(MANIFEST, encoding="utf-8"):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        path, c, sha_azahar, sha_here = line.split()[:4]
+        entries.append((path, c, sha_azahar, sha_here))
+        commit = commit or c
+    return entries, commit
+
+
+def sha256(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def patch_files():
+    if not os.path.isdir(PATCHES):
+        return []
+    return sorted(os.path.join(PATCHES, p) for p in os.listdir(PATCHES) if p.endswith(".patch"))
+
+
+def build_tree(azahar, commit, paths, out):
+    """Azahar's files under `out`, patches applied. Returns {path: azahar bytes}."""
+    originals = {}
+    for p in paths:
+        data = git_show(azahar, commit, p)
+        if data is None:
+            sys.exit(f"refresh: {p} is not in Azahar at {commit}")
+        originals[p] = data
+        dest = os.path.join(out, p)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(dest, "wb") as f:
+            f.write(data)
+    for patch in patch_files():
+        r = subprocess.run(["patch", "-p1", "--no-backup-if-mismatch", "-s", "-d", out, "-i",
+                            patch], capture_output=True, text=True)
+        if r.returncode != 0:
+            sys.exit(f"refresh: {os.path.basename(patch)} does not apply:\n{r.stdout}{r.stderr}")
+    return originals
+
+
+def shared_files_here():
+    found = []
+    for top in sorted(os.listdir(HERE)):
+        full = os.path.join(HERE, top)
+        if top in OWN_FILES or top == "patches" or top.startswith("."):
+            continue
+        if os.path.isdir(full):
+            for d, _, files in os.walk(full):
+                for name in files:
+                    found.append(os.path.relpath(os.path.join(d, name), HERE))
+        else:
+            found.append(top)
+    return sorted(found)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--azahar", default=DEFAULT_AZAHAR)
+    ap.add_argument("--commit")
+    ap.add_argument("--closure", action="store_true")
+    ap.add_argument("--check", action="store_true")
+    a = ap.parse_args()
+    entries, manifest_commit = read_manifest()
+    commit = a.commit or manifest_commit or DEFAULT_COMMIT
+    full = subprocess.run(["git", "-C", a.azahar, "rev-parse", "--short=9", commit],
+                          capture_output=True, text=True)
+    if full.returncode != 0:
+        sys.exit(f"refresh: no commit {commit} in {a.azahar}")
+    commit = full.stdout.strip()
+    paths = closure(a.azahar, commit) if (a.closure or not entries) else [e[0] for e in entries]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        originals = build_tree(a.azahar, commit, paths, tmp)
+        if a.check:
+            bad = 0
+            for p in paths:
+                want = open(os.path.join(tmp, p), "rb").read()
+                here = os.path.join(HERE, p)
+                if not os.path.exists(here) or open(here, "rb").read() != want:
+                    print(f"drifted: {p}")
+                    bad += 1
+            extra = sorted(set(shared_files_here()) - set(paths))
+            for p in extra:
+                print(f"not Azahar's (not in MANIFEST): {p}")
+            print(f"refresh --check: {len(paths)} files at {commit}, {bad} drifted, "
+                  f"{len(extra)} extra")
+            return 1 if bad or extra else 0
+        for p in shared_files_here():
+            if p not in paths:
+                os.remove(os.path.join(HERE, p))
+        lines = [
+            "# PSXR src/vr_shared: Azahar VR's VR menu, byte for byte at Azahar's own paths.",
+            "# Written by refresh.py; check_manifest.cmake (ctest vr_shared_manifest) fails on drift.",
+            "# Patched files: patches/ and PATCHES.md.",
+            "# path  azahar_commit  sha256_at_azahar  sha256_here",
+        ]
+        for p in paths:
+            data = open(os.path.join(tmp, p), "rb").read()
+            dest = os.path.join(HERE, p)
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            with open(dest, "wb") as f:
+                f.write(data)
+            lines.append(f"{p} {commit} {sha256(originals[p])} {sha256(data)}")
+        with open(MANIFEST, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        patched = sum(1 for p in paths if originals[p] != open(os.path.join(HERE, p), "rb").read())
+        print(f"refresh: {len(paths)} files from {a.azahar} at {commit}, {patched} patched, "
+              f"{len(patch_files())} patch files")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

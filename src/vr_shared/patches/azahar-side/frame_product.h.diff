@@ -1,0 +1,10 @@
+--- a/src/common/frame_product.h
++++ b/src/common/frame_product.h
+@@ -41,4 +41,7 @@
+ inline constexpr const char* kSwitchFolder = "AzaharFrame";
+ #endif
+ 
++/// The name in texts and in "Azahar's Window".
++inline constexpr const char* kShortName = "Azahar";
++
+ } // namespace Common::FrameProduct

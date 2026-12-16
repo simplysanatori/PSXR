@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-#include "vr/menu/md3.h"
+#include "frame_xr/menu/md3.h"
 
 // The controller diagrams of the VR menu's Controls tab: the DualShock and the PSP-1000 as
 // pads.py draws them, with a "headset control: console button" callout per control. No OpenXR here.

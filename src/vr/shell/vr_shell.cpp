@@ -16,26 +16,21 @@
 #include <utility>
 #include <vector>
 
+#include "frame_xr/input/geometry.h"
+#include "frame_xr/menu/md3.h"
 #include "vr/controls/controls_page.h"
 #include "vr/input/pad_filter.h"
 #include "vr/log.h"
-#include "vr/menu/md3.h"
-#include "vr/menu/toast_fit.h"
-#include "vr/menu/menu_controller.h"
-#include "vr/menu/menu_renderer.h"
 #include "vr/menu/menu_settings.h"
-#include "vr/menu/vr_menu.h"
+#include "vr/menu/toast_fit.h"
 #include "vr/pointer/beam.h"
-#include "vr/pointer/geometry.h"
 #include "vr/pointer/panel_grab.h"
 #include "vr/qt_mirror/window_panel.h" // PSXR display
 #include "vr/settings_keys.h"
+#include "vr/shared_menu/menu_panel.h"
+#include "vr/shared_menu/menu_rows.h"
 #include "vr/shell/disc_id.h"
 #include "vr/shell/game_scan.h"
-#include "vr/ui/png_write.h"
-#ifdef PSXR_HAVE_PADART
-#include "vr/padart/pad_art.h"
-#endif
 
 namespace PSXR::VR {
 
@@ -46,15 +41,18 @@ namespace UI = PSXR::VR::UI;
 namespace Fx = FrameXr::Input;
 using Clock = std::chrono::steady_clock;
 
-constexpr float kPanelDistance = 1.2f; // VrMenu's 1.25 mm a dp is at 1.2 m
-constexpr float kPanelWidth = UI::VrMenu::WIDTH * UI::VrMenu::METRES_PER_DP;
-constexpr float kPanelHeight = UI::VrMenu::HEIGHT * UI::VrMenu::METRES_PER_DP;
+namespace Menu = FrameXr::Menu;
+// Azahar VR's in-game menu (controls.cpp): 1.2 m in front of the head, 0.8 m wide a metre away.
+constexpr float kMenuDistance = 1.2f;
+constexpr float kMenuWidthPerMetre = 0.8f;
+constexpr float kPanelWidth = kMenuWidthPerMetre * kMenuDistance;
+// Azahar VR's controls.cpp: Menu held 1 s opens and closes the menu, View held 1.5 s stops.
+constexpr int64_t kMenuHoldNs = 1'000'000'000;
+constexpr int64_t kStopHoldNs = 1'500'000'000;
+constexpr const char* kStoppingText = "Stopping...";
+constexpr float kToastMetresPerDp = 0.00125f; // PSXR's toast, as before
 constexpr float kBeamWidth = 0.008f;  // Azahar VR's visuals.cpp
 constexpr float kBeamLength = 2.0f;   // a ray that misses the panel
-constexpr float kTriggerOn = In::PadFilter::PRESS_ON;
-constexpr float kTriggerOff = In::PadFilter::PRESS_OFF;
-constexpr float kFlickOn = 0.6f, kFlickOff = 0.3f;
-constexpr uint64_t kSweepFrames = 12; // XR frames on a page before its picture is taken
 
 XrPosef ToXr(const Fx::Posef& p) {
     return {{p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w},
@@ -129,20 +127,6 @@ In::ControllerState Controllers(const Fx::InputFrame& f, UI::Profile profile) {
     return cs;
 }
 
-/// A stick pushed past kFlickOn is one step until it is back under kFlickOff.
-int Flick(float value, int* held) {
-    const int dir = value > kFlickOn ? 1 : value < -kFlickOn ? -1 : 0;
-    if (std::abs(value) < kFlickOff) {
-        *held = 0;
-        return 0;
-    }
-    if (dir != 0 && dir != *held) {
-        *held = dir;
-        return dir;
-    }
-    return 0;
-}
-
 /// Azahar VR's HandUsed (vis/visuals.cpp): a button, trigger, grip or stick of this hand in use.
 /// The Frame has A, B, X, Y and Menu on the right; Quest has X, Y and Menu on the left.
 bool HandUsed(const Fx::InputFrame& in, int h, UI::Profile profile) {
@@ -174,54 +158,33 @@ std::string When(const std::filesystem::path& path) {
     return text;
 }
 
-/// What the D-Pad reaches from the first control, of all it can go to (menu_dump's CheckReach).
-std::pair<int, int> PadReach(const std::vector<UI::MenuWidget>& widgets, std::string* missed) {
-    const bool popup = std::any_of(widgets.begin(), widgets.end(), [](const UI::MenuWidget& w) {
-        return w.item == UI::MenuItem::PopupOption;
-    });
-    std::vector<const UI::MenuWidget*> all;
-    for (const UI::MenuWidget& w : widgets) {
-        if (UI::PadFocusable(w, popup)) {
-            all.push_back(&w);
+/// Azahar VR's VrUi::Hold (controls.cpp): a button held `need` fires once; held from before
+/// (armed false) it must be let go first.
+struct Hold {
+    bool armed = false;
+    bool down = false;
+    bool fired = false;
+    int64_t since = 0;
+    bool Update(bool pressed, int64_t now, int64_t need) {
+        if (!pressed) {
+            armed = true;
+            down = false;
+            return false;
         }
-    }
-    if (all.empty()) {
-        return {0, 0};
-    }
-    std::set<const UI::MenuWidget*> seen{all.front()};
-    std::vector<const UI::MenuWidget*> todo{all.front()};
-    while (!todo.empty()) {
-        const UI::MenuWidget* w = todo.back();
-        todo.pop_back();
-        for (const auto [dx, dy] : {std::pair{1, 0}, {-1, 0}, {0, 1}, {0, -1}}) {
-            const UI::MenuWidget* n = UI::PadStep(widgets, *w, dx, dy);
-            if (n && seen.insert(n).second) {
-                todo.push_back(n);
-            }
+        if (!armed) {
+            return false;
         }
-    }
-    for (const UI::MenuWidget* w : all) {
-        if (!seen.count(w)) {
-            *missed += (missed->empty() ? "" : ", ") + (w->label.empty() ? w->value : w->label);
+        if (!down) {
+            down = true;
+            since = now;
+            fired = false;
         }
+        if (!fired && now - since >= need) {
+            fired = true;
+            return true;
+        }
+        return false;
     }
-    return {static_cast<int>(seen.size()), static_cast<int>(all.size())};
-}
-
-struct SweepPage {
-    const char* name;
-    UI::MenuTab tab;
-    UI::MenuPage page;
-};
-
-constexpr SweepPage kSweep[] = {
-    {"main", UI::MenuTab::Main, UI::MenuPage::Main},
-    {"save", UI::MenuTab::Main, UI::MenuPage::Save},
-    {"load", UI::MenuTab::Main, UI::MenuPage::Load},
-    {"games", UI::MenuTab::Games, UI::MenuPage::Main},
-    {"position", UI::MenuTab::Position, UI::MenuPage::Main},
-    {"controls", UI::MenuTab::Controls, UI::MenuPage::Main},
-    {"settings", UI::MenuTab::Settings, UI::MenuPage::Main},
 };
 
 } // namespace
@@ -233,6 +196,7 @@ struct VrShell::State {
     std::mutex toast_mutex;
     std::string toast_text; ///< toast_mutex
     bool toast_new = false; ///< toast_mutex
+    bool toast_hide = false; ///< toast_mutex: HideToastText
     std::atomic<bool> close_menu{false}; ///< CloseMenu
     int64_t toast_until_ns = 0;
     bool toast_placed = false;
@@ -249,6 +213,9 @@ struct VrShell::State {
             if (toast_new) {
                 toast_new = false;
                 text = toast_text;
+            }
+            if (std::exchange(toast_hide, false)) {
+                toast_until_ns = 0;
             }
         }
         if (!text.empty()) {
@@ -269,8 +236,8 @@ struct VrShell::State {
             out->upload[static_cast<int>(OverlayImage::Toast)] = {
                 toast_canvas.px.data(), static_cast<uint32_t>(toast_canvas.w),
                 static_cast<uint32_t>(toast_canvas.h), true};
-            toast_width_m = w_dp * UI::VrMenu::METRES_PER_DP;
-            toast_height_m = h_dp * UI::VrMenu::METRES_PER_DP;
+            toast_width_m = w_dp * kToastMetresPerDp;
+            toast_height_m = h_dp * kToastMetresPerDp;
             toast_until_ns = in.now_ns + FrameXr::ToastFit::kShortNs;
             toast_placed = false;
         }
@@ -300,14 +267,12 @@ struct VrShell::State {
         q.height_m = toast_height_m;
     }
     In::PadFilter filter;
-    UI::MenuController menu;
-    // controls-qt: Edit Controls and the bindings PadFilter reads.
-    Controls::ControlsPage controls;
+    // PSXR next: Azahar VR's in-game menu (vr_shared), its panel and input (shared_menu).
+    SharedMenu::Panel menu;
+    SharedMenu::HostState host; ///< what the menu shows of the game (FillHost)
     std::atomic<bool> store_changed{false}; ///< from any thread (the Qt pages)
     int store_subscription = 0;
-    int64_t last_ns = 0;
     uint32_t logged_joypad = 0; ///< PSXR_PAD_LOG
-    UI::VrMenu::DrawExtras extras;
     std::vector<uint32_t> beam_art;
     bool beam_sent = false;
 
@@ -319,25 +284,16 @@ struct VrShell::State {
     std::string console;
     bool had_input = false;
 
-    bool open = false;
     bool paused_by_menu = false;
-    bool drawn = false;           ///< drawn_state posted since the menu opened
-    UI::MenuState drawn_state;    ///< the state posted last
-    uint64_t posted_seq = 0;      ///< its number (MenuRenderer::Post)
-    uint64_t open_seq = 0;        ///< the first one posted since the menu opened
-    bool fresh = false;           ///< the next upload is the first since the menu opened
-    XrPosef panel{{0, 0, 0, 1}, {0, 0, -kPanelDistance}};
-
-    // While open: what was down the frame before, so a press is a press made in the menu.
-    Fx::InputFrame prev;
-    bool a_armed = false, b_armed = false, bumper_armed[2] = {};
-    std::array<bool, 2> trigger_armed{}, trigger_down{};
-    int pointer_hand = 1;
-    bool on_panel = false;
+    bool fresh = false; ///< the next picture shown is the first since the menu opened
+    // Azahar VR's controls.cpp: Menu and View held while the menu is open; "Stopping..." shown.
+    Hold menu_hold;
+    Hold view_hold;
+    bool stopping_shown = false;
     Fx::PanelGrab grab; ///< a Frame grip moves the menu (Azahar VR's)
     /// When each controller was last used or moved: an idle one's beam fades (Azahar VR's).
     std::array<FrameXr::Vis::HandActivity, 2> activity{};
-    int flick_x = 0, flick_y = 0;
+    int pointer_hand = 1; ///< PSXR's window: the hand that pointed last
 
     // The Games tab's list (SetGames, any thread).
     std::mutex games_mutex;
@@ -351,31 +307,12 @@ struct VrShell::State {
     std::atomic<bool> display_check{true};
     int display_subscription = 0;
 
-    UI::MenuGames::Popup logged_popup = UI::MenuGames::Popup::None;
-    std::string logged_page; ///< PSXR_MENU_PLACES: the page whose places were logged last
-    int sweep_step = -1; ///< -1: not begun; past the pages: done
-    uint64_t sweep_next = 0;
-    uint64_t draws_logged = 0;
-
-    /// The menu's drawing thread (last: it goes first, before what its drawing reads).
-    std::unique_ptr<UI::MenuRenderer> renderer;
-
     State(VrShell* owner_, ShellOptions o)
-        : owner{owner_}, opt{std::move(o)}, menu{*opt.settings}, controls{*opt.settings} {
-        // Static, and it reads only the state it is handed: safe on the drawing thread.
-        extras.draw_pad = Controls::ControlsPage::DrawPad;
+        : owner{owner_}, opt{std::move(o)}, menu{*opt.settings, opt.px_per_dp} {
+        SharedMenu::InstallHostRules();
         // A change from the Qt pages (or the menu itself) is read on the next XR frame.
         store_subscription = opt.settings->Subscribe(
             {}, [this](const std::string&, const SettingValue&) { store_changed = true; });
-        // On the drawing thread: nothing it reads changes after this.
-        renderer = std::make_unique<UI::MenuRenderer>(
-            opt.px_per_dp, static_cast<int>(std::lround(UI::VrMenu::WIDTH * opt.px_per_dp)),
-            static_cast<int>(std::lround(UI::VrMenu::HEIGHT * opt.px_per_dp)),
-            [this](FrameXr::Menu::Kit* kit, FrameXr::Menu::Canvas* canvas,
-                   const UI::MenuState& state) {
-                UI::VrMenu::Draw(kit, canvas, state,
-                                 [](const std::string&) { return nullptr; }, nullptr, &extras);
-            });
         const std::vector<uint8_t> art = FrameXr::Vis::BeamArt();
         beam_art.resize(art.size() / 4);
         std::memcpy(beam_art.data(), art.data(), beam_art.size() * 4);
@@ -393,6 +330,23 @@ struct VrShell::State {
     ~State() {
         opt.settings->Unsubscribe(display_subscription);
         opt.settings->Unsubscribe(store_subscription);
+    }
+
+    bool IsOpen() const {
+        return menu.IsOpen();
+    }
+
+    /// Azahar VR's ShowToastText and HideToastText (hud.cpp): a newer text replaces the shown
+    /// one; hiding takes it away only if it is still the one shown.
+    void ShowToastText(const std::string& text) {
+        owner->ShowToast(text);
+    }
+    void HideToastText(const std::string& text) {
+        std::scoped_lock lock{toast_mutex};
+        if (toast_text == text) {
+            toast_hide = true;
+            toast_new = false;
+        }
     }
 
     /// No core has Immersive yet: a Display of Immersive (global or this game's) goes back to
@@ -423,9 +377,6 @@ struct VrShell::State {
         if (refused) {
             VR_LOG_INFO("shell: Immersive Mode refused, back to Off (%s)",
                         UI::ExplainLock(UI::Lock::NoImmersive).c_str());
-            if (open) {
-                menu.Refresh();
-            }
         }
     }
 
@@ -472,7 +423,8 @@ struct VrShell::State {
         }
         core->SetFastForward(!core->FastForward());
         VR_LOG_INFO("shell: fast forward %s", core->FastForward() ? "on" : "off");
-        menu.MutableState().fast_forward = core->FastForward();
+        // Azahar VR's SetFastForwardShown (app.cpp): the toast of the speed it is now.
+        ShowToastText(core->FastForward() ? "Fast Forward" : "Normal Speed");
     }
 
     /// Close Game (and View held 1.5 s): the core unloads; the menu opens on the Games tab.
@@ -504,7 +456,7 @@ struct VrShell::State {
             VR_LOG_WARNING("shell: play %s: the file isn't there", path.c_str());
             return;
         }
-        const char* console = FrameXr::Menu::SystemName(entry->system);
+        const char* console = Common::GameSystemName(entry->system);
         VR_LOG_INFO("shell: play %s (%s)", path.c_str(), console);
         playing_next = true;
         Close();
@@ -558,16 +510,49 @@ struct VrShell::State {
         return game.states_dir + "/" + game.key + "." + what + ".state";
     }
 
-    void FillSaves() {
-        UI::MenuSaves& saves = menu.MutableState().saves;
-        saves.has_quick_save = !game.key.empty() && std::filesystem::exists(StatePath("quick"));
-        for (int i = 0; i < UI::NUM_SLOTS; i++) {
-            saves.slots[static_cast<size_t>(i)] =
-                game.key.empty() ? std::string() : When(StatePath("slot" + std::to_string(i + 1)));
+    /// What the menu shows of the game (Azahar's SetInGameMenuInfo): its key, console, saves,
+    /// the games; the core's 3D asked when `ask_caps` (the menu opens, the console is known).
+    void FillHost(bool ask_caps) {
+        const bool playing = core != nullptr && !game.key.empty();
+        host.game = playing ? game.key : std::string();
+        host.title = playing ? game.title : std::string();
+        host.console = GameConsole();
+        host.profile = profile;
+        host.can_flat = static_cast<bool>(opt.switch_to_flat); // PSXR desktop
+        host.passthrough_ok = passthrough_ok;                   // PSXR android
+        if (ask_caps) {
+            host.three_d = owner->three_d_caps ? owner->three_d_caps() : ThreeDCaps{};
         }
+        host.quick_save = playing && std::filesystem::exists(StatePath("quick"));
+        for (int i = 0; i < SharedMenu::kSlots; i++) {
+            host.slots[static_cast<size_t>(i)] =
+                playing ? When(StatePath("slot" + std::to_string(i + 1))) : std::string();
+        }
+        host.games = CurrentGames();
+        host.running = playing ? game.path : std::string();
     }
 
-    void Request(CoreCommand command, const std::string& path = {}) {
+    /// Azahar VR's quick save (citra_qt's g_frame_xr_quick_save): "Quick Saved" once it is
+    /// there (Done).
+    void QuickSave() {
+        Request(CoreCommand::SaveState, StatePath("quick"), true);
+    }
+
+    /// Azahar VR's quick load: "No Quick Save" without one, else "Quick Loaded" once loaded.
+    void QuickLoad() {
+        if (!core || game.key.empty()) {
+            VR_LOG_WARNING("shell: quick load: no game runs");
+            return;
+        }
+        if (!std::filesystem::exists(StatePath("quick"))) {
+            VR_LOG_INFO("shell: quick load: no quick save");
+            ShowToastText("No Quick Save");
+            return;
+        }
+        Request(CoreCommand::LoadState, StatePath("quick"), true);
+    }
+
+    void Request(CoreCommand command, const std::string& path = {}, bool quick = false) {
         if (!core) {
             VR_LOG_WARNING("shell: %s: no game runs", CommandName(command));
             return;
@@ -578,9 +563,9 @@ struct VrShell::State {
         }
         VR_LOG_INFO("shell: %s%s%s", CommandName(command), path.empty() ? "" : " ", path.c_str());
         VrShell* shell = owner;
-        core->Request(command, path, [shell](const CoreCommandResult& r) {
+        core->Request(command, path, [shell, quick](const CoreCommandResult& r) {
             std::scoped_lock lock{shell->done_mutex};
-            shell->done.push_back(r);
+            shell->done.push_back({r, quick});
         });
     }
 
@@ -590,7 +575,7 @@ struct VrShell::State {
 
     /// Menu Pauses Game: paused while open, and only resumed if the menu paused it.
     void ApplyPause() {
-        const bool want = open && PausesGame();
+        const bool want = IsOpen() && PausesGame();
         if (want && !paused_by_menu && core && core->Running() && !core->Paused()) {
             paused_by_menu = true;
             Request(CoreCommand::Pause);
@@ -600,25 +585,10 @@ struct VrShell::State {
         }
     }
 
-    void Open(const Fx::InputFrame& in, bool have_input) {
-        UI::MenuContext ctx;
-        ctx.game = game.key;
-        ctx.title = game.title;
-        ctx.console = GameConsole();
-        ctx.profile = profile;
-        ctx.can_curve = true;
-        ctx.passthrough_ok = passthrough_ok; // PSXR android
-        ctx.can_flat = static_cast<bool>(opt.switch_to_flat); // PSXR desktop
-        if (owner->three_d_caps) {
-            ctx.three_d = owner->three_d_caps();
-        }
-        ctx.games = CurrentGames();
-        ctx.running = game.path;
-        menu.Open(ctx);
-        controls.Open(ctx, &menu.MutableState());
-        menu.MutableState().fast_forward = core && core->FastForward();
-        FillSaves();
-        // In front of the head, level, facing it (the head's yaw only).
+    /// Azahar VR's VrUi::OpenMenu (controls.cpp): in front of the head, level, facing it, on
+    /// `tab`; Menu and View held from opening must be let go before they act again.
+    void Open(const Fx::InputFrame& in, bool have_input, Menu::Tab tab) {
+        FillHost(true);
         Fx::Vec3f head{0.0f, 0.0f, 0.0f};
         Fx::Vec3f ahead{0.0f, 0.0f, -1.0f};
         if (have_input && in.head_active) {
@@ -628,159 +598,131 @@ struct VrShell::State {
                 ahead = Fx::Normalized(Fx::Vec3f{f.x, 0.0f, f.z});
             }
         }
-        const Fx::Vec3f at = head + ahead * kPanelDistance;
-        panel = ToXr({Fx::FaceViewer(at, head, {0.0f, 1.0f, 0.0f}), at});
-        // What is down now opened it, or was held: only a new press counts.
-        prev = in;
-        a_armed = b_armed = false;
-        bumper_armed[0] = bumper_armed[1] = false;
-        trigger_armed = {false, false};
-        trigger_down = {false, false};
-        on_panel = false;
-        flick_x = flick_y = 0;
+        const Fx::Vec3f at = head + ahead * kMenuDistance;
+        menu.Open({Fx::FaceViewer(at, head, {0.0f, 1.0f, 0.0f}), at}, kPanelWidth, tab);
+        menu_hold = {}; // Menu is still held from opening: a new hold closes the menu
+        view_hold = {};
         grab.Reset();
-        open = true;
-        drawn = false;
+        fresh = true;
         VR_LOG_INFO("shell: menu opened (%s controllers)",
                     profile == UI::Profile::Frame ? "Frame" : "Quest");
         ApplyPause();
     }
 
     void Close() {
-        if (!open) {
+        if (!IsOpen()) {
             return;
         }
-        open = false;
-        drawn = false;
+        menu.Close();
         VR_LOG_INFO("shell: menu closed");
         ApplyPause();
     }
 
-    void Handle(const std::vector<UI::MenuEvent>& events) {
-        for (const UI::MenuEvent& e : events) {
-            bool changed = false;
-            if (controls.Handle(e, &menu.MutableState(), &changed)) {
-                if (changed) {
-                    filter.SetConfig(PadConfigFor());
-                }
-                continue;
-            }
+    /// What a click in the menu does (Azahar's GMainWindow::FrameMenuRequest for PSXR): Quick
+    /// Save, Quick Load, a slot, Screenshot and Restart close the menu first, as Azahar's.
+    void Handle(const std::vector<SharedMenu::Event>& events) {
+        using SharedMenu::Action;
+        for (const SharedMenu::Event& e : events) {
             switch (e.action) {
-            case UI::MenuAction::Close:
+            case Action::Continue:
                 Close();
                 break;
-            case UI::MenuAction::QuickSave:
-                Request(CoreCommand::SaveState, StatePath("quick"));
+            case Action::QuickSave:
+                Close();
+                QuickSave();
                 break;
-            case UI::MenuAction::QuickLoad:
-                Request(CoreCommand::LoadState, StatePath("quick"));
+            case Action::QuickLoad:
+                Close();
+                QuickLoad();
                 break;
-            case UI::MenuAction::SaveSlot:
+            case Action::SaveSlot:
+                Close();
                 Request(CoreCommand::SaveState, StatePath("slot" + std::to_string(e.index)));
                 break;
-            case UI::MenuAction::LoadSlot:
+            case Action::LoadSlot:
+                Close();
                 Request(CoreCommand::LoadState, StatePath("slot" + std::to_string(e.index)));
                 break;
-            case UI::MenuAction::Restart:
+            case Action::Restart:
+                Close();
                 Request(CoreCommand::Reset);
                 break;
-            case UI::MenuAction::Screenshot:
+            case Action::Screenshot:
+                Close();
                 Screenshot();
                 break;
-            case UI::MenuAction::Analog:
-                Analog();
-                break;
-            case UI::MenuAction::Home:
-                // TODO: PPSSPP's libretro core maps 12 PSP buttons and no Home (libretro.cpp),
-                // and there is no HOME screen to open without the PSP's firmware.
-                VR_LOG_WARNING("shell: Home: PPSSPP's libretro core has no Home button yet");
-                break;
-            case UI::MenuAction::FastForward:
-                ToggleFastForward();
-                break;
-            case UI::MenuAction::Stop:
+            case Action::CloseGame:
                 Stop();
                 break;
-            case UI::MenuAction::ResetPosition:
-                VR_LOG_INFO("shell: Reset Position");
-                recentre = true;
-                break;
-            case UI::MenuAction::PlayGame:
+            case Action::PlayGame:
                 Play(e.path);
                 break;
-            case UI::MenuAction::SwitchToFlat: // PSXR desktop
+            case Action::SwitchToFlat: // PSXR desktop
                 VR_LOG_INFO("shell: Switch to Flat");
                 Close();
                 if (opt.switch_to_flat) {
                     opt.switch_to_flat();
                 }
                 break;
-            case UI::MenuAction::SettingChanged: {
-                const auto id = static_cast<UI::SettingId>(e.index);
-                VR_LOG_INFO("shell: setting %s changed", UI::GetSettingRow(id).key.c_str());
-                if (id == UI::SettingId::MenuPausesGame) {
+            case Action::SettingChanged:
+                VR_LOG_INFO("shell: setting %s changed", UI::GetSettingRow(e.setting).key.c_str());
+                if (e.setting == UI::SettingId::MenuPausesGame) {
                     ApplyPause();
-                } else if (id == UI::SettingId::ImmersiveMode) {
-                    RefuseImmersive();
-                } else if (id == UI::SettingId::FaceButtons || id == UI::SettingId::Shoulders ||
-                           id == UI::SettingId::LeftStick) {
-                    filter.SetConfig(PadConfigFor());
                 }
-                // Distance, Size and Screen Curve: the session reads the store every frame.
-                break;
-            }
-            default:
-                VR_LOG_INFO("shell: menu action %d is not wired yet", static_cast<int>(e.action));
+                // 3D Depth, 3D Conversion, HUD Depth, Convergence: the stereo screen reads the
+                // store every frame.
                 break;
             }
         }
     }
 
-    /// The beam's hand: the one whose trigger was pressed last.
-    void Pointer(const Fx::InputFrame& in, FrameOverlay* out) {
-        // The Frame's grips move the menu first (Quest's change tabs, Pad).
-        if (profile == UI::Profile::Frame) {
-            if (const auto moved =
-                    grab.Update(in, {FromXr(panel), kPanelWidth, kPanelHeight, true, 0.0f})) {
-                panel = ToXr(*moved);
+    /// Azahar VR's MenuFrame (controls.cpp) for the holds, then the panel (MenuPanel::Frame).
+    void MenuFrame(const FrameInput& fin, const Fx::InputFrame& in, FrameOverlay* out) {
+        if (fin.have_input) {
+            if (in.menu && (in.hand[0].bumper || in.hand[1].bumper || in.view)) {
+                // A chord being formed (VR / flat): no close; a new Menu press starts a new hold.
+                menu_hold.armed = false;
+                menu_hold.down = false;
             }
-        }
-        const Fx::PanelQuad quad{FromXr(panel), kPanelWidth, kPanelHeight, true, 0.0f};
-        std::array<Fx::QuadHit, 2> hits{};
-        for (int h = 0; h < 2; h++) {
-            const Fx::HandInput& hand = in.hand[static_cast<size_t>(h)];
-            const bool was = trigger_down[static_cast<size_t>(h)];
-            trigger_down[static_cast<size_t>(h)] = hand.trigger > (was ? kTriggerOff : kTriggerOn);
-            if (!trigger_down[static_cast<size_t>(h)]) {
-                trigger_armed[static_cast<size_t>(h)] = true;
+            if (menu_hold.Update(in.menu, fin.now_ns, kMenuHoldNs)) {
+                VR_LOG_INFO("shell: Menu held, closing the in-game menu");
+                Close();
+                return;
             }
-            if (hand.active) {
-                hits[static_cast<size_t>(h)] = Fx::IntersectQuad(Fx::RayFromPose(hand.aim), quad);
-                if (!was && trigger_down[static_cast<size_t>(h)]) {
-                    pointer_hand = h;
+            if (view_hold.Update(in.view, fin.now_ns, kStopHoldNs)) {
+                VR_LOG_INFO("shell: View held, stopping the game");
+                Stop();
+            }
+            // A Frame grip moves the menu (Azahar VR's MoveMenuByGrip).
+            if (profile == UI::Profile::Frame) {
+                if (const auto moved =
+                        grab.Update(in, {menu.Pose(), menu.Width(), menu.Height(), true, 0.0f})) {
+                    menu.Move(*moved);
                 }
             }
         }
-        const size_t p = static_cast<size_t>(pointer_hand);
-        const Fx::HandInput& hand = in.hand[p];
-        const Fx::QuadHit& hit = hits[p];
-        const bool on = hand.active && hit.in_bounds;
-        if (on) {
-            Handle(menu.Pointer(hit.u * UI::VrMenu::WIDTH, hit.v * UI::VrMenu::HEIGHT,
-                                trigger_down[p] && trigger_armed[p]));
-        } else if (on_panel) {
-            Handle(menu.Pointer(-1.0f, -1.0f, false));
+        SharedMenu::Panel::Output shown;
+        Handle(menu.Frame(host, in, fin.have_input, fin.now_ns, &shown));
+        if (!IsOpen()) {
+            return;
         }
-        on_panel = on;
-        // The beams: the pointing hand's at full strength, the other one's faint.
-        if (open) {
-            std::array<std::optional<Fx::Vec3f>, 2> ends;
-            for (int h = 0; h < 2; h++) {
-                if (hits[static_cast<size_t>(h)].in_bounds) {
-                    ends[static_cast<size_t>(h)] = hits[static_cast<size_t>(h)].point_world;
-                }
+        pointer_hand = shown.active_hand;
+        if (shown.pixels) {
+            out->upload[static_cast<int>(OverlayImage::Panel)] = {
+                shown.pixels, static_cast<uint32_t>(menu.TextureWidth()),
+                static_cast<uint32_t>(menu.TextureHeight()), fresh && shown.shown};
+            if (shown.shown) {
+                fresh = false;
             }
-            Beams(in, ends, pointer_hand, out);
+        }
+        OverlayQuad& q = out->quads[kQuadPanel];
+        q.visible = shown.shown; // not the picture of an earlier opening
+        q.image = OverlayImage::Panel;
+        q.pose = ToXr(menu.Pose());
+        q.width_m = menu.Width();
+        q.height_m = menu.Height();
+        if (fin.have_input) {
+            Beams(in, shown.ends, shown.active_hand, out);
         }
     }
 
@@ -852,128 +794,6 @@ struct VrShell::State {
         Beams(in, ends, strong < 0 ? pointer_hand : strong, out);
         return true;
     }
-
-    /// The pad in the menu: B and the bumpers always; the D-Pad, the stick and A only while the
-    /// beam is off the panel. A acts when let go.
-    void Pad(const Fx::InputFrame& in) {
-        UI::MenuPad pad;
-        const bool quest = profile == UI::Profile::Quest;
-        // Quest has no bumpers: the grips change tabs.
-        const bool bumper[2] = {quest ? in.hand[0].grip > kTriggerOn : in.hand[0].bumper,
-                                quest ? in.hand[1].grip > kTriggerOn : in.hand[1].bumper};
-        for (int h = 0; h < 2; h++) {
-            if (!bumper[h]) {
-                bumper_armed[h] = true;
-            } else if (bumper_armed[h]) {
-                bumper_armed[h] = false;
-                pad.tab = h == 0 ? -1 : 1;
-            }
-        }
-        if (!in.b) {
-            b_armed = true;
-        } else if (b_armed) {
-            b_armed = false;
-            pad.b = true;
-        }
-        if (!on_panel) {
-            pad.dx = in.dpad_right && !prev.dpad_right ? 1 : in.dpad_left && !prev.dpad_left ? -1 : 0;
-            pad.dy = in.dpad_down && !prev.dpad_down ? 1 : in.dpad_up && !prev.dpad_up ? -1 : 0;
-            const int fx = Flick(in.hand[0].stick.x, &flick_x);
-            const int fy = Flick(-in.hand[0].stick.y, &flick_y);
-            pad.dx = pad.dx != 0 ? pad.dx : fx;
-            pad.dy = pad.dy != 0 ? pad.dy : fy;
-            if (in.a) {
-                a_armed = a_armed || !prev.a;
-            } else if (a_armed) {
-                a_armed = false;
-                pad.a = true;
-            }
-        }
-        if (pad.dx || pad.dy || pad.a || pad.b || pad.tab) {
-            Handle(menu.Pad(pad));
-        }
-    }
-
-    /// Where a scripted beam has to point (panel dp, from the top left): the rail, the tiles and
-    /// buttons, the games and a popup's options.
-    static void LogPlaces(const char* what, const std::vector<UI::MenuWidget>& widgets,
-                          bool popup_only = false) {
-        using Kind = UI::MenuWidget::Kind;
-        for (const UI::MenuWidget& w : widgets) {
-            const bool popup = w.item == UI::MenuItem::PopupOption;
-            if (popup || (!popup_only && (w.kind == Kind::Rail || w.kind == Kind::Tile ||
-                                          w.kind == Kind::Button || w.kind == Kind::GameTile))) {
-                VR_LOG_INFO("shell: menu %s: \"%s\" (item %d, %d) at %.0f,%.0f dp", what,
-                            w.label.empty() ? w.value.c_str() : w.label.c_str(),
-                            static_cast<int>(w.item), w.index, w.rect.Cx(),
-                            (w.rect.y0 + w.rect.y1) * 0.5f);
-            }
-        }
-    }
-
-    /// PSXR_MENU_PLACES: every widget (and a segmented row's choices), panel dp.
-    static void LogAllPlaces(const std::string& page, const std::vector<UI::MenuWidget>& widgets) {
-        for (const UI::MenuWidget& w : widgets) {
-            std::string choices;
-            if (!w.options.empty() && w.control.W() > 0.0f) {
-                const std::vector<float> e =
-                    FrameXr::Menu::Kit(1.0f).SegmentEdges(w.control, w.options);
-                for (std::size_t i = 0; i + 1 < e.size() && i < w.options.size(); i++) {
-                    char b[96];
-                    std::snprintf(b, sizeof b, " [%s %.0f]", w.options[i].c_str(),
-                                  (e[i] + e[i + 1]) * 0.5f);
-                    choices += b;
-                }
-            }
-            VR_LOG_INFO("shell: places %s: kind %d item %d,%d \"%s\" at %.0f,%.0f%s%s",
-                        page.c_str(), static_cast<int>(w.kind), static_cast<int>(w.item), w.index,
-                        w.label.empty() ? w.value.c_str() : w.label.c_str(), w.rect.Cx(),
-                        (w.rect.y0 + w.rect.y1) * 0.5f, w.disabled ? " (disabled)" : "",
-                        choices.c_str());
-        }
-    }
-
-    void SweepPicture(uint64_t frame) {
-        const SweepPage& page = kSweep[sweep_step];
-        const std::string path = opt.sweep_dir + "/menu-" + page.name + ".png";
-        const std::vector<UI::MenuWidget> widgets = UI::VrMenu::Layout(menu.State());
-        std::string missed;
-        const auto [reached, total] = PadReach(widgets, &missed);
-        const bool ok = Png::Write(path, renderer->Front(), true);
-        VR_LOG_INFO("shell: menu sweep %s (xr frame %llu): %s%s; %zu widgets; pad reaches %d/%d%s%s",
-                    page.name, static_cast<unsigned long long>(frame), ok ? "" : "can't write ",
-                    path.c_str(), widgets.size(), reached, total, missed.empty() ? "" : " (MISSES ",
-                    missed.empty() ? "" : (missed + ")").c_str());
-        LogPlaces(page.name, widgets);
-    }
-
-    /// Test: opens the menu at opt.sweep_at and takes each page's picture kSweepFrames later.
-    /// Nothing on a page is pressed.
-    void Sweep(const FrameInput& in) {
-        constexpr int kPages = static_cast<int>(std::size(kSweep));
-        if (opt.sweep_at == 0 || sweep_step >= kPages || in.frame < opt.sweep_at) {
-            return;
-        }
-        if (sweep_step < 0) {
-            if (!open) {
-                Open(*in.input, in.have_input);
-            }
-            sweep_step = 0;
-        } else if (in.frame >= sweep_next && drawn && renderer->Taken() == posted_seq) {
-            // The picture of the page as it is now has come in (the drawing thread's).
-            SweepPicture(in.frame);
-            if (++sweep_step >= kPages) {
-                VR_LOG_INFO("shell: menu sweep done, %d pages", kPages);
-                Close();
-                return;
-            }
-        } else {
-            return;
-        }
-        menu.GoTo(kSweep[sweep_step].tab);
-        menu.MutableState().page = kSweep[sweep_step].page;
-        sweep_next = in.frame + kSweepFrames;
-    }
 };
 
 VrShell::VrShell(ShellOptions options) : s{std::make_unique<State>(this, std::move(options))} {}
@@ -1015,8 +835,8 @@ void VrShell::SetCore(CoreControl* core, const ShellGame& game) {
         // Close Game: the Games tab, to pick the next one (not when one is on its way).
         st.open_games = st.user_stop && !st.playing_next;
         st.user_stop = st.playing_next = false;
-        st.menu.MutableState().fast_forward = false;
     }
+    st.FillHost(false);
 }
 
 void VrShell::SetThreeDCaps(std::function<ThreeDCaps()> caps) {
@@ -1034,9 +854,9 @@ void VrShell::SetGames(FrameXr::Menu::GamesList games) {
     size_t ps1 = 0, ps2 = 0, psp = 0;
     if (games) {
         for (const FrameXr::Menu::GameEntry& g : games->games) {
-            ps1 += g.system == FrameXr::Menu::GameSystem::PS1;
-            ps2 += g.system == FrameXr::Menu::GameSystem::PS2;
-            psp += g.system == FrameXr::Menu::GameSystem::PSP;
+            ps1 += g.system == Common::GameSystem::PS1;
+            ps2 += g.system == Common::GameSystem::PS2;
+            psp += g.system == Common::GameSystem::PSP;
         }
     }
     VR_LOG_INFO("shell: the Games tab lists %zu games (PS1 %zu, PS2 %zu, PSP %zu)",
@@ -1055,30 +875,31 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     State& st = *s;
     st.passthrough_ok = in.passthrough_ok; // PSXR android
     {
-        std::deque<CoreCommandResult> results;
+        std::deque<DoneResult> results;
         {
             std::scoped_lock done_lock{done_mutex};
             results.swap(done);
         }
-        for (const CoreCommandResult& r : results) {
+        for (const DoneResult& d : results) {
+            const CoreCommandResult& r = d.result;
             VR_LOG_INFO("shell: %s %s%s%s", CommandName(r.command), r.ok ? "ok" : "failed",
                         r.detail.empty() ? "" : ": ", r.detail.c_str());
-            if (st.open && r.command == CoreCommand::SaveState) {
-                st.FillSaves();
+            // Azahar VR's toasts once the quick save is there, or loaded (citra_qt.cpp).
+            if (d.quick && r.ok && r.command == CoreCommand::SaveState) {
+                st.ShowToastText("Quick Saved");
+            } else if (d.quick && r.ok && r.command == CoreCommand::LoadState) {
+                st.ShowToastText("Quick Loaded");
+            }
+            if (r.command == CoreCommand::SaveState) {
+                st.FillHost(false);
             }
         }
     }
-    // The store changed (the Qt pages, or the menu): the pad's config and the menu's values again.
+    // The store changed (the Qt pages, or the menu): the pad's config again (the menu reads the
+    // store every frame).
     if (st.store_changed.exchange(false)) {
         st.filter.SetConfig(st.PadConfigFor());
-        if (st.open) {
-            st.menu.Refresh();
-            st.controls.Refresh(&st.menu.MutableState());
-        }
     }
-    const float seconds =
-        st.last_ns != 0 ? static_cast<float>(in.now_ns - st.last_ns) * 1e-9f : 0.0f;
-    st.last_ns = in.now_ns;
     // The core names its console once it loaded the game.
     const std::string console = st.core ? st.core->Console() : "";
     if (in.profile != st.profile_path || console != st.console) {
@@ -1086,6 +907,7 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
         st.console = console;
         st.profile = ProfileOf(in.profile);
         st.filter.SetConfig(st.PadConfigFor());
+        st.FillHost(st.IsOpen());
     }
     static const Fx::InputFrame kNone{};
     const Fx::InputFrame& input = in.have_input && in.input ? *in.input : kNone;
@@ -1097,7 +919,7 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     ShellPad game_pad;
     if (in.have_input) {
         const In::PadOutput o =
-            st.filter.Update(Controllers(input, st.profile), in.now_ns, st.open);
+            st.filter.Update(Controllers(input, st.profile), in.now_ns, st.IsOpen());
         game_pad.joypad = o.joypad;
         // PSXR_PAD_LOG=1: every change of the game's buttons and every shortcut, for scripted
         // mock runs.
@@ -1121,54 +943,60 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
         game_pad.analog[0][1] = o.left_y;
         game_pad.analog[1][0] = o.right_x;
         game_pad.analog[1][1] = o.right_y;
-        if (o.events.open_menu) {
-            if (st.open) {
-                st.Close();
-            } else {
-                st.Open(input, true);
-                // PSXR qt-cores: no game (pcsx2-qt idle in VR): the Games tab, a game's buttons
-                // would do nothing.
-                if (!st.core) {
-                    st.menu.GoTo(UI::MenuTab::Games);
-                }
+        // Azahar VR's controls.cpp: "Stopping..." from half the View hold, taken back if View is
+        // let go first (PadFilter's `stopping` is above 0 from half the hold on).
+        if (!st.IsOpen()) {
+            if (o.events.stopping > 0.0f && !st.stopping_shown) {
+                st.stopping_shown = true;
+                st.ShowToastText(kStoppingText);
+            } else if (o.events.stopping <= 0.0f && st.stopping_shown && !o.events.stop) {
+                st.stopping_shown = false;
+                st.HideToastText(kStoppingText);
             }
-        } else if (!st.open && o.events.quick_save) {
-            st.Request(CoreCommand::SaveState, st.StatePath("quick"));
-        } else if (!st.open && o.events.quick_load) {
-            st.Request(CoreCommand::LoadState, st.StatePath("quick"));
-        } else if (!st.open && o.events.stop) {
+            if (o.events.stop) {
+                st.stopping_shown = false;
+            }
+        }
+        if (o.events.open_menu && !st.IsOpen()) {
+            // PSXR qt-cores: no game (pcsx2-qt idle in VR): the Games tab, a game's buttons
+            // would do nothing.
+            st.Open(input, true, st.core ? Menu::Tab::Main : Menu::Tab::Games);
+        } else if (!st.IsOpen() && o.events.quick_save) {
+            st.QuickSave();
+        } else if (!st.IsOpen() && o.events.quick_load) {
+            st.QuickLoad();
+        } else if (!st.IsOpen() && o.events.stop) {
             VR_LOG_INFO("shell: View held: close game");
             st.Stop();
-        } else if (!st.open && o.events.fast_forward) {
+        } else if (!st.IsOpen() && o.events.fast_forward) {
             st.ToggleFastForward();
-        } else if (!st.open && o.events.reset_view) {
+        } else if (!st.IsOpen() && o.events.reset_view) {
             VR_LOG_INFO("shell: reset the screen (pad)");
             st.recentre = true;
-        } else if (!st.open && o.events.stereo_or_immersive) {
+            st.ShowToastText("Position Reset"); // Azahar VR's reset_placement
+        } else if (!st.IsOpen() && o.events.stereo_or_immersive) {
             st.StereoToggle();
-        } else if (!st.open && o.events.vr_or_flat && st.opt.switch_to_flat) {
+        } else if (!st.IsOpen() && o.events.vr_or_flat && st.opt.switch_to_flat) {
             VR_LOG_INFO("shell: VR or Flat (pad): Flat");
             st.opt.switch_to_flat(); // PSXR desktop
         }
     }
-    if (st.close_menu.exchange(false) && st.open) {
+    if (st.close_menu.exchange(false) && st.IsOpen()) {
         st.Close(); // PSXR desktop: Flat took the game
     }
     if (st.display_check.exchange(false)) {
         st.RefuseImmersive();
     }
     out->recentre_screen = std::exchange(st.recentre, false);
-    if (st.open_games && !st.open && in.have_input) {
+    if (st.open_games && !st.IsOpen() && in.have_input) {
         st.open_games = false;
-        st.Open(input, true);
-        st.menu.GoTo(UI::MenuTab::Games);
+        st.Open(input, true, Menu::Tab::Games);
     }
     {
         std::scoped_lock games_lock{st.games_mutex};
-        if (st.games_new && st.open) {
+        if (st.games_new) {
             st.games_new = false;
-            st.menu.MutableState().games.list = st.games;
-            st.menu.MutableState().games.UpdateShown();
+            st.host.games = st.games;
         }
     }
     {
@@ -1182,104 +1010,24 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
         st.activity[static_cast<size_t>(h)].Update(in.now_ns, hand,
                                                    in.have_input && HandUsed(input, h, st.profile));
     }
-    st.Sweep(in);
     // The menu's swapchain and the beams' picture before it first opens: that frame only copies.
     if (!st.beam_sent) {
         st.beam_sent = true;
-        const FrameXr::Menu::Canvas& front = st.renderer->Front();
         OverlayPixels& panel = out->upload[static_cast<int>(OverlayImage::Panel)];
-        panel.width = static_cast<uint32_t>(front.w);
-        panel.height = static_cast<uint32_t>(front.h);
+        panel.width = static_cast<uint32_t>(st.menu.TextureWidth());
+        panel.height = static_cast<uint32_t>(st.menu.TextureHeight());
         panel.prepare = true;
         out->upload[static_cast<int>(OverlayImage::Beam)] = {
             st.beam_art.data(),
             static_cast<uint32_t>(FrameXr::Vis::kBeamLevels * FrameXr::Vis::kBeamTexWidth),
             static_cast<uint32_t>(FrameXr::Vis::kBeamTexHeight)};
     }
-    if (st.open && in.have_input) {
-        st.Pointer(input, out);
-        if (st.open) {
-            st.Pad(input);
-        }
-        // Edit Controls: a control listens for a press on the controllers; that press is its
-        // answer, not the menu's.
-        if (st.open && st.controls.IsListening()) {
-            bool changed = false;
-            const bool on_cancel = st.menu.State().hover == UI::MenuItem::EditCancel;
-            if (st.controls.Update(Controllers(input, st.profile), seconds, on_cancel,
-                                   &st.menu.MutableState(), &changed)) {
-                st.menu.SwallowPress();
-                st.a_armed = false;
-            }
-            if (changed) {
-                st.filter.SetConfig(st.PadConfigFor());
-            }
-        }
-        st.prev = input;
-        // Test aid (PSXR_MENU_PLACES=1): every control's place, once each time the page changes
-        // (tab, section, page, an open drop-down, scroll), for scripted beams in mock runs.
-        static const bool places_log = std::getenv("PSXR_MENU_PLACES") != nullptr;
-        if (places_log) {
-            const UI::MenuState& ms = st.menu.State();
-            const std::string page =
-                std::to_string(static_cast<int>(ms.tab)) + "/" +
-                std::to_string(static_cast<int>(ms.section)) + "/" +
-                std::to_string(static_cast<int>(ms.page)) + "/" +
-                std::to_string(static_cast<int>(ms.open_setting)) + "/" +
-                std::to_string(static_cast<int>(ms.games.popup)) + "/" +
-                [&ms] {
-                    const auto list = UI::VrMenu::GetList(ms);
-                    return list ? std::to_string(static_cast<int>(UI::GetScroll(ms, *list))) : "-";
-                }();
-            if (page != st.logged_page) {
-                st.logged_page = page;
-                State::LogAllPlaces(page, UI::VrMenu::Layout(ms));
-            }
-        }
-        // Test aid: where a popup's options are, once each time one opens.
-        const auto popup = st.menu.State().games.popup;
-        if (popup != st.logged_popup) {
-            st.logged_popup = popup;
-            if (popup != UI::MenuGames::Popup::None) {
-                State::LogPlaces("popup", UI::VrMenu::Layout(st.menu.State()), true);
-            }
-        }
+    if (st.IsOpen()) {
+        st.MenuFrame(in, input, out);
     }
-    if (!st.open) {
+    if (!st.IsOpen()) {
         out->quads = {}; // a click that closed it: no beams either
-        st.Toast(in, input, out);
-        return;
     }
-    // The drawing thread draws a state that changed; the newest finished picture is uploaded.
-    const UI::MenuState& state = st.menu.State();
-    if (!st.drawn || !(state == st.drawn_state)) {
-        st.drawn_state = state;
-        st.posted_seq = st.renderer->Post(state);
-        if (!st.drawn) {
-            st.open_seq = st.posted_seq;
-            st.fresh = true;
-        }
-        st.drawn = true;
-    }
-    const FrameXr::Menu::Canvas* c = st.renderer->Take();
-    if (c && st.renderer->Taken() >= st.open_seq) {
-        out->upload[static_cast<int>(OverlayImage::Panel)] = {
-            c->px.data(), static_cast<uint32_t>(c->w), static_cast<uint32_t>(c->h), st.fresh};
-        st.fresh = false;
-        const UI::MenuRenderer::Stats stats = st.renderer->GetStats();
-        if (stats.draws >= st.draws_logged + 50 || st.draws_logged == 0) {
-            st.draws_logged = stats.draws;
-            VR_LOG_INFO("shell: menu drawn %llu times (drawing thread), the last one %.1f ms, at "
-                        "most %.1f ms",
-                        static_cast<unsigned long long>(stats.draws), stats.last_ms, stats.max_ms);
-        }
-    }
-    OverlayQuad& q = out->quads[kQuadPanel];
-    q.visible = st.renderer->Taken() >= st.open_seq; // not the picture of an earlier opening
-    q.image = OverlayImage::Panel;
-    q.pose = st.panel;
-    q.width_m = kPanelWidth;
-    q.height_m = kPanelHeight;
     st.Toast(in, input, out);
 }
 

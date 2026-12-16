@@ -26,8 +26,7 @@
 #include <QtWidgets/QSlider>
 #include <QtWidgets/QTabWidget>
 
-#include "vr/menu/menu_controller.h"
-#include "vr/menu/vr_menu.h"
+#include "vr/shared_menu/menu_host.h"
 #include "vr/qt/edit_controls_page.h"
 #include "vr/qt/settings_page.h"
 #include "vr/qt/store_bridge.h"
@@ -113,23 +112,6 @@ void Pump()
     QCoreApplication::processEvents();
 }
 
-// The VR menu's click on a widget: on the item (and index), at `fx` across it.
-std::vector<MenuEvent> Click(MenuController& menu, MenuItem item, int index, float fx = 0.5f)
-{
-  for (const MenuWidget& w : VrMenu::Layout(menu.State()))
-  {
-    if (w.item == item && (index < 0 || w.index == index))
-    {
-      const FrameXr::Menu::Rect r = w.control.W() > 0.0f ? w.control : w.rect;
-      const float x = r.x0 + r.W() * fx;
-      menu.Pointer(x, r.Cy(), true);
-      return menu.Pointer(x, r.Cy(), false);
-    }
-  }
-  std::printf("no VR widget %d/%d\n", static_cast<int>(item), index);
-  ++g_failed;
-  return {};
-}
 #endif
 
 void StoreChecks(const fs::path& dir)
@@ -252,10 +234,9 @@ void PageChecks(const fs::path& dir)
   CHECK(immersive == 1);
 
   // ---- Qt to VR: Flat ticked in Qt; the store, the VR menu and PCSX2.ini have it ----
-  MenuController menu(store);
-  MenuContext ctx;
-  ctx.console = Console::PS2;
-  menu.Open(ctx);
+  // PSXR next: the VR side is Azahar VR's shared menu through PSXR's adapter (menu_host.h).
+  SharedMenu::HostState vr_host;
+  vr_host.console = Console::PS2;
   auto* flat = qobject_cast<QAbstractButton*>(page.FindControl(SettingId::Flat));
   CHECK(flat && !flat->isChecked());
   if (flat)
@@ -263,8 +244,7 @@ void PageChecks(const fs::path& dir)
   Pump();
   CHECK(store.GetBool(Keys::kFlat, false));
   CHECK(files.Text({}, "VR", "flat") == "true");
-  menu.Refresh();
-  CHECK(menu.State().settings.IsOn(SettingId::Flat));
+  CHECK(ReadSettings(store, {}).global[static_cast<std::size_t>(SettingId::Flat)] != 0.0);
   // Flat 3D: Swap Eyes shows once it is on.
   SettingsPage* top = page.PageOf(SettingId::Flat3D);
   CHECK(top && !top->IsRowShown(SettingId::FlatSwapEyes));
@@ -276,9 +256,10 @@ void PageChecks(const fs::path& dir)
   CHECK(top && top->IsRowShown(SettingId::FlatSwapEyes));
 
   // ---- VR to Qt: Menu Pauses Game off in the VR menu; the Qt box follows and PCSX2.ini has it ----
-  menu.GoTo(MenuTab::Settings);
-  menu.MutableState().section = MenuSection::General;
-  Click(menu, MenuItem::Setting, static_cast<int>(SettingId::MenuPausesGame));
+  {
+    std::vector<SharedMenu::Event> events;
+    SharedMenu::SetSetting(store, vr_host, 0, FrameXr::Menu::Id::MenuPausesGame, 0, &events);
+  }
   Pump();
   auto* pauses = qobject_cast<QAbstractButton*>(page.FindControl(SettingId::MenuPausesGame));
   CHECK(pauses && !pauses->isChecked());
@@ -302,12 +283,7 @@ void PageChecks(const fs::path& dir)
     game_page.PageOf(SettingId::AspectRatio)->FindChoices(SettingId::AspectRatio)->button(2)->click();
     Pump();
     CHECK(files.Text("SLUS-20946", "VR", "aspect_ratio") == "2");
-    MenuController game_menu(store);
-    MenuContext game_ctx;
-    game_ctx.game = "SLUS-20946";
-    game_ctx.console = Console::PS2;
-    game_menu.Open(game_ctx);
-    const SettingValues v = game_menu.State().settings.values;
+    const SettingValues v = ReadSettings(store, "SLUS-20946");
     CHECK(v.own.test(static_cast<std::size_t>(SettingId::AspectRatio)));
     CHECK(v.game[static_cast<std::size_t>(SettingId::AspectRatio)] == Keys::kAspectWide);
     CHECK(v.global[static_cast<std::size_t>(SettingId::AspectRatio)] == Keys::kAspectRatioDefault);

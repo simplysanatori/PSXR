@@ -8,7 +8,7 @@
 #include <cmath>
 
 #include "vr/log.h"
-#include "vr/pointer/geometry.h"
+#include "frame_xr/input/geometry.h"
 #include "vr/qt_mirror/mirror_panel.h"
 
 namespace FrameXr {

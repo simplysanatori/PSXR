@@ -10,12 +10,13 @@
 
 #include "vr/input/bindings.h"
 #include "vr/input/controls_edit.h"
-#include "vr/menu/menu_controller.h"
+#include "frame_xr/menu/md3.h"
+#include "vr/menu/menu_settings.h"
 #include "vr/settings_store.h"
 
-// The Controls tab's half that needs the bindings: Global or Per-Game controls, Edit Controls'
-// chips, the control that listens and what its answer writes to the store, the drawing with a
-// line to each chip. The shell calls it from its thread (the XR pacing thread); no OpenXR here.
+// The Controls tab's half that needs the bindings: the table PadFilter uses, Edit Controls'
+// chips' places. PSXR next: the VR menu's Controls page (the ControlsPage class) went with PSXR's
+// old menu; Edit Controls in VR comes back on Azahar VR's shared menu (PLAN-2 step 3).
 namespace PSXR::VR::Controls
 {
 namespace In = PSXR::VR::Input;
@@ -41,37 +42,4 @@ FrameXr::Menu::Rect GetArtArea(const FrameXr::Menu::Rect& area);
 // "PS2 controller", "PSP".
 std::string GetPadName(UI::Console console);
 
-class ControlsPage
-{
-public:
-  explicit ControlsPage(SettingsStore& store) : m_store(store) {}
-
-  // After MenuController::Open: whose controls the tab shows.
-  void Open(const UI::MenuContext& context, UI::MenuState* state);
-  // An event of Edit Controls or of the controls' scope. True if it was one. `changed`: the table
-  // PadFilter uses is another now.
-  bool Handle(const UI::MenuEvent& event, UI::MenuState* state, bool* changed);
-  bool IsListening() const { return m_edit.IsListening(); }
-  // The store changed elsewhere (the Qt pages): the table and the scope again, unless a control
-  // listens.
-  void Refresh(UI::MenuState* state);
-  // One frame while a control listens. `on_cancel`: the pointer is on Cancel. True when the
-  // listening ended: the press was its answer (MenuController::SwallowPress). `changed` as above.
-  bool Update(const In::ControllerState& controllers, float seconds, bool on_cancel,
-              UI::MenuState* state, bool* changed);
-
-  // VrMenu::DrawExtras::draw_pad: the pad with its callouts on the Controls tab, the pad with a
-  // line to each chip on Edit Controls (`lit`: the chip whose line is in the accent colour).
-  static void DrawPad(FrameXr::Menu::Kit* kit, FrameXr::Menu::Canvas* canvas,
-                      const FrameXr::Menu::Rect& area, const UI::MenuState& state, int lit);
-
-private:
-  void Begin(UI::MenuState* state);
-  void Show(UI::MenuState* state) const;
-  bool Own(const UI::MenuState& state) const;
-
-  SettingsStore& m_store;
-  UI::MenuContext m_context;
-  In::ControlsEdit m_edit;
-};
 }  // namespace PSXR::VR::Controls

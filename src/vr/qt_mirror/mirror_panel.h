@@ -24,7 +24,7 @@
 #include <vector>
 
 #include "vr/qt_mirror/frame_xr_shim.h" // PSXR display: frame_xr.h, overlays.h
-#include "vr/pointer/input_frame.h"
+#include "frame_xr/input/input_frame.h"
 #include "vr/pointer/list_nav.h" // AzaharFrame gamelist
 
 namespace FrameXr {

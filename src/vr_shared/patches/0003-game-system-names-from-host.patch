@@ -1,0 +1,32 @@
+--- a/frame_xr/menu/games_snapshot.cpp
++++ b/frame_xr/menu/games_snapshot.cpp
+@@ -154,25 +154,12 @@
+     return out;
+ }
+ 
+-const char* ChipName(SystemFilter chip) {
+-    static constexpr std::array<const char*, Common::kSystemFilters> kNames{
+-        "All", "3DS", "DS", "GBA", "GB/GBC"};
+-    return kNames[static_cast<std::size_t>(chip)];
++const char* ChipName(SystemFilter chip) { // the host's names (common/game_system.h)
++    return Common::FilterName(chip);
+ }
+ 
+-const char* SystemName(GameSystem system) {
+-    switch (system) {
+-    case GameSystem::DS:
+-        return "DS";
+-    case GameSystem::GBA:
+-        return "GBA";
+-    case GameSystem::GB: // owner 2026-12-09: short in the VR menu, full names in Qt
+-        return "GB";
+-    case GameSystem::GBC:
+-        return "GBC";
+-    default:
+-        return "3DS";
+-    }
++const char* SystemName(GameSystem system) { // the host's names (common/game_system.h)
++    return Common::GameSystemName(system);
+ }
+ 
+ const char* SortName(GamesSort sort) {

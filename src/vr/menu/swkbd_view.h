@@ -9,7 +9,7 @@
 
 #pragma once
 
-#include "vr/menu/md3.h"
+#include "frame_xr/menu/md3.h"
 #include "vr/menu/swkbd_model.h"
 
 namespace FrameXr::Swkbd {

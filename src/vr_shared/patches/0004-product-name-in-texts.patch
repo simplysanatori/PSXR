@@ -1,0 +1,70 @@
+--- a/frame_xr/menu/tab_menu.cpp
++++ b/frame_xr/menu/tab_menu.cpp
+@@ -26,6 +26,11 @@
+ 
+ namespace {
+ 
++/// "Azahar's Window": the product's own name (common/frame_product.h kShortName).
++std::string WindowName() {
++    return std::string(Common::FrameProduct::kShortName) + "'s Window";
++}
++
+ // Layout (dp). The rail on the left, the pane (the tab's content) to its right.
+ constexpr float kRailW = 104.0f;
+ constexpr float kRailItemH = 72.0f; // AzaharFrame ui3: 80 until the seventh tab (Homebrew)
+@@ -1715,7 +1721,7 @@
+     static const std::vector<std::string> kAtEdge{"Follow", "Snap to Middle"};
+     static const std::vector<std::string> kMouseMode{"Secondary Screen", "Pointer"}; // padsui
+     static const std::vector<std::string> kStatsAt{"In Front", "On Wrist"}; // statspos
+-    static const std::vector<std::string> kPage{"In Game", "Azahar's Window"};
++    static const std::vector<std::string> kPage{"In Game", WindowName()};
+     static const std::vector<std::string> kControlsSections{"Buttons", "Pointing", "Motion"};
+     static const std::vector<std::string> kModsSegments{"Cheats", "Mods", "Textures"}; // cheatstab
+     static const std::vector<std::string> kScope{"Global", "Per-Game"};
+@@ -2211,7 +2217,7 @@
+     case Id::Restart:
+         return "Restart";
+     case Id::AzaharWindow:
+-        return "Azahar's Window";
++        return WindowName();
+     case Id::SwitchToFlat:
+         return "Switch to Flat";
+     case Id::FillView: // AzaharFrame fovaxis
+@@ -2542,7 +2548,7 @@
+     case Id::ReportProblem:
+         return "Report a Problem";
+     case Id::AboutApp:
+-        return "About Azahar for Frame";
++        return std::string("About ") + Common::FrameProduct::kName;
+     case Id::UseGlobal: // AzaharFrame useglobal: the chip
+         return "This Game";
+     case Id::Autosave:
+@@ -2561,7 +2567,7 @@
+     case Id::DownloadCheats: // AzaharFrame cheatstab
+         return "Download";
+     case Id::CheatsWindow:
+-        return "Azahar's Window";
++        return WindowName();
+     case Id::InstallMods: // AzaharFrame texui
+         return "Install Mods";
+     case Id::ModRemove:
+@@ -3072,7 +3078,8 @@
+         return "Shows the Background where the game draws only its sky, so its world sits in "
+                "your room.";
+     case Id::UseAllCpuCores: // draft
+-        return "Lets Azahar use all 8 of the Frame's CPU cores, the fastest one too.";
++        return std::string("Lets ") + Common::FrameProduct::kShortName +
++               " use all 8 of the Frame's CPU cores, the fastest one too.";
+     case Id::MenuPausesGame: // draft
+         return "Pauses the game while this menu is open.";
+     case Id::MenuSounds:
+@@ -3212,7 +3219,8 @@
+     case Id::ControllersInFront: // AzaharFrame ctrlfront
+         return "Shows the controllers in front of a screen when they are nearer to you than it.";
+     case Id::WindowScale:
+-        return "The size of text and buttons in Azahar's window."; // owner 2026-12-09
++        return std::string("The size of text and buttons in ") + // owner 2026-12-09
++               Common::FrameProduct::kShortName + "'s window.";
+     case Id::Depth3d:
+         return Immersive::Names::kDepth3dTip; // AzaharFrame natural
+     case Id::InternalResolution: // AzaharFrame menuux

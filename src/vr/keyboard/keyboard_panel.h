@@ -29,8 +29,8 @@
 #include <vector>
 
 #include "vr/qt_mirror/frame_xr_shim.h" // PSXR display: frame_xr.h, overlays.h
-#include "vr/pointer/geometry.h"
-#include "vr/pointer/input_frame.h"
+#include "frame_xr/input/geometry.h"
+#include "frame_xr/input/input_frame.h"
 #include "vr/keyboard/phys_keyboard.h" // AzaharFrame integ3
 #include "vr/keyboard/art.h"
 #include "vr/keyboard/layout.h"

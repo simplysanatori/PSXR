@@ -1,0 +1,346 @@
+// SPDX-FileCopyrightText: 2026 PSXR contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Azahar VR's shared menu as PSXR shows it: for a PS1, PS2 and PSP game (and none), every tab,
+// section and page drawn by TabMenu itself, every text it draws and every tooltip of what can be
+// pointed at; no 3DS, DS, GBA, Game Boy, Homebrew, Kid Icarus, PokeDaisy or Azahar word, and no
+// row without a setting or action behind it (menu_rows.h). Then what a click on each row writes,
+// through MenuPanel's own Click (the beam's release), and only that key.
+
+#include <cstdio>
+#include <regex>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "frame_xr/menu/core_rows.h"
+#include "frame_xr/menu/md3.h"
+#include "frame_xr/menu/tab_menu.h"
+#include "vr/menu/menu_settings.h"
+#include "vr/settings_keys.h"
+#include "vr/settings_store.h"
+#include "vr/shared_menu/menu_host.h"
+#include "vr/shared_menu/menu_panel.h"
+#include "vr/shared_menu/menu_rows.h"
+
+using namespace PSXR::VR;
+namespace Menu = FrameXr::Menu;
+namespace SM = PSXR::VR::SharedMenu;
+using Menu::Id;
+
+static int g_checks = 0;
+static int g_failed = 0;
+#define CHECK(cond)                                                                                \
+    do {                                                                                           \
+        ++g_checks;                                                                                \
+        if (!(cond)) {                                                                             \
+            ++g_failed;                                                                            \
+            std::printf("%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond);                   \
+        }                                                                                          \
+    } while (0)
+
+namespace {
+
+const std::regex kBanned(
+    R"((^|[^A-Za-z0-9])(3DS|DS|DSi|GBA|GB|GBC|Game Boy|Homebrew|Kid Icarus|Icarus|PokeDaisy|Azahar|Citra|Nintendo|Ocarina|CTGP)([^A-Za-z0-9]|$))");
+
+// What can be pointed at without a setting or action behind it: moving about the menu.
+bool Navigation(Id id) {
+    switch (id) {
+    case Id::None:
+    case Id::TabButton:
+    case Id::SettingsSection:
+    case Id::Scope:
+    case Id::ScopeMore:
+    case Id::UseGlobal:
+    case Id::Scrollbar:
+    case Id::Continue:
+    case Id::SlotsBack:
+    case Id::Slot:
+    case Id::GameTile:
+    case Id::GameChip:
+    case Id::GamesSort:
+        return true;
+    default:
+        return false;
+    }
+}
+
+Menu::GamesList SomeGames() {
+    std::vector<Menu::GameEntry> rows(3);
+    rows[0].path = "/games/a.cue";
+    rows[0].title = "Game One";
+    rows[0].file_name = "Game One (USA)";
+    rows[0].system = Common::GameSystem::PS1;
+    rows[1].path = "/games/b.iso";
+    rows[1].title = "Game Two";
+    rows[1].file_name = "Game Two (USA)";
+    rows[1].system = Common::GameSystem::PS2;
+    rows[2].path = "/games/c.cso";
+    rows[2].title = "Game Three";
+    rows[2].file_name = "Game Three (USA)";
+    rows[2].system = Common::GameSystem::PSP;
+    return std::make_shared<const Menu::GamesSnapshot>(Menu::MakeSnapshot(std::move(rows), {}));
+}
+
+SM::HostState HostFor(UI::Console console, bool playing) {
+    SM::HostState h;
+    h.console = playing ? console : UI::Console::None;
+    if (playing) {
+        h.game = "GAME-00001";
+        h.title = "Game Two";
+        h.running = "/games/b.iso";
+    }
+    h.three_d.known = playing;
+    h.three_d.has_3d = true;
+    h.three_d.geometry = true;
+    h.three_d.zbuffer = true;
+    h.games = SomeGames();
+    h.quick_save = playing;
+    h.slots[2] = "2026-12-16 10:00";
+    return h;
+}
+
+struct Seen {
+    std::set<std::string> texts;
+    std::set<Id> ids;
+    int pages = 0;
+};
+
+void Look(const Menu::MenuModel& m, Menu::MenuView v, Seen* seen) {
+    Menu::Kit kit(1.0f);
+    frame_xr::ui::Canvas canvas;
+    canvas.Init(static_cast<int>(Menu::kPanelW), static_cast<int>(Menu::kPanelH));
+    Menu::TabMenu menu;
+    // Down the list, a screen at a time, so every row is drawn.
+    for (float scroll = 0.0f;; scroll += 200.0f) {
+        v.scroll[static_cast<std::size_t>(v.tab)] = scroll;
+        std::vector<Menu::DrawnText> drawn;
+        kit.RecordText(&drawn);
+        kit.Begin(canvas);
+        menu.Draw(kit, m, v);
+        kit.RecordText(nullptr);
+        seen->pages++;
+        for (const Menu::DrawnText& d : drawn) {
+            seen->texts.insert(d.text);
+        }
+        for (const Menu::MenuLayout::Hit& h : menu.Layout().hits) {
+            seen->ids.insert(h.t.id);
+            seen->texts.insert(Menu::LabelFor(h.t.id));
+            seen->texts.insert(Menu::ExplainFor(h.t.id, m.core));
+            for (const std::string& o : Menu::OptionsFor(h.t.id)) {
+                seen->texts.insert(o);
+            }
+        }
+        if (scroll >= menu.Layout().max_scroll) {
+            break;
+        }
+    }
+}
+
+Seen LookEverywhere(const Menu::MenuModel& m) {
+    Seen seen;
+    for (const Menu::Tab tab : Menu::RailTabs(m)) {
+        Menu::MenuView v;
+        v.tab = tab;
+        if (tab == Menu::Tab::Settings) {
+            for (int s = 0; s < static_cast<int>(Menu::SettingsSection::Count); s++) {
+                v.section = static_cast<Menu::SettingsSection>(s);
+                if (Menu::SectionShown(v.section, m)) {
+                    Look(m, v, &seen);
+                }
+            }
+            v.section = Menu::SettingsSection::General;
+            v.open_menu = Id::ScopeMore;
+            Look(m, v, &seen);
+        } else if (tab == Menu::Tab::Main) {
+            for (const Menu::Page p : {Menu::Page::Tabs, Menu::Page::SaveSlots, Menu::Page::LoadSlots}) {
+                v.page = p;
+                Look(m, v, &seen);
+            }
+        } else if (tab == Menu::Tab::Games) {
+            Look(m, v, &seen);
+            v.open_menu = Id::GamesSort;
+            Look(m, v, &seen);
+        } else {
+            Look(m, v, &seen);
+        }
+    }
+    return seen;
+}
+
+const char* ConsoleName(UI::Console c) {
+    return c == UI::Console::PS1 ? "PS1" : c == UI::Console::PSP ? "PSP" : "PS2";
+}
+
+/// Every key written while `f` runs.
+template <typename F>
+std::vector<std::string> Written(SettingsStore& store, F&& f) {
+    std::vector<std::string> keys;
+    const int sub = store.Subscribe(
+        {}, [&keys](const std::string& key, const SettingValue&) { keys.push_back(key); });
+    f();
+    store.Unsubscribe(sub);
+    return keys;
+}
+
+} // namespace
+
+int main() {
+    SM::InstallHostRules();
+
+    // ---- Every tab, section and page: words and rows ----
+    for (const UI::Console console : {UI::Console::PS1, UI::Console::PS2, UI::Console::PSP}) {
+        for (const bool playing : {true, false}) {
+            MemorySettingsStore store;
+            UI::SetDefaults(store);
+            const SM::HostState host = HostFor(console, playing);
+            Menu::MenuModel m;
+            SM::BuildModel(store, host, 1, &m);
+            const std::vector<Menu::Tab> tabs = Menu::RailTabs(m);
+            // Azahar's tabs, PSXR's three: Main while a game runs, Settings, Games.
+            std::vector<Menu::Tab> want;
+            if (playing) {
+                want.push_back(Menu::Tab::Main);
+            }
+            want.push_back(Menu::Tab::Settings);
+            want.push_back(Menu::Tab::Games);
+            std::set<Menu::Tab> got(tabs.begin(), tabs.end());
+            CHECK(got == std::set<Menu::Tab>(want.begin(), want.end()));
+
+            const Seen seen = LookEverywhere(m);
+            CHECK(seen.pages >= 4);
+            for (const std::string& t : seen.texts) {
+                if (std::regex_search(t, kBanned)) {
+                    std::printf("%s%s: \"%s\" is another console's or Azahar's\n",
+                                ConsoleName(console), playing ? "" : " (no game)", t.c_str());
+                    ++g_failed;
+                }
+            }
+            for (const Id id : seen.ids) {
+                if (!Navigation(id) && SM::FindRow(id) == nullptr) {
+                    std::printf("%s%s: %s (%d) shows with nothing behind it\n",
+                                ConsoleName(console), playing ? "" : " (no game)",
+                                Menu::LabelFor(id).c_str(), static_cast<int>(id));
+                    ++g_failed;
+                }
+            }
+            if (playing) {
+                // The rows the table has show for a game whose core draws 3D.
+                for (const Id id : {Id::QuickSave, Id::QuickLoad, Id::SaveState, Id::LoadState,
+                                    Id::Screenshot, Id::Restart, Id::CloseGame, Id::MenuPausesGame,
+                                    Id::Depth3d, Id::Synthetic3d, Id::HudDepth, Id::Convergence}) {
+                    if (!seen.ids.count(id)) {
+                        std::printf("%s: %s doesn't show\n", ConsoleName(console),
+                                    Menu::LabelFor(id).c_str());
+                        ++g_failed;
+                    }
+                }
+                CHECK(!seen.ids.count(Id::SwitchToFlat)); // no host for it here
+            } else {
+                CHECK(!seen.ids.count(Id::QuickSave)); // no Main tab without a game
+            }
+        }
+    }
+
+    // ---- A core without 3D: no 3D rows ----
+    {
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        SM::HostState host = HostFor(UI::Console::PS1, true);
+        host.three_d.has_3d = false;
+        host.three_d.geometry = false;
+        host.three_d.zbuffer = false;
+        Menu::MenuModel m;
+        SM::BuildModel(store, host, 1, &m);
+        const Seen seen = LookEverywhere(m);
+        CHECK(!seen.ids.count(Id::Synthetic3d));
+        CHECK(!seen.ids.count(Id::Convergence));
+    }
+
+    // ---- What a click writes (MenuPanel::Click): the row's key for the game, nothing else ----
+    {
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        const SM::HostState host = HostFor(UI::Console::PSP, true);
+        SM::Panel panel(store, 1.0f);
+        const std::string key = PerGameKey(Keys::kThreeDConversion, host.game);
+        // Per-Game (the menu opens on it): 3D Conversion Off, then Geometry 3D again.
+        std::vector<SM::Event> events;
+        auto keys = Written(store, [&] { events = panel.ClickForTest(host, {Id::Synthetic3d, 0}); });
+        CHECK(keys == std::vector<std::string>{key});
+        CHECK(store.GetInt(key, -1) == Keys::kThreeDOff);
+        CHECK(events.size() == 1 && events[0].action == SM::Action::SettingChanged &&
+              events[0].setting == UI::SettingId::ThreeDConversion);
+        CHECK(panel.Model().synthetic_3d == 0);
+        keys = Written(store, [&] { panel.ClickForTest(host, {Id::Synthetic3d, 2}); });
+        CHECK(keys == std::vector<std::string>{key});
+        CHECK(store.GetInt(key, -1) == Keys::kThreeDGeometry);
+        CHECK(panel.Model().synthetic_3d == 2);
+        // Global: the global key.
+        panel.ClickForTest(host, {Id::Scope, 0});
+        keys = Written(store, [&] { panel.ClickForTest(host, {Id::Synthetic3d, 1}); });
+        CHECK(keys == std::vector<std::string>{Keys::kThreeDConversion});
+        CHECK(store.GetInt(Keys::kThreeDConversion, -1) == Keys::kThreeDZBuffer);
+        // Menu Pauses Game (a switch): its key, flipped.
+        const bool pauses = store.GetBool(Keys::kMenuPausesGame, true);
+        keys = Written(store, [&] { panel.ClickForTest(host, {Id::MenuPausesGame}); });
+        CHECK(keys.size() == 1 && keys[0].find(Keys::kMenuPausesGame) != std::string::npos);
+        // Sliders (the value a drag lets go at): 3D Depth, HUD Depth, Convergence.
+        std::vector<SM::Event> ev;
+        SM::SetSetting(store, host, 0, Id::Depth3d, 35, &ev);
+        CHECK(store.GetInt(Keys::kThreeDDepth, -1) == 35);
+        SM::SetSetting(store, host, 0, Id::HudDepth, -50, &ev);
+        CHECK(store.GetInt(Keys::kHudDepth, -1) == -50);
+        SM::SetSetting(store, host, 0, Id::Convergence, 100, &ev);
+        CHECK(store.GetInt(Keys::kConvergence, -1) == 100);
+        // A row PSXR doesn't show writes nothing.
+        keys = Written(store, [&] { SM::SetSetting(store, host, 0, Id::Background, 1, &ev); });
+        CHECK(keys.empty());
+        // Use Global Value: the game's own value goes.
+        panel.ClickForTest(host, {Id::Scope, 1});
+        panel.ClickForTest(host, {Id::Synthetic3d, 0});
+        CHECK(store.GetInt(key, -1) == Keys::kThreeDOff);
+        panel.ClickForTest(host, {Id::UseGlobal, static_cast<int>(Id::Synthetic3d)});
+        CHECK(store.GetInt(key, -7) == -7);
+    }
+
+    // ---- The Main tab's tiles: what each asks the shell ----
+    {
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        const SM::HostState host = HostFor(UI::Console::PS2, true);
+        SM::Panel panel(store, 1.0f);
+        const auto one = [&](Menu::Target t, SM::Action a, int index = 0) {
+            const std::vector<SM::Event> e = panel.ClickForTest(host, t);
+            return e.size() == 1 && e[0].action == a && e[0].index == index;
+        };
+        CHECK(one({Id::QuickSave}, SM::Action::QuickSave));
+        CHECK(one({Id::QuickLoad}, SM::Action::QuickLoad));
+        CHECK(one({Id::Screenshot}, SM::Action::Screenshot));
+        CHECK(one({Id::Restart}, SM::Action::Restart));
+        CHECK(one({Id::CloseGame}, SM::Action::CloseGame));
+        CHECK(one({Id::Continue}, SM::Action::Continue));
+        CHECK(panel.ClickForTest(host, {Id::SaveState}).empty());
+        CHECK(panel.View().page == Menu::Page::SaveSlots);
+        CHECK(one({Id::Slot, 3}, SM::Action::SaveSlot, 3));
+        CHECK(panel.View().page == Menu::Page::Tabs);
+        panel.ClickForTest(host, {Id::LoadState});
+        CHECK(one({Id::Slot, 3}, SM::Action::LoadSlot, 3));
+        panel.ClickForTest(host, {Id::TabButton, static_cast<int>(Menu::Tab::Games)});
+        CHECK(panel.View().tab == Menu::Tab::Games);
+    }
+
+    // ---- The table: one entry per row, each with its reader and proof ----
+    {
+        std::set<Id> ids;
+        for (const SM::RowEntry& r : SM::Rows()) {
+            CHECK(ids.insert(r.id).second);
+            CHECK(r.reader && *r.reader && r.proof && *r.proof);
+        }
+        CHECK(!SM::LeftOutRows().empty());
+    }
+
+    std::printf("shared_menu_test: %d checks, %d failed\n", g_checks, g_failed);
+    return g_failed == 0 ? 0 : 1;
+}

@@ -1,0 +1,136 @@
+// SPDX-FileCopyrightText: 2026 PSXR contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "vr/shared_menu/menu_rows.h"
+
+#include <algorithm>
+
+namespace PSXR::VR::SharedMenu {
+
+namespace {
+
+using Menu::Id;
+using UI::SettingId;
+
+static_assert(static_cast<std::size_t>(Menu::kIdCount) <=
+              std::tuple_size_v<decltype(Menu::CoreCaps{}.host_rows)> * 64);
+static_assert(static_cast<int>(Menu::Tab::Count) <= 32);
+
+// The run that proves a row, named by its script (builds/next-scratch/gates.py); "test" rows are
+// checked by shared_menu_test through TabMenu's own layout (a click where the row is drawn).
+constexpr const char* kMainRun = "gate main-tiles (xrmock, controller beam)";
+constexpr const char* kThreeDRun = "gate pointer3d (xrmock, controller beam, PSP game)";
+
+const std::vector<RowEntry> kRows = {
+    // Main tab: the tiles (Azahar's), each a shell action.
+    {Id::QuickSave, SettingId::None, "vr_shell.cpp Request(SaveState)", kMainRun},
+    {Id::QuickLoad, SettingId::None, "vr_shell.cpp Request(LoadState)", kMainRun},
+    {Id::SaveState, SettingId::None, "vr_shell.cpp Request(SaveState, slot)",
+     "shared_menu_test (Save State page, slot click)"},
+    {Id::LoadState, SettingId::None, "vr_shell.cpp Request(LoadState, slot)",
+     "shared_menu_test (Load State page, slot click)"},
+    {Id::Screenshot, SettingId::None, "vr_shell.cpp Screenshot (CoreCommand::Screenshot)",
+     "shared_menu_test (tile click)"},
+    {Id::Restart, SettingId::None, "vr_shell.cpp Request(Reset)", "shared_menu_test (tile click)"},
+    {Id::CloseGame, SettingId::None, "vr_shell.cpp Stop (CoreCommand::Unload)", kMainRun},
+    {Id::SwitchToFlat, SettingId::None, "PsxrVrHost switch_to_flat (desktop only)",
+     "shared_menu_test (button click); needs a desktop run with Flat"},
+    // Settings, General
+    {Id::MenuPausesGame, SettingId::MenuPausesGame, "vr_shell.cpp ApplyPause (VR/menu_pauses_game)",
+     "shared_menu_test (switch click writes the key); gate main-tiles logs pause"},
+    // Settings, Graphics: the 3D rows the running core has (PSXR's own locks hide the rest)
+    {Id::Depth3d, SettingId::ThreeDDepth, "stereo_screen.cpp (VR/3d_depth)",
+     "shared_menu_test (slider drag writes the key)"},
+    {Id::Synthetic3d, SettingId::ThreeDConversion, "stereo_screen.cpp (VR/3d_conversion)",
+     kThreeDRun},
+    {Id::HudDepth, SettingId::HudDepth, "stereo_screen.cpp (VR/hud_depth)",
+     "shared_menu_test (slider drag writes the key)"},
+    {Id::Convergence, SettingId::Convergence, "stereo_screen.cpp (VR/convergence)",
+     "shared_menu_test (slider drag writes the key)"},
+};
+
+const std::vector<LeftOut> kLeftOut = {
+    {"Main: PSXR's Window (Azahar's Window tile)",
+     "PSXR's Qt window in the headset (src/vr/qt_mirror) isn't built yet"},
+    {"Controls tab (Face Buttons, Show Controllers, Controllers in Front, Edit Controls, pages)",
+     "Face Buttons is the Quest's only in PSXR; Show Controllers and Controllers in Front have "
+     "no reader; Azahar's Edit Controls is the 3DS's remap: PSXR's chips (controls_page) need "
+     "their page in the shared menu"},
+    {"Position tab", "Distance and Size have no Azahar row; Screen Curve needs Azahar's steps checked"},
+    {"Stats tab", "Show Stats, Stats Position and Wrist Side have no reader yet"},
+    {"Settings, General: Background, Key Colour", "Chroma Key has no reader; Passthrough is Android only"},
+    {"Settings, General: Fast Forward Speed, Fast Forward Audio, Window Scale",
+     "Fast Forward Audio is read by the libretro cores only, Speed and Window Scale by nothing yet"},
+    {"Settings, General: Autosave, Menu Sounds", "not in PSXR yet (PLAN-2: they come along later)"},
+    {"Settings, General: Report a Problem, About", "Report a Problem is hidden (PLAN-2); no About page in VR"},
+    {"Settings, Graphics: Internal Resolution",
+     "PS1 goes to 16x and PSP to 10x; Azahar's choices stop at 8x"},
+    {"Settings, Graphics: Refresh Rate", "PSXR stores Hz, Azahar a choice of the runtime's rates"},
+    {"Settings, Graphics: Dynamic Resolution", "no reader yet"},
+    {"Settings, Graphics: Shader, Custom Shader, Shader Strength, CRT Curvature",
+     "PSXR's shader list isn't Azahar's ShadersFor(core) list"},
+    {"Settings, Graphics: Super Resolution, Sharpness, Frame Gen, Flow, Import Lossless.dll",
+     "values to check against Azahar's choices, and Frame Gen's states"},
+    {"Settings, Graphics: Foveated Rendering and its four rows", "values to check against Azahar's"},
+    {"Settings, Graphics: Layer Separation, 3D Style, Shadows, Auto Depth, Invert Depth, Edge Fill",
+     "Azahar's Layer Depth rows are the DS's: their values to map"},
+    {"Settings, Graphics: Dominant Eye, 3D Field of View, Window Parallax",
+     "Dominant Eye is in Azahar's Layer Depth block only; the other two have no Azahar row"},
+    {"Settings, Immersive: Immersive Mode",
+     "Azahar's choices name Ocarina of Time and Kid Icarus; PSXR's is On or Off"},
+    {"Games tab: Search, Add Folder, a tile's Options (covers, Favourite)",
+     "no keyboard on the shared menu yet, no folder picker in VR, no covers or favourites"},
+};
+
+bool HostRow(Id id, const Menu::CoreCaps& caps) {
+    return RowShown(caps, id);
+}
+
+bool HostTab(Menu::Tab tab, const Menu::CoreCaps& caps) {
+    return TabShownByHost(caps, tab);
+}
+
+} // namespace
+
+const std::vector<RowEntry>& Rows() {
+    return kRows;
+}
+
+const RowEntry* FindRow(Menu::Id id) {
+    const auto it = std::find_if(kRows.begin(), kRows.end(),
+                                 [id](const RowEntry& r) { return r.id == id; });
+    return it == kRows.end() ? nullptr : &*it;
+}
+
+const std::vector<LeftOut>& LeftOutRows() {
+    return kLeftOut;
+}
+
+void InstallHostRules() {
+    Menu::HostRules rules;
+    rules.row = &HostRow;
+    rules.tab = &HostTab;
+    Menu::SetHostRules(rules);
+}
+
+void ShowRow(Menu::CoreCaps& caps, Menu::Id id, bool shown) {
+    const auto i = static_cast<std::size_t>(id);
+    const uint64_t bit = uint64_t{1} << (i % 64);
+    caps.host_rows[i / 64] = shown ? caps.host_rows[i / 64] | bit : caps.host_rows[i / 64] & ~bit;
+}
+
+void ShowTab(Menu::CoreCaps& caps, Menu::Tab tab, bool shown) {
+    const uint32_t bit = 1u << static_cast<uint32_t>(tab);
+    caps.host_tabs = shown ? caps.host_tabs | bit : caps.host_tabs & ~bit;
+}
+
+bool RowShown(const Menu::CoreCaps& caps, Menu::Id id) {
+    const auto i = static_cast<std::size_t>(id);
+    return i < caps.host_rows.size() * 64 && (caps.host_rows[i / 64] >> (i % 64)) & 1u;
+}
+
+bool TabShownByHost(const Menu::CoreCaps& caps, Menu::Tab tab) {
+    return (caps.host_tabs >> static_cast<uint32_t>(tab)) & 1u;
+}
+
+} // namespace PSXR::VR::SharedMenu

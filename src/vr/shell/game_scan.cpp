@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <optional>
 #include <set>
 
 #include "vr/settings_keys.h"
@@ -15,8 +16,7 @@
 namespace PSXR::VR::Games {
 
 namespace fs = std::filesystem;
-using FrameXr::Menu::GameEntry;
-using FrameXr::Menu::GameSystem;
+using Common::GameSystem;
 
 namespace {
 
@@ -39,7 +39,7 @@ bool Listed(const std::string& ext) {
 }
 
 /// A folder's name that says the console ("psx", "PS2 games", "PSP").
-GameSystem FolderHint(const fs::path& file) {
+std::optional<GameSystem> FolderHint(const fs::path& file) {
     for (fs::path dir = file.parent_path(); !dir.empty() && dir != dir.root_path();
          dir = dir.parent_path()) {
         const std::string n = Lower(dir.filename().string());
@@ -62,7 +62,7 @@ GameSystem FolderHint(const fs::path& file) {
             return GameSystem::PS1;
         }
     }
-    return GameSystem::Other;
+    return std::nullopt;
 }
 
 /// The .bin files a .cue names.
@@ -79,7 +79,7 @@ void CueFiles(const fs::path& cue, std::set<std::string>* out) {
 }
 
 void ScanDir(const fs::path& dir, bool recursive, int depth, std::set<std::string>* seen,
-             std::vector<GameEntry>* out) {
+             std::vector<Found>* out) {
     std::error_code ec;
     std::vector<fs::path> files, dirs;
     for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
@@ -113,9 +113,8 @@ void ScanDir(const fs::path& dir, bool recursive, int depth, std::set<std::strin
         if ((ext == "bin" || ext == "img" || ext == "iso") && disc.system == DiscSystem::Unknown) {
             continue; // no disc in it (a BIOS dump)
         }
-        GameEntry e = EntryFor(path, disc);
-        if (e.system != GameSystem::Other) {
-            out->push_back(std::move(e));
+        if (SystemOf(path, disc)) {
+            out->push_back(EntryFor(path, disc));
         }
     }
     if (recursive && depth < 8) {
@@ -152,7 +151,7 @@ std::vector<std::string> SplitFolders(const std::string& value) {
     return out;
 }
 
-GameSystem SystemOf(const std::string& path, const DiscId& disc) {
+std::optional<GameSystem> SystemOf(const std::string& path, const DiscId& disc) {
     switch (disc.system) {
     case DiscSystem::PS1:
         return GameSystem::PS1;
@@ -163,7 +162,7 @@ GameSystem SystemOf(const std::string& path, const DiscId& disc) {
     case DiscSystem::Unknown:
         break;
     }
-    if (const GameSystem hint = FolderHint(fs::path(path)); hint != GameSystem::Other) {
+    if (const auto hint = FolderHint(fs::path(path))) {
         return hint;
     }
     const std::string ext = ExtensionOf(fs::path(path));
@@ -179,11 +178,11 @@ GameSystem SystemOf(const std::string& path, const DiscId& disc) {
     if (ext == "cso" || ext == "zso") {
         return GameSystem::PSP;
     }
-    return GameSystem::Other;
+    return std::nullopt;
 }
 
-GameEntry EntryFor(const std::string& path, const DiscId& disc) {
-    GameEntry e;
+Found EntryFor(const std::string& path, const DiscId& disc) {
+    Found e;
     e.path = NormalPath(path);
     e.file_name = FileStem(path);
     e.title = e.file_name;
@@ -196,13 +195,13 @@ GameEntry EntryFor(const std::string& path, const DiscId& disc) {
         }
     }
     e.game_id = disc.serial;
-    e.system = SystemOf(path, disc);
+    e.system = SystemOf(path, disc).value_or(GameSystem::PS2);
     return e;
 }
 
-std::vector<GameEntry> ScanFolders(const std::vector<std::string>& folders,
-                                   const std::vector<std::string>& recursive) {
-    std::vector<GameEntry> out;
+std::vector<Found> ScanFolders(const std::vector<std::string>& folders,
+                               const std::vector<std::string>& recursive) {
+    std::vector<Found> out;
     std::set<std::string> seen;
     for (const std::string& f : recursive) {
         ScanDir(fs::path(f), true, 0, &seen, &out);
@@ -268,8 +267,9 @@ void GameLibrary::Worker() {
             SplitFolders(store.GetString(Keys::kGameFolders, ""));
         const std::vector<std::string> recursive =
             SplitFolders(store.GetString(Keys::kGameFoldersRecursive, ""));
-        auto list = std::make_shared<const FrameXr::Menu::GamesSnapshot>(
-            FrameXr::Menu::MakeSnapshot(ScanFolders(folders, recursive), {}));
+        const std::vector<Found> found = ScanFolders(folders, recursive);
+        auto list = std::make_shared<const FrameXr::Menu::GamesSnapshot>(FrameXr::Menu::MakeSnapshot(
+            std::vector<FrameXr::Menu::GameEntry>(found.begin(), found.end()), {}));
         publish(std::move(list));
         {
             std::scoped_lock lock{mutex};

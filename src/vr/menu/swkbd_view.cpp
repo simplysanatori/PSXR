@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-#include "vr/menu/md3_fonts.h"
+#include "frame_xr/menu/md3_fonts.h"
 
 namespace FrameXr::Swkbd {
 

@@ -35,7 +35,7 @@ if(NOT MSVC)
 endif()
 
 add_executable(qt_pages_test tests/qt_pages_test.cpp)
-target_link_libraries(qt_pages_test PRIVATE psxr_vr_qt psxr_vr_controls)
+target_link_libraries(qt_pages_test PRIVATE psxr_vr_qt psxr_vr_controls psxr_vr_shared_menu)
 target_compile_definitions(qt_pages_test PRIVATE QT_NO_KEYWORDS)
 add_test(NAME qt_pages COMMAND qt_pages_test)
 set_tests_properties(qt_pages PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")

@@ -9,7 +9,7 @@
 #include <array>
 #include <string>
 
-#include "vr/pointer/input_frame.h"
+#include "frame_xr/input/input_frame.h"
 #include "vr/xr_includes.h"
 
 namespace PSXR::VR {

@@ -1,0 +1,14 @@
+--- a/frame_xr/menu/tab_menu.cpp
++++ b/frame_xr/menu/tab_menu.cpp
+@@ -901,8 +906,9 @@
+                     }
+                 }
+             }
+-            // AzaharVR passthrough & Next-gen 3D: 3DS games (normal 3D, Synthetic 3D, HUD Depth)
+-            if (Is3ds(m.core)) {
++            // AzaharVR passthrough & Next-gen 3D: 3DS games (normal 3D, Synthetic 3D, HUD Depth),
++            // and another emulator's games its core draws in 3D (Capabilities::has_stereo_3d)
++            if (Is3ds(m.core) || m.core.has_stereo_3d) {
+                 rows.push_back(row(Id::Synthetic3d, RowKind::Segmented,
+                                    std::clamp(m.synthetic_3d, 0, 2)));
+                 if (m.synthetic_3d == 1 || m.synthetic_3d == 2) { // Z-Buffer 3D, Geometry 3D

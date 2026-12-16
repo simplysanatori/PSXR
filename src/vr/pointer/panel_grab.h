@@ -13,8 +13,8 @@
 #include <array>
 #include <optional>
 
-#include "vr/pointer/geometry.h"
-#include "vr/pointer/input_frame.h"
+#include "frame_xr/input/geometry.h"
+#include "frame_xr/input/input_frame.h"
 
 namespace FrameXr::Input {
 

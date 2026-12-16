@@ -66,12 +66,12 @@ namespace PsxrGameList
 	void Rescan()
 	{
 		namespace Games = PSXR::VR::Games;
-		using FrameXr::Menu::GameSystem;
+		using Common::GameSystem;
 		const auto start = std::chrono::steady_clock::now();
 		const std::vector<std::string> folders = Host::GetBaseStringListSetting("GameList", "Paths");
 		const std::vector<std::string> recursive = Host::GetBaseStringListSetting("GameList", "RecursivePaths");
 		std::vector<Game> games;
-		for (const FrameXr::Menu::GameEntry& g : Games::ScanFolders(folders, recursive))
+		for (const Games::Found& g : Games::ScanFolders(folders, recursive))
 		{
 			if (g.system != GameSystem::PS1 && g.system != GameSystem::PSP)
 				continue; // PCSX2's own scan has the PS2 games
@@ -119,8 +119,8 @@ namespace PsxrGameList
 
 	std::string DetectConsole(const std::string& path)
 	{
-		using FrameXr::Menu::GameSystem;
-		switch (PSXR::VR::Games::SystemOf(path, PSXR::VR::Games::ReadDiscId(path)))
+		using Common::GameSystem;
+		switch (PSXR::VR::Games::SystemOf(path, PSXR::VR::Games::ReadDiscId(path)).value_or(GameSystem::N3DS))
 		{
 			case GameSystem::PS1: return "PS1";
 			case GameSystem::PS2: return "PS2";

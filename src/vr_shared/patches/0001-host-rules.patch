@@ -1,0 +1,53 @@
+--- a/frame_xr/menu/core_rows.h
++++ b/frame_xr/menu/core_rows.h
+@@ -35,4 +35,15 @@
+ bool RowApplies(Id id, const CoreCaps& core);
+ bool TabApplies(Tab tab, const CoreCaps& core); ///< Games: see TabShown (tab_menu.h)
+ 
++/// Another emulator that shares this menu (src/vr_shared in PSXR) says which rows and tabs its
++/// games have: RowApplies and TabApplies ask it first. Null: the rules above (Azahar's).
++struct HostRules {
++    bool (*row)(Id id, const CoreCaps& core) = nullptr;
++    bool (*tab)(Tab tab, const CoreCaps& core) = nullptr;
++};
++void SetHostRules(const HostRules& rules);
++/// The host's rules leave out an item drawn for every console (a Main tab tile, the Controls
++/// tab's own items, the Games tab's buttons). False without host rules.
++bool HostLeavesOut(Id id, const CoreCaps& core);
++
+ } // namespace FrameXr::Menu
+--- a/frame_xr/menu/core_rows.cpp
++++ b/frame_xr/menu/core_rows.cpp
+@@ -266,7 +266,22 @@
+     return static_cast<DriverOption>(at);
+ }
+ 
++namespace {
++HostRules g_host_rules; // another emulator's rules (SetHostRules); none: Azahar's below
++} // namespace
++
++void SetHostRules(const HostRules& rules) {
++    g_host_rules = rules;
++}
++
++bool HostLeavesOut(Id id, const CoreCaps& core) {
++    return g_host_rules.row && !g_host_rules.row(id, core);
++}
++
+ bool RowApplies(Id id, const CoreCaps& core) {
++    if (g_host_rules.row) {
++        return g_host_rules.row(id, core);
++    }
+     if (const auto option = OptionOf(id)) {
+         return !Is3ds(core) && (core.driver_options & DriverOptionBit(*option)) != 0;
+     }
+@@ -279,6 +294,9 @@
+ }
+ 
+ bool TabApplies(Tab tab, const CoreCaps& core) {
++    if (g_host_rules.tab) {
++        return g_host_rules.tab(tab, core);
++    }
+     switch (tab) {
+     case Tab::Homebrew:
+         return Is3ds(core);

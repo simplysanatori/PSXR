@@ -14,11 +14,12 @@
 #include <condition_variable>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
 
-#include "vr/menu/games_snapshot.h"
+#include "frame_xr/menu/games_snapshot.h"
 #include "vr/settings_store.h"
 #include "vr/shell/disc_id.h"
 
@@ -27,15 +28,21 @@ namespace PSXR::VR::Games {
 /// The folders a setting names: one a line (a ';' between them also works).
 std::vector<std::string> SplitFolders(const std::string& value);
 
-/// The console of a file: from its disc, else its folders' names, else its type.
-FrameXr::Menu::GameSystem SystemOf(const std::string& path, const DiscId& disc);
+/// A game in a folder: the Games tab's entry (Azahar VR's, shared) and its disc's serial.
+struct Found : FrameXr::Menu::GameEntry {
+    std::string game_id; ///< "" none read
+};
+
+/// The console of a file: from its disc, else its folders' names, else its type. None: not a
+/// PS1, PS2 or PSP game.
+std::optional<Common::GameSystem> SystemOf(const std::string& path, const DiscId& disc);
 
 /// One file as a list row (title and region from the file's name: "Title (Region) (...)").
-FrameXr::Menu::GameEntry EntryFor(const std::string& path, const DiscId& disc);
+Found EntryFor(const std::string& path, const DiscId& disc);
 
 /// The games in `folders` (only their own files) and `recursive` (all below), each file once.
-std::vector<FrameXr::Menu::GameEntry> ScanFolders(const std::vector<std::string>& folders,
-                                                  const std::vector<std::string>& recursive);
+std::vector<Found> ScanFolders(const std::vector<std::string>& folders,
+                               const std::vector<std::string>& recursive);
 
 /// A path as the list and the running game name it (lexically normal), so the two compare.
 std::string NormalPath(const std::string& path);
