@@ -44,6 +44,8 @@
 #include "common/string_util.h"
 
 #include "libretro.h"
+
+#include <optional>
 #include "libretro_vulkan.h"
 #include "psxr_libretro_depth.h"
 #include "psxr_libretro_foveation.h"
@@ -169,26 +171,21 @@ static const char* GetCoreVariable(const char* key)
   return nullptr;
 }
 
-// psxr_ps1_ini: the pairs set last, taken off again (back to the defaults) when the value changes.
-static std::string s_ini_value;
-static std::vector<std::pair<std::string, std::string>> s_ini_keys;
-
-/// psxr_ps1_ini's "Section/Key=value;..." on `si`, after the core options (it wins over them). Pairs without a '/'
-/// or '=' are skipped; DuckStation reads what it knows and ignores the rest.
-static bool ApplyIniOption(SettingsInterface& si)
+// psxr_ps1_ini: the pairs in force, each with what the settings had under it, put back before the core options
+// are applied again (so the options and a new value start from the same settings) and when the value changes.
+struct IniPair
 {
-  const char* v = GetCoreVariable("psxr_ps1_ini");
-  const std::string value = v ? v : "";
-  bool changed = false;
-  if (value != s_ini_value)
-  {
-    for (const auto& [section, key] : s_ini_keys)
-      si.DeleteValue(section.c_str(), key.c_str());
-    changed = !s_ini_keys.empty();
-    s_ini_keys.clear();
-    s_ini_value = value;
-  }
-  std::string_view rest = value;
+  std::string section, key, value;
+  bool had = false;
+  std::string before;
+};
+static std::string s_ini_value;
+static std::vector<IniPair> s_ini_pairs;
+
+/// "Section/Key=value;..." (the first '/' ends the section); pairs without a '/' or '=' are skipped.
+static std::vector<IniPair> ParseIni(std::string_view rest, bool log)
+{
+  std::vector<IniPair> pairs;
   while (!rest.empty())
   {
     const size_t semi = rest.find(';');
@@ -198,36 +195,77 @@ static bool ApplyIniOption(SettingsInterface& si)
     const size_t eq = pair.find('=');
     if (slash == std::string_view::npos || eq == std::string_view::npos || slash > eq)
     {
-      if (!pair.empty())
+      if (!pair.empty() && log)
         WARNING_LOG("psxr_ps1_ini: '{}' is no Section/Key=value", pair);
       continue;
     }
-    const std::string section(StringUtil::StripWhitespace(pair.substr(0, slash)));
-    const std::string key(StringUtil::StripWhitespace(pair.substr(slash + 1, eq - slash - 1)));
-    const std::string val(StringUtil::StripWhitespace(pair.substr(eq + 1)));
-    if (section.empty() || key.empty())
+    IniPair p;
+    p.section = std::string(StringUtil::StripWhitespace(pair.substr(0, slash)));
+    p.key = std::string(StringUtil::StripWhitespace(pair.substr(slash + 1, eq - slash - 1)));
+    p.value = std::string(StringUtil::StripWhitespace(pair.substr(eq + 1)));
+    if (p.section.empty() || p.key.empty())
       continue;
-    if (std::find(s_ini_keys.begin(), s_ini_keys.end(), std::make_pair(section, key)) == s_ini_keys.end())
-    {
-      s_ini_keys.emplace_back(section, key);
-      INFO_LOG("psxr_ps1_ini: {}/{} = {}", section, key, val);
-    }
-    if (si.GetStringValue(section.c_str(), key.c_str()) != val || !si.ContainsValue(section.c_str(), key.c_str()))
-    {
-      si.SetStringValue(section.c_str(), key.c_str(), val.c_str());
-      changed = true;
-    }
+    if (log)
+      INFO_LOG("psxr_ps1_ini: {}/{} = {}", p.section, p.key, p.value);
+    pairs.push_back(std::move(p));
   }
-  return changed;
+  return pairs;
+}
+
+static std::optional<std::string> ReadSetting(SettingsInterface& si, const std::string& section, const std::string& key)
+{
+  if (!si.ContainsValue(section.c_str(), key.c_str()))
+    return std::nullopt;
+  return si.GetStringValue(section.c_str(), key.c_str());
 }
 
 static bool ApplyCoreOptionsOnly();
 
-/// Core options -> DuckStation settings. Returns true if anything changed.
+/// Core options -> DuckStation settings, then psxr_ps1_ini's pairs over them. Returns true if anything changed.
 static bool ApplyCoreOptions()
 {
+  SettingsInterface& si = *s_core.settings;
+  const char* v = GetCoreVariable("psxr_ps1_ini");
+  const std::string value = v ? v : "";
+  const bool new_value = value != s_ini_value;
+  if (new_value && value.empty())
+    INFO_LOG("psxr_ps1_ini: off");
+  std::vector<IniPair> next = ParseIni(value, new_value);
+
+  // What each key the old or the new pairs touch reads now.
+  std::vector<std::pair<std::string, std::string>> touched;
+  for (const std::vector<IniPair>* list : {&s_ini_pairs, &next})
+    for (const IniPair& p : *list)
+      if (std::find(touched.begin(), touched.end(), std::make_pair(p.section, p.key)) == touched.end())
+        touched.emplace_back(p.section, p.key);
+  std::vector<std::optional<std::string>> was;
+  for (const auto& [section, key] : touched)
+    was.push_back(ReadSetting(si, section, key));
+
+  // The settings under the old pairs back, newest first.
+  for (auto it = s_ini_pairs.rbegin(); it != s_ini_pairs.rend(); ++it)
+  {
+    if (it->had)
+      si.SetStringValue(it->section.c_str(), it->key.c_str(), it->before.c_str());
+    else
+      si.DeleteValue(it->section.c_str(), it->key.c_str());
+  }
+
   const bool options = ApplyCoreOptionsOnly();
-  const bool ini = ApplyIniOption(*s_core.settings);
+
+  for (IniPair& p : next)
+  {
+    const std::optional<std::string> under = ReadSetting(si, p.section, p.key);
+    p.had = under.has_value();
+    p.before = under.value_or(std::string());
+    si.SetStringValue(p.section.c_str(), p.key.c_str(), p.value.c_str());
+  }
+  s_ini_pairs = std::move(next);
+  s_ini_value = value;
+
+  bool ini = false;
+  for (size_t i = 0; i < touched.size(); i++)
+    ini |= ReadSetting(si, touched[i].first, touched[i].second) != was[i];
   return options || ini;
 }
 
