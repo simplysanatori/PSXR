@@ -37,6 +37,7 @@ enum class Action {
     ResetPosition, ///< the Position tab's Reset Position: the screen back in front of the head
     ConsoleButton, ///< Settings, Console: the console's own button (PS2: Analog)
     Window,       ///< PSXR display: PSXR's Window (Azahar's window in the in-game menu)
+    About,        ///< PSXR next-picture: PSXR's Window with pcsx2-qt's About open (Azahar's About)
     PlayGame,     ///< path
     SettingChanged, ///< setting: already in the store; index 1: the game's own value
     // PSXR covers: a tile's Options and Settings' Download Thumbnails (Azahar's FavouriteGame,

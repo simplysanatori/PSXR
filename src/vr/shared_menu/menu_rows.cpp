@@ -51,6 +51,11 @@ const std::vector<RowEntry> kRows = {
     {Id::AzaharWindow, SettingId::None, Kind::Action,
      "vr_shell.cpp Action::Window (pcsx2-qt/PSXR FrameMirror::SetMenuWindow, desktop only)",
      "the window lane's gate window (tile, the window by beam, B back to the menu)"},
+    // Settings, General: Azahar's About (Help), in PSXR's Window as Azahar's is in its window.
+    {Id::AboutApp, SettingId::None, Kind::Action,
+     "vr_shell.cpp Action::About -> PsxrWindow::ShowAbout (FrameMirror::SetMenuWindow, then "
+     "MainWindow::onAboutActionTriggered; desktop only)",
+     "gate about-<console>: beam, the window and pcsx2-qt's About in the window's capture, B"},
     // Position: Azahar's Reset Position button, its size and curve rows.
     {Id::ResetPosition, SettingId::None, Kind::Action,
      "vr_shell.cpp recentre -> session.cpp Recentre (screen back in front of the head)", kGate},
@@ -204,7 +209,6 @@ const std::vector<LeftOut> kLeftOut = {
     {{Id::MoreSettings}, "Settings, General: More Settings",
      "not wired: it would open pcsx2-qt's Settings in PSXR's Window"},
     {{Id::ReportProblem}, "Settings, General: Report a Problem", "hidden (PLAN-2)"},
-    {{Id::HelpHeader, Id::AboutApp}, "Settings, General: Help, About", "no About in VR yet"},
     // Settings, Graphics
     {{Id::TextureFilter}, "Settings, Graphics: Texture Filter",
      "Azahar's filters are its 3DS renderer's; PCSX2, DuckStation and PPSSPP each have their own "
@@ -290,6 +294,7 @@ const std::vector<OtherPlace> kOtherPlaces = {
     {Id::ControlsSection, "the Controls tab's one section (Buttons): no section buttons"},
     {Id::SavesHeader, "menu_host.cpp: over Autosave"},
     {Id::GamesHeader, "menu_host.cpp: over Download Game Covers"},
+    {Id::HelpHeader, "menu_host.cpp: over About"},
     {Id::DownloadThumbnails, "menu_host.cpp: under Download Game Covers (the covers feed asks)"},
     {Id::EditControls, "menu_edit.cpp: Edit Controls"},
     {Id::RemapChip, "menu_edit.cpp: a control's chip"},

@@ -360,8 +360,11 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
             shown = playing && host.console != UI::Console::PSP;
             m.locked[i] = host.pad_mode_locked ? MenuLock(UI::Lock::PadModeLocked) : Menu::Lock::None;
         } else if (r.setting == SettingId::None) {
-            shown = r.id == Id::ResetPosition ||
-                    (playing && (r.id != Id::SwitchToFlat || host.can_flat) &&
+            // PSXR next-picture: About with or without a game, as Azahar's (its window shows at
+            // home), where PSXR's Window has a Qt window (the desktop).
+            shown = r.id == Id::ResetPosition || (r.id == Id::AboutApp && host.can_window) ||
+                    (playing && r.id != Id::AboutApp &&
+                     (r.id != Id::SwitchToFlat || host.can_flat) &&
                      (r.id != Id::AzaharWindow || host.can_window));
         } else {
             const RowNow now = Evaluate(r, s, host);
@@ -389,6 +392,8 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     // PSXR next-controls: Azahar's Saves header over Autosave, and Load State's Autosave card
     ShowRow(m.core, Id::SavesHeader, RowShown(m.core, Id::Autosave));
     ShowRow(m.core, Id::AutosaveCard, playing);
+    // PSXR next-picture: Azahar's Help header over About
+    ShowRow(m.core, Id::HelpHeader, RowShown(m.core, Id::AboutApp));
     // PSXR covers: Azahar's Games header over Download Game Covers
     ShowRow(m.core, Id::GamesHeader, RowShown(m.core, Id::DownloadGameCovers));
     // and Download Thumbnails under it (Azahar's; the covers feed asks, then downloads)

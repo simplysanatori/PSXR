@@ -294,6 +294,9 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
     case Id::AzaharWindow: // PSXR display: "PSXR's Window"
         ask(Action::Window);
         break;
+    case Id::AboutApp: // PSXR next-picture: Azahar's MenuCommand::About
+        ask(Action::About);
+        break;
     case Id::CloseGame:
         ask(Action::CloseGame);
         break;

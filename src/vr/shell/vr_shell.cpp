@@ -1094,6 +1094,12 @@ struct VrShell::State {
                     opt.show_window();
                 }
                 break;
+            case Action::About: // PSXR next-picture: Azahar's About, in PSXR's Window
+                VR_LOG_INFO("shell: About");
+                if (opt.show_about) {
+                    opt.show_about();
+                }
+                break;
             case Action::SwitchToFlat: // PSXR desktop
                 VR_LOG_INFO("shell: Switch to Flat");
                 Close();

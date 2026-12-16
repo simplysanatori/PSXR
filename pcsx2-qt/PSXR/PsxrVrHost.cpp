@@ -741,6 +741,7 @@ bool StartXr()
 	// PSXR display: PSXR's window in the in-game menu (Azahar's SetInGameMenu, the window's tile).
 	so.menu_open_changed = [](bool open) { OnQtThread([open] { PsxrWindow::SetMenuOpen(open); }); };
 	so.show_window = [] { OnQtThread([] { PsxrWindow::ShowInMenu(); }); };
+	so.show_about = [] { OnQtThread([] { PsxrWindow::ShowAbout(); }); }; // PSXR next-picture
 	s_shell = std::make_unique<VR::VrShell>(so);
 	// The Games tab's list from the same folders (psxr-vrhost's GameLibrary).
 	s_library = std::make_unique<VR::Games::GameLibrary>(*s_store, PsxrMods::Covers(*s_store, [](FrameXr::Menu::GamesList list) {
