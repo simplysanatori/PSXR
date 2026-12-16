@@ -20,6 +20,9 @@
 #include "xxh_x86dispatch.h"
 #endif
 
+#include <chrono>
+#include <thread>
+#include <cstdlib>
 #include <cinttypes>
 #include <tuple>
 #include <unordered_map>
@@ -307,6 +310,9 @@ const TextureReplacements::ReplacementImage* TextureReplacements::LoadTexture(co
   return &it->second;
 }
 
+bool (*TextureReplacements::g_psxr_preload_should_stop)(u32, u32, u64) = nullptr;
+void (*TextureReplacements::g_psxr_preload_stopped)(u32, u32, u64) = nullptr;
+
 void TextureReplacements::PreloadTextures()
 {
   static constexpr float UPDATE_INTERVAL = 1.0f;
@@ -323,11 +329,41 @@ void TextureReplacements::PreloadTextures()
     last_update_time.Reset();                                                                                          \
   }
 
+  // PSXR next-memory: Azahar VR's preload stop (custom_tex_manager.cpp): every 8 textures or 64 MiB,
+  // is there still room? (the host answers). PSXR_TEST_PRELOAD_DELAY_MS: a slow disk, for tests.
+  u32 since_check = 0;
+  u64 bytes = 0, bytes_since_check = 0;
+  static const int s_test_delay_ms = [] {
+    const char* env = std::getenv("PSXR_TEST_PRELOAD_DELAY_MS");
+    return env ? std::atoi(env) : 0;
+  }();
   for (const auto& it : s_vram_write_replacements)
   {
     UPDATE_PROGRESS();
 
-    LoadTexture(it.second);
+    if (g_psxr_preload_should_stop && (since_check >= 8 || bytes_since_check >= 64 * 1048576ull))
+    {
+      since_check = 0;
+      bytes_since_check = 0;
+      if (g_psxr_preload_should_stop(num_textures_loaded, total_textures, bytes))
+      {
+        WARNING_LOG("Texture preload stopped at {} of {} textures ({} MiB): memory low; dropped, loading as needed",
+                    num_textures_loaded, total_textures, bytes >> 20);
+        s_texture_cache.clear();
+        if (g_psxr_preload_stopped)
+          g_psxr_preload_stopped(num_textures_loaded, total_textures, bytes);
+        return;
+      }
+    }
+    if (const ReplacementImage* image = LoadTexture(it.second))
+    {
+      const u64 size = static_cast<u64>(image->GetPitch()) * image->GetHeight();
+      bytes += size;
+      bytes_since_check += size;
+    }
+    since_check++;
+    if (s_test_delay_ms > 0)
+      std::this_thread::sleep_for(std::chrono::milliseconds(s_test_delay_ms));
     num_textures_loaded++;
   }
 

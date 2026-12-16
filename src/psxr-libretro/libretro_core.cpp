@@ -8,6 +8,7 @@
 // interface v2 (the core picks queue, extensions and features, the frontend calls vkCreateDevice), the same
 // scheme SwanStation's libretro frontend uses.
 
+#include "core/texture_replacements.h"
 #include "core/achievements.h"
 #include "core/analog_controller.h"
 #include "core/bus.h"
@@ -50,6 +51,7 @@
 #include "psxr_libretro_depth.h"
 #include "psxr_libretro_foveation.h"
 #include "test_host/psxr_libretro_vr.h"
+#include "psxr_libretro_memory.h" // PSXR next-memory
 
 #include "disc_control.h" // PSXR disc control
 #include "immersive.h" // PSXR Immersive (ps1-immersive lane)
@@ -886,9 +888,26 @@ RETRO_EXPORT unsigned retro_api_version(void)
   return RETRO_API_VERSION;
 }
 
+// PSXR next-memory: the preload's memory check is the host's (psxr_libretro_memory.h)
+static bool PreloadShouldStop(u32 loaded, u32 total, u64 bytes)
+{
+  retro_psxr_preload_check c = {loaded, total, bytes, false, false};
+  return s_core.environment && s_core.environment(RETRO_ENVIRONMENT_PSXR_PRELOAD_CHECK, &c) && c.stop;
+}
+static void PreloadStopped(u32 loaded, u32 total, u64 bytes)
+{
+  retro_psxr_preload_check c = {loaded, total, bytes, true, false};
+  if (s_core.environment)
+    s_core.environment(RETRO_ENVIRONMENT_PSXR_PRELOAD_CHECK, &c);
+}
+
 RETRO_EXPORT void retro_set_environment(retro_environment_t cb)
 {
   s_core.environment = cb;
+  // PSXR next-memory: only with a host that answers the check
+  const bool memory_check = cb(RETRO_ENVIRONMENT_PSXR_PRELOAD_CHECK, nullptr);
+  TextureReplacements::g_psxr_preload_should_stop = memory_check ? PreloadShouldStop : nullptr;
+  TextureReplacements::g_psxr_preload_stopped = memory_check ? PreloadStopped : nullptr;
 
   retro_log_callback log = {};
   if (cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log))
