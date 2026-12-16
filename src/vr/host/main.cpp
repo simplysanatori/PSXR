@@ -46,6 +46,7 @@
 #include "host_run.h"
 
 #include "vr/covers/cover_feed.h"
+#include "vr/mods/mods_service.h" // PSXR mods
 #include "vr/audio/audio_output.h" // PSXR audio
 #include "vr/framegen/dll_files.h" // PSXR frame gen
 #include "vr/post/shader_files.h"
@@ -487,6 +488,14 @@ int RunHost(int argc, char* argv[])
   std::unique_ptr<PSXR::VR::Covers::CoverFeed> covers; // PSXR covers: <user folder>/covers/vr/
   if (s_shell)
   {
+    // PSXR mods: the Mods tab's service, with the cores' texture folders under the save directory
+    // they are given (DuckStation's psxr_ps1/textures, PPSSPP's memory stick PSP/TEXTURES). No PS2
+    // sink on this host yet, so no PS2 folder.
+    PSXR::VR::Mods::Config mods;
+    mods.data_dir = (std::filesystem::path(s_opt.save_dir) / "mods").string();
+    mods.textures_ps1 = (std::filesystem::path(s_opt.save_dir) / "psxr_ps1" / "textures").string();
+    mods.textures_psp = (std::filesystem::path(s_opt.save_dir) / "PSP" / "TEXTURES").string();
+    PSXR::VR::Mods::Configure(mods);
     covers = std::make_unique<PSXR::VR::Covers::CoverFeed>(
       s_vr_settings, (std::filesystem::path(s_opt.save_dir) / "covers" / "vr").string() + "/",
       [](FrameXr::Menu::GamesList list) { s_shell->SetGames(std::move(list)); });

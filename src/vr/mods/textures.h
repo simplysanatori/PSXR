@@ -23,7 +23,8 @@
 //   them, and Optimize is the 3DS's texture converter).
 // - Updates replace the pack at once (the game reads the folder only when it starts) instead of
 //   waiting beside it for the next start (Azahar's Windows file locks).
-// - HTTPS through Http::Get (http.h), unpacking through libarchive (archive.h), JSON with rapidjson.
+// - HTTPS through Http::Get (http.h), unpacking through libzip and libarchive (archive.h), JSON with
+//   rapidjson. A pack in a format the build can't open fails at once with "Unsupported Archive".
 
 #pragma once
 
@@ -216,6 +217,7 @@ struct PackInfo {
     bool verified = false;
     bool recommended = false;
     bool unavailable = false; ///< no source PSXR can download ("link")
+    bool unsupported = false; ///< an archive format this build can't open (Archive::OpensFormat)
     std::string folder;       ///< installed: the library folder
 };
 /// Azahar's ListedBefore: verified, then recommended, then by name.

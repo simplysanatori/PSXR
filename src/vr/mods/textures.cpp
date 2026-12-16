@@ -1102,6 +1102,7 @@ std::vector<PackInfo> Downloader::ListFor(const std::string& serial, const Place
         info.recommended = e.recommended;
         info.updated = e.updated;
         info.unavailable = e.source.type == Source::Type::Link;
+        info.unsupported = !Archive::OpensFormat(e.format);
         const fs::path part = fs::path(place.downloads) / (e.id + ".part");
         if (fs::exists(part, ec)) {
             info.partial_bytes = static_cast<uint64_t>(fs::file_size(part, ec));
@@ -1325,6 +1326,12 @@ std::string Downloader::FetchSource(const Entry& entry, const Source& source, co
     total_ = expected;
     done_ = existing;
     uint64_t resume = existing;
+    if (existing > 0) {
+        VR_LOG_INFO("mods: textures: %s: %llu bytes kept from the last try: asking for the rest "
+                    "(Range: bytes=%llu-)",
+                    entry.id.c_str(), static_cast<unsigned long long>(existing),
+                    static_cast<unsigned long long>(existing));
+    }
     bool retried_range = false;
     int confirms = 0;
     for (int hop = 0; hop < 12; ++hop) {
@@ -1346,7 +1353,23 @@ std::string Downloader::FetchSource(const Entry& entry, const Source& source, co
         };
         const Http::Reply step = Http::Get(req);
         if (step.cancelled || cancel_) {
+            VR_LOG_INFO("mods: textures: %s: cancelled with %llu bytes in %s (kept for the next try)",
+                        entry.id.c_str(),
+                        static_cast<unsigned long long>(fs::exists(part, ec) ? fs::file_size(part, ec) : 0),
+                        part.c_str());
             return "Cancelled";
+        }
+        if (step.is_file && resume > 0) {
+            if (step.status == 206) {
+                VR_LOG_INFO("mods: textures: %s: the host sent the rest (206 from byte %llu): the kept "
+                            "%llu bytes are used",
+                            entry.id.c_str(), static_cast<unsigned long long>(resume),
+                            static_cast<unsigned long long>(resume));
+            } else {
+                VR_LOG_INFO("mods: textures: %s: the host sent the whole file (%d): the kept %llu bytes "
+                            "were dropped",
+                            entry.id.c_str(), step.status, static_cast<unsigned long long>(resume));
+            }
         }
         if (step.is_file) {
             if (!step.error.empty()) {
@@ -1366,6 +1389,9 @@ std::string Downloader::FetchSource(const Entry& entry, const Source& source, co
             continue;
         }
         if (step.status == 416 && resume > 0 && !retried_range) {
+            VR_LOG_INFO("mods: textures: %s: the host refused the range (416): the kept %llu bytes are "
+                        "dropped, from the start",
+                        entry.id.c_str(), static_cast<unsigned long long>(resume));
             fs::remove(part, ec);
             resume = 0;
             done_ = 0;
@@ -1409,9 +1435,19 @@ void Downloader::Run(Entry entry, Place place, std::string update_folder) {
                                 std::to_string(entry.size);
         const std::string key_file = part + ".version";
         if (ReadFile(key_file, 4096).value_or("") != key) {
+            if (fs::exists(part, ec)) {
+                VR_LOG_INFO("mods: textures: %s: the kept part is of another version: dropped",
+                            entry.id.c_str());
+            }
             fs::remove(part, ec);
             WriteFileAtomic(key_file, key);
         }
+    }
+    if (!Archive::OpensFormat(entry.format)) {
+        // Azahar's Installable(): an archive this build can't open isn't downloaded at all
+        VR_LOG_INFO("mods: textures: %s: a %s archive, which this build can't open", entry.id.c_str(),
+                    entry.format.c_str());
+        return Fail(Archive::kUnsupported);
     }
     VR_LOG_INFO("mods: textures: %s: downloading (%s)", entry.id.c_str(), SourceName(entry.source.type));
     std::string error = FetchSource(entry, entry.source, part);

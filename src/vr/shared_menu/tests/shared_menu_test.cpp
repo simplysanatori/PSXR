@@ -62,6 +62,10 @@ bool Navigation(Id id) {
     case Id::GameTile:
     case Id::GameChip:
     case Id::GamesSort:
+    // PSXR covers: a tile's Options and Download Thumbnails go to the covers feed (menu_panel.cpp
+    // GamesAction, GamesDownload; cover_feed.h)
+    case Id::GameOptions:
+    case Id::DownloadThumbnails:
         return true;
     default:
         return false;

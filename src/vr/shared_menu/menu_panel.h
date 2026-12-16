@@ -101,6 +101,7 @@ private:
                     bool a_edge, const HostState& host, std::vector<Event>* events);
     bool GamesClick(Menu::Target t, const HostState& host, std::vector<Event>* events);
     void GamesAction(int item, std::vector<Event>* events);
+    void GamesDownload(std::vector<Event>* events);
     void GamesTitleScroll(float dt);
     void Tooltip(Menu::Target hover, float dt);
     void LogPlaces();

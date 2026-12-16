@@ -80,12 +80,8 @@ bool ReadAt(std::ifstream& f, uint64_t offset, void* out, size_t size) {
 
 // ---- Sectors -----------------------------------------------------------------------------
 
-/// 2048-byte user data of a disc's sector, whatever the file stores per sector.
-class Sectors {
-public:
-    virtual ~Sectors() = default;
-    virtual bool Read(uint32_t lba, uint8_t* out) = 0;
-};
+/// 2048-byte user data of a disc's sector, whatever the file stores per sector (disc_id.h).
+using Sectors = DiscSectors;
 
 /// .iso and a .bin that holds only user data: 2048 bytes a sector. Raw .bin and .img: 2352
 /// bytes a sector, the user data after the sync and header (16 bytes, Mode 1) or the subheader
@@ -616,6 +612,25 @@ std::string FileStem(const std::string& path) {
 
 DiscId ReadDiscId(const std::string& path) {
     return Read(path, 0);
+}
+
+DiscId ReadDiscIdFrom(DiscSectors& disc) {
+    return FromVolume(disc);
+}
+
+std::string DiscFileOf(const std::string& path) {
+    std::string at = path;
+    for (int depth = 0; depth <= 2; depth++) {
+        const std::string ext = Extension(at);
+        if (ext != "cue" && ext != "m3u") {
+            return at;
+        }
+        at = ext == "cue" ? CueData(at) : M3uFirst(at);
+        if (at.empty()) {
+            return {};
+        }
+    }
+    return {};
 }
 
 } // namespace PSXR::VR::Games

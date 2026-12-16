@@ -1368,6 +1368,7 @@ bool LibretroCore::Unserialize(const std::vector<uint8_t>& state)
 void LibretroCore::Reset()
 {
   session->core.retro_reset();
+  resets++;
 }
 
 bool LibretroCore::ResetCheats()

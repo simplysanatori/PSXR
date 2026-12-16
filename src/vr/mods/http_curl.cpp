@@ -5,6 +5,7 @@
 #include "vr/mods/http.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 
@@ -152,6 +153,15 @@ Reply Get(const Request& req) {
         reply.error = "Not an https address";
         return reply;
     }
+    // Tests (PSXR_MODS_LOCAL_HTTP=<port>): https://127.0.0.1/<path> goes to a plain HTTP server on
+    // this machine's loopback at that port. Nothing else changes: every other address is https.
+    std::string url = req.url;
+    bool local = false;
+    static const char* local_port = std::getenv("PSXR_MODS_LOCAL_HTTP");
+    if (local_port && *local_port && url.rfind("https://127.0.0.1/", 0) == 0) {
+        url = "http://127.0.0.1:" + std::string(local_port) + url.substr(std::strlen("https://127.0.0.1"));
+        local = true;
+    }
     if (req.cancel && req.cancel->load()) {
         reply.cancelled = true;
         reply.error = "Cancelled";
@@ -165,8 +175,8 @@ Reply Get(const Request& req) {
     Ctx ctx;
     ctx.req = &req;
     ctx.reply = &reply;
-    curl_easy_setopt(curl, CURLOPT_URL, req.url.c_str());
-    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, local ? "http" : "https");
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);

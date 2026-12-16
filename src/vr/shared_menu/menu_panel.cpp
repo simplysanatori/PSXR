@@ -175,6 +175,17 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
         VR_LOG_INFO("menu: %s%s", Menu::LabelFor(t.id).c_str(),
                     t.index >= 0 ? (" (" + std::to_string(t.index) + ")").c_str() : "");
     }
+    // PSXR covers: the question over the menu (Azahar's notice) takes its buttons first
+    if (model.notice.kind != Menu::ModsDialogKind::None &&
+        (t.id == Id::DialogConfirm || t.id == Id::DialogCancel)) {
+        events->push_back({Action::NoticeAnswer, t.id == Id::DialogConfirm ? 1 : 0, {}, {}});
+        model.notice = {}; // until the host's next
+        return;
+    }
+    if (t.id == Id::DownloadThumbnails) {
+        GamesDownload(events);
+        return;
+    }
     if (GamesClick(t, host, events) || ModsClick(t, model, view, events)) { // menu_mods.cpp
         return;
     }
@@ -313,15 +324,48 @@ bool Panel::GamesClick(Target t, const HostState&, std::vector<Event>* events) {
     }
 }
 
-// MenuPanel::GamesAction: an item of a tile's Options. PSXR has Play only (no covers or
-// favourites yet: menu_rows.cpp LeftOutRows).
+// MenuPanel::GamesAction: an item of a tile's Options. PSXR leaves out Use My Own Image (no file
+// picker in VR: vr_shared 0010), so Reset Cover is the fifth item.
 void Panel::GamesAction(int item, std::vector<Event>* events) {
-    if (static_cast<Menu::GameAction>(item) != Menu::GameAction::Play) {
+    using Menu::GameAction;
+    const std::string& path = view.games.menu_game;
+    auto action = static_cast<GameAction>(item);
+    if (!view.games.menu_covers && action == GameAction::OwnImage) {
+        action = GameAction::ResetCover;
+    }
+    if (view.games.menu_covers || action >= GameAction::AnotherCover) {
+        if (!view.games.menu_covers && action == GameAction::AnotherCover) { // its own items next
+            view.games.menu_covers = true;
+            view.games.menu_item = 0;
+            view.open_menu = Id::GameOption;
+            return;
+        }
+        // Covers::CoverAction: Box, Title, Snap, None, Own, Reset
+        const int cover = view.games.menu_covers               ? item
+                          : action == GameAction::NoCover      ? 3
+                                                               : 5;
+        view.games.menu_covers = false;
+        VR_LOG_INFO("menu: cover %d for %s", cover, path.c_str());
+        events->push_back({Action::GameCover, cover, path, {}});
         return;
     }
-    const std::string& path = view.games.menu_game;
+    if (action == GameAction::Favourite) {
+        events->push_back({Action::FavouriteGame, 0, path, {}});
+        return;
+    }
     events->push_back({path == model.games.running ? Action::Continue : Action::PlayGame, 0, path,
                        {}});
+}
+
+// MenuPanel::GamesDownload: Settings' Download Thumbnails, for the games the Games tab shows.
+void Panel::GamesDownload(std::vector<Event>* events) {
+    std::string paths;
+    if (model.games.list) {
+        for (const int i : Menu::GamesShown(model.games, view.games)) {
+            paths += model.games.list->games[static_cast<std::size_t>(i)].path + '\n';
+        }
+    }
+    events->push_back({Action::DownloadThumbnails, 0, paths, {}});
 }
 
 // MenuPanel::GamesTitleScroll: the pointed at tile's cut title.
@@ -618,6 +662,8 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
     if (b_edge) {
         if (view.open_menu != Id::None) {
             view.open_menu = Id::None;
+        } else if (model.notice.kind != Menu::ModsDialogKind::None) {
+            Click({Id::DialogCancel}, host, &events); // PSXR covers: the question's Not Now
         } else if (const Target mb = ModsBack(model, view); mb.id != Id::None) {
             Click(mb, host, &events); // the Mods tab's dialog, then its page (menu_mods.cpp)
         } else if (view.page != Menu::Page::Tabs) {

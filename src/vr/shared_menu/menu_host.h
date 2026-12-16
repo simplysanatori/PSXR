@@ -39,6 +39,12 @@ enum class Action {
     Window,       ///< PSXR display: PSXR's Window (Azahar's window in the in-game menu)
     PlayGame,     ///< path
     SettingChanged, ///< setting: already in the store
+    // PSXR covers: a tile's Options and Settings' Download Thumbnails (Azahar's FavouriteGame,
+    // GameCover and DownloadThumbnails requests)
+    FavouriteGame,      ///< path
+    GameCover,          ///< path; index: Covers::CoverAction (Box, Title, Snap, None, Own, Reset)
+    DownloadThumbnails, ///< path: the games the Games tab shows, one per line
+    NoticeAnswer,       ///< the question over the menu (HostState::notice): index 1 yes, 0 no
 };
 
 struct Event {
@@ -62,6 +68,7 @@ struct HostState {
     std::array<std::string, kSlots> slots; ///< each slot's time ("" empty)
     Menu::GamesList games;
     std::string running;         ///< the running game's path in `games`
+    Menu::ModsDialog notice;     ///< PSXR covers: a question over the menu (Azahar's SetInGameMenuNotice)
     // What the device and the running core can do (UI::SettingState's, for PSXR's locks).
     bool can_curve = true;       ///< the runtime has cylinder layers (Screen Curve)
     bool can_foveate = false;    ///< variable-rate shading (foveation_state.h)

@@ -23,20 +23,35 @@ target_link_libraries(disc_patch_test PRIVATE psxr_vr_disc_patch ZLIB::ZLIB)
 add_test(NAME disc_patch COMMAND disc_patch_test)
 
 # The service's backend: HTTPS (libcurl on the desktop and the Frame, HttpsURLConnection through
-# JNI on Android), archives (libarchive: zip, 7z, rar), the catalogue, the cheat index and cheat
-# files, texture packs.
+# JNI on Android), archives (the tree's libzip for zips everywhere; libarchive for 7z and rar), the
+# catalogue, the cheat index and cheat files, texture packs, a CHD's serial (libchdr).
 if(ANDROID)
 	set(PSXR_MODS_HTTP http_android.cpp)
 else()
 	find_package(CURL REQUIRED)
 	set(PSXR_MODS_HTTP http_curl.cpp)
 endif()
-# Android: build-native.sh's deps have no libarchive yet, so archives aren't opened there
-# (archive.cpp says "Not Supported"); the desktop and the Frame need it.
+# Android: build-native.sh's deps have no libarchive, so 7z and rar aren't opened there (archive.cpp
+# says "Unsupported Archive"); the desktop and the Frame need it.
 if(ANDROID)
 	find_package(LibArchive)
 else()
 	find_package(LibArchive REQUIRED)
+endif()
+# libzip, libchdr and lzma from the tree: the PCSX2 tree adds them (cmake/SearchForStuff.cmake);
+# src/vr on its own (Android's host) adds them here, with zstd from the deps.
+if(NOT TARGET zip OR NOT TARGET libchdr)
+	list(APPEND CMAKE_MODULE_PATH "${PSXR_ROOT}/cmake")
+	find_package(Zstd REQUIRED)
+	if(NOT TARGET LZMA::LZMA)
+		add_subdirectory("${PSXR_ROOT}/3rdparty/lzma" "${CMAKE_BINARY_DIR}/3rdparty/lzma" EXCLUDE_FROM_ALL)
+	endif()
+	if(NOT TARGET libchdr)
+		add_subdirectory("${PSXR_ROOT}/3rdparty/libchdr" "${CMAKE_BINARY_DIR}/3rdparty/libchdr" EXCLUDE_FROM_ALL)
+	endif()
+	if(NOT TARGET zip)
+		add_subdirectory("${PSXR_ROOT}/3rdparty/libzip" "${CMAKE_BINARY_DIR}/3rdparty/libzip" EXCLUDE_FROM_ALL)
+	endif()
 endif()
 add_library(psxr_vr_mods_backend STATIC
 	mods_util.cpp
@@ -44,12 +59,14 @@ add_library(psxr_vr_mods_backend STATIC
 	archive.cpp
 	catalog.cpp
 	cheat_db.cpp
+	chd_disc.cpp
 	textures.cpp)
 target_include_directories(psxr_vr_mods_backend PUBLIC "${PSXR_ROOT}/src")
 target_include_directories(psxr_vr_mods_backend PRIVATE "${PSXR_ROOT}/3rdparty/rapidjson/include")
 target_compile_features(psxr_vr_mods_backend PUBLIC cxx_std_20)
 target_link_libraries(psxr_vr_mods_backend PUBLIC psxr_vr_disc_patch psxr_vr_log Threads::Threads
-	PRIVATE ZLIB::ZLIB)
+	PRIVATE ZLIB::ZLIB psxr_vr_games libchdr zip)
+target_compile_definitions(psxr_vr_mods_backend PRIVATE PSXR_HAVE_LIBZIP=1)
 if(LibArchive_FOUND)
 	target_link_libraries(psxr_vr_mods_backend PRIVATE LibArchive::LibArchive)
 	target_compile_definitions(psxr_vr_mods_backend PRIVATE PSXR_HAVE_LIBARCHIVE=1)
@@ -62,6 +79,17 @@ endif()
 if(NOT MSVC)
 	target_compile_options(psxr_vr_mods_backend PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 endif()
+
+# Zips through libzip (archive.h): with the build's libarchive, and as Android builds it (libzip only).
+add_executable(archive_test "${CMAKE_CURRENT_SOURCE_DIR}/../tests/archive_test.cpp")
+target_link_libraries(archive_test PRIVATE psxr_vr_mods_backend zip)
+add_test(NAME archive COMMAND archive_test)
+add_executable(archive_zip_only_test "${CMAKE_CURRENT_SOURCE_DIR}/../tests/archive_test.cpp" archive.cpp)
+target_include_directories(archive_zip_only_test PRIVATE "${PSXR_ROOT}/src")
+target_compile_features(archive_zip_only_test PRIVATE cxx_std_20)
+target_compile_definitions(archive_zip_only_test PRIVATE PSXR_HAVE_LIBZIP=1)
+target_link_libraries(archive_zip_only_test PRIVATE zip)
+add_test(NAME archive_zip_only COMMAND archive_zip_only_test)
 
 # Between the VR menu's Mods tab and the service (mods_bus.h): the shared menu's model types only.
 add_library(psxr_vr_mods_bus STATIC mods_bus.cpp mods_bus.h)

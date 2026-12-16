@@ -394,6 +394,10 @@ std::vector<std::string> GamesMenuItems(const GamesTabModel& m, const MenuView& 
             return {Text::kBoxArt, Text::kTitleScreen, Text::kScreenshot};
         }
         const bool running = !m.running.empty() && view.games.menu_game == m.running;
+        if (HostLeavesOut(Id::GameOption, CoreCaps{})) { // no picker for an own image
+            return {running ? "Continue" : "Play", "Favourite", Text::kAnother, Text::kNone,
+                    Text::kReset};
+        }
         return {running ? "Continue" : "Play", "Favourite", // GameAction
                 Text::kAnother, Text::kNone, Text::kOwn, Text::kReset};
     }

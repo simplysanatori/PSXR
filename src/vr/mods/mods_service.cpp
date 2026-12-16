@@ -23,6 +23,7 @@
 #include "vr/libretro/libretro_frontend.h"
 #include "vr/log.h"
 #include "vr/mods/archive.h"
+#include "vr/mods/chd_disc.h"
 #include "vr/mods/cheat_db.h"
 #include "vr/mods/disc_patch.h"
 #include "vr/mods/http.h"
@@ -369,6 +370,12 @@ public:
         ps2_sink = std::move(sink);
     }
 
+    /// The running game was reset (the core's thread).
+    void Restarted() {
+        restarted = true;
+        Wake();
+    }
+
 private:
     // ---- The thread ----
     void Run() {
@@ -387,6 +394,10 @@ private:
                 seen_serial = serial;
                 StartGame(g);
             }
+            if (restarted.exchange(false) && tex_needs_restart) {
+                VR_LOG_INFO("mods: the game started again: the texture change is in");
+                tex_needs_restart = false; // Azahar's snackbar goes with the next start
+            }
             for (Request& r : TheBus().Take()) {
                 Handle(r);
             }
@@ -402,6 +413,14 @@ private:
     void StartGame(const Game& g) {
         cur = g;
         cur_serial = SerialOf(g.key);
+        if (cur_serial.empty() && !g.console.empty() && !g.path.empty()) {
+            // A CHD's game is keyed by its file name; the catalogue and the cores' texture
+            // folders go by the disc's own serial, read from the CHD here
+            std::string how;
+            cur_serial = SerialOf(ChdSerial(g.path, &how));
+            VR_LOG_INFO("mods: %s: serial %s (%s)", g.key.c_str(),
+                        cur_serial.empty() ? "none" : cur_serial.c_str(), how.c_str());
+        }
         state = {};
         state_path.clear();
         cheats_state = Menu::DownloadState::Idle;
@@ -410,6 +429,7 @@ private:
         tex_dialog = {};
         pending_pack.clear();
         tex_shown = false;
+        tex_needs_restart = false;
         offers.clear();
         install_failed.clear();
         install_error.clear();
@@ -883,7 +903,11 @@ private:
                 state.custom_textures = 1; // a pack turned on turns Custom Textures on
                 SaveState(state_path, state);
             }
-            tex_needs_restart = r.ok && cur.console == "PSP"; // PPSSPP reads it as the game starts
+            // Azahar's: the change shows from the next start. PPSSPP reads the pack as the game
+            // starts; DuckStation reads the folder again now but swaps an image only as the game
+            // writes it to VRAM, so what is on screen changes at the next load. PCSX2 looks every
+            // texture up again at once (PsxrModsSink).
+            tex_needs_restart = r.ok && cur.console != "PS2";
             packs_changed++;
         }
         RefreshPacks();
@@ -1027,7 +1051,7 @@ private:
         case Command::CustomTextures:
             state.custom_textures = r.value != 0 ? 1 : 0;
             SaveState(state_path, state);
-            tex_needs_restart = cur.console == "PSP";
+            tex_needs_restart = cur.console != "PS2"; // as SelectPack
             PublishWanted();
             break;
         case Command::OpenUrl:
@@ -1048,7 +1072,7 @@ private:
             caps.cheats_download = CheatsDownloadable();
             caps.mods = true;
             // Only with something behind it: a pack for the game in the catalogue, or one installed
-            // Packs come as archives: no Textures where this build opens none (Android for now)
+            // Packs come as archives: no Textures where this build opens none
             caps.textures = Archive::Available() && PlaceOf().has_value() &&
                             (!packs.empty() || HasPackOffers());
             for (const auto& [id, i] : state.mods) {
@@ -1176,6 +1200,11 @@ private:
                 }
             } else if (p.installed && !p.update) {
                 o.state = Menu::PackOfferState::Installed;
+            } else if (p.unsupported) {
+                // Azahar's Install Mods says "Unsupported Archive" before anything is downloaded;
+                // a pack row has no Unavailable state, so it shows as a failed one at once
+                o.state = Menu::PackOfferState::Failed;
+                o.note = Archive::kUnsupported;
             } else if (p.id == pack_failed) {
                 o.state = Menu::PackOfferState::Failed;
                 o.note = pack_error;
@@ -1281,6 +1310,7 @@ private:
     bool tex_downloading = false;
     bool tex_shown = false;
     bool tex_needs_restart = false;
+    std::atomic_bool restarted{false};
     uint64_t packs_changed = 0;
     std::string pack_failed, pack_error;
     std::string pending_pack, pending_delete;
@@ -1337,6 +1367,10 @@ struct LibretroSeen {
     unsigned codes = 0;
     std::string ini;
     int textures = -1;
+    bool packs_seen = false;
+    uint64_t packs = 0;
+    bool reload_back_on = false; ///< PS1: replacements were off for a frame; on again now
+    unsigned resets = 0;
 };
 LibretroSeen g_libretro;
 
@@ -1374,12 +1408,18 @@ void LibretroBeforeFrame(Libretro::LibretroCore& core) {
         g_libretro = {};
         g_libretro.core = &core;
         g_libretro.generation = ~0ull;
+        g_libretro.resets = core.Resets();
     }
-    if (gen != g_libretro.generation && gen != 0) {
+    if (core.Resets() != g_libretro.resets) {
+        g_libretro.resets = core.Resets();
+        The().Restarted(); // the game started again: the snackbar's change is in
+    }
+    if ((gen != g_libretro.generation && gen != 0) || g_libretro.reload_back_on) {
+        const bool new_wanted = gen != g_libretro.generation;
         g_libretro.generation = gen;
         const Wanted w = The().GetWanted();
         if (w.console == "PS1" || w.console == "PSP") {
-            if (g_libretro.codes > 0 || !w.codes.empty()) {
+            if (new_wanted && (g_libretro.codes > 0 || !w.codes.empty())) {
                 const bool reset = core.ResetCheats();
                 VR_LOG_INFO("mods: core cheats reset (%u before, %zu now): %s", g_libretro.codes,
                             w.codes.size(), reset ? "done" : "the core has no cheats");
@@ -1396,17 +1436,36 @@ void LibretroBeforeFrame(Libretro::LibretroCore& core) {
                 for (const Catalog::Setting& s : w.settings) {
                     ini += (ini.empty() ? "" : ";") + s.section + "/" + s.key + "=" + s.value;
                 }
-                if (w.custom_textures >= 0) {
-                    ini += std::string(ini.empty() ? "" : ";") +
-                           "TextureReplacements/EnableVRAMWriteReplacements=" +
-                           (w.custom_textures ? "true" : "false");
+                const auto with_textures = [&ini](bool on) {
+                    return ini + (ini.empty() ? "" : ";") +
+                           "TextureReplacements/EnableVRAMWriteReplacements=" + (on ? "true" : "false");
+                };
+                // A pack switched or deleted: DuckStation reads the game's texture folder again
+                // only when replacements are switched (TextureReplacements::Reload), so they go
+                // off for one frame (it lets go of every image) and on again (it reads the folder)
+                const bool repack = new_wanted && g_libretro.packs_seen && w.packs != g_libretro.packs &&
+                                    w.custom_textures == 1;
+                if (new_wanted) {
+                    g_libretro.packs = w.packs;
+                    g_libretro.packs_seen = true;
                 }
-                if (ini != g_libretro.ini) {
+                if (w.custom_textures >= 0) {
+                    ini = with_textures(w.custom_textures != 0);
+                }
+                g_libretro.reload_back_on = false;
+                if (repack) {
+                    const std::string off = with_textures(false);
+                    g_libretro.ini = off;
+                    g_libretro.reload_back_on = true;
+                    const bool ok = core.SetOption("psxr_ps1_ini", off);
+                    VR_LOG_INFO("mods: psxr_ps1_ini \"%s\" for a frame (the pack folder changed): %s",
+                                off.c_str(), ok ? "set" : "no such option");
+                } else if (ini != g_libretro.ini) {
                     g_libretro.ini = ini;
                     const bool ok = core.SetOption("psxr_ps1_ini", ini);
                     VR_LOG_INFO("mods: psxr_ps1_ini \"%s\": %s", ini.c_str(), ok ? "set" : "no such option");
                 }
-            } else if (w.custom_textures >= 0 && w.custom_textures != g_libretro.textures) {
+            } else if (new_wanted && w.custom_textures >= 0 && w.custom_textures != g_libretro.textures) {
                 g_libretro.textures = w.custom_textures;
                 const bool ok = core.SetOption("ppsspp_texture_replacement",
                                                w.custom_textures ? "enabled" : "disabled");

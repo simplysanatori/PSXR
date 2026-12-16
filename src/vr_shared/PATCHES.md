@@ -76,3 +76,9 @@ as `Id::HostConsoleButton` (a new id before `Count`), with that name as its labe
 DualShock's Analog on PS2, which lost its Main tile to PSXR's Window. The host's row rule shows it
 and the host's `explain` gives its tooltip (it keeps its place while locked, so its lock's tooltip shows; a click on it then does nothing). Without host rules the name is empty and the row is
 never added, so Azahar VR's Console section is unchanged.
+
+## 0010-host-leaves-out-own-image.patch (games_tab.cpp)
+
+A tile's Options leave out Use My Own Image when the host leaves out `Id::GameOption`: it has
+no file picker for the image (PSXR has none in VR). Reset Cover then comes fourth, so the host
+maps the items itself. Azahar VR sets no rules, so its menu is unchanged.
