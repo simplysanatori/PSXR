@@ -1476,8 +1476,26 @@ void ControllerPass::DestroySwapchain() {
     }
     Gpu& g = *gpu;
     if (vk.device) {
+        // Azahar's DestroyXr: the image in flight released once its work is done; PSXR: one
+        // acquired and not yet waited for (its wait timed out) waited for and released too, so
+        // no swapchain goes with an image still held.
         if (g.in_flight) {
             vk.vkWaitForFences(vk.device, 1, &g.fence, VK_TRUE, 1'000'000'000ull);
+            const XrSwapchain sc = g.SwapchainOf(g.drawn_side);
+            XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+            queue_lock->With([&] { return Xr().xrReleaseSwapchainImage(sc, &ri); });
+            g.in_flight = false;
+        }
+        for (Gpu::Chain* chain : {&g.first, &g.second}) {
+            if (chain->swapchain && chain->acquired) {
+                XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+                wi.timeout = 100'000'000;
+                if (Xr().xrWaitSwapchainImage(chain->swapchain, &wi) == XR_SUCCESS) {
+                    XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+                    queue_lock->With([&] { return Xr().xrReleaseSwapchainImage(chain->swapchain, &ri); });
+                }
+                chain->acquired = false;
+            }
         }
         if (g.state == 1) {
             vk.vkWaitForFences(vk.device, 1, &g.upload_fence, VK_TRUE, 1'000'000'000ull);
