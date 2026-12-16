@@ -139,9 +139,10 @@ const std::vector<LeftOut> kLeftOut = {
      "fence; PSXR measures none yet, so nothing would move the resolution"},
     {"Settings, Graphics: Custom Shader, Import Lossless.dll", "need Azahar's file browser in VR"},
     {"Settings, Graphics: Edge Fill's Overscan", "no PSXR value: the choice writes nothing"},
-    {"Games tab: Search, Add Folder, a tile's Options' Use My Own Image",
+    {"Games tab: Search, Add Folder, a tile's Options' Use My Own Image; Download Thumbnails? for "
+     "the games a scan found",
      "no keyboard on the shared menu yet, no file or folder picker in VR (Azahar shows Qt's in its "
-     "window)"},
+     "window); Azahar's after-scan question (FrameGames::AskForNewGames, NewGames) isn't wired"},
 };
 
 bool HostRow(Id id, const Menu::CoreCaps& caps) {
