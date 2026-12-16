@@ -520,9 +520,9 @@ bool Rollback(std::vector<OpenPlan>& open) {
 }
 
 /// Writes the plans (all checks passed). With a `restore` path, the original bytes go there first.
-/// Progress from `lo` (writing) and `mid` (the check after) to 100.
+/// Progress from `lo` (writing) and `mid` (the check after) to `hi`.
 Result Commit(std::vector<FilePlan>& plans, Format format, const std::string& restore, Job& job, int lo,
-              int mid) {
+              int mid, int hi = 100) {
     std::vector<OpenPlan> open(plans.size());
     Restore r;
     r.format = format;
@@ -619,8 +619,8 @@ Result Commit(std::vector<FilePlan>& plans, Format format, const std::string& re
     }
     for (size_t i = 0; i < open.size(); i++) {
         OpenPlan& o = open[i];
-        const int a = mid + (100 - mid) * static_cast<int>(i) / static_cast<int>(open.size());
-        const int b = mid + (100 - mid) * static_cast<int>(i + 1) / static_cast<int>(open.size());
+        const int a = mid + (hi - mid) * static_cast<int>(i) / static_cast<int>(open.size());
+        const int b = mid + (hi - mid) * static_cast<int>(i + 1) / static_cast<int>(open.size());
         uint32_t crc = 0;
         const Pass p = FileCrc(o.file, o.plan->new_size, nullptr, job, a, b, &crc);
         if (p == Pass::Cancelled) {
@@ -630,7 +630,7 @@ Result Commit(std::vector<FilePlan>& plans, Format format, const std::string& re
             return undo(Status::Failed, kWriteFailed);
         }
     }
-    job.Report(100);
+    job.Report(hi);
     return Make(Status::Ok);
 }
 
@@ -1744,7 +1744,8 @@ std::optional<Result> CheckOldRestore(const std::string& restore, const std::vec
                                              : Make(Status::OtherVersion, kImageChanged);
     }
     if (!plans.empty()) {
-        if (const Result w = Commit(plans, r->format, std::string(), job, 0, 0); w.status != Status::Ok) {
+        // Before the Apply's own progress: this stays at 0%.
+        if (const Result w = Commit(plans, r->format, std::string(), job, 0, 0, 0); w.status != Status::Ok) {
             return w;
         }
     }

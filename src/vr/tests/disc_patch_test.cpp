@@ -202,7 +202,9 @@ void RoundTrip(const Case& c) {
     CHECK(!fs::exists(restore));
     CHECK(DoApply(image, patch, c.format, restore).result.status == S::Ok);
     WriteFile(game, half);
-    CHECK(DoApply(image, patch, c.format, restore).result.status == S::Ok);
+    r = DoApply(image, patch, c.format, restore);
+    CHECK(r.result.status == S::Ok);
+    CHECK(Monotone(r.progress) && r.progress.back() == 100);
     CHECK(ReadFile(game) == c.expect);
     CHECK(DoRemove(image, restore).result.status == S::Ok);
     CHECK(ReadFile(game) == c.source);
