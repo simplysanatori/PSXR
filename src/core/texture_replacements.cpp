@@ -23,6 +23,9 @@
 #include <chrono>
 #include <thread>
 #include <cstdlib>
+#ifdef __GLIBC__
+#include <malloc.h> // PSXR next-memory: malloc_trim
+#endif
 #include <cinttypes>
 #include <tuple>
 #include <unordered_map>
@@ -350,6 +353,9 @@ void TextureReplacements::PreloadTextures()
         WARNING_LOG("Texture preload stopped at {} of {} textures ({} MiB): memory low; dropped, loading as needed",
                     num_textures_loaded, total_textures, bytes >> 20);
         s_texture_cache.clear();
+#ifdef __GLIBC__
+        malloc_trim(0); // what was dropped goes back to the system
+#endif
         if (g_psxr_preload_stopped)
           g_psxr_preload_stopped(num_textures_loaded, total_textures, bytes);
         return;
