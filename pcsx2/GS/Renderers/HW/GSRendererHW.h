@@ -241,6 +241,18 @@ private:
 	void SubmitPackedDraw(GSTextureCache::Source* tex, float separation, float convergence, float screen_depth, bool mono = false);
 	GSStereoProjection::Key GetStereoProjectionKey() const;
 	GSVector4 GetStereoProjectionDepth(GSTextureCache::Source* tex);
+
+	/// PSXR: a piece of the picture (a character, a flame) drawn into a scratch target and copied back through a box
+	/// cut to its size. Each eye moves the piece, so the box has to be wider by as much or it cuts the piece off.
+	struct StereoPiece
+	{
+		u32 fbp = ~0u;           ///< the scratch target
+		GSVector4i clear = {};   ///< what the game cleared to transparent there, so what the box may grow to
+		float shift = 0.0f;      ///< pixels the furthest moved vertex drawn there since moved
+	};
+	StereoPiece m_stereo_piece;
+	void WidenStereoPieceCopy();
+	void NoteStereoPieceShift(float separation, float convergence, float screen_depth);
 	bool IsPackedScreenVisibilityMask() const;
 	bool IsPackedScreenVisibilityRGBMask() const;
 

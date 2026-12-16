@@ -4,6 +4,7 @@
 #include "GS/Renderers/HW/GSRendererHW.h"
 #ifdef ENABLE_VULKAN
 #include "GS/Renderers/Vulkan/GSFoveationVK.h" // PSXR foveation
+#include "GS/Renderers/Common/GSPsxrEyes.h" // PSXR Immersive
 #endif
 #include "GS/Renderers/HW/GSHwHack.h"
 #include "GS/Renderers/HW/GSDepthCoverage.h"
@@ -337,7 +338,7 @@ void GSRendererHW::VSync(u32 field, bool registers_written, bool idle_frame)
 		}
 	}
 	GSRenderer::VSync(field, registers_written, idle_frame);
-	if (GSConfig.StereoProjectionDepth && GSConfig.GetStereoRenderMode() != GSStereoMode::Off && !idle_frame)
+	if ((GSConfig.StereoProjectionDepth || GSPsxrEyes::Active()) && GSConfig.GetStereoRenderMode() != GSStereoMode::Off && !idle_frame)
 		m_stereo_projection.EndFrame();
 }
 
@@ -4572,7 +4573,7 @@ void GSRendererHW::Draw()
 	m_cached_ctx.FRAME = context->FRAME;
 	m_cached_ctx.ZBUF = context->ZBUF;
 
-	if (GSConfig.StereoProjectionDepth && GSConfig.GetStereoRenderMode() != GSStereoMode::Off)
+	if ((GSConfig.StereoProjectionDepth || GSPsxrEyes::Active()) && GSConfig.GetStereoRenderMode() != GSStereoMode::Off)
 	{
 		// Optimized clears may never reach DrawPrims. Invalidate inheritance here,
 		// retaining the learned reference across the game's depth-buffer clears.
@@ -4581,6 +4582,9 @@ void GSRendererHW::Draw()
 		else if (m_vt.m_primclass != GS_TRIANGLE_CLASS || !m_cached_ctx.DepthRead())
 			m_stereo_projection.Invalidate(GetStereoProjectionKey());
 	}
+
+	if (GSConfig.GetStereoRenderMode() != GSStereoMode::Off)
+		WidenStereoPieceCopy();
 
 	if (IsBadFrame())
 	{
@@ -13800,13 +13804,16 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 
 	m_conf.scissor = (date_options.enabled && !date_options.barrier) ? m_conf.drawarea : scissor;
 
+	const bool psxr_eyes = GSPsxrEyes::Active() && GSConfig.GetStereoRenderMode() != GSStereoMode::Off; // PSXR Immersive
 	GSVector4 stereo_projection_depth = GetStereoProjectionDepth(tex);
 	// Only invert stereo depth within a proven buffer-inversion interval.
 	// Shadow geometry outside that interval keeps its original Z. (AI-assisted)
 	// Other games and partial inversion passes still need proper testing. (AI-assisted)
 	if (m_stereo_inverted_shadow_draw &&
 		(m_conf.colormask.wrgba == 8 || (GSConfig.StereoFixStencilShadows3 && m_conf.colormask.wrgba == 2)))
-		stereo_projection_depth = GSVector4(-1.0f, 16777215.0f, 1.0f, 0.0f);
+		stereo_projection_depth = psxr_eyes ?
+			GSVector4(-stereo_projection_depth.x, stereo_projection_depth.y + stereo_projection_depth.x * 16777215.0f, 1.0f, 0.0f) :
+			GSVector4(-1.0f, 16777215.0f, 1.0f, 0.0f);
 	HandleFlatShadedVertices();
 
 	if (!SetupIA(rtscale, vs_scale_x, vs_scale_y, m_channel_shuffle_width != 0, no_rt))
@@ -14157,9 +14164,20 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 					separation = ui_detect ? 0.01f : (GSConfig.StereoSeparation + 0.000001f) * 0.001f;
 				}
 
-				const float convergence = ui_detect ? 1.0f : GSConfig.StereoConvergence * GSConfig.StereoConvergence * 50.0f;
-				const float screen_depth = ui_detect ? ui_depth * 100.0f : GSConfig.StereoCloseDepthFix ? 1.0f :
-				                                                                                          0.0f;
+				float convergence = ui_detect ? 1.0f : GSConfig.StereoConvergence * GSConfig.StereoConvergence * 50.0f;
+				float screen_depth = ui_detect ? ui_depth * 100.0f : GSConfig.StereoCloseDepthFix ? 1.0f :
+				                                                                                    0.0f;
+				if (psxr_eyes)
+				{
+					const bool hud = m_conf.cb_vs.stereo_depth.w > 0.5f; // set above for ui_detect, not for the sky
+					m_conf.cb_vs.stereo_depth = hud ? GSPsxrEyes::Hud() :
+					                            ui_detect ? GSPsxrEyes::World(std::nullopt) : stereo_projection_depth;
+					if (separation > 0.000001f)
+						separation = GSPsxrEyes::kSeparation;
+					convergence = GSPsxrEyes::kConvergence;
+					screen_depth = GSPsxrEyes::kScreenDepth;
+				}
+				NoteStereoPieceShift(separation, convergence, screen_depth);
 				if (IsPackedStereoEnabled())
 					SubmitPackedDraw(tex, separation, convergence, screen_depth);
 				else
@@ -14223,7 +14241,8 @@ GSStereoProjection::Key GSRendererHW::GetStereoProjectionKey() const
 
 GSVector4 GSRendererHW::GetStereoProjectionDepth(GSTextureCache::Source* tex)
 {
-	if (!GSConfig.StereoProjectionDepth || GSConfig.GetStereoRenderMode() == GSStereoMode::Off)
+	const bool psxr_eyes = GSPsxrEyes::Active(); // PSXR Immersive: at the game's own distances
+	if ((!GSConfig.StereoProjectionDepth && !psxr_eyes) || GSConfig.GetStereoRenderMode() == GSStereoMode::Off)
 		return GSVector4::zero();
 
 	const GSStereoProjection::Key key = GetStereoProjectionKey();
@@ -14242,6 +14261,9 @@ GSVector4 GSRendererHW::GetStereoProjectionDepth(GSTextureCache::Source* tex)
 		!has_output || screen_image)
 	{
 		m_stereo_projection.Invalidate(key);
+		// A sprite in the world (smoke, a flame) is depth tested at its own Z.
+		if (psxr_eyes)
+			return GSPsxrEyes::World(m_cached_ctx.DepthRead() && !screen_image ? m_stereo_projection.Current(key, false) : std::nullopt);
 		return GSVector4::zero();
 	}
 
@@ -14264,7 +14286,83 @@ GSVector4 GSRendererHW::GetStereoProjectionDepth(GSTextureCache::Source* tex)
 		// proven mapping for this depth target, until a clear or unrelated draw.
 		transform = m_stereo_projection.Inherit(key);
 	}
+	if (psxr_eyes)
+		return GSPsxrEyes::World(m_stereo_projection.Current(key, true));
 	return transform ? GSVector4(transform->scale, transform->bias, transform->use_q ? 2.0f : 1.0f, 0.0f) : GSVector4::zero();
+}
+
+void GSRendererHW::WidenStereoPieceCopy()
+{
+	const GSDrawingContext* context = m_context;
+	if (m_vt.m_primclass != GS_SPRITE_CLASS || m_index->tail < 2)
+		return;
+	if (!PRIM->TME)
+	{
+		// The clear: one colour with no alpha over a box of the target.
+		const u32 fbp = context->FRAME.Block();
+		if (m_vt.m_eq.rgba == 0xffff && GSVector4i(m_vt.m_max.c).a == 0 && context->FRAME.FBMSK == 0 && !PRIM->ABE)
+		{
+			// m_r is still the last draw's here.
+			const GSVector4i box = GSVector4i((m_vt.m_min.p.upld(m_vt.m_max.p) + GSVector4::cxpr(0.4f)).round<Round_NearestInt>());
+			m_stereo_piece = {fbp, box.rintersect(context->scissor.in), 0.0f};
+		}
+		else if (fbp == m_stereo_piece.fbp)
+			m_stereo_piece = {};
+		return;
+	}
+	if (!PRIM->FST || !PRIM->ABE || !(m_stereo_piece.shift > 0.0f) || context->TEX0.TBP0 != m_stereo_piece.fbp ||
+		context->FRAME.Block() == m_stereo_piece.fbp || context->CLAMP.WMS >= CLAMP_REGION_CLAMP)
+		return;
+
+	// The copy back: every sprite one texel to one pixel, side by side or one over the other.
+	const int ofx = static_cast<int>(context->XYOFFSET.OFX);
+	int x0 = INT_MAX, x1 = INT_MIN;
+	const GSVertex& first = m_vertex->buff[m_index->buff[0]];
+	const int to_u = static_cast<int>(first.U) - (static_cast<int>(first.XYZ.X) - ofx);
+	for (u32 i = 0; i < m_index->tail; i++)
+	{
+		const GSVertex& v = m_vertex->buff[m_index->buff[i]];
+		const int x = static_cast<int>(v.XYZ.X) - ofx;
+		if (static_cast<int>(v.U) - x != to_u)
+			return;
+		x0 = std::min(x0, x);
+		x1 = std::max(x1, x);
+	}
+	const int want = static_cast<int>(std::ceil(m_stereo_piece.shift)) + 1;
+	const GSVector4i& scissor = context->scissor.in;
+	const int left = std::min({want, (x0 + to_u) / 16 - m_stereo_piece.clear.x, x0 / 16 - scissor.x});
+	const int right = std::min({want, m_stereo_piece.clear.z - (x1 + to_u + 15) / 16, scissor.z - (x1 + 15) / 16});
+	const int dl = std::max(left, 0), dr = std::max(right, 0);
+	if (dl == 0 && dr == 0)
+		return;
+	for (u32 i = 0; i < m_index->tail; i++)
+	{
+		GSVertex& v = m_vertex->buff[m_index->buff[i]];
+		const int x = static_cast<int>(v.XYZ.X) - ofx;
+		const int d = x == x0 ? -dl * 16 : x == x1 ? dr * 16 : 0;
+		v.XYZ.X = static_cast<u16>(v.XYZ.X + d);
+		v.U = static_cast<u16>(v.U + d);
+	}
+	m_vt.m_min.p.x -= static_cast<float>(dl);
+	m_vt.m_max.p.x += static_cast<float>(dr);
+	m_vt.m_min.t.x -= static_cast<float>(dl);
+	m_vt.m_max.t.x += static_cast<float>(dr);
+}
+
+void GSRendererHW::NoteStereoPieceShift(float separation, float convergence, float screen_depth)
+{
+	if (m_cached_ctx.FRAME.Block() != m_stereo_piece.fbp || m_vt.m_primclass == GS_SPRITE_CLASS)
+		return;
+	// tfx.glsl's offset at the draw's nearest and furthest depth, in pixels of this target.
+	const GSVector4& d = m_conf.cb_vs.stereo_depth;
+	for (const float z : {m_vt.m_min.p.z, m_vt.m_max.p.z})
+	{
+		// By Q (z 2) the mapping is the same one, so the raw Z stands in closely enough for a margin.
+		const float sz = d.z > 0.5f && d.z < 1.5f ? z * d.x + d.y : z;
+		const float depth = 1.0f - (sz * 0.00000000006f - screen_depth * 0.0005f) * convergence;
+		const float offset = std::clamp(std::abs(separation * std::min(depth, 1.0f)), 0.0f, 0.2f);
+		m_stereo_piece.shift = std::max(m_stereo_piece.shift, offset * static_cast<float>(m_cached_ctx.FRAME.FBW * 64) * 0.5f);
+	}
 }
 
 bool GSRendererHW::IsPackedScreenVisibilityMask() const
@@ -14387,7 +14485,7 @@ void GSRendererHW::SubmitPackedDraw(GSTextureCache::Source* tex, float separatio
 	if (!source_packed)
 		m_conf.cb_ps.StereoRemap = GSVector4(0, 0, -1, 0);
 
-	const unsigned dominant = static_cast<unsigned>(GSConfig.StereoDominantEye);
+	const unsigned dominant = GSPsxrEyes::Active() ? 0u : static_cast<unsigned>(GSConfig.StereoDominantEye);
 	const GSHWDrawConfig logical = m_conf;
 	const GSVector4i left_scissor(target->PackedStereoPixels(GSVector4(logical.scissor), 0));
 	const GSVector4i right_scissor(target->PackedStereoPixels(GSVector4(logical.scissor), 1));

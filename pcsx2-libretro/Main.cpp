@@ -1175,6 +1175,9 @@ static struct retro_core_option_v2_definition kOptionDefinitions[] = {
 	{"armsx2_immersive_ok", "Immersive Available (read only)", "Immersive Available (read only)",
 		nullptr, nullptr, "video",
 		{{"false", nullptr}, {"true", nullptr}, {nullptr, nullptr}}, "false"},
+	{"armsx2_immersive_3d", "Immersive in 3D (read only)", "Immersive in 3D (read only)",
+		nullptr, nullptr, "video",
+		{{"false", nullptr}, {"true", nullptr}, {nullptr, nullptr}}, "false"},
 	{"armsx2_texture_filtering", "Texture Filtering", "Texture Filtering",
 		"Bilinear (PS2) filters as the game requests. Forced filters everything, which smooths textures "
 		"but can blur 2D elements; the sprite-excluding variant protects UI sprites.",
@@ -1288,6 +1291,7 @@ static struct retro_variable kCoreVariables[] = {
 	{"armsx2_dominant_eye", "Stereo 3D dominant eye; both|left|right"},
 	{"armsx2_immersive", "Immersive; disabled|enabled"},                       // PSXR Immersive
 	{"armsx2_immersive_ok", "Immersive Available (read only); false|true"},    // PSXR: read back
+	{"armsx2_immersive_3d", "Immersive in 3D (read only); false|true"},        // PSXR: read back
 	{"armsx2_texture_filtering", "Texture filtering; Bilinear (PS2)|Nearest|Bilinear (Forced)|Bilinear (Forced excluding sprites)"},
 	{"armsx2_anisotropic_filtering", "Anisotropic filtering; 0|2|4|8|16"},
 	{"armsx2_sw_threads", "Software renderer threads; 2|0|1|3|4"},

@@ -135,6 +135,9 @@ namespace VR::ProfileDB
 		float fov_deg = 0.0f;
 		u32 aspect_address = 0; ///< 0: `aspect`
 		float aspect = 0.75f;
+		/// `unitsPerMetre`: the game's world units in a metre (a person's height in the game against 1.7 m), so each eye
+		/// is drawn from its real place. 0: not measured, both eyes get the same picture.
+		float units_per_metre = 0.0f;
 	};
 
 	struct CameraBase

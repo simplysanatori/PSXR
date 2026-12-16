@@ -1,0 +1,58 @@
+// SPDX-FileCopyrightText: 2026 PSXR contributors
+// SPDX-License-Identifier: GPL-3.0+
+
+// PSXR Immersive on PS2: each eye drawn from where it really is. The eyes look the same way as the game's
+// camera, half the headset's eye distance to each side of it, so a point moves sideways by
+//   half distance (game units) / (its distance from the camera * tan of half the horizontal field of view)
+// of half the picture, the other way in each eye, and nothing far away moves. The GS sees 1 / distance as Q on
+// textured triangles, and the same through Z once GSStereoProjection has the projection's Z = scale * Q + bias.
+
+#pragma once
+
+#include "GS/Renderers/Common/GSStereoProjection.h"
+#include "GS/GSVector.h"
+
+#include <atomic>
+#include <optional>
+
+namespace GSPsxrEyes
+{
+	/// Half the eye distance over tan of half the horizontal field of view, in game units. Below 0: off (the frame is
+	/// not the head's, Geometry 3D's own depth). 0: on with no scale known, both eyes the same picture.
+	/// Written by PSXRImmersive, read by the GS thread.
+	inline std::atomic<float> s_shift{-1.0f};
+	/// 1 / distance (game units) the HUD is put at.
+	inline std::atomic<float> s_hud_q{0.0f};
+
+	inline bool Active()
+	{
+		return s_shift.load(std::memory_order_relaxed) >= 0.0f;
+	}
+
+	// tfx.glsl's stereo offset is separation * (1 - (d * 6e-11 - depth * 5e-4) * convergence). With these three it
+	// is -separation * d * 6e-11, and d = Q * Factor() makes that the shift above.
+	constexpr float kSeparation = 0.1f;
+	constexpr float kConvergence = 1.0f;
+	constexpr float kScreenDepth = -2000.0f;
+
+	inline double Factor()
+	{
+		return static_cast<double>(s_shift.load(std::memory_order_relaxed)) / (kSeparation * 6e-11);
+	}
+
+	/// stereo_depth for a draw at its own depth: through Z when the projection is known, so every pass over the same
+	/// geometry moves the same, else nothing moves (far away).
+	inline GSVector4 World(const std::optional<GSStereoProjection::Mapping>& m)
+	{
+		if (!m || !(m->scale > 0))
+			return GSVector4(0.0f, 0.0f, 1.0f, 0.0f);
+		const double k = Factor() / m->scale;
+		return GSVector4(static_cast<float>(k), static_cast<float>(-m->bias * k), 1.0f, 0.0f);
+	}
+
+	/// stereo_depth for the HUD: one distance.
+	inline GSVector4 Hud()
+	{
+		return GSVector4(0.0f, static_cast<float>(Factor() * s_hud_q.load(std::memory_order_relaxed)), 1.0f, 0.0f);
+	}
+} // namespace GSPsxrEyes
