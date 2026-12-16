@@ -1,5 +1,5 @@
 #!/bin/bash
-# PSXR (Dev) on the Steam Frame, the Steam entry's program: pcsx2-qt (bin/armsx2-qt) full screen, in VR. With no
+# PSXR on the Steam Frame, the Steam entry's program: pcsx2-qt (bin/armsx2-qt) full screen, in VR. With no
 # OpenXR runtime or headset it says so and stays Flat for that run (its window on the headset's screen).
 #   psxr.sh [GAME [ARMSX2 ARGS...]]
 #     GAME         a game to start straight away: PS2 boots PCSX2's VM, PS1 (.cue .m3u .chd ...) and PSP (.iso .cso
@@ -12,12 +12,12 @@
 # only). Without a game: the VR menu's Games tab in the headset (Flat: pcsx2-qt's game list).
 # First start (no ARMSX2/inis/PCSX2.ini yet): pcsx2-qt writes its default settings (-testconfig), without its setup
 # wizard, which would wait in the window behind the headset's view. The PS2 BIOS goes in ARMSX2/bios.
-# PSXR_HOME: the data folder (default ~/.local/share/PSXR-Dev). pcsx2-qt keeps everything in ARMSX2/ there
+# PSXR_HOME: the data folder (default ~/.local/share/PSXR). pcsx2-qt keeps everything in ARMSX2/ there
 # (-datapath): bios/, inis/, memcards/, sstates/, system/ (the PS1 and PSP cores' BIOS and resources), saves/
 # (theirs, shaders/ for Custom Shader, lsfg/ for Frame Generation). This wrapper's log: logs/launch.log.
 set -u
 APP=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
-DATA=${PSXR_HOME:-$HOME/.local/share/PSXR-Dev}
+DATA=${PSXR_HOME:-$HOME/.local/share/PSXR}
 mkdir -p "$DATA/logs" "$DATA/ARMSX2" || exit 1
 GAME=
 STATE=
@@ -35,7 +35,7 @@ elif [ -f "$DATA/launch.conf" ]; then
 fi
 [ -f "$DATA/logs/launch.log" ] && mv -f "$DATA/logs/launch.log" "$DATA/logs/launch.log.prev"
 exec > "$DATA/logs/launch.log" 2>&1
-echo "== $(date -Is) PSXR (Dev) $(head -n 1 "$APP/VERSION" 2> /dev/null) (SteamAppId=${SteamAppId:-none})"
+echo "== $(date -Is) PSXR $(head -n 1 "$APP/VERSION" 2> /dev/null) (SteamAppId=${SteamAppId:-none})"
 if [ "$CONSOLE" = ps2 ]; then
   case "$STATE" in
     "" | *.p2s) ;;
@@ -63,6 +63,16 @@ if [ ! -f "$INI" ]; then
     printf '\n[GameList]\nRecursivePaths = %s\n' "$GAMES_DIR" >> "$INI"
   fi
   grep -q '^SetupWizardIncomplete = false$' "$INI" || echo "first start: the settings were not written"
+fi
+
+# The Steam Frame controllers drawn in VR: made from SteamVR's own models once (install.sh does it too), in the
+# background so this start does not wait; the next start draws them. 5 minutes at most.
+MODELS=$DATA/ARMSX2/frame-models
+if [ ! -f "$MODELS/frame_controller_right.model" ] && [ -x "$APP/bin/armsx2-qt" ] &&
+   [ -d /opt/steamvr/drivers/frame_controller/resources/rendermodels ]; then
+  echo "controller models: making them in the background"
+  LD_LIBRARY_PATH="$APP/lib" timeout 300 nice -n 19 "$APP/bin/armsx2-qt" --frame-controller-models "$MODELS" \
+    > "$DATA/logs/frame-models.log" 2>&1 &
 fi
 
 ARGS=(-datapath "$DATA" -fullscreen)

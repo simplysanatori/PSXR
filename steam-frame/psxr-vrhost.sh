@@ -8,12 +8,12 @@
 # Without arguments it reads $PSXR_HOME/vrhost.conf (shell lines CONSOLE=, GAME=, and
 # optionally STATE=, UPSCALE= (1x-4x, default 2x), GEOMETRY_3D=1 (Geometry 3D on as the game starts), VR_SET=
 # (more --vr-set KEY=VALUE, space separated)). Quitting in the headset ends the run.
-# PSXR_HOME: the data folder (default ~/.local/share/PSXR-Dev). It shares the app's ARMSX2/system/ (BIOS files,
+# PSXR_HOME: the data folder (default ~/.local/share/PSXR). It shares the app's ARMSX2/system/ (BIOS files,
 # the cores' resources; install.sh links system/pcsx2/bios to the app's BIOS folder) and ARMSX2/saves/; its logs
 # go to logs/vrhost-<time>.log.
 set -u
 APP=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
-DATA=${PSXR_HOME:-$HOME/.local/share/PSXR-Dev}
+DATA=${PSXR_HOME:-$HOME/.local/share/PSXR}
 SYS=$DATA/ARMSX2/system
 SAVES=$DATA/ARMSX2/saves
 mkdir -p "$DATA/logs" "$SAVES" "$SYS"
