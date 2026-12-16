@@ -85,6 +85,11 @@ struct Core
   CORE_FUNC(retro_serialize);
   CORE_FUNC(retro_unserialize);
   CORE_FUNC(retro_reset);
+  // Optional (cheats, the test host's peek= and poke=): a core without them still runs.
+  CORE_FUNC(retro_cheat_reset);
+  CORE_FUNC(retro_cheat_set);
+  CORE_FUNC(retro_get_memory_data);
+  CORE_FUNC(retro_get_memory_size);
 #undef CORE_FUNC
 };
 
@@ -928,6 +933,11 @@ bool LoadCore(Core& c, const std::string& path)
   LOAD(retro_unserialize);
   LOAD(retro_reset);
 #undef LOAD
+  // Optional: cheats and system RAM.
+  c.retro_cheat_reset = reinterpret_cast<decltype(c.retro_cheat_reset)>(dlsym(c.handle, "retro_cheat_reset"));
+  c.retro_cheat_set = reinterpret_cast<decltype(c.retro_cheat_set)>(dlsym(c.handle, "retro_cheat_set"));
+  c.retro_get_memory_data = reinterpret_cast<decltype(c.retro_get_memory_data)>(dlsym(c.handle, "retro_get_memory_data"));
+  c.retro_get_memory_size = reinterpret_cast<decltype(c.retro_get_memory_size)>(dlsym(c.handle, "retro_get_memory_size"));
   return ok;
 }
 
@@ -1347,6 +1357,30 @@ bool LibretroCore::Unserialize(const std::vector<uint8_t>& state)
 void LibretroCore::Reset()
 {
   session->core.retro_reset();
+}
+
+bool LibretroCore::ResetCheats()
+{
+  if (!session->core.retro_cheat_reset)
+    return false;
+  session->core.retro_cheat_reset();
+  return true;
+}
+
+bool LibretroCore::SetCheat(unsigned index, bool enabled, const std::string& code)
+{
+  if (!session->core.retro_cheat_set)
+    return false;
+  session->core.retro_cheat_set(index, enabled, code.c_str());
+  return true;
+}
+
+uint8_t* LibretroCore::SystemRam(size_t* size)
+{
+  const Core& c = session->core;
+  uint8_t* ram = c.retro_get_memory_data ? static_cast<uint8_t*>(c.retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM)) : nullptr;
+  *size = ram && c.retro_get_memory_size ? c.retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM) : 0;
+  return *size ? ram : nullptr;
 }
 
 bool LibretroCore::ReadLastImage(std::vector<uint8_t>* rgba, unsigned* w, unsigned* h)

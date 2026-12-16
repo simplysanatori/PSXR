@@ -224,6 +224,11 @@ public:
   bool Serialize(std::vector<uint8_t>* state);
   bool Unserialize(const std::vector<uint8_t>& state);
   void Reset();
+  /// Cheats (retro_cheat_reset/retro_cheat_set); false: the core has none.
+  bool ResetCheats();
+  bool SetCheat(unsigned index, bool enabled, const std::string& code);
+  /// The core's RETRO_MEMORY_SYSTEM_RAM (null, size 0: it gives none).
+  uint8_t* SystemRam(size_t* size);
   /// The last presented image as RGBA8 (waits for the GPU).
   bool ReadLastImage(std::vector<uint8_t>* rgba, unsigned* w, unsigned* h);
   unsigned FramesPresented() const;
