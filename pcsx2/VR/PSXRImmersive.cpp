@@ -5,6 +5,8 @@
 
 #include "VR/CameraDriver.h"
 
+#include "GS/Renderers/Common/GSPsxrEyes.h"
+
 #include "DebugTools/Breakpoints.h"
 #include "VMManager.h"
 
@@ -58,6 +60,9 @@ namespace PSXRImmersive
 		bool s_tracked = false;
 		bool s_ok_sent = false;
 		bool s_ok_reported = false;
+		bool s_3d_reported = false;
+		float s_half_ipd = 0.032f; // metres, from the frontend's eyes
+		constexpr float kHudMetres = 1.5f; // where the game's HUD stands
 		unsigned s_frame_state_retry = 0; // retro_runs until GET_VR_FRAME_STATE is asked again after a refusal
 		bool s_frame_state_said = false;
 
@@ -119,6 +124,32 @@ namespace PSXRImmersive
 	// PSXR_EE_MEMLOG=START-END[:r|w|rw],... (hex EE addresses): log every EE access to the range with its pc and ra,
 	// and go on (the debugger's memchecks, instrumentation on). How a game's camera is found (notes next to each
 	// profile). Development only: memchecks slow the recompiler down.
+	void InstallDevMemLog();
+
+	namespace
+	{
+		// How far each eye's picture moves things, for the frames the GS draws from here on (GSPsxrEyes).
+		void SetEyeShift()
+		{
+			float shift = -1.0f;
+			VR::CameraDriver::Take t;
+			if (s_enabled && VR::CameraDriver::GetStatus().tracking)
+			{
+				shift = 0.0f;
+				if (VR::CameraDriver::LatestTake(&t) && t.units_per_metre > 0.0f && t.fov_tan_h > 0.0f)
+				{
+					GSPsxrEyes::s_hud_q.store(1.0f / (kHudMetres * t.units_per_metre), std::memory_order_relaxed);
+					shift = s_half_ipd * t.units_per_metre / t.fov_tan_h;
+				}
+			}
+			const float was = GSPsxrEyes::s_shift.exchange(shift, std::memory_order_relaxed);
+			if ((was > 0.0f) != (shift > 0.0f))
+				Console.WriteLnFmt("(VR) Immersive: {} (half eye distance {:.1f} mm, {:.3f} units a metre, lens tan {:.3f})",
+					shift > 0.0f ? "each eye from its own place" : "one picture for both eyes", s_half_ipd * 1000.0f,
+					t.units_per_metre, t.fov_tan_h);
+		}
+	} // namespace
+
 	void InstallDevMemLog()
 	{
 		static bool s_done = false;
@@ -166,6 +197,7 @@ namespace PSXRImmersive
 		std::lock_guard lock(s_mutex);
 		InstallDevMemLog();
 		VR::CameraDriver::HeadSnapshot head;
+		SetEyeShift();
 		if (!s_enabled)
 		{
 			VR::CameraDriver::SetHead(head);
@@ -185,6 +217,11 @@ namespace PSXRImmersive
 					head.position[i] = 0.5f * (fs.eyes[0].position[i] + fs.eyes[1].position[i]);
 				std::memcpy(head.orientation, fs.eyes[0].orientation, sizeof(head.orientation));
 				head.valid = true;
+				float d2 = 0.0f;
+				for (int i = 0; i < 3; i++)
+					d2 += (fs.eyes[1].position[i] - fs.eyes[0].position[i]) * (fs.eyes[1].position[i] - fs.eyes[0].position[i]);
+				if (const float half = 0.5f * std::sqrt(d2); half > 0.02f && half < 0.05f)
+					s_half_ipd = half;
 			}
 			else
 			{
@@ -206,7 +243,7 @@ namespace PSXRImmersive
 		return s_tracked;
 	}
 
-	void ShownFrame(retro_environment_t env, unsigned take)
+	void ShownFrame(retro_environment_t env, unsigned take, bool stereo)
 	{
 		std::lock_guard lock(s_mutex);
 		if (s_poses_refused || !s_enabled)
@@ -231,8 +268,10 @@ namespace PSXRImmersive
 		}
 		retro_vr_frame_state fs = h->fs;
 		fs.flags = 0; // what it was drawn for, not news (RECENTERED was for the frame that asked)
-		// One picture for both eyes, drawn for the head (eye 0's orientation, BeforeFrame) from between the eyes.
-		for (int i = 0; i < 3; i++)
+		// Each eye's picture is drawn from its own place. One picture for both eyes: for the head (eye 0's orientation,
+		// BeforeFrame) from between the eyes.
+		const bool own_eyes = stereo && t.units_per_metre > 0.0f;
+		for (int i = 0; i < 3 && !own_eyes; i++)
 			fs.eyes[0].position[i] = fs.eyes[1].position[i] = 0.5f * (h->fs.eyes[0].position[i] + h->fs.eyes[1].position[i]);
 		std::memcpy(fs.eyes[1].orientation, fs.eyes[0].orientation, sizeof(fs.eyes[1].orientation));
 		if (t.fov_tan_v > 0.0f)
@@ -261,8 +300,13 @@ namespace PSXRImmersive
 		const VR::CameraDriver::Status st = VR::CameraDriver::GetStatus();
 		// A game with a profile this port can drive; nothing running: false.
 		const bool ok = st.drivable;
-		if (s_ok_sent && s_ok_reported == ok)
+		const bool three_d = ok && st.has_scale;
+		if (s_ok_sent && s_ok_reported == ok && s_3d_reported == three_d)
 			return;
+		// Whether Immersive can draw each eye its own picture here: the frontend then turns Stereo 3D on with it.
+		retro_variable var_3d = {"armsx2_immersive_3d", three_d ? "true" : "false"};
+		env(RETRO_ENVIRONMENT_SET_VARIABLE, &var_3d);
+		s_3d_reported = three_d;
 		retro_variable var = {"armsx2_immersive_ok", ok ? "true" : "false"};
 		// RETRO_ENVIRONMENT_SET_VARIABLE (70): the frontend reads the option back. A frontend without it just doesn't know.
 		env(RETRO_ENVIRONMENT_SET_VARIABLE, &var);
@@ -284,6 +328,7 @@ namespace PSXRImmersive
 	{
 		std::lock_guard lock(s_mutex);
 		s_tracked = false;
+		GSPsxrEyes::s_shift.store(-1.0f, std::memory_order_relaxed);
 		s_poses_refused = false;
 		s_poses_sent = s_poses_missed = 0;
 		s_ok_sent = false;

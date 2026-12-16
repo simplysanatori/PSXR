@@ -571,6 +571,9 @@ namespace
 		address("aspectAddress", lens.aspect_address);
 		readOptionalFloat(serial, n, "fov", "camera.lens fov", lens.fov_deg);
 		readOptionalFloat(serial, n, "aspect", "camera.lens aspect", lens.aspect);
+		readOptionalFloat(serial, n, "unitsPerMetre", "camera.lens unitsPerMetre", lens.units_per_metre);
+		if (!(lens.units_per_metre >= 0.0f && lens.units_per_metre < 100000.0f))
+			lens.units_per_metre = 0.0f;
 		if (!lens.fov_address && !(lens.fov_deg > 1.0f && lens.fov_deg < 179.0f))
 		{
 			Console.WarningFmt("(VR) ProfileDB: Serial '{}' camera.lens has no fovAddress or fov; ignoring it.", serial);

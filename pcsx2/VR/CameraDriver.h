@@ -30,6 +30,7 @@ namespace VR::CameraDriver
 		u32 serial = 0;       ///< HeadSnapshot::serial of the head the camera took
 		float fov_tan_v = 0;  ///< tan of half the vertical field of view (0: the profile has no lens)
 		float fov_tan_h = 0;  ///< the same, horizontal
+		float units_per_metre = 0; ///< the game's world scale (0: not measured)
 	};
 
 	/// PSXR: what the driver knows about the running game, for the core's read-back and log.
@@ -40,6 +41,7 @@ namespace VR::CameraDriver
 		bool drivable = false;    ///< ... and this port can drive it (immersive_ok)
 		bool armed = false;       ///< switched on, pose valid, guards pass: writing this vsync
 		bool tracking = false;    ///< armed, and the game's camera took the head lately (PSXR: headBasis counter)
+		bool has_scale = false;   ///< the profile has a lens and the world's scale: each eye its own picture
 		unsigned writes = 0;      ///< camera ops written at the last armed vsync
 	};
 
@@ -55,6 +57,8 @@ namespace VR::CameraDriver
 
 	/// PSXR, the EE thread at a vsync (after Apply, as the vsync goes to the GS): the latest take's id (0: none).
 	u32 FrameTag();
+	/// PSXR, any thread: the latest take. False: none yet.
+	bool LatestTake(Take* out);
 	/// PSXR, the GS thread: the tag of the vsync it is presenting (MTGS hands it over with the vsync).
 	void SetGsTag(u32 tag);
 	u32 GsTag();

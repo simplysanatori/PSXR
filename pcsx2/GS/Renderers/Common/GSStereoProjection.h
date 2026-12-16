@@ -239,6 +239,18 @@ namespace GSStereoProjection
 			return t && t->active ? Correction(*t, *t->active) : std::nullopt;
 		}
 
+		// PSXR Immersive: the projection this depth target's draws use now, as the reference when it is the same one (so
+		// passes over the same geometry get the same numbers), else the reference itself.
+		std::optional<Mapping> Current(const Key& key, bool own)
+		{
+			const Target* t = Find(key, false);
+			if (!t)
+				return std::nullopt;
+			if (own && t->active && !(t->reference && SameMapping(*t->reference, *t->active)))
+				return t->active;
+			return t->reference;
+		}
+
 		void EndFrame()
 		{
 			for (Target& t : m_targets)
