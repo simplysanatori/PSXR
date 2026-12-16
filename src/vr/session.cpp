@@ -14,6 +14,7 @@
 #include <cstring>
 
 #include "vr/diorama/diorama_host.h"
+#include "vr/dynamic_res.h" // PSXR next-rows: Dynamic Resolution
 #include "vr/foveation/foveation_xr.h" // PSXR foveation
 #include "vr/layer_plan.h"
 #include "vr/log.h"
@@ -327,6 +328,16 @@ bool Runtime::Start(VkQueue queue_) {
                         vulkan->PhysicalDevice(), vulkan->Device(), vulkan->QueueFamily(), queue,
                         &queue_lock)) {
         return false;
+    }
+    // PSXR next-rows: Dynamic Resolution's controller runs with the session (Azahar's Install);
+    // its remembered levels beside the settings file.
+    {
+        std::string dir;
+        if (const auto* ini = dynamic_cast<const IniFileSettingsStore*>(options.settings)) {
+            dir = ini->Path();
+            dir = dir.substr(0, dir.find_last_of('/') + 1);
+        }
+        DynamicRes::Start(dir);
     }
     // host3d's Z-Buffer 3D, PSXR's Super Resolution and Shader (vr/frame_passes.h).
     passes.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
@@ -1346,6 +1357,8 @@ void Runtime::LogSummary(double seconds) {
     if (diorama) {
         diorama->LogSecond(seconds); // PSXR diorama
     }
+    // PSXR next-rows: Dynamic Resolution judges the second (Azahar's, from Runtime::LogSummary).
+    DynamicRes::NoteSecond(seconds, frames, p > 0 ? p / 1e6 : 0.0, screen_live.load());
 }
 
 // PSXR shaders: Super Resolution, then the Shader, for the running game (vr/frame_passes.h).
@@ -1361,6 +1374,7 @@ bool Runtime::ShadeFrame(const CoreFrame& in, CoreFrame* out) {
 void Runtime::SetGame(const std::string& key) {
     std::scoped_lock lock{game_mutex};
     game_key = key;
+    DynamicRes::SetGame(key); // PSXR next-rows: its remembered levels
 }
 
 void Runtime::CoreStopped() {
@@ -1645,6 +1659,7 @@ void Runtime::Shutdown() {
     if (session) {
         DestroySession();
     }
+    DynamicRes::Stop(); // PSXR next-rows
     passes.Shutdown(); // Z-Buffer 3D, PSXR shaders, PSXR super resolution
     frame_gen.Destroy();  // PSXR frame gen
     fg_presenter.Shutdown();

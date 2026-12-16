@@ -17,6 +17,7 @@
 #include "pcsx2/SIO/Pad/Pad.h"
 #include "pcsx2/SIO/Pad/PadDualshock2.h"
 #include "pcsx2/SPU2/spu2.h"
+#include "pcsx2/Counters.h"
 #include "pcsx2/PerformanceMetrics.h"
 #include "pcsx2/VMManager.h"
 #include "pcsx2/VR/PsxrHooks.h"
@@ -39,6 +40,7 @@
 #define RETRO_VIDEO_VIEWS_STATUS_HMD (1 << 2)
 #endif
 #include "vr/libretro/libretro_frontend.h"
+#include "vr/dynamic_res.h" // PSXR next-rows: Dynamic Resolution
 #include "vr/flat/flat_presenter.h"
 #include "vr/framegen/dll_files.h"
 #include "vr/post/post_shaders.h"
@@ -537,6 +539,20 @@ void OnGsFrame(const VKLibretro::Frame& f, void*)
 		const float vsync = VMManager::GetFrameRate(), fps = PerformanceMetrics::GetInternalFPS();
 		const float per = fps > 1.0f ? std::max(1.0f, std::round(vsync / fps)) : 1.0f;
 		s_core.meter.Frame(true, vsync / per);
+		// Dynamic Resolution: a frame is a vsync (PCSX2's count), a picture each present (PCSX2
+		// skips the duplicate ones), its GPU time PCSX2's own timestamps around its command buffers
+		// since the present before (GSDeviceVK's GPU timing).
+		static uint s_last_vsync = 0;
+		const uint vsyncs_now = std::atomic_ref<uint>(g_FrameCount).load(std::memory_order_relaxed);
+		uint vsyncs = vsyncs_now - s_last_vsync;
+		s_last_vsync = vsyncs_now;
+		if (vsyncs == 0 || vsyncs > 8) // the first present, or a jump (a state loaded)
+			vsyncs = 1;
+		for (uint i = 1; i < vsyncs; i++)
+			VR::DynamicRes::NoteGameFrame(false);
+		VR::DynamicRes::NoteGameFrame(true);
+		if (VR::DynamicRes::Timing() && PerformanceMetrics::HasGPUTimer())
+			VR::DynamicRes::NoteGameGpu(PerformanceMetrics::GetLastGPUTime());
 	}
 	{
 		std::lock_guard lock(s_env_mutex);
@@ -771,6 +787,8 @@ void AttachGame()
 				flat->SetZBuffer(z);
 		});
 		stereo->Attach(NativeAccess());
+		if (s_xr)
+			stereo->AttachDynamicResolution(); // PSXR next-rows: through armsx2_upscale (AdjustConfig)
 		SetStereo(std::move(stereo));
 	}
 	if (s_shell)

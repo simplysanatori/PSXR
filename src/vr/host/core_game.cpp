@@ -46,6 +46,7 @@ CoreGame::CoreGame(CoreGameOptions options_, Libretro::RunHooks hooks) : options
     {
       stereo->SetZBufferSink([xr](const VR::ZBufferSettings& z) { xr->SetZBuffer(z); });
       stereo->SetMaxShift([xr] { return xr->MaxShift(); });
+      stereo->AttachDynamicResolution(); // PSXR next-rows
     }
     // PSXR diorama: psxr_layers from the settings and the core's `<prefix>_has_3d` (read again every
     // 60 frames: a core may declare its options again once it knows the game).

@@ -9,6 +9,8 @@
 #include <cstdlib>
 #include <utility>
 
+#include "vr/dynamic_res.h"
+#include "vr/dynamic_resolution_link.h"
 #include "vr/log.h"
 #include "vr/menu/menu_settings.h"
 #include "vr/settings_keys.h"
@@ -333,6 +335,25 @@ void StereoScreen::ResolutionDropChanged() {
     Apply();
 }
 
+// PSXR next-rows: the PS1 core builds its pipelines again for each Internal Resolution, about 2 s
+// with the game stopped (gate dynres-ps1): Dynamic Resolution stays off there (the menu's row is
+// locked with that reason, menu_settings.cpp).
+static bool DynamicResolutionCan(const std::string& console) {
+    return console != "PS1";
+}
+
+void StereoScreen::AttachDynamicResolution() {
+    {
+        std::scoped_lock lock{mutex};
+        dynamic_res = true;
+        last_drop = DynamicResolutionCan(console) ? DynamicResolution::Drop() : 0;
+    }
+    if (DynamicResolutionCan(console)) {
+        SetResolutionDrop([] { return DynamicResolution::Drop(); },
+                          [](int scale) { DynamicResolution::Applied(scale); });
+    }
+}
+
 void StereoScreen::SetMaxShift(std::function<float()> max_shift) {
     std::scoped_lock lock{mutex};
     max_shift_fn = std::move(max_shift);
@@ -398,6 +419,24 @@ void StereoScreen::Poll() {
             last_max_shift = ms;
             changed = true;
         }
+        if (dynamic_res && drop_fn) {
+            const int drop = drop_fn();
+            if (drop != last_drop) {
+                last_drop = drop;
+                changed = true;
+            }
+        }
+    }
+    if (dynamic_res) {
+        // PSXR next-rows: Dynamic Resolution's ceiling and floor are this game's (the setting, two
+        // more in Immersive), and the factor the core was told.
+        const bool immersive = ImmersiveActive();
+        const InternalResolutionKey r = InternalResolutionFor(console);
+        const int base = std::clamp(Number(r.key, r.fallback), 1, r.max);
+        DynamicRes::NoteFactor(DynamicResolutionCan(console) &&
+                                   settings.GetBool(Keys::kDynamicResolution, Keys::kDynamicResolutionDefault),
+                               base, ImmersiveResolution(base, immersive),
+                               static_cast<int>(g_drawn_scale.load(std::memory_order_relaxed)));
     }
     if (first_3d && !game.empty()) {
         const std::string key = UI::PerGameKey(Keys::kSeen3D, game);

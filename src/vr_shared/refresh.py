@@ -37,14 +37,22 @@ ROOT_FILE = "frame_xr/menu/tab_menu.cpp"
 # cover_art.cpp: the Games tab's covers as a tile draws them (the host makes them; tab_menu.cpp
 # only draws GameEntry::cover). PSXR next-rows: and the Stats tab's rows (vis/stats_rows.cpp,
 # which tab_menu.cpp doesn't include: the host builds the rows and the menu draws them).
+# PSXR next-rows: and Dynamic Resolution's controller (dynamic_resolution.cpp; PSXR feeds it each
+# second and applies its steps: src/vr/dynamic_res).
 EXTRA_SOURCES = ["frame_xr/menu/gba_drawing.cpp", "frame_xr/menu/cover_art.cpp",
-                 "frame_xr/vis/stats_rows.cpp"]
+                 "frame_xr/vis/stats_rows.cpp", "frame_xr/dynamic_resolution.cpp"]
 # Outside frame_xr/: the host's own versions (they name a host's consoles, product and settings).
 HOST_HEADERS = {
     "common/alt_core_types.h",
     "common/frame_product.h",
     "common/game_system.h",
     "common/console_group.h",
+    # PSXR next-rows: what dynamic_resolution.cpp reads of Azahar's common/ (host/common: the
+    # setting, the user folder, the log, an atomic write).
+    "common/atomic_file.h",
+    "common/file_util.h",
+    "common/logging/log.h",
+    "common/settings.h",
 }
 # What this tool writes besides the copies.
 OWN_FILES = {"MANIFEST", "PATCHES.md", "README.md", "refresh.py", "check_manifest.cmake",

@@ -1,0 +1,50 @@
+// SPDX-FileCopyrightText: 2026 PSXR contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+// PSXR next-rows: Dynamic Resolution, Azahar VR's controller (vr_shared frame_xr/dynamic_resolution.h
+// and .cpp, unchanged) fed with PSXR's numbers. Its rule is Azahar's: the ceiling is the console's
+// Internal Resolution plus Immersive's two steps, the floor the setting itself, so it only acts
+// while Immersive runs; a step down after kDownAfter seconds with the game's GPU time near the
+// display period, back up when the next factor's predicted time fits.
+//
+// What feeds it: each game frame's GPU time (NoteGameGpu: Vulkan timestamps around the libretro
+// cores' work, libretro/vulkan_device.cpp; PCSX2's own GPU timing on native PS2), and once a
+// second the XR thread's frames (NoteSecond, session.cpp LogSummary). What it gives: Drop(), the
+// steps under the ceiling (dynamic_resolution_link.h), which the stereo screen applies through the
+// core's option (PS1, PSP) or PCSX2's upscale (PS2).
+
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+namespace PSXR::VR::DynamicRes {
+
+/// The XR session starts (`user_dir`: where the remembered levels live, with its last '/') or
+/// stops: Azahar's Install and Uninstall.
+void Start(const std::string& user_dir);
+void Stop();
+
+/// The running game's per-game key (empty: none): Azahar's title ID for the remembered levels.
+void SetGame(const std::string& key);
+
+/// The stereo screen, each frame: VR/dynamic_resolution, the console's Internal Resolution
+/// setting, the ceiling (the setting plus Immersive's steps) and the factor the core was told.
+void NoteFactor(bool on, int setting, int ceiling, int drawn);
+
+/// Whether the game's GPU work is timed now (Dynamic Resolution on). Any thread.
+bool Timing();
+
+/// The game ran a frame (a retro_run, a PS2 vsync); `new_picture`: it drew a new picture. Any
+/// thread.
+void NoteGameFrame(bool new_picture);
+/// The game's pictures so far (the GPU timer's frame tags).
+uint64_t GameFrames();
+
+/// A game picture's GPU time, ms (any thread).
+void NoteGameGpu(double ms);
+
+/// The XR thread, once a second: its display frames and period, and whether a game's screen is
+/// live.
+void NoteSecond(double seconds, uint32_t display_frames, double period_ms, bool live);
+
+} // namespace PSXR::VR::DynamicRes

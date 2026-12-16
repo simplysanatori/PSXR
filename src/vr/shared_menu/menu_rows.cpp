@@ -91,6 +91,9 @@ const std::vector<RowEntry> kRows = {
     // Settings, Graphics: the picture
     {Id::InternalResolution, SettingId::InternalResolutionPs2, Kind::Menu,
      "stereo_screen.cpp ScaleFor (VR/internal_resolution_ps1, _ps2, _psp)", kGate},
+    {Id::DynamicResolution, SettingId::DynamicResolution, Kind::Switch,
+     "dynamic_res.cpp, Azahar's controller: the drop to stereo_screen.cpp ScaleFor (VR/dynamic_resolution)",
+     "gate rows-<console> (the write), dynres-<console>: down a step under load, back up after"},
     {Id::RefreshRate, SettingId::RefreshRate, Kind::Choice,
      "session.cpp FollowRefreshRate (VR/refresh_rate)", kGate},
     {Id::SuperResolution, SettingId::SuperResolution, Kind::Choice,
@@ -134,9 +137,6 @@ const std::vector<LeftOut> kLeftOut = {
     {"Settings, General: Background, Key Colour", "no reader in PSXR (Passthrough is Android only)"},
     {"Settings, General: Autosave, Menu Sounds", "not in PSXR yet"},
     {"Settings, General: Report a Problem, About", "Report a Problem is hidden (PLAN-2); no About page in VR"},
-    {"Settings, Graphics: Dynamic Resolution",
-     "Azahar's controller (dynamic_resolution.cpp) needs each second's GPU time from submit to "
-     "fence; PSXR measures none yet, so nothing would move the resolution"},
     {"Settings, Graphics: Custom Shader, Import Lossless.dll", "need Azahar's file browser in VR"},
     {"Settings, Graphics: Edge Fill's Overscan", "no PSXR value: the choice writes nothing"},
     {"Games tab: Search, Add Folder, a tile's Options (Choose Another Cover, Favourite), "

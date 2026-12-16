@@ -196,8 +196,12 @@ std::vector<SettingRow> MakeRows() {
             rows.push_back(std::move(row));
         }
     }
-    // Dynamic Resolution: no row until PSXR measures the GPU time Azahar's controller needs
-    // (shared_menu/menu_rows.cpp kLeftOut).
+    // Dynamic Resolution (Azahar's vr_dynamic_resolution, global): its controller is Azahar's
+    // (vr/dynamic_res.h); it only takes Immersive's steps off, so it is locked for a game without
+    // Immersive (GetLock).
+    rows.push_back(Row(DynamicResolution, Keys::kDynamicResolution, MenuSection::Display, RowKind::Switch,
+                       "Dynamic Resolution", "Lowers the resolution a step while the GPU cannot keep up.",
+                       Stored::Bool, Keys::kDynamicResolutionDefault ? 1.0 : 0.0, Scope::Global));
     {
         std::vector<SettingOption> rates{{"Off", 0, {}}, {"Auto", 1, {}}};
         for (const int hz : kRefreshRates) {
@@ -759,6 +763,17 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
     if (row.id == SettingId::ScreenCurve && !state.can_curve) {
         return Lock::CannotCurve;
     }
+    // PSXR next-rows: Dynamic Resolution only takes Immersive's two steps off (its floor is the
+    // Internal Resolution setting): nothing to do in a game without Immersive.
+    if (row.id == SettingId::DynamicResolution && state.has_game && state.three_d.known &&
+        !state.three_d.immersive_ok) {
+        return Lock::NoImmersive;
+    }
+    // The PS1 core builds its pipelines again for each Internal Resolution (5336 of them): the
+    // game stops about 2 s at each step (gate dynres-ps1), a hitch Dynamic Resolution can't take.
+    if (row.id == SettingId::DynamicResolution && state.console == Console::PS1) {
+        return Lock::SlowResolutionChange;
+    }
     if (const Lock lock = DioramaLock(row, state); lock != Lock::None) {
         return lock;
     }
@@ -794,6 +809,8 @@ std::string ExplainLock(Lock lock) {
         return "This headset's runtime can't curve the screen.";
     case Lock::NoImmersive:
         return "This game has no Immersive yet.";
+    case Lock::SlowResolutionChange: // PSXR next-rows, draft
+        return "On PS1 each resolution change pauses the game for about 2 seconds.";
     case Lock::No3D:
     case Lock::Not3DMode:
         return ExplainThreeDLock(lock);
