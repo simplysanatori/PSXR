@@ -16,6 +16,8 @@
 #include "pcsx2/Host.h"
 #include "common/Console.h"
 #include "pcsx2-qt/MainWindow.h"
+#include "pcsx2-qt/QtHost.h"
+#include "pcsx2/VMManager.h"
 
 #include "pcsx2/Input/InputManager.h"
 
@@ -293,8 +295,17 @@ namespace PsxrWindow
 					Host::CommitBaseSettingChanges();
 					Console.WriteLn("PSXR: Add Folder: %s", spath.c_str());
 					PsxrDesktop::GameListFoldersChanged(); // the Games tab's library scans it
-					if (g_main_window)
+					if (g_main_window && VMManager::HasValidVM())
+					{
+						// A PS2 game holds the disc reader: PCSX2's list is read again once it stops
+						// (now its "in use" error box would come up over the menu).
+						QObject::connect(g_emu_thread, &EmuThread::onVMStopped, g_main_window,
+							[] { g_main_window->refreshGameList(false, false); }, Qt::SingleShotConnection);
+					}
+					else if (g_main_window)
+					{
 						g_main_window->refreshGameList(false, true);
+					}
 				}
 			}
 			else
