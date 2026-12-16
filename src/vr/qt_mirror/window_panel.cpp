@@ -228,10 +228,11 @@ void Restore() {
     }
 }
 
-bool FlatListFrame(bool dpad_up, bool dpad_down, float stick_y, bool a, int64_t now_ns) {
+bool FlatListFrame(bool dpad_up, bool dpad_down, float stick_y, bool a, int64_t now_ns,
+                   bool allowed) {
     using FrameXr::g_mirror;
     static FrameXr::Input::ListNav flat_list_nav;
-    const bool takes = g_mirror.Enabled() && g_mirror.ListNavEnabled();
+    const bool takes = allowed && g_mirror.Enabled() && g_mirror.ListNavEnabled();
     const FrameXr::Input::ListNav::Result list =
         flat_list_nav.Update(takes, dpad_up, dpad_down, stick_y, a, now_ns);
     if (list.step != 0) {

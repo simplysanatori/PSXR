@@ -310,7 +310,8 @@ void OnPad(GenericInputBinding binding, float value)
 		return;
 	// Azahar's Flat game list takes the D-pad, the left stick and A (the Qt thread decides).
 	const auto list_takes = [](NavAction a) {
-		return (a == NavAction::Up || a == NavAction::Down || a == NavAction::Accept) && PsxrWindow::FlatTakesList();
+		return (a == NavAction::Up || a == NavAction::Down || a == NavAction::Accept) &&
+			   PsxrWindow::FlatTakesList(a == NavAction::Up);
 	};
 	if (direction)
 	{

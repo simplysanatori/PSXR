@@ -16,6 +16,8 @@
 
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
+#include <QtWidgets/QAbstractItemView>
+#include <QtCore/QItemSelectionModel>
 #include <QtWidgets/QMainWindow>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QStatusBar>
@@ -42,6 +44,28 @@ bool FlatListWanted()
 	return s_mirror && PsxrDesktop::IsFlat() && PsxrDesktop::VrAvailable() && !PsxrVrHost::GameRunning();
 }
 
+// PSXR: the list has the pad while the main window's focus is on it (or on nothing yet); on the
+// system chips above it, or anything else, PadNav has it.
+bool ListHasPad()
+{
+	QAbstractItemView* view = s_mirror ? s_mirror->ListView() : nullptr;
+	if (!view || !view->isVisible())
+		return false;
+	QWidget* focus = view->window()->focusWidget();
+	return !focus || focus == view || view->isAncestorOf(focus);
+}
+
+// The first game highlighted: Up from there goes to the chips (PadNav), as PadNav's own Up from
+// the first row does.
+bool ListAtTop()
+{
+	QAbstractItemView* view = s_mirror ? s_mirror->ListView() : nullptr;
+	if (!view || !view->selectionModel())
+		return false;
+	const QModelIndex current = view->currentIndex();
+	return current.isValid() && current.row() == 0 && view->selectionModel()->isRowSelected(0, current.parent());
+}
+
 void FlatListTick()
 {
 	const auto held = [](GenericInputBinding b) { return (s_flat_pad >> static_cast<unsigned>(b)) & 1u; };
@@ -49,9 +73,22 @@ void FlatListTick()
 	                      held(GenericInputBinding::LeftStickDown) ? -1.0f : 0.0f;
 	const int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
 		std::chrono::steady_clock::now().time_since_epoch()).count();
+	const bool up = held(GenericInputBinding::DPadUp) || held(GenericInputBinding::LeftStickUp);
+	const bool any = up || held(GenericInputBinding::DPadDown) || held(GenericInputBinding::LeftStickDown);
+	bool allowed = ListHasPad() && !(up && ListAtTop());
+	// The press that brought the focus back to the list (PadNav's Down from the chips) is not a
+	// step of the list too: it waits until that direction is let go.
+	static bool s_was_allowed = false;
+	static bool s_hold_off = false;
+	if (allowed && !s_was_allowed && any)
+		s_hold_off = true;
+	if (!any)
+		s_hold_off = false;
+	s_was_allowed = allowed;
+	allowed = allowed && !s_hold_off;
 	s_flat_takes = FlatListWanted() &&
 		PSXR::VR::WindowPanel::FlatListFrame(held(GenericInputBinding::DPadUp), held(GenericInputBinding::DPadDown),
-			stick_y, held(GenericInputBinding::Cross), now_ns);
+			stick_y, held(GenericInputBinding::Cross), now_ns, allowed);
 }
 
 QPushButton* SwitchButton(QStatusBar* bar, const QString& text, bool flat)
@@ -226,9 +263,9 @@ namespace PsxrWindow
 		return s_mirror != nullptr;
 	}
 
-	bool FlatTakesList()
+	bool FlatTakesList(bool up)
 	{
-		return s_flat_takes && FlatListWanted();
+		return s_flat_takes && FlatListWanted() && ListHasPad() && !(up && ListAtTop());
 	}
 
 	void SetFlatPad(unsigned down)

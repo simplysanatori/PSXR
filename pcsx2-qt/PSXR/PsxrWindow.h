@@ -31,7 +31,9 @@ namespace PsxrWindow
 	/// Azahar's Flat game list: in Flat with a headset at hand and no game, the D-pad, the left
 	/// stick and A's double tap step and start the window's game list (`down`: PCSX2's generic
 	/// pad buttons held, a bit per GenericInputBinding). True while the list takes those (PadNav
-	/// steps aside for them then). The Qt thread.
-	bool FlatTakesList();
+	/// steps aside for them then). PSXR: the system chips above the list are PSXR's (Azahar's list
+	/// has none): the list has the pad while the window's focus is on it, and `up` on its first
+	/// game leaves it to PadNav (the chips). The Qt thread.
+	bool FlatTakesList(bool up);
 	void SetFlatPad(unsigned down);
 } // namespace PsxrWindow

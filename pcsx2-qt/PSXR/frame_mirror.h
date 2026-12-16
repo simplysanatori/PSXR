@@ -95,6 +95,8 @@ public:
     void Back();
     /// AzaharFrame qtfit: the game list takes the controller's steps now (ListNavAllowed).
     bool ListTakesPad() const;
+    /// PSXR: PCSX2's game list or grid, the one shown (nullptr: none).
+    QAbstractItemView* ListView() const { return GameListTree(); }
 
 protected:
     bool eventFilter(QObject* object, QEvent* event) override;

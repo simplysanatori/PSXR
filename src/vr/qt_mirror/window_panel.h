@@ -58,9 +58,12 @@ void Destroy();
 /// stick step the window's game list, A twice quickly starts the game (no beam: one A does
 /// nothing). Any thread that reads the Flat pad, once a frame; false when the list does not take
 /// the pad now (the window's other controls have it).
+/// `allowed`: PSXR's own condition on top of Azahar's (the window's focus is on the list).
+bool FlatListFrame(bool dpad_up, bool dpad_down, float stick_y, bool a, int64_t now_ns,
+                   bool allowed = true);
+
 /// PSXR display: Azahar VR's cursor dot (AddCursor, the mapper's Cursor) at `pose`, `size_m`
 /// wide, in the right hand's dot slot (a grip holding the game's screen).
 void CursorDot(const XrPosef& pose, float size_m, FrameOverlay* out);
-bool FlatListFrame(bool dpad_up, bool dpad_down, float stick_y, bool a, int64_t now_ns);
 
 } // namespace PSXR::VR::WindowPanel
