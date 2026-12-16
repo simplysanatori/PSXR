@@ -105,6 +105,7 @@ private:
     void Click(Menu::Target t, const HostState& host, std::vector<Event>* events);
     bool GamesInput(const Fx::InputFrame& in, bool enabled, bool on_panel, float x, float y,
                     bool a_edge, const HostState& host, std::vector<Event>* events);
+    void LoadAutosave(int i, std::vector<Event>* events); ///< the Autosave card's entry
     bool GamesClick(Menu::Target t, const HostState& host, std::vector<Event>* events);
     void GamesAction(int item, std::vector<Event>* events);
     void GamesDownload(std::vector<Event>* events);

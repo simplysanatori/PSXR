@@ -74,6 +74,12 @@ bool Navigation(Id id) {
     case Id::RemapDone:
     case Id::ShareButtons:
     case Id::EditDevice:
+    // PSXR next-controls: Load State's Autosave card (Panel::Click, vr_shell.cpp LoadAutosave)
+    case Id::SavesHeader:
+    case Id::AutosaveCard:
+    case Id::AutosaveEntry:
+    case Id::AutosaveSettings:
+    case Id::UndoLoad:
         return true;
     default:
         return false;
@@ -339,6 +345,47 @@ int main() {
         // No game: no Edit Controls.
         CHECK(!edit.Click({Id::EditControls}, store, HostFor(UI::Console::PS2, false), 1) ||
               !edit.Editing());
+    }
+
+    // ---- PSXR next-controls: Azahar's Saves rows (per game; Every's stops are minutes) and
+    // Load State's card from the host ----
+    {
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        SM::HostState host = HostFor(UI::Console::PSP, true);
+        Menu::MenuModel m;
+        SM::BuildModel(store, host, 1, &m);
+        CHECK(!m.autosave && m.autosave_every == 2 && m.autosave_keep == 3); // off, 5 Min, 3
+        CHECK(SM::RowShown(m.core, Id::Autosave) && SM::RowShown(m.core, Id::SavesHeader) &&
+              SM::RowShown(m.core, Id::AutosaveCard));
+        std::vector<SM::Event> events;
+        SM::SetSetting(store, host, 1, Id::Autosave, 1, &events); // Per-Game: the game's own
+        CHECK(events.size() == 1 && events[0].setting == UI::SettingId::Autosave &&
+              events[0].index == 1);
+        CHECK(store.GetBool(PerGameKey(Keys::kAutosave, host.game), false));
+        CHECK(!store.GetBool(Keys::kAutosave, false));
+        SM::SetSetting(store, host, 1, Id::AutosaveEvery, 0, &events); // the first stop
+        CHECK(store.GetInt(PerGameKey(Keys::kAutosaveEvery, host.game), 0) == 1);
+        SM::SetSetting(store, host, 1, Id::AutosaveKeep, 7, &events);
+        CHECK(store.GetDouble(PerGameKey(Keys::kAutosaveKeep, host.game), 0) == 7.0);
+        host.autosaves.resize(2);
+        host.autosaves[0].id = "GAME-00001.menu.state@5";
+        host.undo_load = "Autosave Loaded: 10:22";
+        SM::BuildModel(store, host, 1, &m);
+        CHECK(m.autosave && m.autosave_every == 0 && m.autosave_keep == 7);
+        CHECK(m.autosaves.size() == 2 && m.autosaves[0].id == "GAME-00001.menu.state@5");
+        CHECK(m.undo_load == "Autosave Loaded: 10:22");
+        // Global: the global values (Autosave off there); another game doesn't have this one's
+        SM::BuildModel(store, host, 0, &m);
+        CHECK(!m.autosave || m.locked[static_cast<std::size_t>(Id::Autosave)] ==
+                                 Menu::Lock::GameValue);
+        SM::HostState other = host;
+        other.game = "GAME-00002";
+        SM::BuildModel(store, other, 1, &m);
+        CHECK(!m.autosave && m.autosave_keep == 3);
+        // No game: no card
+        SM::BuildModel(store, HostFor(UI::Console::PSP, false), 0, &m);
+        CHECK(m.autosaves.empty() && !SM::RowShown(m.core, Id::AutosaveCard));
     }
 
     // ---- Every tab, section and page: words and rows ----

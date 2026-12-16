@@ -150,6 +150,13 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
     if (view.open_menu != Id::None) {
         const Id menu = view.open_menu;
         view.open_menu = Id::None;
+        // PSXR next-controls: the Autosave card's list (Azahar's MenuCommand::LoadAutosave, the
+        // entry as drawn). Its items are Id::AutosaveEntry, which Azahar's own check below
+        // (t.id == menu) never matches at c00087c07.
+        if (menu == Id::AutosaveCard && t.id == Id::AutosaveEntry && t.index >= 0) {
+            LoadAutosave(t.index, events);
+            return;
+        }
         if (t.id == menu && t.index >= 0) {
             if (menu == Id::ScopeMore && t.index == 0) {
                 for (const Id id : Menu::GameValueRows(model, view.tab, view.section,
@@ -218,6 +225,28 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
         break;
     case Id::Slot:
         ask(view.page == Menu::Page::SaveSlots ? Action::SaveSlot : Action::LoadSlot, t.index);
+        view.page = Menu::Page::Tabs;
+        break;
+    // PSXR next-controls: Load State's Autosave card (Azahar's): Keep 1 (or the only one so far)
+    // loads it, more open the list
+    case Id::AutosaveCard:
+        if (model.autosaves.size() == 1) {
+            LoadAutosave(0, events);
+        } else if (model.autosaves.size() > 1) {
+            view.open_menu = Id::AutosaveCard;
+        }
+        break;
+    case Id::AutosaveSettings: // "Autosave: Off": the Saves rows
+        view.tab = Menu::Tab::Settings;
+        view.page = Menu::Page::Tabs;
+        view.section = Menu::SettingsSection::General;
+        view.scroll[static_cast<std::size_t>(Menu::Tab::Settings)] =
+            static_cast<float>(Menu::RowsBefore(Id::SavesHeader, Menu::SettingsSection::General,
+                                                model)) *
+            Menu::kRowH;
+        break;
+    case Id::UndoLoad:
+        ask(Action::UndoLoad);
         view.page = Menu::Page::Tabs;
         break;
     case Id::UseGlobal:
@@ -289,6 +318,16 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
         }
         break;
     }
+}
+
+// PSXR next-controls: Azahar's LoadAutosave: the card's entry `i` as drawn (its id: the file and
+// its time), so one replaced since is not loaded in its place.
+void Panel::LoadAutosave(int i, std::vector<Event>* events) {
+    const std::size_t at = static_cast<std::size_t>(i);
+    VR_LOG_INFO("menu: Load Autosave %d", i + 1);
+    events->push_back({Action::LoadAutosave, i,
+                       at < model.autosaves.size() ? model.autosaves[at].id : std::string{}, {}});
+    view.page = Menu::Page::Tabs;
 }
 
 // MenuPanel::GamesClick: the Games tab's part of Click; whether it was its own.

@@ -104,6 +104,10 @@ enum class SettingId : int {
     Flat,
     Flat3D,
     FlatSwapEyes,
+    // PSXR next-controls: Azahar VR's Saves rows (Settings, General; per game)
+    Autosave,
+    AutosaveEvery,
+    AutosaveKeep,
     Count,
 };
 

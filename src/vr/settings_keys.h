@@ -75,6 +75,14 @@ inline constexpr const char* kFastForwardAudioDefault = "normal_pitch";
 /// 400; its default 200). Global.
 inline constexpr const char* kFastForwardSpeed = "VR/fast_forward_speed";
 inline constexpr int kFastForwardSpeedDefault = 200;
+/// PSXR next-controls: Azahar VR's Saves rows (vr/shell/autosave.h), per game: Autosave off,
+/// Every 5 minutes (1, 2, 5, 10, 15), Keep 3 (1 to 10).
+inline constexpr const char* kAutosave = "VR/autosave";
+inline constexpr bool kAutosaveDefault = false;
+inline constexpr const char* kAutosaveEvery = "VR/autosave_every";
+inline constexpr int kAutosaveEveryDefault = 5;
+inline constexpr const char* kAutosaveKeep = "VR/autosave_keep";
+inline constexpr int kAutosaveKeepDefault = 3;
 
 /// Display: Stereo Screen or Immersive, before Immersive Mode (owner 2026-12-09): read once and
 /// moved to kImmersiveMode (vr/stereo/stereo_screen.h); no row writes it any more.

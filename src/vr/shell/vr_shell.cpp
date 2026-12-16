@@ -39,6 +39,8 @@
 #include "vr/shared_menu/menu_rows.h"
 #include "vr/shared_menu/stats_source.h"
 #include "vr/stereo/immersive_resolution.h"
+#include "vr/shell/autosave.h"        // PSXR next-controls
+#include "vr/shell/autosave_thumbs.h"
 #include "vr/shell/disc_id.h"
 #include "vr/shell/game_scan.h"
 #include "vr/vis/stats_overlay.h" // PSXR next-visuals
@@ -150,6 +152,36 @@ bool HandUsed(const Fx::InputFrame& in, int h, UI::Profile profile) {
         used = used || in.view || in.dpad_up || in.dpad_down || in.dpad_left || in.dpad_right;
     }
     return used || (h == xy && (in.x || in.y || in.menu));
+}
+
+/// PSXR next-controls: what a state request was for, so its answer does the right thing (Azahar's
+/// autosave Reason, its Undo Load file, the card's picture).
+enum StateTag : int {
+    kTagNone,
+    kTagTimer,
+    kTagMenuOpen,
+    kTagQuit,
+    kTagUndoSave, ///< the moment before a load
+    kTagLoad,     ///< a slot's, the quick save's or an autosave's load
+    kTagUndoLoad,
+    kTagThumb, ///< an autosave's picture
+};
+
+int TagOf(Autosave::Reason reason) {
+    switch (reason) {
+    case Autosave::Reason::Timer:
+        return kTagTimer;
+    case Autosave::Reason::MenuOpen:
+        return kTagMenuOpen;
+    case Autosave::Reason::Quit:
+        return kTagQuit;
+    }
+    return kTagNone;
+}
+
+int64_t SteadyMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch())
+        .count();
 }
 
 /// PSXR next-visuals: the head as Azahar VR's LatestViewPose gives it, LOCAL space: the view space
@@ -292,8 +324,41 @@ struct VrShell::State {
     std::atomic<bool> display_check{true};
     int display_subscription = 0;
 
+    // PSXR next-controls: Azahar VR's autosave (autosave.h) and Undo Load.
+    Autosave::Scheduler autosave;
+    Autosave::FailureNotice autosave_failures;
+    AutosaveThumbs thumbs;
+    int64_t autosave_unit_ms = 60'000; ///< PSXR_AUTOSAVE_SECONDS: a test run's "minute"
+    int64_t autosave_tick_ms = 0;
+    std::string autosave_blocked; ///< the timer's last "not now", logged once
+    /// The autosaves asked for and not answered yet, in order: where and for what.
+    struct PendingAutosave {
+        Autosave::Reason reason;
+        std::string path, dir, key;
+        int keep = 3;
+    };
+    std::deque<PendingAutosave> autosaves_asked;
+    uint64_t frames_seen = 0;
+    int64_t frames_moved_ms = 0; ///< when the core last made a frame
+    int states_pending = 0;      ///< save and load requests not answered yet
+    bool undo_saved = false;     ///< the moment before the last load is in UndoPath
+    bool undo_available = false;
+    std::string undo_text;
+    int load_slot = 0;     ///< the load under way: -1 an autosave, 0 the quick save, 1.. a slot
+    int64_t load_time = 0; ///< its state's time
+    /// Play waits for the quit's autosave (at most 5 s, as Azahar's quit waits for its own).
+    std::string pending_play, pending_play_console;
+    int64_t pending_play_until_ms = 0;
+
     State(VrShell* owner_, ShellOptions o)
         : owner{owner_}, opt{std::move(o)}, menu{*opt.settings, opt.px_per_dp} {
+        // PSXR next-controls: Azahar's AZAHARFRAME_TEST_AUTOSAVE_SECONDS: a "minute" of Every,
+        // the throttle and the first minute's grace is N seconds (test runs only).
+        if (const char* s = std::getenv("PSXR_AUTOSAVE_SECONDS"); s && std::atoi(s) > 0) {
+            autosave_unit_ms = static_cast<int64_t>(std::atoi(s)) * 1000;
+            autosave.SetTimes(autosave_unit_ms, autosave_unit_ms);
+            VR_LOG_INFO("autosave: test run: a minute is %d s", std::atoi(s));
+        }
         SharedMenu::InstallHostRules();
         screen_grab.SetDirectory(opt.placement_dir); // PSXR display: screen-placement.txt
         // A change from the Qt pages (or the menu itself) is read on the next XR frame.
@@ -446,6 +511,9 @@ struct VrShell::State {
             return;
         }
         user_stop = true;
+        // PSXR next-controls: Azahar's quit autosave, asked before the unload: the core makes it
+        // first.
+        RequestAutosave(Autosave::Reason::Quit);
         Request(CoreCommand::Unload);
     }
 
@@ -478,6 +546,14 @@ struct VrShell::State {
         VR_LOG_INFO("shell: play %s (%s)", path.c_str(), console);
         playing_next = true;
         Close();
+        // PSXR next-controls: the running game's quit autosave first; the next game starts once
+        // it is made (ContinuePlay), as Azahar's quit waits for its own.
+        if (core && RequestAutosave(Autosave::Reason::Quit)) {
+            pending_play = path;
+            pending_play_console = console;
+            pending_play_until_ms = SteadyMs() + 5000;
+            return;
+        }
         opt.play(path, console);
         if (core) {
             Request(CoreCommand::Unload);
@@ -528,6 +604,247 @@ struct VrShell::State {
         return game.states_dir + "/" + game.key + "." + what + ".state";
     }
 
+    // ---- PSXR next-controls: Azahar VR's autosave (citra_qt.cpp FrameAutosave*) ----
+
+    struct AutosaveValues {
+        bool on = false;
+        int every = Keys::kAutosaveEveryDefault;
+        int keep = Keys::kAutosaveKeepDefault;
+    };
+
+    /// The running game's values (its own, else the global ones).
+    AutosaveValues AutosaveNow() const {
+        const UI::SettingValues v = UI::ReadSettings(*opt.settings, game.key);
+        const auto value = [&](UI::SettingId id) {
+            return static_cast<int>(std::lround(v.game[static_cast<size_t>(id)]));
+        };
+        AutosaveValues a;
+        a.on = value(UI::SettingId::Autosave) != 0;
+        a.every = Autosave::ClampEvery(value(UI::SettingId::AutosaveEvery));
+        a.keep = Autosave::ClampKeep(value(UI::SettingId::AutosaveKeep));
+        return a;
+    }
+
+    Autosave::Gates AutosaveGates() const {
+        Autosave::Gates g;
+        g.game = core && core->Running() && !game.key.empty();
+        g.paused = g.game && core->Paused();
+        g.playing = g.game && !g.paused;
+        g.frames_recent = g.game && SteadyMs() - frames_moved_ms < 1000;
+        g.loading_state = states_pending > 0;
+        return g;
+    }
+
+    std::string UndoPath() const {
+        return StatePath("undo");
+    }
+
+    /// Azahar's FrameRequestAutosave: the state, then its picture, asked of the core in that
+    /// order (and before anything asked after: the menu's pause, the quit's unload).
+    bool RequestAutosave(Autosave::Reason reason) {
+        if (!core || game.key.empty()) {
+            return false;
+        }
+        const AutosaveValues a = AutosaveNow();
+        if (!a.on) {
+            return false;
+        }
+        const int64_t now = SteadyMs();
+        const std::string why = autosave.Blocked(reason, now, AutosaveGates());
+        if (!why.empty()) {
+            // The timer asks every second while it is due: each reason once in the log.
+            const std::string line = std::string(Autosave::ReasonName(reason)) + ": not now: " + why;
+            if (reason != Autosave::Reason::Timer || line != autosave_blocked) {
+                VR_LOG_INFO("autosave: %s", line.c_str());
+            }
+            autosave_blocked = line;
+            return false;
+        }
+        autosave_blocked.clear();
+        const std::string dir = Autosave::Dir(game.states_dir);
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        const std::string path =
+            reason == Autosave::Reason::MenuOpen
+                ? Autosave::MenuPathFor(dir, game.key)
+                : Autosave::PathFor(dir, game.key, static_cast<int64_t>(std::time(nullptr)));
+        VR_LOG_INFO("autosave: %s: asked for (%s)", Autosave::ReasonName(reason), path.c_str());
+        autosaves_asked.push_back({reason, path, dir, game.key, a.keep});
+        Request(CoreCommand::SaveState, path, false, TagOf(reason));
+        Request(CoreCommand::Screenshot, Autosave::ThumbPathFor(path), false, kTagThumb);
+        autosave.Fired(now);
+        return true;
+    }
+
+    /// About once a second (Azahar's FrameAutosaveTick): the play time, then the timer's.
+    void AutosaveTick() {
+        const int64_t now = SteadyMs();
+        if (now - autosave_tick_ms < 1000) {
+            return;
+        }
+        autosave_tick_ms = now;
+        if (!pending_play.empty() && now > pending_play_until_ms) {
+            VR_LOG_WARNING("autosave: quit: no answer in 5 s; the next game starts");
+            ContinuePlay();
+        }
+        if (!core || game.key.empty()) {
+            return;
+        }
+        const Autosave::Gates g = AutosaveGates();
+        autosave.Tick(now, g.playing && g.frames_recent);
+        const AutosaveValues a = AutosaveNow();
+        if (a.on && autosave.Due(a.every * autosave_unit_ms)) {
+            RequestAutosave(Autosave::Reason::Timer);
+        }
+    }
+
+    /// Azahar's FramePushAutosaves: Load State's card (the menu-open autosave and Keep of the
+    /// rest, newest first) and Undo Load's text.
+    void FillAutosaves() {
+        host.autosaves.clear();
+        host.undo_load.clear();
+        if (!core || game.key.empty()) {
+            return;
+        }
+        const AutosaveValues a = AutosaveNow();
+        const int64_t now = static_cast<int64_t>(std::time(nullptr));
+        for (const Autosave::Entry& e :
+             Autosave::Shown(Autosave::List(Autosave::Dir(game.states_dir), game.key), a.keep)) {
+            Menu::AutosaveCard c;
+            c.ago = Autosave::AgoLocal(e.time, now);
+            c.time = Autosave::LocalDateTime(e.time);
+            c.clock = Autosave::LocalTime(e.time);
+            c.id = Autosave::EntryId(e);
+            if (!e.thumb.empty()) {
+                c.picture = thumbs.Get(e.thumb);
+            }
+            host.autosaves.push_back(std::move(c));
+        }
+        host.undo_load = undo_available ? undo_text : std::string();
+    }
+
+    /// Azahar's advfix: a load first saves the moment before to Undo Load's file; once loaded,
+    /// Undo Load is offered ("Slot 3 Loaded: 10:22"). `slot`: -1 an autosave, 0 the quick save.
+    void LoadWithUndo(const std::string& path, int slot, int64_t time, bool quick) {
+        if (!core || game.key.empty()) {
+            VR_LOG_WARNING("shell: load state: no game runs");
+            return;
+        }
+        undo_saved = false;
+        load_slot = slot;
+        load_time = time;
+        Request(CoreCommand::SaveState, UndoPath(), false, kTagUndoSave);
+        Request(CoreCommand::LoadState, path, quick, kTagLoad);
+    }
+
+    void UndoLoad() {
+        if (!undo_available || !core) {
+            return;
+        }
+        VR_LOG_INFO("autosave: Undo Load");
+        undo_available = false;
+        undo_text.clear();
+        Request(CoreCommand::LoadState, UndoPath(), false, kTagUndoLoad);
+        FillAutosaves();
+    }
+
+    /// Load State's card: the autosave the card showed (its file and time), found again now;
+    /// one gone or replaced since is not loaded (Azahar's notice, here its title as a toast).
+    void LoadAutosave(const std::string& id) {
+        if (!core || game.key.empty()) {
+            return;
+        }
+        const std::vector<Autosave::Entry> all =
+            Autosave::List(Autosave::Dir(game.states_dir), game.key);
+        const int i = Autosave::FindEntry(all, id);
+        if (i < 0) {
+            VR_LOG_WARNING("autosave: %s is gone or changed since it was shown: not loaded",
+                           id.c_str());
+            ShowToastText("This Save State Couldn't Be Loaded");
+            return;
+        }
+        const Autosave::Entry& e = all[static_cast<size_t>(i)];
+        VR_LOG_INFO("autosave: load %s", e.path.c_str());
+        Close();
+        LoadWithUndo(e.path, -1, e.time, false);
+    }
+
+    /// A state request's answer (Azahar's FrameAutosaveWritten, FrameUndoOffered).
+    void StateDone(const VrShell::DoneResult& d) {
+        const CoreCommandResult& r = d.result;
+        if (r.command == CoreCommand::SaveState || r.command == CoreCommand::LoadState) {
+            states_pending = std::max(0, states_pending - 1);
+        }
+        switch (d.tag) {
+        case kTagTimer:
+        case kTagMenuOpen:
+        case kTagQuit: {
+            if (autosaves_asked.empty()) {
+                break;
+            }
+            const PendingAutosave p = autosaves_asked.front();
+            autosaves_asked.pop_front();
+            const char* name = Autosave::ReasonName(p.reason);
+            // PCSX2 answers before it knows; the file tells.
+            if (!r.ok || !std::filesystem::exists(p.path)) {
+                VR_LOG_WARNING("autosave: %s: failed (%s)", name, r.detail.c_str());
+                const std::string toast = autosave_failures.Show(SteadyMs());
+                if (!toast.empty() && core) {
+                    VR_LOG_INFO("autosave: toast \"%s\"", toast.c_str());
+                    ShowToastText(toast);
+                }
+            } else {
+                VR_LOG_INFO("autosave: %s: written %s", name, p.path.c_str());
+                // The menu-open one is not counted in Keep, and its write prunes nothing.
+                if (p.reason != Autosave::Reason::MenuOpen) {
+                    if (const size_t n = Autosave::Prune(p.dir, p.key, p.keep)) {
+                        VR_LOG_INFO("autosave: %zu old ones deleted (Keep %d)", n, p.keep);
+                    }
+                }
+                // The timer's only (the menu's and the quit's say nothing): Azahar's "Autosaved"
+                // label over the screen's corner, its toast where there is no label.
+                if (p.reason == Autosave::Reason::Timer && !IsOpen()) {
+                    ShowToastText("Autosaved");
+                }
+            }
+            if (p.reason == Autosave::Reason::Quit) {
+                ContinuePlay();
+            }
+            FillAutosaves();
+            break;
+        }
+        case kTagUndoSave:
+            undo_saved = r.ok && std::filesystem::exists(UndoPath());
+            break;
+        case kTagLoad:
+            if (r.ok && undo_saved) {
+                undo_available = true;
+                undo_text = Autosave::UndoText(load_slot, load_time);
+                VR_LOG_INFO("autosave: Undo Load offered (\"%s\")", undo_text.c_str());
+                FillAutosaves();
+            }
+            break;
+        case kTagThumb:
+            FillAutosaves();
+            break;
+        default:
+            break;
+        }
+    }
+
+    /// Play after the quit's autosave (or its 5 s).
+    void ContinuePlay() {
+        if (pending_play.empty()) {
+            return;
+        }
+        const std::string path = std::exchange(pending_play, {});
+        const std::string console = std::exchange(pending_play_console, {});
+        opt.play(path, console);
+        if (core) {
+            Request(CoreCommand::Unload);
+        }
+    }
+
     /// What the menu shows of the game (Azahar's SetInGameMenuInfo): its key, console, saves,
     /// the games; the core's 3D asked when `ask_caps` (the menu opens, the console is known).
     void FillHost(bool ask_caps) {
@@ -559,6 +876,7 @@ struct VrShell::State {
         host.refresh_rates = RefreshRate::g_offered.load(std::memory_order_relaxed);
         host.android = Platform::kAndroid;
         host.pad_mode_locked = playing && core->PadModeLocked(); // PSXR next-rows: Analog
+        FillAutosaves(); // PSXR next-controls: Load State's card
     }
 
     /// PSXR next-rows: Azahar's 17 stats (stats_source.h) from the core, the session and the
@@ -605,13 +923,18 @@ struct VrShell::State {
             ShowToastText("No Quick Save");
             return;
         }
-        Request(CoreCommand::LoadState, StatePath("quick"), true);
+        // PSXR next-controls: Azahar's Undo Load ("Quick Save Loaded: 10:22")
+        LoadWithUndo(StatePath("quick"), 0, Autosave::FileTime(StatePath("quick")), true);
     }
 
-    void Request(CoreCommand command, const std::string& path = {}, bool quick = false) {
+    void Request(CoreCommand command, const std::string& path = {}, bool quick = false,
+                 int tag = kTagNone) {
         if (!core) {
             VR_LOG_WARNING("shell: %s: no game runs", CommandName(command));
             return;
+        }
+        if (command == CoreCommand::SaveState || command == CoreCommand::LoadState) {
+            states_pending++; // PSXR next-controls: no autosave while one is under way
         }
         if (!path.empty()) {
             std::error_code ec;
@@ -619,9 +942,9 @@ struct VrShell::State {
         }
         VR_LOG_INFO("shell: %s%s%s", CommandName(command), path.empty() ? "" : " ", path.c_str());
         VrShell* shell = owner;
-        core->Request(command, path, [shell, quick](const CoreCommandResult& r) {
+        core->Request(command, path, [shell, quick, tag](const CoreCommandResult& r) {
             std::scoped_lock lock{shell->done_mutex};
-            shell->done.push_back({r, quick});
+            shell->done.push_back({r, quick, tag});
         });
     }
 
@@ -670,6 +993,8 @@ struct VrShell::State {
         fresh = true;
         VR_LOG_INFO("shell: menu opened (%s controllers)",
                     profile == UI::Profile::Frame ? "Frame" : "Quest");
+        // PSXR next-controls: Azahar's menu-open autosave, asked before the menu's pause
+        RequestAutosave(Autosave::Reason::MenuOpen);
         ApplyPause();
     }
 
@@ -712,9 +1037,18 @@ struct VrShell::State {
                 Close();
                 Request(CoreCommand::SaveState, StatePath("slot" + std::to_string(e.index)));
                 break;
-            case Action::LoadSlot:
+            case Action::LoadSlot: {
                 Close();
-                Request(CoreCommand::LoadState, StatePath("slot" + std::to_string(e.index)));
+                const std::string slot = StatePath("slot" + std::to_string(e.index));
+                LoadWithUndo(slot, e.index, Autosave::FileTime(slot), false); // PSXR next-controls
+                break;
+            }
+            case Action::LoadAutosave: // PSXR next-controls: Load State's Autosave card
+                LoadAutosave(e.path);
+                break;
+            case Action::UndoLoad:
+                Close();
+                UndoLoad();
                 break;
             case Action::Restart:
                 Close();
@@ -786,6 +1120,24 @@ struct VrShell::State {
                 VR_LOG_INFO("shell: setting %s changed", UI::GetSettingRow(e.setting).key.c_str());
                 if (e.setting == UI::SettingId::MenuPausesGame) {
                     ApplyPause();
+                }
+                // PSXR next-controls: Azahar's Saves rows. In Per-Game the switch is this game's
+                // only: say so. Keep lowered: this game's oldest go at once.
+                if (e.setting == UI::SettingId::Autosave && e.index == 1) {
+                    const std::string toast = Autosave::ScopeToast(AutosaveNow().on, game.title);
+                    VR_LOG_INFO("autosave: toast \"%s\"", toast.c_str());
+                    ShowToastText(toast);
+                }
+                if (e.setting == UI::SettingId::AutosaveKeep && core && !game.key.empty()) {
+                    const int keep = AutosaveNow().keep;
+                    if (const size_t n =
+                            Autosave::Prune(Autosave::Dir(game.states_dir), game.key, keep)) {
+                        VR_LOG_INFO("autosave: %zu old ones deleted (Keep %d)", n, keep);
+                    }
+                }
+                if (e.setting == UI::SettingId::Autosave ||
+                    e.setting == UI::SettingId::AutosaveKeep) {
+                    FillAutosaves();
                 }
                 // 3D Depth, 3D Conversion, HUD Depth, Convergence: the stereo screen reads the
                 // store every frame.
@@ -1037,6 +1389,22 @@ ShellGame GameFor(const std::string& path, const std::string& states_dir) {
 void VrShell::SetCore(CoreControl* core, const ShellGame& game) {
     std::scoped_lock lock{core_mutex};
     State& st = *s;
+    // PSXR next-controls: Undo Load is for the session: its file goes with it (Azahar's
+    // FrameAutosaveStop); the autosaves' clock starts with the game.
+    if (!core && st.core && !st.game.key.empty()) {
+        std::error_code ec;
+        std::filesystem::remove(st.UndoPath(), ec);
+    }
+    st.undo_available = st.undo_saved = false;
+    st.undo_text.clear();
+    if (core) {
+        st.autosave.Boot(SteadyMs());
+        st.frames_seen = 0;
+        st.states_pending = 0;
+        st.autosaves_asked.clear(); // the last game's quit is answered by now (ContinuePlay)
+    } else {
+        st.autosave.Stop();
+    }
     st.core = core;
     st.game = game;
     st.paused_by_menu = false;
@@ -1129,6 +1497,7 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
             const CoreCommandResult& r = d.result;
             VR_LOG_INFO("shell: %s %s%s%s", CommandName(r.command), r.ok ? "ok" : "failed",
                         r.detail.empty() ? "" : ": ", r.detail.c_str());
+            st.StateDone(d); // PSXR next-controls: autosaves and Undo Load
             // Azahar VR's toasts once the quick save is there, or loaded (citra_qt.cpp).
             if (d.quick && r.ok && r.command == CoreCommand::SaveState) {
                 st.ShowToastText("Quick Saved");
@@ -1139,6 +1508,19 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
                 st.FillHost(false);
             }
         }
+    }
+    // PSXR next-controls: the autosaves' clock (a frame made in the last second, the timer) and
+    // the card's pictures as they come.
+    if (st.core) {
+        const uint64_t frames = st.core->Frames();
+        if (frames != st.frames_seen) {
+            st.frames_seen = frames;
+            st.frames_moved_ms = SteadyMs();
+        }
+    }
+    st.AutosaveTick();
+    if (st.thumbs.TakeNew()) {
+        st.FillAutosaves();
     }
     // The store changed (the Qt pages, or the menu): the pad's config again (the menu reads the
     // store every frame).

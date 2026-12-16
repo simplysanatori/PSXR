@@ -13,6 +13,7 @@
 #include "vr/refresh_rate.h"
 #include "vr/settings_keys.h"
 #include "vr/shared_menu/menu_rows.h"
+#include "vr/shell/autosave.h"
 
 namespace PSXR::VR::SharedMenu {
 
@@ -127,6 +128,15 @@ void Fill(Menu::MenuModel& m, Id id, double stored, const HostState& host) {
         break;
     case Id::FastForwardAudio:
         m.fast_forward_audio = std::clamp(v, 0, 3);
+        break;
+    case Id::Autosave: // PSXR next-controls: Azahar's Saves rows
+        m.autosave = v != 0;
+        break;
+    case Id::AutosaveEvery: // the slider's stop of the stored minutes
+        m.autosave_every = Autosave::EveryIndex(v);
+        break;
+    case Id::AutosaveKeep:
+        m.autosave_keep = Autosave::ClampKeep(v);
         break;
     case Id::Depth3d:
         m.depth_3d = v;
@@ -250,6 +260,9 @@ bool ToStored(Id id, int value, const HostState& host, const UI::SettingRow& row
     case Id::FastForwardSpeed:
         *out = kFastForwardSpeeds[static_cast<std::size_t>(std::clamp(value, 0, 3))];
         return true;
+    case Id::AutosaveEvery: // PSXR next-controls: the slider's stop is kEveryMinutes' index
+        *out = Autosave::EveryAt(value);
+        return true;
     case Id::InternalResolution: // the menu's item: Nx is item N - 1
         *out = std::clamp(static_cast<double>(value + 1), row.minimum, row.options.empty()
                                                                          ? row.maximum
@@ -328,6 +341,8 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     for (int i = 0; i < kSlots; i++) {
         m.save_slots.push_back({i + 1, host.slots[static_cast<std::size_t>(i)], false});
     }
+    m.autosaves = playing ? host.autosaves : std::vector<Menu::AutosaveCard>{};
+    m.undo_load = playing ? host.undo_load : std::string();
     m.games.list = host.games;
     m.games.running = host.running;
     m.notice = host.notice; // PSXR covers: Download Thumbnails? (cover_feed.h ShellHooks)
@@ -371,6 +386,9 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     m.controls_page = 0;
     m.controls_picture_aspect = playing ? Controls::GetPadPictureAspect() : 0.0f;
     ShowTab(m.core, Menu::Tab::Stats, true);
+    // PSXR next-controls: Azahar's Saves header over Autosave, and Load State's Autosave card
+    ShowRow(m.core, Id::SavesHeader, RowShown(m.core, Id::Autosave));
+    ShowRow(m.core, Id::AutosaveCard, playing);
     // PSXR covers: Azahar's Games header over Download Game Covers
     ShowRow(m.core, Id::GamesHeader, RowShown(m.core, Id::DownloadGameCovers));
     // and Download Thumbnails under it (Azahar's; the covers feed asks, then downloads)
@@ -405,7 +423,7 @@ void SetSetting(SettingsStore& store, const HostState& host, int scope, Menu::Id
     UI::WriteSetting(store, setting, stored, per_game ? UI::Scope::PerGame : UI::Scope::Global,
                      host.game);
     VR_LOG_INFO("menu: %s = %g (%s)", row.key.c_str(), stored, per_game ? "this game" : "global");
-    events->push_back({Action::SettingChanged, 0, {}, setting});
+    events->push_back({Action::SettingChanged, per_game ? 1 : 0, {}, setting}); // index: per game
 }
 
 void UseGlobal(SettingsStore& store, const HostState& host, Menu::Id id,
