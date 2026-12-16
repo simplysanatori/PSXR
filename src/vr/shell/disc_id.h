@@ -35,6 +35,20 @@ struct DiscId {
 /// read gives an empty serial and the reason in `how`.
 DiscId ReadDiscId(const std::string& path);
 
+/// 2048-byte user data of a disc's sector, whatever the file stores per sector: for a reader of
+/// another format (the mods' CHD reader, vr/mods/chd_disc.h) to use the ISO9660 walk below.
+class DiscSectors {
+public:
+    virtual ~DiscSectors() = default;
+    virtual bool Read(uint32_t lba, uint8_t* out) = 0;
+};
+/// The serial and the console of such a volume (PARAM.SFO, SYSTEM.CNF, UMD_DATA.BIN).
+DiscId ReadDiscIdFrom(DiscSectors& disc);
+/// The disc file a game file leads to, as ReadDiscId follows it: a .cue's first FILE, an .m3u's
+/// first disc (nested up to twice); the path itself for anything else; "" when a playlist names
+/// none.
+std::string DiscFileOf(const std::string& path);
+
 /// "cdrom0:\SLUS_209.46;1", "cdrom:SCUS_949.00;1", "SLES_123.45" -> "SLUS-20946"... Empty when
 /// it doesn't look like a serial.
 std::string SerialFromBootPath(const std::string& boot);

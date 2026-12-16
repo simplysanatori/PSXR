@@ -3,12 +3,16 @@
 
 #include "vr/mods/archive.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <vector>
 
+#if PSXR_HAVE_LIBZIP
+#include <zip.h>
+#endif
 #if PSXR_HAVE_LIBARCHIVE
 #include <archive.h>
 #include <archive_entry.h>
@@ -37,12 +41,42 @@ Kind Detect(const std::string& path) {
     return Kind::Unknown;
 }
 
-bool Available() {
-#if PSXR_HAVE_LIBARCHIVE
-    return true;
+bool Opens(Kind kind) {
+    switch (kind) {
+    case Kind::Zip:
+#if PSXR_HAVE_LIBZIP || PSXR_HAVE_LIBARCHIVE
+        return true;
 #else
-    return false;
+        return false;
 #endif
+    case Kind::SevenZip:
+    case Kind::Rar:
+#if PSXR_HAVE_LIBARCHIVE
+        return true;
+#else
+        return false;
+#endif
+    case Kind::Unknown:
+        break;
+    }
+    return false;
+}
+
+bool OpensFormat(const std::string& format) {
+    if (format == "zip") {
+        return Opens(Kind::Zip);
+    }
+    if (format == "7z") {
+        return Opens(Kind::SevenZip);
+    }
+    if (format == "rar") {
+        return Opens(Kind::Rar);
+    }
+    return true; // "auto": known once the file is there
+}
+
+bool Available() {
+    return Opens(Kind::Zip);
 }
 
 const char* KindName(Kind kind) {
@@ -58,11 +92,10 @@ const char* KindName(Kind kind) {
     }
 }
 
-#if PSXR_HAVE_LIBARCHIVE
 namespace {
 
 /// A safe relative path of the entry's, or "" (Azahar's archive.cpp SafeEntryPath rules).
-std::string SafePath(const char* raw, bool* bad) {
+[[maybe_unused]] std::string SafePath(const char* raw, bool* bad) {
     if (!raw || !*raw) {
         return {};
     }
@@ -103,13 +136,131 @@ std::string SafePath(const char* raw, bool* bad) {
     return out;
 }
 
-} // namespace
-
-std::string Extract(const std::string& path, const std::string& out_dir, uint64_t max_total,
-                    const std::atomic_bool* cancel, std::atomic_int* percent) {
-    if (Detect(path) == Kind::Unknown) {
-        return "The download is not a zip, 7z or rar archive";
+#if PSXR_HAVE_LIBZIP
+/// libzip: every platform's zips.
+std::string ExtractZip(const std::string& path, const std::string& out_dir, uint64_t max_total,
+                       const std::atomic_bool* cancel, std::atomic_int* percent) {
+    int err = 0;
+    zip_t* z = zip_open(path.c_str(), ZIP_RDONLY, &err);
+    if (!z) {
+        zip_error_t ze;
+        zip_error_init_with_code(&ze, err);
+        const std::string why = zip_error_strerror(&ze);
+        zip_error_fini(&ze);
+        return "The archive is damaged: " + why;
     }
+    std::error_code ec;
+    fs::create_directories(out_dir, ec);
+    if (ec) {
+        zip_close(z);
+        return "Cannot make a work folder";
+    }
+    const zip_int64_t count = zip_get_num_entries(z, 0);
+    uint64_t packed_total = 0;
+    for (zip_int64_t i = 0; i < count; i++) {
+        zip_stat_t st;
+        if (zip_stat_index(z, static_cast<zip_uint64_t>(i), 0, &st) == 0 && (st.valid & ZIP_STAT_COMP_SIZE)) {
+            packed_total += st.comp_size;
+        }
+    }
+    std::string error;
+    uint64_t total = 0, packed_done = 0;
+    std::vector<char> buf(1 << 16);
+    for (zip_int64_t i = 0; i < count && error.empty(); i++) {
+        if (cancel && cancel->load()) {
+            error = "Cancelled";
+            break;
+        }
+        const auto index = static_cast<zip_uint64_t>(i);
+        zip_stat_t st;
+        if (zip_stat_index(z, index, 0, &st) != 0 || !(st.valid & ZIP_STAT_NAME)) {
+            error = std::string("The archive is damaged: ") + zip_strerror(z);
+            break;
+        }
+        bool bad = false;
+        const std::string rel = SafePath(st.name, &bad);
+        if (bad) {
+            error = "The archive has a file outside its folder";
+            break;
+        }
+        const bool dir = st.name[std::strlen(st.name) - 1] == '/';
+        zip_uint8_t opsys = 0;
+        zip_uint32_t attr = 0;
+        if (zip_file_get_external_attributes(z, index, 0, &opsys, &attr) == 0 && opsys == ZIP_OPSYS_UNIX) {
+            const uint32_t type = (attr >> 16) & 0170000u;
+            if (type != 0 && type != 0100000u && type != 0040000u) {
+                continue; // links, devices
+            }
+        }
+        if (rel.empty()) {
+            continue;
+        }
+        const fs::path dst = fs::path(out_dir) / rel;
+        if (dir) {
+            fs::create_directories(dst, ec);
+            continue;
+        }
+        if ((st.valid & ZIP_STAT_ENCRYPTION_METHOD) && st.encryption_method != ZIP_EM_NONE) {
+            error = "Encrypted zip files are not supported"; // Azahar's
+            break;
+        }
+        zip_file_t* in = zip_fopen_index(z, index, 0);
+        if (!in) {
+            error = std::string("The archive is damaged: ") + zip_strerror(z);
+            break;
+        }
+        fs::create_directories(dst.parent_path(), ec);
+        std::FILE* out = std::fopen(dst.c_str(), "wb");
+        if (!out) {
+            zip_fclose(in);
+            error = "Not enough free space to unpack";
+            break;
+        }
+        uint64_t got = 0;
+        for (;;) {
+            const zip_int64_t n = zip_fread(in, buf.data(), buf.size());
+            if (n == 0) {
+                break;
+            }
+            if (n < 0) {
+                error = std::string("The archive is damaged: ") + zip_file_strerror(in);
+                break;
+            }
+            got += static_cast<uint64_t>(n);
+            total += static_cast<uint64_t>(n);
+            if (max_total > 0 && total > max_total) {
+                error = "The archive is too large";
+                break;
+            }
+            if (std::fwrite(buf.data(), 1, static_cast<size_t>(n), out) != static_cast<size_t>(n)) {
+                error = "Not enough free space to unpack";
+                break;
+            }
+            if (cancel && cancel->load()) {
+                error = "Cancelled";
+                break;
+            }
+            if (percent && packed_total > 0 && (st.valid & ZIP_STAT_SIZE) && st.size > 0) {
+                const uint64_t at = packed_done + st.comp_size * std::min<uint64_t>(got, st.size) / st.size;
+                *percent = static_cast<int>(std::min<uint64_t>(100, at * 100 / packed_total));
+            }
+        }
+        std::fclose(out);
+        zip_fclose(in);
+        packed_done += (st.valid & ZIP_STAT_COMP_SIZE) ? st.comp_size : 0;
+    }
+    zip_discard(z);
+    if (percent && error.empty()) {
+        *percent = 100;
+    }
+    return error;
+}
+#endif
+
+#if PSXR_HAVE_LIBARCHIVE
+/// libarchive: 7z and rar (and zips where the build has no libzip).
+std::string ExtractLibarchive(const std::string& path, const std::string& out_dir, uint64_t max_total,
+                              const std::atomic_bool* cancel, std::atomic_int* percent) {
     std::error_code ec;
     const auto archive_size = fs::file_size(path, ec);
     fs::create_directories(out_dir, ec);
@@ -205,14 +356,30 @@ std::string Extract(const std::string& path, const std::string& out_dir, uint64_
     }
     return error;
 }
-
-#else
-// No libarchive for this build (Android: build-native.sh's deps have none yet): a pack or a mod
-// that comes as an archive says so, a plain file still installs.
-std::string Extract(const std::string&, const std::string&, uint64_t, const std::atomic_bool*,
-                    std::atomic_int*) {
-    return "Not Supported";
-}
 #endif
+
+} // namespace
+
+std::string Extract(const std::string& path, const std::string& out_dir, uint64_t max_total,
+                    const std::atomic_bool* cancel, std::atomic_int* percent) {
+    const Kind kind = Detect(path);
+    if (kind == Kind::Unknown) {
+        return "The download is not a zip, 7z or rar archive";
+    }
+    if (!Opens(kind)) {
+        return kUnsupported;
+    }
+#if PSXR_HAVE_LIBZIP
+    if (kind == Kind::Zip) {
+        return ExtractZip(path, out_dir, max_total, cancel, percent);
+    }
+#endif
+#if PSXR_HAVE_LIBARCHIVE
+    return ExtractLibarchive(path, out_dir, max_total, cancel, percent);
+#else
+    (void)out_dir, (void)max_total, (void)cancel, (void)percent;
+    return kUnsupported;
+#endif
+}
 
 } // namespace PSXR::VR::Mods::Archive

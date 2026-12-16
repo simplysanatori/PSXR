@@ -227,6 +227,8 @@ public:
   bool Serialize(std::vector<uint8_t>* state);
   bool Unserialize(const std::vector<uint8_t>& state);
   void Reset();
+  /// How many times Reset ran (the mods' Restart the Game to Apply ends with one).
+  unsigned Resets() const { return resets.load(); }
   /// Cheats (retro_cheat_reset/retro_cheat_set); false: the core has none.
   bool ResetCheats();
   bool SetCheat(unsigned index, bool enabled, const std::string& code);
@@ -268,6 +270,7 @@ private:
   bool accepting = false;          ///< under queue_mutex: the thread takes requests
   std::vector<Done> unload_done;   ///< reported after the teardown
   std::atomic<bool> running{false};
+  std::atomic<unsigned> resets{0};
   std::atomic<bool> ended{false};
   std::atomic<bool> load_failed{false};
   std::atomic<bool> shutdown_asked{false};

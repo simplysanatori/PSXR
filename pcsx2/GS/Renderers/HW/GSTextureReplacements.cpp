@@ -696,7 +696,11 @@ void GSTextureReplacements::ReloadReplacementMap()
 	}
 
 	if (!FileSystem::FindFiles(replacement_dir.c_str(), "*", FILESYSTEM_FIND_FILES | FILESYSTEM_FIND_HIDDEN_FILES | FILESYSTEM_FIND_RECURSIVE, &files))
+	{
+		// PSXR mods: a pack switched off or deleted leaves no folder; the count says the maps are empty
+		Console.WriteLnFmt("Texture replacements: 0 indexed for '{}' (no folder at {})", s_current_serial, replacement_dir);
 		return;
+	}
 
 	std::string filename;
 	for (FILESYSTEM_FIND_DATA& fd : files)
