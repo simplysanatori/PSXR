@@ -5,6 +5,7 @@
 #include "PsxrDesktop.h"
 #include "PsxrCoreHost.h"
 #include "PsxrModsSink.h"
+#include "PsxrWindow.h"
 
 #include "QtHost.h"
 
@@ -536,11 +537,15 @@ bool StartXr()
 	VR::ShellOptions so;
 	so.settings = s_store;
 	so.screenshots_dir = EmuFolders::Snapshots;
+	so.placement_dir = EmuFolders::DataRoot; // PSXR display: Azahar's screen-placement.txt
 	so.switch_to_flat = [] { OnQtThread([] { PsxrDesktop::SetFlat(true); }); };
 	// PSXR qt-cores: Play on the Games tab starts the game as the list does (any console).
 	so.play = [](const std::string& path, const std::string& console) {
 		OnQtThread([path, console] { PsxrCoreHost::PlayFromMenu(path, console); });
 	};
+	// PSXR display: PSXR's window in the in-game menu (Azahar's SetInGameMenu, the window's tile).
+	so.menu_open_changed = [](bool open) { OnQtThread([open] { PsxrWindow::SetMenuOpen(open); }); };
+	so.show_window = [] { OnQtThread([] { PsxrWindow::ShowInMenu(); }); };
 	s_shell = std::make_unique<VR::VrShell>(so);
 	// The Games tab's list from the same folders (psxr-vrhost's GameLibrary).
 	s_library = std::make_unique<VR::Games::GameLibrary>(*s_store, PsxrMods::Covers(*s_store, [](FrameXr::Menu::GamesList list) {
@@ -916,6 +921,11 @@ namespace PsxrVrHost
 	bool Active()
 	{
 		return s_vr;
+	}
+
+	bool GameRunning()
+	{
+		return !s_game.empty() || PsxrCoreHost::Running();
 	}
 
 	PSXR::VR::UI::SettingState MenuContext()

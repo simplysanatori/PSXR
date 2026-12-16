@@ -188,6 +188,9 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
     case Id::SwitchToFlat:
         ask(Action::SwitchToFlat);
         break;
+    case Id::AzaharWindow: // PSXR display: "PSXR's Window"
+        ask(Action::Window);
+        break;
     case Id::CloseGame:
         ask(Action::CloseGame);
         break;

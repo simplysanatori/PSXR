@@ -203,7 +203,7 @@ PadOutput PadFilter::Update(const ControllerState& in, int64_t now_ns, bool bloc
   {
     for (int h = 0; h < 2; ++h)
     {
-      if (!down[h][kGrip])
+      if (!down[h][kGrip] || h != m_screen_held)
         continue;
       events.move_screen[h] = true;
       m_swallowed[h][kGrip] = true;

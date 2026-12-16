@@ -20,14 +20,14 @@
 #define FRAME_OFFSCREEN_QT_PRIVATE 1
 #endif
 
-#include "citra_qt/frame_offscreen.h"
-#include "common/logging/log.h"
+#include "frame_offscreen.h"
+#include "frame_log.h" // PSXR: Azahar's LOG_INFO on PCSX2's console
 
 namespace FrameOffscreen {
 
 bool Transient(const QWidget* w, const QWidget* main) {
     return w && w != main && w->isWindow() && w->windowType() != Qt::Desktop &&
-           !w->inherits("GRenderWindow");
+           !w->inherits("QWindowContainer"); // PSXR: PCSX2's game window (Azahar's GRenderWindow)
 }
 
 bool Keep(QWidget* w, const QWidget* main) {

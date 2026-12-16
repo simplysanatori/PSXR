@@ -219,6 +219,9 @@ public:
 
   void SetConfig(const PadConfig& config);
   const PadConfig& Config() const { return m_config; }
+  // Frame: the hand whose grip holds the game's screen (vr/shell/screen_grab.h), -1 none. Only
+  // then are its stick and the D-Pad kept from the game (Azahar VR's mapper: while dragging).
+  void SetScreenHeld(int hand) { m_screen_held = hand; }
 
   // One frame, `now_ns` from any steady clock. `blocked`: the VR menu has the controllers: the
   // game gets nothing, and what is down when it closes stays away until let go.
@@ -268,6 +271,7 @@ private:
   Down m_prev{};
   std::array<bool, 2> m_trigger_on{};
   std::array<bool, 2> m_grip_on{};
+  int m_screen_held = -1;
   std::array<std::array<bool, 4>, 2> m_stick_dir{};  // up, down, left, right as a D-pad
 
   Key m_view;
