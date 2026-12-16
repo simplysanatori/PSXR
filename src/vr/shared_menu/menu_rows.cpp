@@ -135,11 +135,13 @@ const std::vector<RowEntry> kRows = {
 };
 
 const std::vector<LeftOut> kLeftOut = {
-    {"Controls tab: Edit Controls, the pages (In Game / Azahar's Window)",
-     "Edit Controls needs Azahar's page to draw PSXR's controllers and targets (its RemapTable is "
-     "the 3DS's buttons); PSXR has one page. The picture is in (controls_page GetPadPicture)"},
-    {"Controls tab: Face Buttons", "PSXR's is Quest and XR Elite only (the Frame's four are one "
-     "diamond): Azahar's PcFaceButtons, not run here (xrmock is the Frame's controllers)"},
+    {"Controls tab: the pages (In Game / Azahar's Window)",
+     "PSXR has one table for the game; the window has no pad of its own. Edit Controls is in "
+     "(menu_edit.cpp, vr_shared 0011), the picture too (controls_page GetPadPicture)"},
+    {"Controls tab: Face Buttons", "the Frame's choices are Nintendo's and Xbox's labels (the "
+     "Frame's four are the PlayStation diamond already); Quest's PcFaceButtons has By Label, which "
+     "writes nothing in PSXR (its row is By Position and Alternate), and xrmock runs the Frame's "
+     "controllers only"},
     {"Settings, Console: Analog on PS1, Home on PSP",
      "PS1's core reads no Analog id (psxr-libretro button_map), the PSP core has no Home input; "
      "PS2's Analog is in"},

@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // PSXR next: Azahar VR's MenuPanel (src/frame_xr/menu_panel.cpp, c00087c07), the parts PSXR's
-// rows use, function by function. Left out with the rows they serve: the Mods, Homebrew and
-// Angel's Aim tabs, Edit Controls (remap), the Controls tab's drawings, Optimize, the keyboard,
-// the menu sounds (PLAN-2: later).
+// rows use, function by function. Left out with the rows they serve: the Homebrew and Angel's
+// Aim tabs, Optimize, the keyboard, the menu sounds (PLAN-2: later). Edit Controls (remap) is
+// menu_edit.cpp's, the Mods tab menu_mods.cpp's.
 
 #include "vr/shared_menu/menu_panel.h"
 
@@ -135,6 +135,7 @@ void Panel::Close() {
         return;
     }
     open = false;
+    edit_controls.Done(); // MenuPanel::Close's remap.Done
     view.open_menu = view.dragging = Id::None;
     press_hand = -1;
     bar_press.End();
@@ -184,6 +185,9 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
     }
     if (t.id == Id::DownloadThumbnails) {
         GamesDownload(events);
+        return;
+    }
+    if (edit_controls.Click(t, store, host, scope)) { // Edit Controls (menu_edit.cpp)
         return;
     }
     if (GamesClick(t, host, events) || ModsClick(t, model, view, events)) { // menu_mods.cpp
@@ -561,8 +565,15 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
     bool a_edge = a && !a_down;
     a_down = a;
     const bool b = have_input && in.b;
-    const bool b_edge = b && !b_down;
+    bool b_edge = b && !b_down;
     b_down = b;
+    // PSXR next-controls: a chip that listens has the controllers' presses (Azahar's EditInput;
+    // A is then a button to give, and so are B and the triggers here): none works the menu.
+    if (edit_controls.Listening()) {
+        edit_controls.Frame(store, host, in, have_input, dt, hover == Target{Id::RemapCancel});
+        a_edge = b_edge = false;
+        edge = {};
+    }
 
     // ---- The Games tab's focus ----
     if (GamesInput(in, have_input && press_hand < 0, p >= 0 && hit[p].in_bounds, x, y, a_edge,
@@ -659,7 +670,9 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
     view.hover = hover;
 
     // ---- B: back ----
-    if (b_edge) {
+    if (b_edge && edit_controls.Editing()) {
+        edit_controls.Back(); // Azahar: B stops listening (here a chip has B then), then leaves
+    } else if (b_edge) {
         if (view.open_menu != Id::None) {
             view.open_menu = Id::None;
         } else if (model.notice.kind != Menu::ModsDialogKind::None) {
@@ -718,6 +731,7 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
         scroll_seen = s;
     }
 
+    edit_controls.Fill(store, host, model, view); // Edit Controls' chips and MenuView::remap
     Tooltip(hover, dt);
     GamesTitleScroll(dt);
 
@@ -814,6 +828,10 @@ void Panel::LogPlaces() {
                       static_cast<int>(view.mods_page), static_cast<int>(view.textures_page),
                       layout.hits.size());
     }
+    if (view.tab == Menu::Tab::Controls) { // Edit Controls: editing, the chip listening
+        const std::size_t n = std::strlen(page);
+        std::snprintf(page + n, sizeof page - n, "%s", edit_controls.PageKey().c_str());
+    }
     if (places_logged == page) {
         return;
     }
@@ -822,7 +840,9 @@ void Panel::LogPlaces() {
         // Its name: the tab's, the row's label, and a choice's word ("3D Conversion: Off").
         std::string name = h.t.id == Id::TabButton ? kTabNames[std::clamp(h.t.index, 0, 7)]
                                                    : Menu::LabelFor(h.t.id);
-        if (h.t.id == Id::Slot) {
+        if (const std::string own = edit_controls.PlaceName(h.t, model); !own.empty()) {
+            name = own; // "Chip Cross", "Device Frame Controllers"
+        } else if (h.t.id == Id::Slot) {
             name = "Slot " + std::to_string(h.t.index);
         } else if (h.t.id == Id::GameTile && layout.games && h.t.index >= 0 &&
                    h.t.index < static_cast<int>(layout.games->games.size())) {
@@ -865,6 +885,7 @@ std::vector<uint32_t> Panel::DrawNow(Menu::MenuLayout* layout_out) const {
     Menu::TabMenu menu;
     frame_xr::ui::Canvas canvas;
     SetPadDiagram(menu, canvas, pad);
+    SetEditPadArt(menu, canvas, pad); // Edit Controls' drawing (menu_edit.cpp)
     canvas.Init(tex_w, tex_h);
     kit.Begin(canvas);
     menu.Draw(kit, model, view);
@@ -881,6 +902,7 @@ void Panel::Worker() {
     frame_xr::ui::Canvas canvas;
     Controls::PadPicture p;
     SetPadDiagram(menu, canvas, p);
+    SetEditPadArt(menu, canvas, p);
     bool logged = false;
     while (true) {
         Menu::MenuModel m;

@@ -797,8 +797,9 @@ struct VrShell::State {
     /// Azahar VR's MenuFrame (controls.cpp) for the holds, then the panel (MenuPanel::Frame).
     void MenuFrame(const FrameInput& fin, const Fx::InputFrame& in, FrameOverlay* out) {
         if (fin.have_input) {
-            if (in.menu && (in.hand[0].bumper || in.hand[1].bumper || in.view)) {
-                // A chord being formed (VR / flat): no close; a new Menu press starts a new hold.
+            if (in.menu && (in.hand[0].bumper || in.hand[1].bumper || in.view || menu.Listening())) {
+                // A chord being formed (VR / flat), or Menu given to an Edit Controls chip: no
+                // close; a new Menu press starts a new hold.
                 menu_hold.armed = false;
                 menu_hold.down = false;
             }

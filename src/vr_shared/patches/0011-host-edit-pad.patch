@@ -1,0 +1,199 @@
+--- a/frame_xr/menu/tab_menu.h
++++ b/frame_xr/menu/tab_menu.h
+@@ -589,6 +589,21 @@
+     return kiu_open && !shown && stored_before == 0 && (index_after == 1 || index_after == 2);
+ }
+ 
++/// Another emulator's own controller on Edit Controls in place of the 3DS (MenuModel::edit_pad;
++/// TabMenu::SetEditPad draws it): its chips by target, the numbers the host gives
++/// MenuView::remap.listening and Target{Id::RemapChip, target} (not kDsCirclePad or kDsCStick,
++/// which listen for a stick). None: the 3DS, as before.
++struct EditPad {
++    std::vector<int> left;  ///< the left column's chips, top to bottom
++    std::vector<int> right; ///< the right column's
++    std::vector<int> under; ///< the row under the drawing, left to right
++    std::vector<std::string> text; ///< by target: what drives it now ("" None)
++    bool Shown() const {
++        return !left.empty() || !right.empty() || !under.empty();
++    }
++    bool operator==(const EditPad&) const = default;
++};
++
+ struct MenuModel {
+     std::string game_title;
+     bool quick_load_available = true;
+@@ -636,6 +651,7 @@
+     bool reticle_stick = false;    ///< AzaharFrame fixes7: Right Stick Moves Touch
+     bool reticle_edge_cstick = false; ///< AzaharFrame kiu: C-Stick at Edge
+     EditDevices devices;    ///< AzaharFrame padsui: Edit Controls' devices
++    EditPad edit_pad;       ///< a host's own controller on Edit Controls (none: the 3DS)
+     // Settings
+     int scope = 0; ///< 0 Global, 1 Per-Game (AzaharFrame autosave: the menu opens on Per-Game)
+     int background = 0; ///< vr_background's value (0 Black, 1 Passthrough, 2 Chroma Key)
+@@ -1089,6 +1105,25 @@
+         diagram = std::move(draw);
+     }
+ 
++    /// MenuModel::edit_pad's controller as its host draws it: `place` the drawing's box in
++    /// `room` (dp); `anchor` where a target's control is in that box; `draw` it in the box, `lit`
++    /// (a target, or -1) lit, with a leader from each target's control to its chip's `ends`;
++    /// `glyph` a target's glyph in a chip.
++    struct EditPadEnd {
++        int target;
++        float x, y;
++    };
++    struct EditPadDraw {
++        std::function<Rect(const Rect& room)> place;
++        std::function<std::pair<float, float>(const Rect& box, int target)> anchor;
++        std::function<void(Kit& kit, const Rect& box, int lit, const std::vector<EditPadEnd>& ends)>
++            draw;
++        std::function<void(Kit& kit, const Rect& r, int target, uint32_t fg, uint32_t bg)> glyph;
++    };
++    void SetEditPad(EditPadDraw draw) {
++        edit_pad = std::move(draw);
++    }
++
+     /// The whole panel, kPanelW x kPanelH dp, from the canvas's top left.
+     void Draw(Kit& kit, const MenuModel& model, const MenuView& view);
+     const MenuLayout& Layout() const {
+@@ -1203,6 +1238,7 @@
+     void AddHit(const Rect& r, Target t, const Rect& clip);
+ 
+     DiagramDraw diagram;
++    EditPadDraw edit_pad;
+     MenuLayout layout;
+     Rect scope_more_; ///< AzaharFrame reticle: the ⋮ button as last drawn (its menu's anchor)
+     /// Where each row's label is (the tooltip goes over it).
+--- a/frame_xr/menu/tab_menu.cpp
++++ b/frame_xr/menu/tab_menu.cpp
+@@ -4299,10 +4299,15 @@
+                         kit.TextWidthSized(kChipText, true, kWidestChip) + kChipPadR + 1.0f;
+     const DrawnConsole drawn = DrawnFor(model.core.kind);
+     const bool gba = drawn == DrawnConsole::Gba;
+-    const DsDrawing ds =
+-        PlaceDs({c.x0 + col_w + kLeader, art.y0, c.x1 - col_w - kLeader, art.y1}, drawn);
++    // A host's own controller (SetEditPad) in place of the 3DS.
++    const bool host_pad = model.edit_pad.Shown() && edit_pad.place && edit_pad.draw;
++    const Rect room{c.x0 + col_w + kLeader, art.y0, c.x1 - col_w - kLeader, art.y1};
++    const DsDrawing ds = PlaceDs(room, drawn);
++    const Rect box = host_pad ? edit_pad.place(room) : ds.box;
+     const int lit = listening ? view.remap.listening : -1;
+-    DrawDs(kit, ds, lit);
++    if (!host_pad) {
++        DrawDs(kit, ds, lit);
++    }
+ 
+     const bool by_position = model.face_buttons == 0;
+     struct Chip {
+@@ -4312,6 +4317,10 @@
+     };
+     std::vector<Chip> chips;
+     const auto text_of = [&](int t) {
++        if (host_pad) {
++            const auto i = static_cast<std::size_t>(t);
++            return t >= 0 && i < model.edit_pad.text.size() ? model.edit_pad.text[i] : std::string();
++        }
+         // AzaharFrame padsui: the mouse's Touch Screen, Open Menu (keys: the keyboard's Open
+         // Menu and Modifier).
+         if (Remap::HasTarget(SourceOf(dev.kind), t)) {
+@@ -4357,7 +4366,7 @@
+     };
+     if (buttons) {
+         const auto column = [&](const auto& list, bool left) {
+-            const float x_in = left ? ds.box.x0 - kLeader : ds.box.x1 + kLeader;
++            const float x_in = left ? box.x0 - kLeader : box.x1 + kLeader;
+             const float max_w = left ? x_in - c.x0 : c.x1 - x_in;
+             const int n = static_cast<int>(list.size());
+             const float pitch = n > 1 ? (art.H() - kChipH) / static_cast<float>(n - 1) : 0.0f;
+@@ -4370,7 +4379,10 @@
+             }
+         };
+         const bool sticks = HasSticks(dev);
+-        if (gba && model.core.kind == Common::AltCore::CoreKind::GBA) {
++        if (host_pad) {
++            column(model.edit_pad.left, true);
++            column(model.edit_pad.right, false);
++        } else if (gba && model.core.kind == Common::AltCore::CoreKind::GBA) {
+             column(kGbaLeftChips, true);
+             column(kGbaRightChips, false);
+         } else if (gba) {
+@@ -4462,7 +4474,25 @@
+         // line (Select's leader then stays left of Start's), Home's under Home or, when that
+         // would meet Select's, just left of it; all three moved right when the chips before them
+         // need the room.
+-        {
++        if (host_pad) {
++            // A host's row: each chip under its control, in order, kept apart and on the pane.
++            std::vector<Chip> row;
++            float x = row_x;
++            for (const int t : model.edit_pad.under) {
++                const float w = chip_w(t, c.W());
++                const float at = edit_pad.anchor ? edit_pad.anchor(box, t).first : box.Cx();
++                const float x0 = std::max(x, at - w * 0.5f);
++                row.push_back({t, {x0, under.y0, x0 + w, under.y1}, {}});
++                x = x0 + w + kChipGap;
++            }
++            const float over = row.empty() ? 0.0f : std::max(0.0f, row.back().r.x1 - c.x1);
++            for (Chip& ch : row) {
++                ch.r.x0 -= over;
++                ch.r.x1 -= over;
++                ch.from = {ch.r.Cx(), ch.r.y0};
++                chips.push_back(ch);
++            }
++        } else {
+             const float sel_w = chip_w(DsButton::Select, c.W());
+             const float start_w = chip_w(DsButton::Start, c.W());
+             const float home_w = gba ? 0.0f : chip_w(DsButton::Home, c.W());
+@@ -4500,12 +4530,19 @@
+             chips.push_back({DsButton::Select, sel, {sel.Cx(), sel.y0}});
+             chips.push_back({DsButton::Start, start, {start.Cx(), start.y0}});
+         }
++        if (host_pad) { // the host draws its controller, the leaders and their dots
++            std::vector<EditPadEnd> ends;
++            for (const Chip& ch : chips) {
++                ends.push_back({ch.target, ch.from.x, ch.from.y});
++            }
++            edit_pad.draw(kit, box, lit, ends);
++        }
+         // The mouse's Touch Screen leads into the bottom screen near its bottom left corner;
+         // Open Menu has no leader.
+         const Rect bs = ds.BottomScreen();
+         const DsPoint touch_at{bs.x0 + 6.0f, bs.y0 + bs.H() * 0.8f};
+-        const auto off_the_drawing = [gba](int t) {
+-            return (gba && t == DsButton::Touch) || t == DsButton::OpenMenu || t == DsButton::Modifier || t == DsButton::MicBlow ||
++        const auto off_the_drawing = [gba, host_pad](int t) {
++            return host_pad || (gba && t == DsButton::Touch) || t == DsButton::OpenMenu || t == DsButton::Modifier || t == DsButton::MicBlow ||
+                    t == DsButton::QuickMenu || t == DsButton::TurnPage;
+         };
+         for (const Chip& ch : chips) {
+@@ -4516,7 +4553,7 @@
+             kit.Line(ch.from.x, ch.from.y, to.x, to.y, 1.5f, Tok::kOutline);
+         }
+         for (const Chip& ch : chips) {
+-            if (ch.target == DsButton::Touch && !gba) {
++            if (ch.target == DsButton::Touch && !gba && !host_pad) {
+                 const bool on = ch.target == lit;
+                 if (on) {
+                     kit.Dot(touch_at.x, touch_at.y, 7.0f, Tok::kPrimary, 0.3f);
+@@ -4553,7 +4590,11 @@
+                        StateOf(view, tg));
+         const Rect gb{r.x0 + kChipPadL, r.Cy() - kGlyph * 0.5f, r.x0 + kChipPadL + kGlyph,
+                       r.Cy() + kGlyph * 0.5f};
+-        DrawDsGlyph(kit, gb, t, glyph_fg, glyph_bg, drawn);
++        if (host_pad && edit_pad.glyph) {
++            edit_pad.glyph(kit, gb, t, glyph_fg, glyph_bg);
++        } else {
++            DrawDsGlyph(kit, gb, t, glyph_fg, glyph_bg, drawn);
++        }
+         const float tx = gb.x1 + kChipGap;
+         kit.TextSized(tx, r.Cy() + kit.CapHeightSized(kChipText, true) * 0.5f, kChipText, true, ink,
+                       kit.Fit(Type::Label, text, r.x1 - kChipPadR - tx + 1.0f));
+@@ -4563,7 +4604,7 @@
+ 
+     // The Pointer Test: where the touchpad or the mouse touches the bottom screen now.
+     const PointerTest& pt = model.devices.pointer;
+-    if (HasPointer(dev) && pt.shown && !gba) {
++    if (HasPointer(dev) && pt.shown && !gba && !host_pad) {
+         const Rect bs = ds.BottomScreen();
+         const float x = bs.x0 + std::clamp(pt.x, 0.0f, 1.0f) * bs.W();
+         const float y = bs.y0 + std::clamp(pt.y, 0.0f, 1.0f) * bs.H();

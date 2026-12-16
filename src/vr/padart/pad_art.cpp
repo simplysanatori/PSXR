@@ -1420,7 +1420,7 @@ void DrawPadLinks(Kit* kit, Canvas* canvas, const Rect& area, PadKind kind,
         continue;
       const uint32_t rgb = link.lit ? Tok::kPrimary : Tok::kOutline;
       Point from = dot_of(link, *anchor);
-      if (anchor->has_bend)
+      if (anchor->has_bend && !link.straight)
       {
         const Point bend = painter.Dp(anchor->bend);
         kit->Line(from.x, from.y, bend.x, bend.y, LEADER_DP, rgb);
@@ -1437,6 +1437,30 @@ void DrawPadLinks(Kit* kit, Canvas* canvas, const Rect& area, PadKind kind,
     const Point at = dot_of(link, *anchor);
     kit->Dot(at.x, at.y, DOT_DP, Tok::kPrimary);
   }
+}
+
+Rect PadDrawingBox(const Rect& area, PadKind kind)
+{
+  const Rect b = GetPlan(kind).bounds;
+  const float scale = std::min(area.W() / b.W(), area.H() / b.H());
+  const float w = b.W() * scale, h = b.H() * scale;
+  return {area.Cx() - w * 0.5f, area.Cy() - h * 0.5f, area.Cx() + w * 0.5f, area.Cy() + h * 0.5f};
+}
+
+std::pair<float, float> PadControlPoint(const Rect& box, PadKind kind, PadControl control,
+                                        float arm_x, float arm_y)
+{
+  // As DrawPadLinks places the drawing and its dots.
+  const Plan plan = GetPlan(kind);
+  const float scale = std::min(box.W() / plan.bounds.W(), box.H() / plan.bounds.H());
+  const Painter painter(
+      nullptr, nullptr,
+      {box.Cx() - plan.bounds.Cx() * scale, box.Cy() - plan.bounds.Cy() * scale}, scale);
+  const auto anchor = std::ranges::find(plan.anchors, control, &Anchor::control);
+  if (anchor == plan.anchors.end())
+    return {box.Cx(), box.Cy()};
+  const Point at = painter.Dp(anchor->at) + Point{arm_x, arm_y} * (plan.arm * scale);
+  return {at.x, at.y};
 }
 
 std::vector<std::string> CheckPadLayout(Kit* kit, const Rect& area, const Rect& canvas,

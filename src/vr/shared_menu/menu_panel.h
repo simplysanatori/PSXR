@@ -25,6 +25,7 @@
 #include "frame_xr/menu/list_scroll.h"
 #include "frame_xr/menu/tab_menu.h"
 #include "vr/controls/controls_page.h"
+#include "vr/shared_menu/menu_edit.h"
 #include "vr/shared_menu/menu_host.h"
 
 namespace PSXR::VR::SharedMenu {
@@ -89,6 +90,11 @@ public:
     int Scope() const {
         return scope;
     }
+    /// PSXR next-controls: an Edit Controls chip waits for a press (the shell's Menu hold then
+    /// closes nothing: Menu is a button to give).
+    bool Listening() const {
+        return edit_controls.Listening();
+    }
     /// Draws the panel as it is now on this thread (tests and pictures).
     std::vector<uint32_t> DrawNow(Menu::MenuLayout* layout_out = nullptr) const;
     /// Tests: a click on `t` as a beam's release makes it (MenuPanel::Click).
@@ -120,6 +126,7 @@ private:
     /// presses each button, as the Qt Edit Controls page draws it.
     Controls::PadPicture pad;
     Controls::PadPicture posted_pad;
+    EditControls edit_controls; ///< PSXR next-controls: Azahar's remap half (menu_edit.cpp)
     Menu::MenuLayout layout; ///< as last drawn
     int scope = 1;
     std::array<bool, 2> trigger_down{};

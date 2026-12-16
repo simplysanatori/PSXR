@@ -82,3 +82,14 @@ never added, so Azahar VR's Console section is unchanged.
 A tile's Options leave out Use My Own Image when the host leaves out `Id::GameOption`: it has
 no file picker for the image (PSXR has none in VR). Reset Cover then comes fourth, so the host
 maps the items itself. Azahar VR sets no rules, so its menu is unchanged.
+
+## 0011-host-edit-pad.patch (tab_menu.h, tab_menu.cpp)
+
+Edit Controls for a host's own controller. `MenuModel::edit_pad` names its chips (the left and
+right columns, the row under the drawing, each chip's text, by target) and `TabMenu::SetEditPad`
+draws it: where the drawing goes in the room between the columns, where a target's control is,
+the controller with its leaders and their dots, a chip's glyph. Azahar's own page code places
+the chips (its columns, sizes and hits), draws them and keeps the title, Reset to Default, Done,
+the snackbar and the device row; the host's state machine fills `MenuView::remap` as Azahar's
+Remap does. PSXR: the DualShock and the PSP (src/vr/shared_menu/menu_edit.cpp). With
+`edit_pad` empty the page is the 3DS as before, so nothing changes for Azahar VR.

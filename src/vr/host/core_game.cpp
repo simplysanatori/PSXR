@@ -4,9 +4,11 @@
 #include "core_game.h"
 
 #include "vr/diorama/diorama_settings.h"
+#include "vr/log.h"
 #include "vr/mods/mods_service.h"
 #include "vr/session.h"
 
+#include <cstdlib>
 #include <cstring>
 
 namespace PSXR::Host {
@@ -74,6 +76,15 @@ CoreGame::CoreGame(CoreGameOptions options_, Libretro::RunHooks hooks) : options
             pad.analog[s][a] = from.analog[s][a];
     }
     core.SetPad(0, pad);
+    // PSXR next-controls: PSXR_PAD_LOG=1: each change of the buttons the core reads (input_state),
+    // for scripted mock runs.
+    static const bool pad_log = std::getenv("PSXR_PAD_LOG") != nullptr;
+    static uint32_t logged = 0;
+    if (pad_log && pad.buttons != logged)
+    {
+      logged = pad.buttons;
+      VR_LOG_INFO("core: the game's pad %04x", static_cast<unsigned>(pad.buttons));
+    }
   };
   // PSXR host3d: the 3D (vr/stereo/stereo_screen.h), polled after each frame for the core's read-backs.
   wired.after_frame = [after = hooks.after_frame, s = stereo.get(), d = diorama.get()](LibretroCore& core) {

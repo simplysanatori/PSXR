@@ -365,6 +365,8 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     ShowTab(m.core, Menu::Tab::Position, true);
     SetConsoleButton(playing && host.console == UI::Console::PS2 ? kAnalogButton : "");
     ShowTab(m.core, Menu::Tab::Controls, true);
+    // PSXR next-controls: Edit Controls, for the running game's controller (menu_edit.cpp)
+    ShowRow(m.core, Id::EditControls, playing);
     // The Controls tab's picture: the running game's controller (menu_panel.cpp SetPadDiagram).
     m.controls_page = 0;
     m.controls_picture_aspect = playing ? Controls::GetPadPictureAspect() : 0.0f;
