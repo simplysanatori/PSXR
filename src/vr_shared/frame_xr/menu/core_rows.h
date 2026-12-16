@@ -9,7 +9,10 @@
 
 #pragma once
 
+#include <cstdint>
 #include <optional>
+#include <string>
+#include <vector>
 
 #include "common/alt_core_types.h"
 
@@ -40,10 +43,34 @@ bool TabApplies(Tab tab, const CoreCaps& core); ///< Games: see TabShown (tab_me
 struct HostRules {
     bool (*row)(Id id, const CoreCaps& core) = nullptr;
     bool (*tab)(Tab tab, const CoreCaps& core) = nullptr;
+    /// A lock of the host's own (a Lock at kHostLock or above, its value the host's): its
+    /// tooltip.
+    std::string (*lock_text)(uint8_t lock) = nullptr;
+    /// A row's tooltip for the host's console ("" or null: Azahar's).
+    std::string (*explain)(Id id, const CoreCaps& core) = nullptr;
+    /// A choice's tooltip for the host's console ("" or null: Azahar's).
+    std::string (*explain_option)(Id id, int index, const CoreCaps& core) = nullptr;
+    /// Immersive Mode's choices for the host's console (empty or null: Azahar's).
+    std::vector<std::string> (*immersive_choices)(const CoreCaps& core) = nullptr;
+    /// The shaders the Shader row offers for the host's console, as Shader values (empty or
+    /// null: Azahar's ShadersFor).
+    std::vector<int> (*shaders)(const CoreCaps& core) = nullptr;
+    /// The host locks Dynamic Resolution itself (its floor is not 1x, so the menu adds no
+    /// AtLowest of its own).
+    bool own_dynamic_resolution_lock = false;
 };
 void SetHostRules(const HostRules& rules);
 /// The host's rules leave out an item drawn for every console (a Main tab tile, the Controls
 /// tab's own items, the Games tab's buttons). False without host rules.
 bool HostLeavesOut(Id id, const CoreCaps& core);
+/// Locks from here up are the host's own (HostRules::lock_text says why).
+inline constexpr uint8_t kHostLock = 0x80;
+/// The host's texts and choices (empty without them: Azahar's own are used).
+std::string HostLockText(uint8_t lock);
+std::string HostExplain(Id id, const CoreCaps& core);
+std::string HostExplainOption(Id id, int index, const CoreCaps& core);
+std::vector<std::string> HostImmersiveChoices(const CoreCaps& core);
+std::vector<int> HostShaders(const CoreCaps& core);
+bool HostLocksDynamicResolution();
 
 } // namespace FrameXr::Menu

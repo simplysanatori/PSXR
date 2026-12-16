@@ -225,8 +225,9 @@ void PageChecks(const fs::path& dir)
   // Flat first, then Immersive Mode, then the tabs (owner 2026-12-09).
   CHECK(page.Pages().size() >= 2 && page.Pages()[0]->FindControl(SettingId::Flat) &&
         page.Pages()[1]->FindControl(SettingId::ImmersiveMode));
-  CHECK(page.Tabs()->count() == 3 && page.Tabs()->tabText(0) == QStringLiteral("Position") &&
-        page.Tabs()->tabText(2) == QStringLiteral("Settings"));
+  // The VR menu's rail order: Position, Controls, Stats, Settings.
+  CHECK(page.Tabs()->count() == 4 && page.Tabs()->tabText(0) == QStringLiteral("Position") &&
+        page.Tabs()->tabText(2) == QStringLiteral("Stats") && page.Tabs()->tabText(3) == QStringLiteral("Settings"));
   // Immersive Mode once only.
   int immersive = 0;
   for (SettingsPage* p : page.Pages())

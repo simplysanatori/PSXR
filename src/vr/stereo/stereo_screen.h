@@ -129,6 +129,7 @@ private:
     mutable std::mutex mutex; ///< core, sink, max_shift_fn, sent
     CoreAccess core;
     std::function<void(const ZBufferSettings&)> zbuffer_sink;
+    std::string zbuffer_logged; ///< PSXR next-rows: the Z-Buffer 3D settings as logged last
     std::function<float()> max_shift_fn;
     std::function<int()> drop_fn;
     std::function<void(int)> took_effect_fn;

@@ -66,8 +66,14 @@ public:
     /// Unlike release serial, this stays constant across duplicate VBlank repeats on 30-in-60
     /// games so optical-flow frame generation sees true 30 FPS intervals instead of 60 swaps/sec.
     [[nodiscard]] uint64_t PictureSerial(uint64_t release_serial) const;
+    /// PSXR next-rows: the Stats tab's Late Frames: game pictures last second that stayed on view
+    /// longer than most did (the next one came late). Any thread.
+    [[nodiscard]] uint32_t LatePictures() const {
+        return late_pictures.load(std::memory_order_relaxed);
+    }
 
 private:
+    std::atomic<uint32_t> late_pictures{0};
     bool GateActive(int64_t now_ns) const; ///< under `mutex`
     /// Under `mutex`; a phase sample for the lock and the log only for a new picture.
     void NotePhase(uint64_t released, uint64_t released_picture, bool is_new,

@@ -146,6 +146,9 @@ private:
     Menu::MenuView posted_view;
     std::vector<uint32_t> front;
     std::string places_logged; ///< PSXR_MENU_PLACES: the page whose places were logged last
+    std::string rows_logged;   ///< PSXR_MENU_PLACES: the rows shown, as logged last
+    bool table_logged = false; ///< PSXR_MENU_PLACES: the table's rows, logged once
+    void LogTooltip(Menu::Id id, int index) const;
 
     std::unique_ptr<Shared> shared;
     std::thread worker;

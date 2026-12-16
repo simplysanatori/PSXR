@@ -52,13 +52,14 @@ struct OverlayQuad {
 
 /// The panel, two beams and a toast (vr-menu); PSXR display: the stats, the Qt window, the headset
 /// keyboard (keys, bar, ring) and two dots. Their slots, in drawing order (the later over the
-/// earlier):
-constexpr int kQuadStats = 0;
-constexpr int kQuadWindow = 1;
-constexpr int kQuadKbKeys = 2;
-constexpr int kQuadKbBar = 3;
-constexpr int kQuadKbRing = 4;
-constexpr int kQuadPanel = 5;
+/// earlier). PSXR next-visuals: the stats after the window and the menu, as Azahar VR's (over
+/// them: On Wrist held up in front of the menu shows).
+constexpr int kQuadWindow = 0;
+constexpr int kQuadKbKeys = 1;
+constexpr int kQuadKbBar = 2;
+constexpr int kQuadKbRing = 3;
+constexpr int kQuadPanel = 4;
+constexpr int kQuadStats = 5;
 constexpr int kQuadBeam = 6; ///< + hand (0 left, 1 right)
 constexpr int kQuadDot = 8;  ///< + hand
 constexpr int kQuadToast = 10;
@@ -105,6 +106,12 @@ struct FrameInput {
     int64_t display_period_ns = 0;
     /// PSXR display: the game's screen as shown on the frame before.
     ScreenShown screen;
+    /// PSXR next-rows: the runtime has cylinder layers (Screen Curve can bend the screen).
+    bool can_curve = true;
+    /// PSXR next-rows: the Stats tab's Display (frames the runtime gave last second, < 0: none
+    /// yet) and Late Frames (pacing's late pictures last second).
+    double display_hz = -1.0;
+    uint32_t late_frames = 0;
     /// PSXR display: where Reset Position left the screens' frame (LOCAL; yaw only): Azahar VR's
     /// LOCAL after its recenter, which its screen grab works in.
     XrPosef anchor{{0, 0, 0, 1}, {0, 0, 0}};

@@ -718,7 +718,8 @@ std::vector<Row> AllRowsFor(Tab tab, const MenuModel& m, SettingsSection section
             rows.push_back(res);
             // Internal Resolution is its ceiling and 1x its floor: at 1x it has nothing to do.
             Row dynamic = row(Id::DynamicResolution, RowKind::Switch, 0, m.dynamic_resolution);
-            if (dynamic.lock == Lock::None && m.internal_resolution == 1) {
+            if (dynamic.lock == Lock::None && m.internal_resolution == 1 &&
+                !HostLocksDynamicResolution()) {
                 dynamic.lock = Lock::AtLowest;
             }
             rows.push_back(dynamic);
@@ -940,6 +941,12 @@ std::vector<Row> AllRowsFor(Tab tab, const MenuModel& m, SettingsSection section
                 czoom.t = (zv - zr.min) / (zr.max - zr.min);
                 czoom.value = SliderText(Id::CameraZoom, zv);
                 rows.push_back(czoom);
+                // Another emulator's 3D games: which eye sees the picture unshifted (2D games
+                // have theirs in the Layer Separation rows).
+                if (!Is3ds(m.core)) {
+                    rows.push_back(row(Id::DominantEye, RowKind::Segmented,
+                                       std::clamp(m.dominant_eye, 0, 2)));
+                }
                 Row sky = row(Id::SeeThroughSky, RowKind::Switch, 0, m.see_through_sky);
                 if (sky.lock == Lock::None) {
                     sky.lock = SeeThroughSkyLock(m.passthrough_ok, m.background);
@@ -2116,6 +2123,9 @@ std::vector<std::string> TextureFilterOptions(const CoreCaps& core) {
 }
 
 std::vector<int> ShadersFor(const CoreCaps& core) {
+    if (std::vector<int> own = HostShaders(core); !own.empty()) {
+        return own;
+    }
     if (core.kind == Common::AltCore::CoreKind::GB) {
         return {0, 1, 2, 3, 4, 8, 5, 7}; // Off, Dot Matrix, LCD3x, LCD Grid, SimpleTex, CRT Geom, CRT, Custom
     }
@@ -3013,6 +3023,9 @@ bool HasOptionTips(Id id) {
 }
 
 std::string ExplainFor(Id id, const CoreCaps& core) {
+    if (std::string own = HostExplain(id, core); !own.empty()) {
+        return own;
+    }
     if (id == Id::FaceButtons && !Is3ds(core)) {
         return "How A, B, X and Y map to the game's buttons.";
     }
@@ -3498,7 +3511,7 @@ std::string ExplainLock(Lock lock) {
     case Lock::GbcEnhanced:
         return "This game runs in Game Boy Color mode and uses its own colour palettes.";
     default:
-        return {};
+        return HostLockText(static_cast<uint8_t>(lock));
     }
 }
 
@@ -5392,6 +5405,8 @@ float TabMenu::DrawRowItems(Kit& kit, const MenuModel& model, const MenuView& vi
                                                0.5f,
                                            r.id == Id::Background
                                                ? BackgroundOptionTip(model.passthrough_ok, i)
+                                           : !HostExplainOption(r.id, i, model.core).empty()
+                                               ? HostExplainOption(r.id, i, model.core)
                                                : ExplainOption(r.id, i)});
                     }
                 }
@@ -5431,12 +5446,17 @@ float TabMenu::DrawRowItems(Kit& kit, const MenuModel& model, const MenuView& vi
             break;
         }
         case RowKind::MenuButton: {
+            const std::vector<std::string> host_modes =
+                r.id == Id::ImmersiveMode ? HostImmersiveChoices(model.core)
+                                          : std::vector<std::string>();
             const std::vector<std::string> own_opts =
                 r.id == Id::InternalResolution ? ResolutionOptions(model.core)
                 : r.id == Id::Shader           ? ShaderOptions(model.core)
-                                               : std::vector<std::string>();
-            const auto& opts =
-                (r.id == Id::InternalResolution || r.id == Id::Shader) ? own_opts : OptionsFor(r.id);
+                                               : host_modes;
+            const auto& opts = (r.id == Id::InternalResolution || r.id == Id::Shader ||
+                                !host_modes.empty())
+                                   ? own_opts
+                                   : OptionsFor(r.id);
             const Rect mb{std::max(ctl.x0, ctl.x1 - 420.0f), ctl.y0, ctl.x1, ctl.y1};
             const std::size_t sel =
                 std::min(static_cast<std::size_t>(std::max(r.selected, 0)), opts.size() - 1);
@@ -5502,12 +5522,16 @@ void TabMenu::DrawOpenMenu(Kit& kit, const MenuModel& model, const MenuView& vie
     if (view.open_menu != Id::None && open_anchor.W() > 0.0f) {
         const bool resolution = view.open_menu == Id::InternalResolution;
         const bool shader_menu = view.open_menu == Id::Shader;
+        const std::vector<std::string> host_modes = view.open_menu == Id::ImmersiveMode
+                                                        ? HostImmersiveChoices(model.core)
+                                                        : std::vector<std::string>();
         const std::vector<std::string> own_opts =
             resolution ? ResolutionOptions(model.core)
             : shader_menu ? ShaderOptions(model.core)
-                          : std::vector<std::string>();
-        const std::vector<std::string>& opts =
-            (resolution || shader_menu) ? own_opts : OptionsFor(view.open_menu);
+                          : host_modes;
+        const std::vector<std::string>& opts = (resolution || shader_menu || !host_modes.empty())
+                                                   ? own_opts
+                                                   : OptionsFor(view.open_menu);
         const float item = Kit::MenuItemHeight();
         const float h = item * static_cast<float>(opts.size()) + 16.0f;
         float y0 = open_anchor.y1 + 4.0f;
@@ -5529,7 +5553,10 @@ void TabMenu::DrawOpenMenu(Kit& kit, const MenuModel& model, const MenuView& vie
             if (HasOptionTips(view.open_menu)) { // a choice's own tooltip, over its item
                 anchors.push_back({view.open_menu, box.x0,
                                    box.y0 + 8.0f + item * static_cast<float>(i) + 6.0f, Lock::None, i,
-                                   (box.x0 + box.x1) * 0.5f, ExplainOption(view.open_menu, i)});
+                                   (box.x0 + box.x1) * 0.5f,
+                                   !HostExplainOption(view.open_menu, i, model.core).empty()
+                                       ? HostExplainOption(view.open_menu, i, model.core)
+                                       : ExplainOption(view.open_menu, i)});
             }
         }
     }

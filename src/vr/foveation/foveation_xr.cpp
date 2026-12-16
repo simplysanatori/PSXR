@@ -28,6 +28,7 @@ struct Gaze {
     uint32_t samples = 0, valid = 0;
     std::chrono::steady_clock::time_point last_log{};
     int last_level = -1;
+    unsigned last_rings = 0; ///< PSXR next-rows: rings and rates as logged last
 };
 Gaze s_gaze;
 
@@ -126,8 +127,12 @@ void XrFrame(XrSession session, XrSpace local_space, XrTime time, bool focused,
     const bool can = DeviceCanFoveate();
     a.params = settings ? ReadParams(*settings, game ? game : "", can)
                         : (can ? EffectiveParams(0, true, 40, 70, 2, 4) : Params{});
-    if (a.params.level != s_gaze.last_level) {
+    // PSXR next-rows: each change of level, ring or rate (the four ring rows' effect too).
+    const unsigned rings = (a.params.inner_pct << 24) | (a.params.middle_pct << 16) |
+                           (a.params.middle_rate << 8) | a.params.outer_rate;
+    if (a.params.level != s_gaze.last_level || rings != s_gaze.last_rings) {
         s_gaze.last_level = a.params.level;
+        s_gaze.last_rings = rings;
         VR_LOG_INFO("xr: foveation level %d (rings %u%%/%u%%, rates %u/%u), the device %s, eye "
                     "gaze %s",
                     a.params.level, a.params.inner_pct, a.params.middle_pct, a.params.middle_rate,

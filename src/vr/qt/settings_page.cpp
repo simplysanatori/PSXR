@@ -46,6 +46,7 @@ const std::vector<PageInfo>& GetPages()
   static const std::vector<PageInfo> pages = {
       {MenuTab::Position, "Position", {MenuSection::Screen}},
       {MenuTab::Controls, "Controls", {MenuSection::Buttons}},
+      {MenuTab::Stats, "Stats", {MenuSection::Stats}}, // PSXR next-rows: Azahar's Stats tab rows
       {MenuTab::Settings, "Settings", SectionsOf(MenuTab::Settings)},
   };
   return pages;

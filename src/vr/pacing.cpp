@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <string>
 #include <utility>
@@ -289,6 +290,22 @@ void Pacing::Second(double seconds) {
         phases.swap(to_latch_ms);
         gate.TakeRuns(runs);
         gate.TakePictureRuns(picture_runs);
+        { // PSXR next-rows: Late Frames, the pictures on view longer than the display rate over
+          // the picture rate allows (60 at 90 Hz: 1 or 2 frames; a 3rd is late)
+            uint32_t frames = 0, pictures = 0;
+            for (int i = 0; i < 6; i++) {
+                frames += static_cast<uint32_t>(i + 1) * picture_runs[i];
+                pictures += picture_runs[i];
+            }
+            const int allowed =
+                pictures ? static_cast<int>(std::ceil(static_cast<double>(frames) / pictures - 0.05))
+                         : 6;
+            uint32_t late = 0;
+            for (int i = std::max(allowed, 1); i < 6; i++) {
+                late += picture_runs[i];
+            }
+            late_pictures.store(late, std::memory_order_relaxed);
+        }
         news = std::exchange(new_pictures, 0);
         again = std::exchange(repeats, 0);
         cadence_avg = news + again ? static_cast<double>(std::exchange(cadence_sum, 0)) /

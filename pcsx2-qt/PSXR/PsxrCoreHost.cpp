@@ -13,6 +13,8 @@
 #include "pcsx2/VMManager.h"
 #include "pcsx2/VR/PsxrHooks.h"
 #include "pcsx2/Host/AudioStream.h"
+#include "vr/settings_keys.h"
+#include "vr/settings_store.h"
 #include "pcsx2/SIO/Pad/Pad.h"
 #include "pcsx2/SIO/Pad/PadDualshock2.h"
 
@@ -174,24 +176,37 @@ public:
 		if (!stream)
 			return;
 		const bool ff = fast_forward.load();
-		if (ff != was_fast_forward)
+		const int mode = ff ? ff_mode.load() : -1;
+		if (ff != was_fast_forward || mode != was_mode)
 		{
 			was_fast_forward = ff;
-			stream->SetOutputVolume(Volume());
+			was_mode = mode;
+			ApplyFastForward(mode);
 		}
 		written += count;
 		LogFlow();
-		for (size_t i = 0; i < count; i++)
+		// PSXR next-rows: Sped Up plays every sample, faster and higher: the core's sound at the
+		// Fast Forward Speed is resampled to the device's (linear), as Azahar's does.
+		const double step = mode == kSpedUp ? std::max(1.0, ff_speed.load() / 100.0) : 1.0;
+		for (; resample_at < static_cast<double>(count); resample_at += step)
 		{
-			chunk[fill * 2] = frames[i * 2] / 32768.0f;
-			chunk[fill * 2 + 1] = frames[i * 2 + 1] / 32768.0f;
+			const size_t i = static_cast<size_t>(resample_at);
+			const size_t j = std::min(i + 1, count - 1);
+			const float f = static_cast<float>(resample_at - static_cast<double>(i));
+			chunk[fill * 2] = (frames[i * 2] * (1.0f - f) + frames[j * 2] * f) / 32768.0f;
+			chunk[fill * 2 + 1] = (frames[i * 2 + 1] * (1.0f - f) + frames[j * 2 + 1] * f) / 32768.0f;
 			if (++fill == AudioStream::CHUNK_SIZE)
 			{
 				stream->WriteChunk(chunk);
 				fill = 0;
 			}
 		}
+		resample_at -= static_cast<double>(count);
 	}
+	// PSXR next-rows: Fast Forward Audio's choices (VR/fast_forward_audio, Azahar's order).
+	static constexpr int kSpedUp = 0, kNormalPitch = 1, kNormalSpeed = 2, kMuted = 3;
+	std::atomic<int> ff_mode{kNormalPitch};
+	std::atomic<int> ff_speed{200};
 	void SetPaused(bool paused)
 	{
 		std::scoped_lock lock{mutex};
@@ -215,8 +230,27 @@ private:
 	{
 		if (EmuConfig.SPU2.OutputMuted)
 			return 0;
+		if (fast_forward && ff_mode == kMuted)
+			return 0;
 		return fast_forward ? EmuConfig.SPU2.FastForwardVolume : EmuConfig.SPU2.StandardVolume;
 	}
+	// Normal Pitch: PCSX2's time stretch at the Fast Forward Speed (the sound keeps its pitch);
+	// Normal Speed: no stretch, what the device can't take is dropped; Sped Up: resampled in Write;
+	// Muted: no sound. Off again: PCSX2's own settings. The core's thread.
+	void ApplyFastForward(int mode)
+	{
+		const bool stretch = mode < 0 ? EmuConfig.SPU2.IsTimeStretchEnabled() : mode == kNormalPitch;
+		stream->SetStretchEnabled(stretch);
+		stream->SetNominalRate(mode == kNormalPitch ? ff_speed.load() / 100.0f : 1.0f);
+		stream->SetOutputVolume(Volume());
+		resample_at = 0.0;
+		static constexpr const char* kNames[] = {"sped up", "normal pitch", "normal speed", "muted"};
+		PSXR::Libretro::Log("PSXR: fast forward sound %s (%d%%): time stretch %s, tempo %.2f, volume %u",
+			mode < 0 ? "off" : kNames[std::clamp(mode, 0, 3)], ff_speed.load(), stretch ? "on" : "off",
+			stream->GetNominalTempo(), Volume());
+	}
+	double resample_at = 0.0;
+	int was_mode = -1;
 	void Open(u32 hz)
 	{
 		std::scoped_lock lock{mutex};
@@ -389,7 +423,24 @@ bool Launch(bool vr, const std::string& state)
 	PSXR::Libretro::RunHooks hooks;
 	hooks.audio = [](const int16_t* frames, size_t count, double rate) { s_audio.Write(frames, count, rate); };
 	// Fast Forward (the VR menu's) at PCSX2's fast forward volume.
-	hooks.before_frame = [](PSXR::Libretro::LibretroCore& core, unsigned) { s_audio.fast_forward = core.FastForward(); };
+	hooks.before_frame = [](PSXR::Libretro::LibretroCore& core, unsigned frame) {
+		const bool ff = core.FastForward();
+		// PSXR next-rows: Fast Forward Audio, the game's own value else the global one (read as
+		// Fast Forward goes on, and twice a second while it runs).
+		if (ff && (!s_audio.fast_forward || frame % 30 == 0))
+		{
+			PSXR::VR::SettingsStore* store = PsxrDesktop::Store();
+			const std::string global =
+				store->GetString(PSXR::VR::Keys::kFastForwardAudio, PSXR::VR::Keys::kFastForwardAudioDefault);
+			const std::string key = PsxrCoreHost::GameKey();
+			const std::string name =
+				key.empty() ? global : store->GetString(PSXR::VR::PerGameKey(PSXR::VR::Keys::kFastForwardAudio, key), global);
+			s_audio.ff_mode = name == "sped_up" ? CoreAudio::kSpedUp : name == "normal_speed" ? CoreAudio::kNormalSpeed :
+			                  name == "muted"   ? CoreAudio::kMuted  : CoreAudio::kNormalPitch;
+		}
+		s_audio.ff_speed = core.FastForwardSpeed();
+		s_audio.fast_forward = ff;
+	};
 	if (s_flat)
 	{
 		VR::Flat::FlatPresenter* flat = s_flat.get();
