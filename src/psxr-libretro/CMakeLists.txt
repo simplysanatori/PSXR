@@ -17,6 +17,7 @@ add_library(psxr-libretro SHARED
   layers.h
   psxr_libretro_layers.h
   psxr_libretro_foveation.h
+  psxr_libretro_world_scale.h
 )
 
 # Libretro cores are <name>_libretro.so with no "lib" prefix.

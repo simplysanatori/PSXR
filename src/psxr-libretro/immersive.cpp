@@ -18,6 +18,7 @@
 
 #include "common/log.h"
 
+#include "psxr_libretro_world_scale.h" // PSXR next-scale
 #include "test_host/psxr_libretro_vr.h"
 
 #include <algorithm>
@@ -49,6 +50,12 @@ struct State
   bool fov_headset = true;
   bool cull_fix = false;
   float scale = 1.0f; // units per metre multiplier (psxr_ps1_immersive_scale / 100)
+  // PSXR next-scale: World Scale, percent (Azahar VR's: bigger is a bigger world, fewer units a metre): the
+  // frontend's eased value each frame (PSXR_GET_WORLD_SCALE), else psxr_ps1_world_scale.
+  float world_option = 100.0f;
+  float world = 100.0f;
+  float world_logged = 0.0f; // the log: each 5 % of a change, and where it holds
+  bool world_still = false;
   retro_environment_t env = nullptr; // for the pose at the game's swap (OnGameSwap)
 
   // Origin of the head pose (captured on enable and on recentre): position and yaw.
@@ -178,6 +185,10 @@ void AppendVariables(std::vector<retro_variable>& vars)
   vars.push_back({"psxr_ps1_immersive", "Immersive; disabled|enabled"});
   vars.push_back({"psxr_ps1_immersive_fov", "Immersive Field of View; headset|game"});
   vars.push_back({"psxr_ps1_immersive_scale", "Immersive World Scale (%); 100|25|50|200|400"});
+  // PSXR next-scale: the VR menu's World Scale (Azahar VR's stops); the frontend eases it (PSXR_GET_WORLD_SCALE).
+  vars.push_back({"psxr_ps1_world_scale", "Immersive World Scale, VR menu (%); "
+                                          "100|10|11|12|14|16|18|20|22|25|28|32|36|40|45|50|56|63|71|80|90|112|125|"
+                                          "140|160|180|200|224|250|280|315|355|400"});
   vars.push_back({"psxr_ps1_cull_fix", "Fix Broken Culling; disabled|enabled"});
   // Read back by the host (the core sets it with RETRO_ENVIRONMENT_SET_VARIABLE); not a setting.
   vars.push_back({"psxr_ps1_immersive_ok", "Immersive Available (read only); false|true"});
@@ -192,6 +203,9 @@ void ApplyOptions(retro_environment_t env)
   s.cull_fix = Is(GetVariable(env, "psxr_ps1_cull_fix"), "enabled");
   const char* scale = GetVariable(env, "psxr_ps1_immersive_scale");
   s.scale = std::clamp((scale ? static_cast<float>(std::atof(scale)) : 100.0f) / 100.0f, 0.05f, 10.0f);
+  const char* world = GetVariable(env, "psxr_ps1_world_scale");
+  const float pct = world ? static_cast<float>(std::atof(world)) : 100.0f;
+  s.world_option = std::isfinite(pct) && pct > 0.0f ? std::clamp(pct, 10.0f, 400.0f) : 100.0f;
   if (s.enabled && !was_enabled)
     s.have_origin = false; // recentre on enable
   if (!s.enabled)
@@ -218,6 +232,20 @@ void BeforeFrame(retro_environment_t env)
     return;
   }
   s.env = env;
+  // PSXR next-scale: World Scale for this frame (the frontend's eased value, else the option's).
+  float world = 0.0f;
+  const float was = s.world;
+  s.world = env(RETRO_ENVIRONMENT_PSXR_GET_WORLD_SCALE, &world) && std::isfinite(world) && world > 0.0f ?
+              std::clamp(world, 10.0f, 400.0f) :
+              s.world_option;
+  const bool still = std::abs(s.world - was) < 1e-3f;
+  if (s.world_logged <= 0.0f || std::abs(s.world / s.world_logged - 1.0f) >= 0.05f ||
+      (still && !s.world_still && s.world != s.world_logged))
+  {
+    INFO_LOG("Immersive World Scale {:.1f}%", s.world);
+    s.world_logged = s.world;
+  }
+  s.world_still = still;
   ApplyPose(fs);
 }
 
@@ -254,9 +282,10 @@ static void ApplyPose(const retro_vr_frame_state& fs)
   // OpenXR (+Y up, -Z forward) to the PS1 camera (+Y down, +Z forward): S = diag(1, -1, -1).
   static constexpr double S[3] = {1, -1, -1};
   // Units per metre: a guess. The game's projection plane (H units in front of its camera, where one unit is one
-  // screen pixel) is taken to be 1 m away; psxr_ps1_immersive_scale corrects it per game.
+  // screen pixel) is taken to be 1 m away; psxr_ps1_immersive_scale corrects it per game. PSXR next-scale: World
+  // Scale over it (100 / percent: a bigger world is fewer units a metre), for the head and the eyes alike.
   const u16 h = static_cast<u16>(GTE::ReadRegister(58));
-  const double units_per_metre = (h ? h : 256) * static_cast<double>(s.scale);
+  const double units_per_metre = (h ? h : 256) * static_cast<double>(s.scale) * 100.0 / static_cast<double>(s.world);
 
   GTE::ImmersiveView view;
   view.camera = true;
