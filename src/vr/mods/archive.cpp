@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -52,7 +53,8 @@ bool Opens(Kind kind) {
     case Kind::SevenZip:
     case Kind::Rar:
 #if PSXR_HAVE_LIBARCHIVE
-        return true;
+        // Test switch: PSXR_MODS_NO_LIBARCHIVE=1 opens zips only, as Android does
+        return std::getenv("PSXR_MODS_NO_LIBARCHIVE") == nullptr;
 #else
         return false;
 #endif
