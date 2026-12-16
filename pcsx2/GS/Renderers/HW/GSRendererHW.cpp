@@ -14185,6 +14185,15 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 					convergence = GSPsxrEyes::kConvergence;
 					screen_depth = GSPsxrEyes::kScreenDepth;
 				}
+				// One colour or a gradient at a single depth: a piece's clear must cover the same box in both eyes
+				// (the copy back reads all of it), and a backdrop from edge to edge would leave a strip of old
+				// picture at one side. So would a border of lines (DQ8's ends a pixel early).
+				if (!PRIM->TME && m_vt.m_eq.z && m_conf.cb_vs.stereo_depth.w <= 0.5f &&
+					((m_vt.m_primclass == GS_SPRITE_CLASS && m_cached_ctx.FRAME.Block() == m_stereo_piece.fbp) ||
+						(m_r.x <= m_context->scissor.in.x && m_r.z >= m_context->scissor.in.z - 1)))
+				{
+					separation = 0.0f;
+				}
 				NoteStereoPieceShift(separation, convergence, screen_depth);
 				if (IsPackedStereoEnabled())
 					SubmitPackedDraw(tex, separation, convergence, screen_depth);
