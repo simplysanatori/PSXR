@@ -60,6 +60,14 @@ bool s_own_device = false; // Flat: StartVulkan without a runtime, ours to stop
 bool s_vr = false;         // the running game shows in the headset
 std::atomic<bool> s_running{false};
 bool s_switching = false;
+std::string s_switch_state; // the state the running game came over with (a VR <-> Flat switch), empty none
+
+void DropSwitchState()
+{
+	if (!s_switch_state.empty())
+		FileSystem::DeleteFilePath(s_switch_state.c_str());
+	s_switch_state.clear();
+}
 std::string s_path, s_console; // the Qt thread
 QTimer* s_watch = nullptr;
 std::atomic<bool> s_paused{false};
@@ -452,6 +460,7 @@ void Finish()
 	}
 	const bool was_vr = s_vr;
 	TearDown();
+	DropSwitchState();
 	if (ended_itself)
 	{
 		Console.WriteLn("PSXR: the game ended itself: %s", reason.empty() ? "(no reason)" : reason.c_str());
@@ -815,16 +824,25 @@ namespace PsxrCoreHost
 			return;
 		s_switching = true;
 		// The game's state goes over: saved by this core, loaded by the next one on the other device.
-		const std::string state = Path::Combine(EmuFolders::Cache, "psxr-switch.state");
+		// A file of its own each time: a switch while this core still starts must leave it the one it has yet to load.
+		std::string state = Path::Combine(EmuFolders::Cache, "psxr-switch-a.state");
+		if (state == s_switch_state)
+			state = Path::Combine(EmuFolders::Cache, "psxr-switch-b.state");
 		FileSystem::DeleteFilePath(state.c_str());
 		::Console.WriteLn("PSXR: %s -> %s", s_vr ? "VR" : "Flat", want_vr ? "VR" : "Flat");
 		s_game->Core().Request(VR::CoreCommand::SaveState, state);
 		s_game->Core().Request(VR::CoreCommand::Unload);
 		TearDown();
 		const bool saved = FileSystem::FileExists(state.c_str());
-		if (!saved)
+		if (saved)
+			DropSwitchState();
+		else if (!s_switch_state.empty())
+			::Console.Warning("PSXR: the game's state was not saved: it goes on from the last switch");
+		else
 			::Console.Warning("PSXR: the game's state was not saved: it starts again");
-		const bool ok = Launch(want_vr, saved ? state : std::string());
+		if (saved)
+			s_switch_state = std::move(state);
+		const bool ok = Launch(want_vr, s_switch_state);
 		s_switching = false;
 		if (!ok)
 		{

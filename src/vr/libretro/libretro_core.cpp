@@ -26,6 +26,7 @@
 #include <cstring>
 #include <dirent.h>
 #include <dlfcn.h>
+#include <filesystem>
 #include <fstream>
 #include <thread>
 #include <unistd.h>
@@ -1515,7 +1516,8 @@ bool LibretroCore::Run()
       int tries = 1;
       state_ok = Libretro::LoadState(spec.load_state, false);
       const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-      for (; !state_ok && std::chrono::steady_clock::now() < give_up; tries++)
+      std::error_code ec;
+      for (; !state_ok && std::filesystem::exists(spec.load_state, ec) && std::chrono::steady_clock::now() < give_up; tries++)
       {
         std::this_thread::sleep_for(std::chrono::milliseconds(16));
         RunFrames(1);
