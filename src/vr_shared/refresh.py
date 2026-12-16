@@ -38,10 +38,11 @@ ROOT_FILE = "frame_xr/menu/tab_menu.cpp"
 # only draws GameEntry::cover). PSXR next-rows: and the Stats tab's rows (vis/stats_rows.cpp,
 # which tab_menu.cpp doesn't include: the host builds the rows and the menu draws them).
 # PSXR next-visuals: the stats panel's drawing (vis/panel_art.cpp) and where it goes
-# (vis/stats_place.cpp), which PSXR's stats overlay uses (src/vr/vis).
+# (vis/stats_place.cpp), which PSXR's stats overlay uses (src/vr/vis); Flat's Menu held 3 s
+# (input/flat_vr_hold.h, a header alone), which pcsx2-qt/PSXR/PsxrFlatVr.cpp uses.
 EXTRA_SOURCES = ["frame_xr/menu/gba_drawing.cpp", "frame_xr/menu/cover_art.cpp",
                  "frame_xr/vis/stats_rows.cpp", "frame_xr/vis/panel_art.cpp",
-                 "frame_xr/vis/stats_place.cpp"]
+                 "frame_xr/vis/stats_place.cpp", "frame_xr/input/flat_vr_hold.h"]
 # The host's own versions (they name a host's consoles, product and settings; Azahar's log, its
 # Windows strings and its art folder). Not copied, and their own includes not followed.
 HOST_HEADERS = {

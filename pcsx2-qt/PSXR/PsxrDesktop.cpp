@@ -6,6 +6,7 @@
 #include "PsxrGameList.h"
 #include "PsxrVrHost.h"
 #include "PsxrWindow.h"
+#include "PsxrFlatVr.h"
 
 #include "QtHost.h"
 
@@ -236,6 +237,7 @@ void OnPad(GenericInputBinding binding, float value)
 		s_down &= ~bit;
 	// PSXR display: the Flat game list reads what is held (Qt thread).
 	QMetaObject::invokeMethod(qApp, [down = s_down.load()] { PsxrWindow::SetFlatPad(down); }, Qt::QueuedConnection);
+	PsxrFlatVr::SetPad(s_down.load()); // PSXR next-visuals: Menu held 3 s, A and B for "Switch to VR?"
 	// PSXR display: both bumpers, then View and Menu: VR (Azahar's chord from Flat; in VR the
 	// shell's pad filter has it). Once per chord.
 	static std::atomic<bool> s_chord{false};
@@ -254,6 +256,8 @@ void OnPad(GenericInputBinding binding, float value)
 		}, Qt::QueuedConnection);
 		return;
 	}
+	if (PsxrFlatVr::Asking())
+		return; // PSXR next-visuals: "Switch to VR?" takes the pad (Azahar's flat_takes_all)
 	// Azahar VR's timing (frame_xr/input/qt_pad_nav.h, c00087c07): A acts when let go, and not
 	// when anything else was pressed while it was held (B closing the window, say); View tapped
 	// (let go within half a second, nothing else pressed meanwhile) opens the menu bar, held or
@@ -742,6 +746,7 @@ namespace PsxrDesktop
 		PsxrCoreHost::Shutdown(); // PSXR qt-cores: a PS1 or PSP game stops before the headset goes
 		InputManager::SetGenericPadCallback({});
 		PsxrWindow::Stop(); // PSXR display
+		PsxrFlatVr::Stop(); // PSXR next-visuals
 		delete s_pad_nav;
 		s_pad_nav = nullptr;
 		PsxrVrHost::Shutdown();
@@ -794,6 +799,8 @@ namespace PsxrDesktop
 			InputManager::SetGenericPadCallback(OnPad);
 			// PSXR display: the main window in the headset (Azahar's FrameMirror).
 			PsxrWindow::Start(view_menu->parentWidget() ? view_menu->parentWidget()->window() : nullptr);
+			// PSXR next-visuals: Menu held 3 s in Flat asks "Switch to VR?".
+			PsxrFlatVr::Start(view_menu->parentWidget() ? view_menu->parentWidget()->window() : nullptr);
 		}
 		view_menu->addSeparator();
 		QAction* flat = view_menu->addAction(QCoreApplication::translate("PsxrDesktop", "Flat"));
