@@ -418,6 +418,10 @@ int main() {
         CHECK(panel.View().tab == Menu::Tab::Games);
         // Settings, Console: PS2's Analog (PSXR's Window took its Main tile), nothing on PS1/PSP.
         CHECK(one({Id::HostConsoleButton}, SM::Action::ConsoleButton));
+        SM::HostState held = host; // the game holds the pad's mode: locked, a click does nothing
+        held.pad_mode_locked = true;
+        CHECK(panel.ClickForTest(held, {Id::HostConsoleButton}).empty());
+        CHECK(panel.Model().locked[static_cast<std::size_t>(Id::HostConsoleButton)] != Menu::Lock::None);
         const auto console_rows = [](UI::Console console) {
             Menu::MenuModel m;
             MemorySettingsStore s;

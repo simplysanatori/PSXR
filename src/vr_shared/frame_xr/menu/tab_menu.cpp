@@ -5325,7 +5325,7 @@ float TabMenu::DrawRowItems(Kit& kit, const MenuModel& model, const MenuView& vi
                                                        : Sym::kTv,
                        LabelFor(r.id),
                        StateOf(view, whole, enabled), Type::Title);
-            if (enabled) {
+            if (enabled || r.id == Id::HostConsoleButton) { // the host's: its lock's tooltip
                 AddHit(b, whole, list);
             }
             y += kRowH;

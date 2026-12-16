@@ -244,8 +244,10 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
     case Id::ResetPosition: // Azahar's host.reset_position
         ask(Action::ResetPosition);
         break;
-    case Id::HostConsoleButton: // Settings, Console: PS2's Analog
-        ask(Action::ConsoleButton);
+    case Id::HostConsoleButton: // Settings, Console: PS2's Analog (locked: only its tooltip)
+        if (model.locked[static_cast<std::size_t>(Id::HostConsoleButton)] == Menu::Lock::None) {
+            ask(Action::ConsoleButton);
+        }
         break;
     default:
         // Azahar's Click for a row by its kind (menu_rows.h): a switch toggles, a segmented row

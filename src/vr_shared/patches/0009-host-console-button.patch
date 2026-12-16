@@ -81,3 +81,12 @@
                  anchors.push_back({r.id, c.x0, std::max(row.y0, list.y0) + 6.0f, r.lock, -1, b.Cx()});
              }
              kit.Button(b, ButtonStyle::Tonal,
+@@ -5318,7 +5325,7 @@
+                                                        : Sym::kTv,
+                        LabelFor(r.id),
+                        StateOf(view, whole, enabled), Type::Title);
+-            if (enabled) {
++            if (enabled || r.id == Id::HostConsoleButton) { // the host's: its lock's tooltip
+                 AddHit(b, whole, list);
+             }
+             y += kRowH;
