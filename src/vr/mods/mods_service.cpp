@@ -528,6 +528,15 @@ public:
         cv.notify_all();
     }
 
+    /// PSXR next-memory: see TexturesOffForMemory (mods_service.h).
+    void TexturesOffForMemory() {
+        if (!textures_off_for_memory.exchange(true)) {
+            VR_LOG_INFO("mods: custom textures off for this game (memory)");
+        }
+        textures_off_new = true;
+        Wake(); // the thread publishes it (the cores turn their texture replacement off)
+    }
+
     Wanted GetWanted() {
         std::unique_lock lock{wanted_mutex};
         return wanted;
@@ -573,6 +582,9 @@ private:
             for (Request& r : TheBus().Take()) {
                 Handle(r);
             }
+            if (textures_off_new.exchange(false) && !cur.console.empty()) {
+                PublishWanted(); // PSXR next-memory: TexturesOffForMemory
+            }
             Poll();
             Publish();
         }
@@ -584,6 +596,9 @@ private:
     }
 
     void StartGame(const Game& g) {
+        if (textures_off_for_memory.exchange(false)) { // PSXR next-memory: back for the next game
+            VR_LOG_INFO("memwarn: custom textures back on for the next game");
+        }
         cur = g;
         cur_serial = SerialOf(g.key);
         if (cur_serial.empty() && !g.console.empty() && !g.path.empty()) {
@@ -1591,6 +1606,7 @@ private:
             SetPreload(r.value != 0);
             break;
         case Command::CustomTextures:
+            textures_off_for_memory = false; // PSXR next-memory: the player's own choice again
             state.custom_textures = r.value != 0 ? 1 : 0;
             SaveState(state_path, state);
             tex_needs_restart = cur.console != "PS2"; // as SelectPack
@@ -1720,7 +1736,7 @@ private:
             }
             t.packs.push_back(std::move(item));
         }
-        t.custom_textures = state.custom_textures == 1;
+        t.custom_textures = state.custom_textures == 1 && !textures_off_for_memory;
         t.preload = state.preload == 1;
         t.needs_restart = tex_needs_restart;
         t.downloading = tex_downloading;
@@ -1919,7 +1935,7 @@ private:
                     }
                 }
             }
-            w.custom_textures = state.custom_textures;
+            w.custom_textures = textures_off_for_memory ? 0 : state.custom_textures;
             w.packs = packs_changed;
             // PSXR next-files: Azahar's Preload, only while the pack fits now (preload_budget.h)
             // (no pack in use: left as it is, so a switch of packs doesn't turn it on in between)
@@ -1969,6 +1985,10 @@ private:
     Game game;
     uint64_t game_serial = 0;
     std::thread thread;
+    /// PSXR next-memory: Azahar's custom_textures_off_for_memory (TexturesOffForMemory): off for
+    /// the running game, not saved; StartGame takes it back, so does Custom Textures set again.
+    std::atomic<bool> textures_off_for_memory{false};
+    std::atomic<bool> textures_off_new{false};
 
     // The thread's own
     // PSXR next-files: Install from Zip
@@ -2080,6 +2100,10 @@ void Configure(const Config& config) {
     VR_LOG_INFO("mods: data in %s; catalogue %s", config.data_dir.c_str(),
                 Env("PSXR_MODS_CATALOG").empty() ? "from GitHub" : Env("PSXR_MODS_CATALOG").c_str());
     The().Configure(config);
+}
+
+void TexturesOffForMemory() {
+    The().TexturesOffForMemory();
 }
 
 void SetGame(const Game& game) {

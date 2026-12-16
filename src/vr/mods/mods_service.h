@@ -56,6 +56,10 @@ void Configure(const Config& config);
 void SetGame(const Game& game);
 /// The game SetGame last gave ({} none).
 Game CurrentGame();
+/// PSXR next-memory: Azahar's Turn Off Custom Textures (the memory watch's question): off for the
+/// running game only (Wanted's custom_textures 0), not saved; back as they were with the next game,
+/// or when the player sets Custom Textures. Any thread.
+void TexturesOffForMemory();
 
 /// A code switched on, in the console's format: PS1 GameShark lines ("800618EC 6300"), PSP
 /// CWCheat lines ("_L 0x... 0x..."), PS2 pnach lines ("patch=1,EE,...").

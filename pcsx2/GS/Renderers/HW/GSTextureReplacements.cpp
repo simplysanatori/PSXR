@@ -25,7 +25,9 @@
 
 #include <atomic>
 #include <cinttypes>
+#include <chrono>
 #include <condition_variable>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <functional>
@@ -168,6 +170,7 @@ namespace GSTextureReplacements
 	static void TouchReplacementCacheLocked(const TextureName& name);
 	static const ReplacementTexture* InsertReplacementCacheLocked(const TextureName& name, ReplacementTexture& tex);
 	static void ResetReplacementCacheLocked();
+	static void StopPrecache(u32 generation); // PSXR next-memory
 
 	static void ResetUpscaleJobsLocked();
 	static void DropGeneratedReplacementsLocked();
@@ -216,6 +219,16 @@ namespace GSTextureReplacements
 	static std::list<TextureName> s_replacement_texture_lru; // front = least recently used
 	static std::unordered_map<TextureName, std::list<TextureName>::iterator> s_replacement_texture_lru_map;
 	static bool s_replacement_cache_budget_hit = false;
+
+	/// PSXR next-memory: Azahar VR's preload stop (SetPrecacheStopHooks). The precache under way:
+	/// its generation (a stop, or a new precache, makes the queued loads of the old one skip), what
+	/// it loaded (dropped at a stop), and the counts since the memory was last asked about.
+	static std::function<bool()> s_precache_should_stop;
+	static std::function<void(u32, u32, u64)> s_precache_stopped;
+	static std::atomic<u32> s_precache_generation{0};
+	static u32 s_precache_total = 0, s_precache_loaded = 0, s_precache_since_check = 0;
+	static u64 s_precache_bytes = 0, s_precache_bytes_since_check = 0;
+	static std::vector<TextureName> s_precache_names;
 
 	/// List of textures that are pending asynchronous load. Second element is whether we're only precaching.
 	static std::unordered_map<TextureName, bool> s_pending_async_load_textures;
@@ -1028,9 +1041,29 @@ void GSTextureReplacements::QueueAsyncReplacementTextureLoad(const TextureName& 
 	}
 
 	s_pending_async_load_textures.emplace(name, cache_only);
-	QueueWorkerThreadItem([name, filename, mipmap]() {
+	// PSXR next-memory: a precache's load knows its precache (StopPrecache)
+	const u32 precache = cache_only ? s_precache_generation.load() : 0;
+	QueueWorkerThreadItem([name, filename, mipmap, cache_only, precache]() {
+		if (cache_only && precache != s_precache_generation.load())
+		{
+			// PSXR next-memory: its precache stopped: it loads when it's drawn
+			std::unique_lock<std::mutex> lock(s_replacement_texture_cache_mutex);
+			const auto pit = s_pending_async_load_textures.find(name);
+			if (pit != s_pending_async_load_textures.end() && pit->second)
+				s_pending_async_load_textures.erase(pit);
+			return;
+		}
+
 		// actually load the file, this is what will take the time
 		std::optional<ReplacementTexture> replacement(LoadReplacementTexture(name, filename, !mipmap));
+		// PSXR next-memory: tests: PSXR_TEST_PRECACHE_DELAY_MS after each precached texture, a slow
+		// disk (Azahar's AZAHARFRAME_TEST_PRELOAD_DELAY_MS), so a stop can come part way
+		static const int s_test_delay_ms = [] {
+			const char* env = std::getenv("PSXR_TEST_PRECACHE_DELAY_MS");
+			return env ? std::atoi(env) : 0;
+		}();
+		if (cache_only && s_test_delay_ms > 0)
+			std::this_thread::sleep_for(std::chrono::milliseconds(s_test_delay_ms));
 
 		// check the pending set, there's a race here if we disable replacements while loading otherwise
 		// also check the full replacement list, if async loading is off, it might already be in there
@@ -1046,7 +1079,9 @@ void GSTextureReplacements::QueueAsyncReplacementTextureLoad(const TextureName& 
 		}
 
 		// insert into the cache and queue for later injection
-		if (replacement.has_value() && InsertReplacementCacheLocked(name, replacement.value()))
+		const ReplacementTexture* inserted =
+			replacement.has_value() ? InsertReplacementCacheLocked(name, replacement.value()) : nullptr;
+		if (inserted)
 		{
 			s_async_loaded_textures.emplace_back(name, mipmap);
 		}
@@ -1056,12 +1091,34 @@ void GSTextureReplacements::QueueAsyncReplacementTextureLoad(const TextureName& 
 			// injected later (injection reads back out of the cache), so drop the pending mark.
 			s_pending_async_load_textures.erase(name);
 		}
+
+		// PSXR next-memory: Azahar's preload stop: every 8 textures or 64 MiB the precache loaded,
+		// is there still room? (asked without the lock: it reads /proc and the cgroup's files)
+		if (!inserted || !cache_only || precache != s_precache_generation.load() || !s_precache_should_stop)
+			return;
+		const u64 bytes = ReplacementTextureBytes(*inserted);
+		s_precache_names.push_back(name);
+		s_precache_loaded++;
+		s_precache_bytes += bytes;
+		s_precache_bytes_since_check += bytes;
+		if (++s_precache_since_check < 8 && s_precache_bytes_since_check < static_cast<u64>(64 * _1mb))
+			return;
+		s_precache_since_check = 0;
+		s_precache_bytes_since_check = 0;
+		lock.unlock();
+		if (s_precache_should_stop())
+			StopPrecache(precache);
 	}, !cache_only);
 }
 
 void GSTextureReplacements::PrecacheReplacementTextures()
 {
 	std::unique_lock<std::mutex> lock(s_replacement_texture_cache_mutex);
+	// PSXR next-memory: a new precache: the old one's queued loads skip, the counts start again
+	s_precache_generation++;
+	s_precache_loaded = s_precache_since_check = 0;
+	s_precache_bytes = s_precache_bytes_since_check = 0;
+	s_precache_names.clear();
 
 	// predict whether the requests will come with mipmaps
 	// TODO: This will be wrong for hw mipmap games like Jak.
@@ -1080,6 +1137,59 @@ void GSTextureReplacements::PrecacheReplacementTextures()
 	}
 	// PSXR: the VR menu's Preload is seen in the log
 	Console.WriteLnFmt("Texture replacements: precaching {} of {}", queued, s_replacement_texture_filenames.size());
+	s_precache_total = queued;
+}
+
+size_t GSTextureReplacements::GetReplacementCacheBytes()
+{
+	std::unique_lock<std::mutex> lock(s_replacement_texture_cache_mutex);
+	return s_replacement_texture_cache_bytes;
+}
+
+void GSTextureReplacements::SetPrecacheStopHooks(std::function<bool()> should_stop, std::function<void(u32, u32, u64)> stopped)
+{
+	std::unique_lock<std::mutex> lock(s_replacement_texture_cache_mutex);
+	s_precache_should_stop = std::move(should_stop);
+	s_precache_stopped = std::move(stopped);
+}
+
+// PSXR next-memory: Azahar VR's preload stop (custom_tex_manager.cpp, PreloadResult::Stopped and
+// DropPreloaded): the precache's queued loads skip, what it loaded goes from the cache (the GPU's
+// copies stay), and its textures load as they're drawn, as with Precache off. Loader thread.
+void GSTextureReplacements::StopPrecache(u32 generation)
+{
+	std::unique_lock<std::mutex> lock(s_replacement_texture_cache_mutex);
+	if (generation != s_precache_generation.load())
+		return;
+	s_precache_generation++;
+	u64 freed = 0;
+	for (const TextureName& name : s_precache_names)
+	{
+		const auto it = s_replacement_texture_cache.find(name);
+		if (it == s_replacement_texture_cache.end())
+			continue;
+		const size_t bytes = ReplacementTextureBytes(it->second);
+		freed += bytes;
+		s_replacement_texture_cache_bytes -= bytes;
+		s_replacement_texture_cache.erase(it);
+		if (const auto lit = s_replacement_texture_lru_map.find(name); lit != s_replacement_texture_lru_map.end())
+		{
+			s_replacement_texture_lru.erase(lit->second);
+			s_replacement_texture_lru_map.erase(lit);
+		}
+	}
+	for (auto it = s_pending_async_load_textures.begin(); it != s_pending_async_load_textures.end();)
+		it = it->second ? s_pending_async_load_textures.erase(it) : std::next(it);
+	const u32 loaded = s_precache_loaded, total = s_precache_total;
+	const u64 bytes = s_precache_bytes;
+	s_precache_names.clear();
+	Console.WarningFmt("Texture replacements: precache stopped at {} of {} textures ({} MiB): memory low; "
+					   "{} MiB dropped, loading as needed",
+		loaded, total, bytes >> 20, freed >> 20);
+	const std::function<void(u32, u32, u64)> stopped = s_precache_stopped;
+	lock.unlock();
+	if (stopped)
+		stopped(loaded, total, bytes);
 }
 
 void GSTextureReplacements::ClearReplacementTextures()
@@ -1092,6 +1202,8 @@ void GSTextureReplacements::ClearReplacementTextures()
 	ResetUpscaleJobsLocked();
 	s_pending_async_load_textures.clear();
 	s_async_loaded_textures.clear();
+	s_precache_generation++; // PSXR next-memory: a precache under way ends with them
+	s_precache_names.clear();
 }
 
 GSTexture* GSTextureReplacements::CreateReplacementTexture(const ReplacementTexture& rtex, bool mipmap)

@@ -295,6 +295,10 @@ std::string Scheduler::Blocked(Reason reason, int64_t now_ms, const Gates& g) co
     if (!booted || !g.game) {
         return "no game";
     }
+    if (g.memory_low) { // PSXR next-memory: Azahar's memwarn: first, so the log says why; the
+                        // quit's too (Stop Game)
+        return "memory is almost full";
+    }
     if (now_ms - boot_ms < grace) {
         return "the game started less than a minute ago";
     }

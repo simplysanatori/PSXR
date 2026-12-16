@@ -4,6 +4,7 @@
 #include "PsxrDesktop.h"
 #include "PsxrCoreHost.h"
 #include "PsxrGameList.h"
+#include "PsxrMemWarn.h"
 #include "PsxrVrHost.h"
 #include "PsxrWindow.h"
 #include "PsxrFlatVr.h"
@@ -864,6 +865,7 @@ namespace PsxrDesktop
 			ApplyCpuCores(b ? *b : PSXR::VR::Keys::kUseAllCpuCoresDefault);
 		});
 		PsxrVrHost::Initialize(*s_store);
+		PsxrMemWarn::Start(); // PSXR next-memory
 #ifdef PSXR_DESKTOP_TEST_DRIVER
 		if (const char* script = std::getenv("PSXR_DESKTOP_SCRIPT"); script && *script)
 			RunScript(QString::fromUtf8(script));
@@ -872,6 +874,7 @@ namespace PsxrDesktop
 
 	void Shutdown()
 	{
+		PsxrMemWarn::Stop(); // PSXR next-memory: no question while the game goes
 		PsxrCoreHost::Shutdown(); // PSXR qt-cores: a PS1 or PSP game stops before the headset goes
 		InputManager::SetGenericPadCallback({});
 		PsxrWindow::Stop(); // PSXR display

@@ -23,6 +23,7 @@ add_test(NAME autosave COMMAND autosave_test)
 
 # The session's hooks: the pad, the VR menu, the beam (vr_shell.h).
 add_library(psxr_vr_shell STATIC vr_shell.cpp vr_shell.h screen_grab.cpp screen_grab.h screen_rig.cpp screen_rig.h
+	mem_warn.cpp mem_warn.h
 	autosave_thumbs.cpp autosave_thumbs.h)
 target_link_libraries(psxr_vr_shell PUBLIC psxr_vr psxr_vr_menu psxr_vr_pointer psxr_vr_input psxr_vr_window psxr_vr_hud
 	psxr_vr_png psxr_vr_games psxr_vr_shared_menu psxr_vr_vis)

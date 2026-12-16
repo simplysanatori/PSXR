@@ -257,9 +257,11 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
                     t.index >= 0 ? (" (" + std::to_string(t.index) + ")").c_str() : "");
     }
     // PSXR covers: the question over the menu (Azahar's notice) takes its buttons first
+    // (PSXR next-memory: and its third button, Azahar's DialogExtra: 2)
     if (model.notice.kind != Menu::ModsDialogKind::None &&
-        (t.id == Id::DialogConfirm || t.id == Id::DialogCancel)) {
-        events->push_back({Action::NoticeAnswer, t.id == Id::DialogConfirm ? 1 : 0, {}, {}});
+        (t.id == Id::DialogConfirm || t.id == Id::DialogCancel || t.id == Id::DialogExtra)) {
+        events->push_back({Action::NoticeAnswer,
+                           t.id == Id::DialogExtra ? 2 : t.id == Id::DialogConfirm ? 1 : 0, {}, {}});
         model.notice = {}; // until the host's next
         return;
     }
@@ -1016,8 +1018,11 @@ void Panel::LogPlaces() {
         if (const std::string own = edit_controls.PlaceName(h.t, model); !own.empty()) {
             name = own; // "Chip Cross", "Device Frame Controllers"
         } else if (model.notice.kind != Menu::ModsDialogKind::None &&
-                   (h.t.id == Id::DialogConfirm || h.t.id == Id::DialogCancel)) {
-            name = h.t.id == Id::DialogConfirm ? model.notice.confirm : model.notice.cancel;
+                   (h.t.id == Id::DialogConfirm || h.t.id == Id::DialogCancel ||
+                    h.t.id == Id::DialogExtra)) {
+            name = h.t.id == Id::DialogConfirm  ? model.notice.confirm
+                   : h.t.id == Id::DialogCancel ? model.notice.cancel
+                                                : model.notice.extra;
         } else if (h.t.id == Id::Slot) {
             name = "Slot " + std::to_string(h.t.index);
         } else if (h.t.id == Id::ZipEntry && h.t.index >= 0 && // PSXR next-files: by their names

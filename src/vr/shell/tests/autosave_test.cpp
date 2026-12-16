@@ -115,6 +115,18 @@ void TestScheduler() {
     CHECK(s.Blocked(Reason::MenuOpen, 400'000, g) == "the game is not running");
     g.loading_state = true;
     CHECK(s.Blocked(Reason::Quit, 400'000, g) == "a state is being saved or loaded");
+    // PSXR next-memory: Azahar's memwarn: almost at the memory limit, none of them (a save state
+    // needs its state more for a moment)
+    Gates m;
+    m.game = m.playing = m.frames_recent = true;
+    m.memory_low = true;
+    CHECK(s.Blocked(Reason::Timer, 400'000, m) == "memory is almost full");
+    CHECK(s.Blocked(Reason::MenuOpen, 400'000, m) == "memory is almost full");
+    m.playing = false;
+    m.paused = true; // paused by the memory dialog, then Stop Game
+    CHECK(s.Blocked(Reason::Quit, 400'000, m) == "memory is almost full");
+    m.memory_low = false;
+    CHECK(s.Blocked(Reason::Quit, 400'000, m).empty());
     // Paused time doesn't count; a long gap counts as two seconds
     Scheduler p;
     p.Boot(0);

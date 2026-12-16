@@ -40,6 +40,7 @@
 #define RETRO_VIDEO_VIEWS_STATUS_STEREO (1 << 1)
 #define RETRO_VIDEO_VIEWS_STATUS_HMD (1 << 2)
 #endif
+#include "vr_shared/common/transient_memory.h" // PSXR next-memory
 #include "vr/libretro/libretro_frontend.h"
 #include "common/cpu_affinity.h" // PSXR next-picture: Use All CPU Cores (vr_shared)
 #include "vr/dynamic_res.h" // PSXR next-rows: Dynamic Resolution
@@ -422,10 +423,17 @@ private:
 	static inline std::vector<std::function<void()>> s_held;
 };
 
+// PSXR next-memory: about what a PS2 state holds while it is zipped and written (ARMSX2's states
+// are about 71 MB: libretro_core.cpp LoadState)
+constexpr u64 kPs2StateBytes = 72ull << 20;
+
 struct SaveAnswer
 {
 	VR::CoreCommandResult result;
 	VR::CoreControl::Done done;
+	// PSXR next-memory: Azahar's savemem: left out of the memory watch's rules until PCSX2 lets go
+	// of the state (the answer goes then)
+	Common::TransientMemory::Hold hold{kPs2StateBytes};
 	SaveAnswer(VR::CoreCommandResult r, VR::CoreControl::Done d) : result(std::move(r)), done(std::move(d)) {}
 	SaveAnswer(const SaveAnswer&) = delete;
 	SaveAnswer& operator=(const SaveAnswer&) = delete;

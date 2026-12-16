@@ -98,6 +98,9 @@ struct Gates {
     bool paused = false;        ///< it is paused (the VR menu, the desktop's Pause)
     bool frames_recent = false; ///< it made a frame in the last second
     bool loading_state = false; ///< a state is being saved or loaded
+    /// PSXR next-memory: Azahar's memwarn: almost at the memory limit (frame_xr/mem_watch.h
+    /// Critical): writing a save state needs its state more for a moment and could get PSXR closed
+    bool memory_low = false;
 };
 
 /// Azahar's Scheduler: when an autosave may happen, and why not ("" it may).
