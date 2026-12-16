@@ -46,7 +46,10 @@ ROOT_FILE = "frame_xr/menu/tab_menu.cpp"
 # GPLv3 one, with the common/common_types.h it includes) and their reader (vis/model_file.cpp),
 # src/vr/vis's psxr_vr_models; their drawing's rules (vis/model_plane.h: Controllers in Front,
 # the occluders, the eye planes) and shaders (vis/model_shaders.h), which src/vr/vis's
-# controller pass uses. Outside frame_xr/ nothing is followed, so both halves are named.
+# controller pass uses. PSXR next-files: the game keyboard's content and drawing
+# (menu/swkbd_model.*, swkbd_view.*), which PSXR's keyboard over the menu shows (Search, Add Cheat:
+# src/vr/shared_menu/menu_keyboard.cpp), and Add Cheat's name check and toast text
+# (menu/cheat_entry.*). Outside frame_xr/ nothing is followed, so both halves are named.
 EXTRA_SOURCES = ["frame_xr/menu/gba_drawing.cpp", "frame_xr/menu/cover_art.cpp",
                  "frame_xr/vis/stats_rows.cpp", "frame_xr/vis/panel_art.cpp",
                  "frame_xr/vis/stats_place.cpp", "frame_xr/input/flat_vr_hold.h",
@@ -58,7 +61,9 @@ EXTRA_SOURCES = ["frame_xr/menu/gba_drawing.cpp", "frame_xr/menu/cover_art.cpp",
                  # setting on change; menu_settings.cpp's row, pcsx2-qt QtHost.cpp and PsxrDesktop).
                  "common/cpu_affinity.cpp", "common/cpu_affinity.h",
                  # PSXR next-picture: Black Frame Insertion's scheduler (session.cpp; std only).
-                 "frame_xr/motion_clarity.h"]
+                 "frame_xr/motion_clarity.h",
+                 # PSXR next-files: the cheat keyboard and Add Cheat's boxes.
+                 "frame_xr/menu/swkbd_view.cpp", "frame_xr/menu/cheat_entry.cpp"]
 # The host's own versions (they name a host's consoles, product and settings; Azahar's log, its
 # Windows strings and its art folder). Not copied, and their own includes not followed.
 HOST_HEADERS = {

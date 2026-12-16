@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -19,16 +20,21 @@
 #include <rapidjson/prettywriter.h>
 #include <rapidjson/stringbuffer.h>
 
+#include "frame_xr/menu/cheat_entry.h"
 #include "frame_xr/menu/mods_tab.h"
+#include "vr/framegen/dll_files.h"
+#include "vr/post/shader_files.h"
 #include "vr/libretro/libretro_frontend.h"
 #include "vr/log.h"
 #include "vr/mods/archive.h"
 #include "vr/mods/chd_disc.h"
+#include "vr/mods/cheat_codes.h"
 #include "vr/mods/cheat_db.h"
 #include "vr/mods/disc_patch.h"
 #include "vr/mods/http.h"
 #include "vr/mods/mods_bus.h"
 #include "vr/mods/mods_util.h"
+#include "vr/mods/preload_budget.h"
 #include "vr/mods/textures.h"
 
 namespace PSXR::VR::Mods {
@@ -127,6 +133,7 @@ struct GameState {
     std::set<std::string> cheats_on; ///< "c:<catalogue id>", "d:<name>"
     std::map<std::string, Installed> mods;
     int custom_textures = -1;
+    int preload = -1; ///< PSXR next-files: Azahar's Preload (-1 never set: off)
 };
 
 std::string StatePath(const std::string& data_dir, const std::string& key) {
@@ -187,6 +194,9 @@ GameState LoadState(const std::string& path) {
     if (d.HasMember("custom_textures") && d["custom_textures"].IsInt()) {
         s.custom_textures = d["custom_textures"].GetInt();
     }
+    if (d.HasMember("preload") && d["preload"].IsInt()) {
+        s.preload = d["preload"].GetInt();
+    }
     return s;
 }
 
@@ -239,6 +249,8 @@ bool SaveState(const std::string& path, const GameState& s) {
     w.EndObject();
     w.Key("custom_textures");
     w.Int(s.custom_textures);
+    w.Key("preload");
+    w.Int(s.preload);
     w.EndObject();
     std::error_code ec;
     fs::create_directories(fs::path(path).parent_path(), ec);
@@ -309,6 +321,163 @@ std::string JoinLines(const std::vector<std::string>& lines) {
 /// "https://github.com/..." links aren't opened by PSXR (no browser on the menu yet): no link.
 std::string NoLink(const std::string&) {
     return {};
+}
+
+// ---- PSXR next-files: Install from Zip's browser (Azahar's frame_mods.cpp) -----------------
+
+std::string HomeDir() {
+    const char* home = std::getenv("HOME");
+    return home && *home ? fs::path(home).lexically_normal().string() : std::string{};
+}
+
+/// "~/Downloads/Packs" for a folder under the home folder.
+std::string FolderText(const std::string& folder) {
+    const std::string home = HomeDir();
+    if (!home.empty() && folder == home) {
+        return "~";
+    }
+    if (!home.empty() && folder.rfind(home + "/", 0) == 0) {
+        return "~" + folder.substr(home.size());
+    }
+    return folder;
+}
+
+bool IsDirPath(const std::string& p) {
+    std::error_code ec;
+    return !p.empty() && fs::is_directory(p, ec);
+}
+
+/// Downloads, Documents, Home where they are (Qt's standard places in Azahar).
+std::vector<Menu::ZipChip> QuickFolders() {
+    std::vector<Menu::ZipChip> chips;
+#if defined(__ANDROID__)
+    const std::string home;
+    const std::string downloads = "/sdcard/Download", documents = "/sdcard/Documents";
+#else
+    const std::string home = HomeDir();
+    const std::string downloads = home.empty() ? "" : home + "/Downloads";
+    const std::string documents = home.empty() ? "" : home + "/Documents";
+#endif
+    for (const auto& [label, path] : {std::pair<const char*, std::string>{"Downloads", downloads},
+                                      {"Documents", documents},
+                                      {"Home", home}}) {
+        if (IsDirPath(path)) {
+            chips.push_back({label, path});
+        }
+    }
+    return chips;
+}
+
+bool EndsWithNoCase(const std::string& name, std::string_view e) {
+    std::string l = name;
+    std::transform(l.begin(), l.end(), l.begin(), [](unsigned char c) { return std::tolower(c); });
+    return l.size() > e.size() && l.compare(l.size() - e.size(), e.size(), e) == 0;
+}
+
+bool IsArchiveName(const std::string& name) {
+    return EndsWithNoCase(name, ".zip") || EndsWithNoCase(name, ".7z");
+}
+
+/// PSXR: a cheat file in the consoles' forms (Azahar's .txt; libretro's .cht; PCSX2's .pnach).
+bool IsCheatFileName(const std::string& name) {
+    return EndsWithNoCase(name, ".txt") || EndsWithNoCase(name, ".cht") || EndsWithNoCase(name, ".pnach");
+}
+
+bool IsShaderFileName(const std::string& name) {
+    return EndsWithNoCase(name, ".slang") || EndsWithNoCase(name, ".slangp");
+}
+
+bool IsDllFileName(const std::string& name) {
+    return EndsWithNoCase(name, ".dll");
+}
+
+/// Lossless Scaling's folder where there is one: of the places Frame Generation looks for the DLL
+/// (dll_files.h: Steam's libraries, PSXR_LSFG_DLL's), the first one named so.
+std::string LosslessScalingFolder() {
+    for (const std::string& dll : FrameGen::CandidatePaths()) {
+        const fs::path folder = fs::path(dll).parent_path();
+        if (folder.filename() == "Lossless Scaling" && IsDirPath(folder.string())) {
+            return folder.lexically_normal().string();
+        }
+    }
+    return {};
+}
+
+struct Listing {
+    bool ok = false;
+    std::vector<Menu::ZipEntry> entries;
+};
+
+/// The folder's subfolders and the files the target takes (hidden ones left out), folders first,
+/// by name, at most 1000.
+Listing ListFolder(const std::string& folder, Menu::ZipTarget target) {
+    constexpr std::size_t kMax = 1000;
+    Listing out;
+    std::error_code ec;
+    fs::directory_iterator it(folder, fs::directory_options::skip_permission_denied, ec);
+    if (ec) {
+        return out;
+    }
+    out.ok = true;
+    std::vector<Menu::ZipEntry> folders, files;
+    for (fs::directory_iterator end; !ec && it != end && folders.size() + files.size() < kMax;
+         it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (name.empty() || name[0] == '.') {
+            continue;
+        }
+        std::error_code e2;
+        const bool takes =
+            target == Menu::ZipTarget::LosslessDll ? IsDllFileName(name)
+            : target == Menu::ZipTarget::Shaders   ? IsShaderFileName(name)
+            : target == Menu::ZipTarget::Cheats    ? IsArchiveName(name) || IsCheatFileName(name)
+                                                   : IsArchiveName(name);
+        if (it->is_directory(e2)) {
+            folders.push_back({name, true, {}});
+        } else if (it->is_regular_file(e2) && takes) {
+            const auto size = it->file_size(e2);
+            files.push_back({name, false, e2 ? std::string{} : Tex::SizeText(size)});
+        }
+    }
+    const auto by_name = [](const Menu::ZipEntry& a, const Menu::ZipEntry& b) {
+        const auto lower = [](std::string t) {
+            std::transform(t.begin(), t.end(), t.begin(), [](unsigned char c) { return std::tolower(c); });
+            return t;
+        };
+        return lower(a.name) < lower(b.name);
+    };
+    std::sort(folders.begin(), folders.end(), by_name);
+    std::sort(files.begin(), files.end(), by_name);
+    out.entries = std::move(folders);
+    out.entries.insert(out.entries.end(), files.begin(), files.end());
+    return out;
+}
+
+/// Azahar's Zip::ShortError: an archive error in a few words for the page.
+std::string ShortError(const std::string& e) {
+    const auto has = [&](std::string_view needle) { return e.find(needle) != std::string::npos; };
+    if (has("not a zip, 7z or rar")) {
+        return "Not a Zip or 7z File";
+    }
+    if (has("free space") || has("Not enough")) {
+        return "Not Enough Space";
+    }
+    if (has("unsafe") || has("links or special")) {
+        return "Unsafe Archive";
+    }
+    if (has("too large")) {
+        return "Too Large";
+    }
+    if (has("Cannot read")) {
+        return "Can't Read the File";
+    }
+    if (has("not supported") || has("Unsupported")) {
+        return "Unsupported Archive";
+    }
+    if (has("No textures")) {
+        return "No Textures Found";
+    }
+    return "Bad Archive";
 }
 
 // ---- The service ---------------------------------------------------------------------------
@@ -394,9 +563,12 @@ private:
                 seen_serial = serial;
                 StartGame(g);
             }
-            if (restarted.exchange(false) && tex_needs_restart) {
-                VR_LOG_INFO("mods: the game started again: the texture change is in");
-                tex_needs_restart = false; // Azahar's snackbar goes with the next start
+            if (restarted.exchange(false)) {
+                verdict_key.clear(); // Preload: the room is looked at again for the new start
+                if (tex_needs_restart) {
+                    VR_LOG_INFO("mods: the game started again: the texture change is in");
+                    tex_needs_restart = false; // Azahar's snackbar goes with the next start
+                }
             }
             for (Request& r : TheBus().Take()) {
                 Handle(r);
@@ -407,7 +579,8 @@ private:
     }
 
     bool Polling() const {
-        return tex_downloading || installing.load() || cheats_state == Menu::DownloadState::Downloading;
+        return tex_downloading || installing.load() || cheats_state == Menu::DownloadState::Downloading ||
+               lossless_importing;
     }
 
     void StartGame(const Game& g) {
@@ -428,8 +601,14 @@ private:
         mods_dialog = {};
         tex_dialog = {};
         pending_pack.clear();
+        pending_preload = false;
+        verdict_key.clear();
         tex_shown = false;
         tex_needs_restart = false;
+        if (zip.target != Menu::ZipTarget::Shaders && zip.target != Menu::ZipTarget::LosslessDll) {
+            zip = {}; // PSXR next-files: another game: its page goes (Azahar's tid checks)
+            zip_question = ZipQuestion::None;
+        }
         offers.clear();
         install_failed.clear();
         install_error.clear();
@@ -969,9 +1148,358 @@ private:
         ListOffers();
     }
 
+    // ---- PSXR next-files: Add Cheat (Azahar's FrameCheats::StoreCheat) ----
+    /// The cheat goes into the running game's list, on (typed in to be used); a name the list has
+    /// gets a number after it (PSXR keeps a cheat's switch by its name).
+    void AddCheat(const std::string& text) {
+        const std::size_t nl = text.find('\n');
+        if (nl == std::string::npos) {
+            return;
+        }
+        std::string name = text.substr(0, nl);
+        while (!name.empty() && (name.front() == ' ' || name.back() == ' ')) {
+            name = name.front() == ' ' ? name.substr(1) : name.substr(0, name.size() - 1);
+        }
+        std::string code;
+        if (!Menu::CheckCheatName(name).empty() ||
+            !Codes::NormalizeTyped(text.substr(nl + 1), cur.console, code).empty()) {
+            return;
+        }
+        std::set<std::string> names;
+        for (const CheatRef& c : Cheats()) {
+            names.insert(c.name);
+        }
+        const std::string base = name;
+        for (int n = 2; names.count(name) != 0 && n < 1000; ++n) {
+            name = base + " (" + std::to_string(n) + ")";
+        }
+        state.downloaded.push_back({name, code, ""});
+        state.cheats_on.insert("d:" + name);
+        SaveState(state_path, state);
+        VR_LOG_INFO("mods: cheat added (%zu lines): \"%s\"",
+                    static_cast<std::size_t>(std::count(code.begin(), code.end(), '\n') + 1), name.c_str());
+        PublishWanted();
+        TheBus().Toast(Menu::CheatsAddedText(1));
+    }
+
+    // ---- PSXR next-files: Install from Zip (Azahar's FrameMods::ZipStart ... ZipCheats) ----
+    void ZipStart(int target, bool per_game, const std::string& current_shader) {
+        if (zip.working || target < 0 || target > static_cast<int>(Menu::ZipTarget::LosslessDll) ||
+            target == static_cast<int>(Menu::ZipTarget::Hand)) {
+            return;
+        }
+        zip = {};
+        zip_question = ZipQuestion::None;
+        zip.target = static_cast<Menu::ZipTarget>(target);
+        zip_per_game = per_game;
+        zip.chips = QuickFolders();
+        std::string start = zip_folder;
+        if (zip.target == Menu::ZipTarget::Shaders) {
+            const auto folders = Post::ShaderFolders();
+            if (!folders.empty()) {
+                std::error_code ec;
+                fs::create_directories(folders.front(), ec);
+                const std::string sdir = folders.front().lexically_normal().string();
+                zip.chips.insert(zip.chips.begin(), {"Shaders", sdir});
+                const fs::path cur_file = Post::ResolveCustomShader(current_shader);
+                start = !cur_file.empty() && IsDirPath(cur_file.parent_path().string())
+                            ? cur_file.parent_path().lexically_normal().string()
+                            : sdir;
+            }
+        }
+        if (zip.target == Menu::ZipTarget::LosslessDll) { // Steam's Lossless Scaling first
+            const std::string lossless = LosslessScalingFolder();
+            if (!lossless.empty()) {
+                zip.chips.insert(zip.chips.begin(), {"Lossless Scaling", lossless});
+                start = lossless;
+            }
+        }
+        if (!IsDirPath(start)) {
+            start = zip.chips.empty() ? std::string("/") : zip.chips.front().path; // Downloads
+        }
+        VR_LOG_INFO("mods: zip: browser opened");
+        zip.open = true;
+        zip.browse = true;
+        ZipBrowse(start);
+    }
+
+    void ZipBrowse(const std::string& folder_in) {
+        if (!zip.open || folder_in.empty() || !fs::path(folder_in).is_absolute()) {
+            return;
+        }
+        std::string folder = fs::path(folder_in).lexically_normal().string();
+        while (folder.size() > 1 && folder.back() == '/') {
+            folder.pop_back();
+        }
+        zip.folder = folder;
+        zip.folder_text = FolderText(folder);
+        zip.can_go_up = folder != "/";
+        zip.error.clear();
+        const Listing listing = ListFolder(folder, zip.target); // quick: a folder, 1000 at most
+        zip.loading = false;
+        zip.entries = listing.entries;
+        if (listing.ok) {
+            zip_folder = folder;
+        } else {
+            zip.error = "Can't Open the Folder";
+        }
+        VR_LOG_INFO("mods: zip: %s: %zu entries%s", zip.folder_text.c_str(), zip.entries.size(),
+                    listing.ok ? "" : " (can't open)");
+    }
+
+    void ZipPick(const std::string& path) {
+        if (!zip.open || zip.working || path.empty()) {
+            return;
+        }
+        switch (zip.target) {
+        case Menu::ZipTarget::Cheats:
+            return ZipCheats(path);
+        case Menu::ZipTarget::Shaders:
+            return ZipShader(path);
+        case Menu::ZipTarget::LosslessDll:
+            return ZipLosslessDll(path);
+        case Menu::ZipTarget::Textures:
+        case Menu::ZipTarget::Mods:
+            return ZipPack(path, false);
+        default:
+            return;
+        }
+    }
+
+    void ZipFail(const std::string& error) {
+        zip.working = false;
+        zip.error = error;
+    }
+
+    void ZipDoneClose() {
+        zip.working = false;
+        zip.open = false;
+        zip.error.clear();
+        zip.file.clear();
+    }
+
+    /// Install from Zip on Download Packs or Install Mods: PSXR's archives are texture packs (its
+    /// mods are the catalogue's codes, settings and disc patches); one for the running game.
+    void ZipPack(const std::string& path, bool replace) {
+        const auto place = PlaceOf();
+        zip.working = true;
+        zip.phase = replace ? "Installing" : "Unpacking";
+        zip.file = fs::path(path).filename().string();
+        zip.error.clear();
+        zip.choices.clear();
+        if (!place || cur.console.empty()) {
+            return ZipFail("Choose a Game First");
+        }
+        Publish();
+        VR_LOG_INFO("mods: zip: unpacking %s", zip.file.c_str());
+        const Tex::LocalInstall out = Tex::InstallLocalPack(path, *place, Tex::StyleOf(EmulatorOf(cur.console)), replace);
+        switch (out.result) {
+        case Tex::LocalInstall::Result::Ok:
+            VR_LOG_INFO("mods: zip: installed %s", out.folder.c_str());
+            ZipDoneClose();
+            packs_changed++;
+            RefreshPacks();
+            TheBus().Toast("Texture Pack Installed");
+            return;
+        case Tex::LocalInstall::Result::Conflict:
+            // Never replaced silently: ask
+            VR_LOG_INFO("mods: zip: %s conflicts with %s", zip.file.c_str(), out.name.c_str());
+            zip.working = false;
+            zip_question = ZipQuestion::ReplacePack;
+            zip_pending = path;
+            zip.dialog = {Menu::ModsDialogKind::Replace, zip.file, out.name};
+            return;
+        case Tex::LocalInstall::Result::Error:
+            VR_LOG_WARNING("mods: zip: %s not installed: %s", zip.file.c_str(), out.error.c_str());
+            return ZipFail(out.error == "No textures found"
+                               ? std::string(zip.target == Menu::ZipTarget::Mods ? "Not a Texture Pack or Mod"
+                                                                                 : "No Textures Found")
+                               : ShortError(out.error));
+        }
+    }
+
+    void ZipAnswer(bool yes) {
+        const ZipQuestion q = std::exchange(zip_question, ZipQuestion::None);
+        zip.dialog = {};
+        if (q == ZipQuestion::ReplacePack && yes && !zip_pending.empty()) {
+            ZipPack(std::exchange(zip_pending, {}), true);
+            return;
+        }
+        zip_pending.clear(); // Cancel: nothing changes
+    }
+
+    void ZipShader(const std::string& path) {
+        TheBus().PickShader({path, zip_per_game}); // the shell keeps it (vr_shell.cpp)
+        ZipDoneClose();
+        const std::string fname = fs::path(path).filename().string();
+        VR_LOG_INFO("mods: custom shader selected: %s", path.c_str());
+        TheBus().Toast("Shader: " + fname, false);
+    }
+
+    // Import Lossless.dll: checked and copied off this thread (dll_files.h), then the page closes
+    // and a toast says how it went.
+    void ZipLosslessDll(const std::string& path) {
+        if (lossless_importing) {
+            return;
+        }
+        lossless_importing = true;
+        lossless_file = path;
+        VR_LOG_INFO("mods: zip: Lossless.dll picked");
+        FrameGen::ImportLosslessDllAsync(path);
+    }
+
+    void PollLosslessImport() {
+        if (!lossless_importing) {
+            return;
+        }
+        bool done = false;
+        const FrameGen::LosslessImport result = FrameGen::LastImport(&done);
+        if (!done) {
+            return;
+        }
+        lossless_importing = false;
+        const bool ok = result == FrameGen::LosslessImport::Imported;
+        VR_LOG_INFO("mods: zip: Lossless.dll import: %s", FrameGen::LosslessImportToast(result));
+        if (ok) {
+            zip.open = false;
+            zip.file.clear();
+            zip.error.clear();
+        } else { // the page stays, saying why
+            zip.file = fs::path(lossless_file).filename().string();
+            zip.error = FrameGen::LosslessImportToast(result);
+        }
+        TheBus().Toast(FrameGen::LosslessImportToast(result), !ok);
+    }
+
+    /// Install Cheat File: a cheat file is read as it is; an archive unpacked and its cheat file
+    /// taken. The cheats whose names the game's list does not have yet are added, off.
+    void ZipCheats(const std::string& path) {
+        if (cur.console.empty()) {
+            return;
+        }
+        zip.working = true;
+        zip.phase = IsCheatFileName(path) ? "Reading" : "Unpacking";
+        zip.file = fs::path(path).filename().string();
+        zip.error.clear();
+        zip.choices.clear();
+        Publish();
+        VR_LOG_INFO("mods: zip: cheat file %s", zip.file.c_str());
+        constexpr std::uintmax_t kMaxText = 4u << 20;
+        std::string text, name, error;
+        const auto read_text = [&](const fs::path& p) {
+            std::error_code ec;
+            const auto size = fs::file_size(p, ec);
+            if (ec || size > kMaxText) {
+                error = ec ? "Can't Read the File" : "File Too Large";
+                return;
+            }
+            const auto bytes = ReadFile(p.string(), kMaxText);
+            if (!bytes) {
+                error = "Can't Read the File";
+                return;
+            }
+            text = *bytes;
+            name = p.stem().string();
+        };
+        if (IsCheatFileName(path)) {
+            read_text(path);
+        } else {
+            const fs::path work = fs::path(config.data_dir) / "cache" / ".cheats.x";
+            std::error_code ec;
+            fs::remove_all(work, ec);
+            const std::string err = Archive::Extract(path, work.string(), 64ull << 20, nullptr, nullptr);
+            if (!err.empty()) {
+                error = ShortError(err);
+            } else {
+                // The cheat file: the only one, else one named for the game's serial, else the first
+                std::vector<fs::path> found;
+                for (fs::recursive_directory_iterator it(work, ec), end; !ec && it != end; it.increment(ec)) {
+                    if (it->is_regular_file(ec) && IsCheatFileName(it->path().filename().string())) {
+                        found.push_back(it->path());
+                    }
+                }
+                std::sort(found.begin(), found.end());
+                fs::path pick;
+                for (const fs::path& f : found) {
+                    if (!cur_serial.empty() && f.stem().string().find(cur_serial) != std::string::npos) {
+                        pick = f;
+                    }
+                }
+                if (pick.empty() && !found.empty()) {
+                    pick = found.front();
+                }
+                if (pick.empty()) {
+                    error = "No Cheat File in the Zip";
+                } else {
+                    read_text(pick);
+                    name = fs::path(path).stem().string(); // the zip's name for a plain list
+                }
+            }
+            fs::remove_all(work, ec);
+        }
+        if (!error.empty()) {
+            VR_LOG_INFO("mods: zip: %s: %s", zip.file.c_str(), error.c_str());
+            return ZipFail(error);
+        }
+        std::vector<Codes::FileCheat> parsed;
+        int skipped = 0;
+        if (Codes::IsChtText(text) && (cur.console == "PS1" || cur.console == "PSP")) {
+            const CheatDb::ChtParse cht =
+                CheatDb::ParseCht(text, cur.console == "PSP" ? CheatDb::System::Psp : CheatDb::System::Ps1);
+            for (const CheatDb::Cheat& c : cht.cheats) {
+                parsed.push_back({c.name, c.code});
+            }
+            skipped = cht.skipped;
+        } else {
+            const Codes::FileCheats f = Codes::ParseCheatFile(text, cur.console, name);
+            parsed = f.cheats;
+            skipped = f.skipped;
+        }
+        if (parsed.empty()) {
+            return ZipFail("No Cheats in This File");
+        }
+        std::set<std::string> names;
+        for (const CheatRef& c : Cheats()) {
+            names.insert(c.name);
+        }
+        int added = 0;
+        for (const Codes::FileCheat& c : parsed) {
+            if (!names.insert(c.name).second) {
+                continue; // the game has it already
+            }
+            state.downloaded.push_back({c.name, c.code, ""});
+            added++;
+        }
+        if (added > 0) {
+            SaveState(state_path, state);
+        }
+        VR_LOG_INFO("mods: zip: %d cheats added from %s (%d skipped)", added, zip.file.c_str(), skipped);
+        ZipDoneClose();
+        TheBus().Toast(Menu::CheatsAddedText(added));
+    }
+
     // ---- What the menu sent ----
     void Handle(const Request& r) {
         VR_LOG_INFO("mods: %s %s %d", CommandName(r.command), r.text.c_str(), r.value);
+        switch (r.command) { // PSXR next-files: Install from Zip (Graphics' shader and DLL: no game)
+        case Command::InstallFromZip:
+            return ZipStart(r.value & 0xff, (r.value & kZipPerGame) != 0, r.text);
+        case Command::ZipBrowse:
+            return ZipBrowse(r.text);
+        case Command::ZipPick:
+            return ZipPick(r.text);
+        case Command::ZipChoose:
+            return; // PSXR's archives are for the running game: no choice of game
+        case Command::ZipDialog:
+            return ZipAnswer(r.value != 0);
+        case Command::ZipClose:
+            if (!zip.working) {
+                zip = {};
+            }
+            return;
+        default:
+            break;
+        }
         if (cur.console.empty()) {
             return;
         }
@@ -1015,6 +1543,7 @@ private:
                 if (p.size > 1000000000ull) { // Azahar's: a big one asks first
                     pending_pack = p.id;
                     pending_delete.clear();
+                    pending_preload = false;
                     tex_dialog = {Menu::ModsDialogKind::BigDownload, p.name, Tex::SizeText(p.size)};
                 } else {
                     StartPack(p.id);
@@ -1029,6 +1558,7 @@ private:
                 if (p.id == r.text && p.managed) {
                     pending_delete = p.id;
                     pending_pack.clear();
+                    pending_preload = false;
                     tex_dialog = {Menu::ModsDialogKind::DeletePack, p.name,
                                   Menu::DeletePackBody({})};
                 }
@@ -1040,14 +1570,26 @@ private:
         case Command::TexturesDialog: {
             const std::string pack = std::exchange(pending_pack, {});
             const std::string del = std::exchange(pending_delete, {});
+            const bool preload = std::exchange(pending_preload, false);
             tex_dialog = {};
             if (r.value != 0 && !pack.empty()) {
                 StartPack(pack);
             } else if (r.value != 0 && !del.empty()) {
                 DeletePackNow(del);
+            } else if (preload) {
+                VR_LOG_INFO("mods: Preload Textures?: %s", r.value != 0 ? "Turn On" : "Cancel");
+                if (r.value != 0) {
+                    SetPreload(true);
+                }
             }
             break;
         }
+        case Command::AskPreload:
+            AskPreload();
+            break;
+        case Command::Preload:
+            SetPreload(r.value != 0);
+            break;
         case Command::CustomTextures:
             state.custom_textures = r.value != 0 ? 1 : 0;
             SaveState(state_path, state);
@@ -1056,11 +1598,17 @@ private:
             break;
         case Command::OpenUrl:
             break; // no link is shown (NoLink)
+        case Command::AddCheat:
+            AddCheat(r.text);
+            break;
+        default:
+            break;
         }
     }
 
     void Poll() {
         PollPack();
+        PollLosslessImport();
     }
 
     // ---- The model ----
@@ -1082,6 +1630,7 @@ private:
             FillMods(m.mods);
             FillTextures(m.textures);
         }
+        m.zip = zip; // PSXR next-files: Install from Zip's page (with a game or, for Graphics, without)
         TheBus().Publish(m, caps);
     }
 
@@ -1172,6 +1721,7 @@ private:
             t.packs.push_back(std::move(item));
         }
         t.custom_textures = state.custom_textures == 1;
+        t.preload = state.preload == 1;
         t.needs_restart = tex_needs_restart;
         t.downloading = tex_downloading;
         t.dialog = tex_dialog;
@@ -1219,6 +1769,129 @@ private:
         }
     }
 
+    // ---- PSXR next-files: Azahar's Preload (its memguard, preload_budget.h) ----
+
+    /// The running game's pack as a preload holds it (Azahar's PreloadEstimate): each image's
+    /// FileCost, a PNG decoded to RGBA8 by its header, a compressed file as it is on disk. The
+    /// folder the core reads (Place::Load), the dump folders left out. nullopt: no pack there.
+    std::optional<uint64_t> PackEstimate() {
+        const auto place = PlaceOf();
+        if (!place) {
+            return std::nullopt;
+        }
+        const std::string key = place->Load() + "#" + std::to_string(packs_changed);
+        if (key == estimate_key) {
+            return estimate;
+        }
+        estimate_key = key;
+        estimate.reset();
+        std::error_code ec;
+        uint64_t total = 0;
+        size_t files = 0;
+        const auto opts = fs::directory_options::follow_directory_symlink |
+                          fs::directory_options::skip_permission_denied;
+        fs::recursive_directory_iterator it(place->Load(), opts, ec);
+        for (const fs::recursive_directory_iterator end; !ec && it != end; it.increment(ec)) {
+            const fs::path& p = it->path();
+            if (it->is_directory(ec)) {
+                const std::string name = Lower(p.filename().string());
+                if (name == "dumps" || name == "dump" || name == "new") {
+                    it.disable_recursion_pending();
+                }
+                continue;
+            }
+            const std::string ext = Lower(p.extension().string());
+            const bool decoded = ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" ||
+                                 ext == ".bmp" || ext == ".tga";
+            const bool packed = ext == ".dds" || ext == ".ktx" || ext == ".ktx2" || ext == ".astc" ||
+                                ext == ".zim";
+            if (!decoded && !packed) {
+                continue;
+            }
+            std::error_code size_ec;
+            const uint64_t size = it->file_size(size_ec);
+            if (size_ec) {
+                continue;
+            }
+            uint32_t width = 0, height = 0;
+            if (ext == ".png") {
+                std::ifstream f(p, std::ios::binary);
+                uint8_t head[24] = {};
+                if (f.read(reinterpret_cast<char*>(head), sizeof(head))) {
+                    PreloadBudget::ParsePngSize(head, width, height);
+                }
+            }
+            total += PreloadBudget::FileCost(decoded, size, width, height);
+            ++files;
+        }
+        if (files > 0) {
+            estimate = total;
+        }
+        VR_LOG_INFO("mods: preload estimate: %zu files, %s in %s", files,
+                    PreloadBudget::GbText(static_cast<int64_t>(total)).c_str(), place->Load().c_str());
+        return estimate;
+    }
+
+    /// Azahar's ShouldPreload with this moment's room (nullopt: no pack). No: "Texture Pack Too Large
+    /// to Preload", once for the pack (the core then loads as needed).
+    std::optional<bool> PreloadFits() {
+        namespace PB = PreloadBudget;
+        const auto need = PackEstimate();
+        if (!need) {
+            preload_refused.clear();
+            return std::nullopt; // no pack: nothing to hold
+        }
+        if (verdict_key == estimate_key) {
+            return verdict;
+        }
+        verdict_key = estimate_key;
+        const PB::Room room = PB::ReadRoom();
+        const uint64_t reserve = PB::ReserveFromEnv();
+        verdict = PB::ShouldPreload(*need, room, reserve);
+        if (verdict) {
+            preload_refused.clear();
+            return true;
+        }
+        if (preload_refused != estimate_key) {
+            preload_refused = estimate_key;
+            VR_LOG_INFO("mods: preload refused: the pack %s, the budget %s",
+                        PB::GbText(static_cast<int64_t>(*need)).c_str(),
+                        PB::GbText(PB::Budget(room, reserve)).c_str());
+            TheBus().Toast(PB::kTooLargeToast);
+        }
+        return false;
+    }
+
+    /// Turning Preload on asks first, with the numbers (Azahar's AskPreload).
+    void AskPreload() {
+        if (tex_dialog.kind != Menu::ModsDialogKind::None) {
+            return; // another question is open
+        }
+        namespace PB = PreloadBudget;
+        const PB::ConfirmText t =
+            PB::MakeConfirmText(PB::Summarize(PackEstimate(), PB::ReadRoom(), PB::ReserveFromEnv()));
+        pending_pack.clear();
+        pending_delete.clear();
+        pending_preload = true;
+        tex_dialog = {Menu::ModsDialogKind::Preload, t.body, t.status_text};
+        tex_dialog.rows = t.rows;
+        tex_dialog.status = static_cast<int>(t.status);
+        tex_dialog.title = t.title;
+        std::string rows;
+        for (const auto& [label, value] : t.rows) {
+            rows += (rows.empty() ? "" : ", ") + label + " " + value;
+        }
+        VR_LOG_INFO("mods: %s %s; %s", t.title.c_str(), rows.c_str(), t.status_text.c_str());
+    }
+
+    void SetPreload(bool on) {
+        state.preload = on ? 1 : 0;
+        verdict_key.clear();
+        SaveState(state_path, state);
+        VR_LOG_INFO("mods: Preload %s", on ? "on" : "off");
+        PublishWanted();
+    }
+
     // ---- What reaches the game ----
     void PublishWanted() {
         Wanted w;
@@ -1248,6 +1921,14 @@ private:
             }
             w.custom_textures = state.custom_textures;
             w.packs = packs_changed;
+            // PSXR next-files: Azahar's Preload, only while the pack fits now (preload_budget.h)
+            // (no pack in use: left as it is, so a switch of packs doesn't turn it on in between)
+            if (state.preload == 1) {
+                const std::optional<bool> fits = PreloadFits();
+                w.preload = !fits ? -1 : *fits ? 1 : 0;
+            } else if (state.preload == 0) {
+                w.preload = 0;
+            }
         }
         std::function<void(const Wanted&)> sink;
         {
@@ -1255,7 +1936,7 @@ private:
             const uint64_t gen = wanted.generation;
             const bool same = w.console == wanted.console && w.key == wanted.key &&
                               w.codes == wanted.codes && w.custom_textures == wanted.custom_textures &&
-                              w.packs == wanted.packs &&
+                              w.packs == wanted.packs && w.preload == wanted.preload &&
                               w.settings.size() == wanted.settings.size() &&
                               std::equal(w.settings.begin(), w.settings.end(), wanted.settings.begin(),
                                          [](const Catalog::Setting& a, const Catalog::Setting& b) {
@@ -1290,6 +1971,15 @@ private:
     std::thread thread;
 
     // The thread's own
+    // PSXR next-files: Install from Zip
+    enum class ZipQuestion { None, ReplacePack };
+    Menu::ZipModel zip;
+    std::string zip_folder; ///< the last folder listed, where the next opens
+    bool zip_per_game = false;
+    ZipQuestion zip_question = ZipQuestion::None;
+    std::string zip_pending; ///< the archive the Replace question is for
+    bool lossless_importing = false;
+    std::string lossless_file;
     uint64_t seen_serial = 0;
     Game cur;
     std::string cur_serial;
@@ -1310,6 +2000,16 @@ private:
     bool tex_downloading = false;
     bool tex_shown = false;
     bool tex_needs_restart = false;
+    // PSXR next-files: Azahar's Preload: its question is open; the pack's estimate (Place::Load and
+    // packs_changed it was worked out for); the estimate a toast refused last
+    bool pending_preload = false;
+    std::string estimate_key;
+    std::optional<uint64_t> estimate;
+    std::string preload_refused;
+    // The verdict for a pack, once for each start of the game, pack and Preload turned on: Azahar
+    // decides when the preload starts, and a pack that preloaded is in use, not room, afterwards
+    std::string verdict_key;
+    bool verdict = true;
     std::atomic_bool restarted{false};
     uint64_t packs_changed = 0;
     std::string pack_failed, pack_error;
@@ -1451,6 +2151,12 @@ void LibretroBeforeFrame(Libretro::LibretroCore& core) {
                 }
                 if (w.custom_textures >= 0) {
                     ini = with_textures(w.custom_textures != 0);
+                }
+                // PSXR next-files: Azahar's Preload, DuckStation's Preload Textures (read with the
+                // replacements: at the start, and when they're switched)
+                if (w.preload >= 0) {
+                    ini += std::string(ini.empty() ? "" : ";") +
+                           "TextureReplacements/PreloadTextures=" + (w.preload != 0 ? "true" : "false");
                 }
                 g_libretro.reload_back_on = false;
                 if (repack) {

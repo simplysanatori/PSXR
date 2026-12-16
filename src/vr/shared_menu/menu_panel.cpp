@@ -18,6 +18,10 @@
 #include "frame_xr/menu/games_tab.h"
 #include "frame_xr/menu/md3.h"
 #include "vr/log.h"
+#include "vr/post/post_shaders.h"
+#include "vr/settings_keys.h"
+#include "vr/settings_store.h"
+#include "vr/shared_menu/menu_keyboard.h"
 #include "vr/shared_menu/menu_rows.h"
 #include "vr/shared_menu/menu_mods.h"
 
@@ -34,6 +38,22 @@ constexpr float kTooltipRest = 0.6f;            ///< seconds (Azahar's, owner op
 constexpr const char* kTabNames[] = {"Main",     "Position", "Stats",    "Controls",
                                      "Mods",     "Homebrew", "Settings", "Games"};
 static_assert(std::size(kTabNames) == static_cast<std::size_t>(Menu::Tab::Count));
+
+// PSXR next-files: Azahar's g_games.search (menu_panel.cpp SetGamesSearch): the Games tab's
+// search, set by its keyboard's answer.
+std::mutex g_search_mutex;
+std::string g_search;
+
+void SetGamesSearch(const std::string& text) {
+    std::scoped_lock lock{g_search_mutex};
+    g_search = text;
+    VR_LOG_INFO("menu: Games search: \"%s\"", text.c_str());
+}
+
+std::string GamesSearchText() {
+    std::scoped_lock lock{g_search_mutex};
+    return g_search;
+}
 
 } // namespace
 
@@ -157,6 +177,23 @@ void Panel::Open(const Fx::Posef& at, float width, Menu::Tab tab) {
     VR_LOG_INFO("menu: opened on the %s tab", kTabNames[static_cast<int>(tab)]);
 }
 
+// MenuPanel::Resume: back from what showed over the menu (PSXR next-files: the game keyboard),
+// the menu as it was; buttons held from there click nothing until let go, and the image shows the
+// menu again once a new drawing is in it (MenuPanel::Forget).
+void Panel::Resume() {
+    press_hand = -1;
+    rest_id = Id::None;
+    view.pressed = {};
+    bar_press.End();
+    list_drag.Cancel();
+    stick_scroll.Reset();
+    a_down = b_down = true;
+    trigger_down = {true, true};
+    posted_any = false;
+    open_seq = posted + 1;
+    places_logged.clear();
+}
+
 // MenuPanel::Close.
 void Panel::Close() {
     if (!open) {
@@ -197,6 +234,14 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
                 GamesAction(t.index, events);
             } else {
                 SetSetting(store, host, scope, menu, t.index, events);
+                // PSXR next-files: Custom with no file picked yet opens the shader browser (Azahar's)
+                const std::vector<int> shaders = Menu::ShadersFor(model.core);
+                if (menu == Id::Shader && t.index >= 0 && t.index < static_cast<int>(shaders.size()) &&
+                    shaders[static_cast<std::size_t>(t.index)] == static_cast<int>(Post::PostShaderId::Custom) &&
+                    model.custom_shader.empty()) {
+                    VR_LOG_INFO("menu: Shader = Custom (opening shader browser)");
+                    OpenFileBrowser(Menu::ZipTarget::Shaders, scope != 0, {});
+                }
             }
         }
         return;
@@ -223,6 +268,21 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
         return;
     }
     if (edit_controls.Click(t, store, host, scope)) { // Edit Controls (menu_edit.cpp)
+        return;
+    }
+    // PSXR next-files: Custom Shader and Import Lossless.dll open Install from Zip's browser
+    // (Azahar's, in the mods service)
+    if (t.id == Id::BrowseShader || t.id == Id::ImportLosslessDll) {
+        view.scroll[static_cast<std::size_t>(view.tab)] = 0.0f;
+        std::string current;
+        if (t.id == Id::BrowseShader) {
+            const std::string global = store.GetString(Keys::kCustomShader, "");
+            current = scope != 0 && !host.game.empty()
+                          ? store.GetString(PerGameKey(Keys::kCustomShader, host.game), global)
+                          : global;
+        }
+        OpenFileBrowser(t.id == Id::ImportLosslessDll ? Menu::ZipTarget::LosslessDll : Menu::ZipTarget::Shaders,
+                        scope != 0, current);
         return;
     }
     if (GamesClick(t, host, events) || ModsClick(t, model, view, events)) { // menu_mods.cpp
@@ -389,6 +449,29 @@ bool Panel::GamesClick(Target t, const HostState&, std::vector<Event>* events) {
         v.chip = chip == v.chip && !model.games.search.empty() ? Common::SystemFilter::All : chip;
         return true;
     }
+    // PSXR next-files: Azahar's Search (the game keyboard over the menu), its chip's close glyph,
+    // and Add Folder (Qt's folder dialog in PSXR's Window)
+    case Id::GamesSearch:
+    case Id::GamesSearchChip: {
+        Swkbd::Spec spec;
+        spec.hint = Menu::GamesProposed::kSearch;
+        spec.max_length = 60;
+        spec.buttons = {{"Cancel", 0, false}, {Menu::GamesProposed::kSearch, 1, true}};
+        spec.initial = model.games.search;
+        spec.over_menu = true;
+        OpenGameKeyboard(std::move(spec), [](const SwkbdOutcome& o) {
+            if (o.shown && o.button == 1) {
+                SetGamesSearch(o.text);
+            }
+        });
+        return true;
+    }
+    case Id::GamesSearchClear:
+        SetGamesSearch({});
+        return true;
+    case Id::GamesAddFolder:
+        events->push_back({Action::AddGameFolder, 0, {}, {}});
+        return true;
     case Id::GamesSort:
         view.open_menu = Id::GamesSort;
         v.menu_item = static_cast<int>(v.sort);
@@ -398,13 +481,13 @@ bool Panel::GamesClick(Target t, const HostState&, std::vector<Event>* events) {
     }
 }
 
-// MenuPanel::GamesAction: an item of a tile's Options. PSXR leaves out Use My Own Image (no file
-// picker in VR: vr_shared 0010), so Reset Cover is the fifth item.
+// MenuPanel::GamesAction: an item of a tile's Options. Without PSXR's Window (Android) PSXR leaves
+// out Use My Own Image (no file picker there: vr_shared 0010), so Reset Cover is the fifth item.
 void Panel::GamesAction(int item, std::vector<Event>* events) {
     using Menu::GameAction;
     const std::string& path = view.games.menu_game;
     auto action = static_cast<GameAction>(item);
-    if (!view.games.menu_covers && action == GameAction::OwnImage) {
+    if (!view.games.menu_covers && action == GameAction::OwnImage && !HasWindow()) {
         action = GameAction::ResetCover;
     }
     if (view.games.menu_covers || action >= GameAction::AnotherCover) {
@@ -417,6 +500,7 @@ void Panel::GamesAction(int item, std::vector<Event>* events) {
         // Covers::CoverAction: Box, Title, Snap, None, Own, Reset
         const int cover = view.games.menu_covers               ? item
                           : action == GameAction::NoCover      ? 3
+                          : action == GameAction::OwnImage     ? 4
                                                                : 5;
         view.games.menu_covers = false;
         VR_LOG_INFO("menu: cover %d for %s", cover, path.c_str());
@@ -583,7 +667,9 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
     const float dt =
         last_ns ? std::min(0.1f, static_cast<float>(now_ns - last_ns) * 1e-9f) : 0.0f;
     last_ns = now_ns;
+    SetHasWindow(host.can_window); // PSXR next-files: Add Folder, Use My Own Image
     BuildModel(store, host, scope, &model);
+    model.games.search = GamesSearchText(); // PSXR next-files: the keyboard's answer
     FillMods(model, view, now_ns / 1000000); // the mods service's Mods tab (menu_mods.cpp)
     if (view.tab == Menu::Tab::Controls) { // the bindings read only where the picture shows
         pad = Controls::GetPadPicture(store, host.profile, host.console, host.game);
@@ -751,6 +837,9 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
             Click(mb, host, &events); // the Mods tab's dialog, then its page (menu_mods.cpp)
         } else if (view.page != Menu::Page::Tabs) {
             view.page = Menu::Page::Tabs;
+        } else if (view.tab == Menu::Tab::Games && !model.games.search.empty() &&
+                   model.notice.kind == Menu::ModsDialogKind::None) { // Azahar's
+            SetGamesSearch({});
         } else {
             VR_LOG_INFO("menu: B continues the game");
             Click({Id::Continue}, host, &events);
@@ -865,7 +954,7 @@ void Panel::LogPlaces() {
     if (!wanted) {
         return;
     }
-    char page[96];
+    char page[256]; // PSXR next-files: and Install from Zip's folder
     std::snprintf(page, sizeof page, "%d/%d/%d/%d/%.0f", static_cast<int>(view.tab),
                   static_cast<int>(view.section), static_cast<int>(view.page),
                   static_cast<int>(view.open_menu),
@@ -904,18 +993,45 @@ void Panel::LogPlaces() {
         const std::size_t n = std::strlen(page);
         std::snprintf(page + n, sizeof page - n, "%s", edit_controls.PageKey().c_str());
     }
-    if (places_logged == page) {
+    if (model.notice.kind != Menu::ModsDialogKind::None) { // PSXR next-files: a notice over it
+        const std::size_t n = std::strlen(page);
+        std::snprintf(page + n, sizeof page - n, "/n%d", static_cast<int>(model.notice.kind));
+    }
+    if (const auto& zip = model.mods.zip; zip.open) { // PSXR next-files: Install from Zip's page
+        const std::size_t n = std::strlen(page);
+        std::snprintf(page + n, sizeof page - n, "/z%s.%zu.%d%s", zip.folder_text.c_str(),
+                      zip.entries.size(), static_cast<int>(zip.dialog.kind), zip.working ? ".w" : "");
+    }
+    // PSXR next-files: and again when the page's hits change (a row that shows under a choice, as
+    // Import Lossless.dll under Frame Generation)
+    const std::string logged_key = std::string(page) + "#" + std::to_string(layout.hits.size());
+    if (places_logged == logged_key) {
         return;
     }
-    places_logged = page;
+    places_logged = logged_key;
     for (const Menu::MenuLayout::Hit& h : layout.hits) {
         // Its name: the tab's, the row's label, and a choice's word ("3D Conversion: Off").
         std::string name = h.t.id == Id::TabButton ? kTabNames[std::clamp(h.t.index, 0, 7)]
                                                    : Menu::LabelFor(h.t.id);
         if (const std::string own = edit_controls.PlaceName(h.t, model); !own.empty()) {
             name = own; // "Chip Cross", "Device Frame Controllers"
+        } else if (model.notice.kind != Menu::ModsDialogKind::None &&
+                   (h.t.id == Id::DialogConfirm || h.t.id == Id::DialogCancel)) {
+            name = h.t.id == Id::DialogConfirm ? model.notice.confirm : model.notice.cancel;
         } else if (h.t.id == Id::Slot) {
             name = "Slot " + std::to_string(h.t.index);
+        } else if (h.t.id == Id::ZipEntry && h.t.index >= 0 && // PSXR next-files: by their names
+                   h.t.index < static_cast<int>(model.mods.zip.entries.size())) {
+            name = model.mods.zip.entries[static_cast<std::size_t>(h.t.index)].name;
+        } else if (h.t.id == Id::ZipChip && h.t.index >= 0 &&
+                   h.t.index < static_cast<int>(model.mods.zip.chips.size())) {
+            name = model.mods.zip.chips[static_cast<std::size_t>(h.t.index)].label;
+        } else if (h.t.id == Id::Cheat && h.t.index >= 0 &&
+                   h.t.index < static_cast<int>(model.mods.cheats.cheats.size())) {
+            name = model.mods.cheats.cheats[static_cast<std::size_t>(h.t.index)].name;
+        } else if (h.t.id == Id::TexturePack && h.t.index >= 0 &&
+                   h.t.index < static_cast<int>(model.mods.textures.packs.size())) {
+            name = model.mods.textures.packs[static_cast<std::size_t>(h.t.index)].name;
         } else if (h.t.id == Id::GameTile && layout.games && h.t.index >= 0 &&
                    h.t.index < static_cast<int>(layout.games->games.size())) {
             name = "Game: " + layout.games->games[static_cast<std::size_t>(h.t.index)].title;

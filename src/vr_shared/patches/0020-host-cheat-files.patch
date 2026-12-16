@@ -1,0 +1,57 @@
+--- a/frame_xr/menu/core_rows.h
++++ b/frame_xr/menu/core_rows.h
+@@ -66,6 +66,9 @@
+ /// The host's rules leave out an item drawn for every console (a Main tab tile, the Controls
+ /// tab's own items, the Games tab's buttons). False without host rules.
+ bool HostLeavesOut(Id id, const CoreCaps& core);
++/// The host's rules show an item Azahar draws for some cores only (Install Cheat File) for
++/// this one. False without host rules.
++bool HostShows(Id id, const CoreCaps& core);
+ /// Locks from here up are the host's own (HostRules::lock_text says why).
+ inline constexpr uint8_t kHostLock = 0x80;
+ /// The host's texts and choices (empty without them: Azahar's own are used).
+--- a/frame_xr/menu/core_rows.cpp
++++ b/frame_xr/menu/core_rows.cpp
+@@ -278,6 +278,10 @@
+     return g_host_rules.row && !g_host_rules.row(id, core);
+ }
+ 
++bool HostShows(Id id, const CoreCaps& core) {
++    return g_host_rules.row && g_host_rules.row(id, core);
++}
++
+ std::string HostLockText(uint8_t lock) {
+     return g_host_rules.lock_text && lock >= kHostLock ? g_host_rules.lock_text(lock)
+                                                        : std::string{};
+--- a/frame_xr/menu/cheats_tab.cpp
++++ b/frame_xr/menu/cheats_tab.cpp
+@@ -274,7 +274,7 @@
+     // ---- Top bar: Download and Add Cheat on the left (with a list), Azahar's Window and
+     // Install from File on the right (AzaharFrame ui2: at the bar's end, as Install from Zip on
+     // the Mods and Textures pages) ----
+-    if (cheats_3ds) {
++    if (cheats_3ds || HostShows(Id::InstallCheatFile, model.core)) { // the host's cheat files
+         const std::string file = LabelFor(Id::InstallCheatFile);
+         const float fw = ButtonWidth(kit, file, true, kBarSide);
+         const Rect fb{c.x1 - fw, c.y0, c.x1, c.y0 + kBarH};
+@@ -283,12 +283,14 @@
+         if (!downloading) {
+             AddHit(fb, {Id::InstallCheatFile}, area);
+         }
+-        const std::string label = LabelFor(Id::CheatsWindow);
+-        const float w = ButtonWidth(kit, label, true, 16.0f);
+-        const Rect win{fb.x0 - 8.0f - w, c.y0, fb.x0 - 8.0f, c.y0 + kBarH};
+-        kit.Button(win, ButtonStyle::Text, Sym::kOpenInNew, label,
+-                   StateOf(view, {Id::CheatsWindow}));
+-        AddHit(win, {Id::CheatsWindow}, area);
++        if (cheats_3ds) {
++            const std::string label = LabelFor(Id::CheatsWindow);
++            const float w = ButtonWidth(kit, label, true, 16.0f);
++            const Rect win{fb.x0 - 8.0f - w, c.y0, fb.x0 - 8.0f, c.y0 + kBarH};
++            kit.Button(win, ButtonStyle::Text, Sym::kOpenInNew, label,
++                       StateOf(view, {Id::CheatsWindow}));
++            AddHit(win, {Id::CheatsWindow}, area);
++        }
+     }
+     if (m.cheats.empty()) {
+         // ---- One centred state: No Cheats, Downloading or Download Failed ----

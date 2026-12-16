@@ -22,6 +22,11 @@ add_executable(disc_patch_test "${CMAKE_CURRENT_SOURCE_DIR}/../tests/disc_patch_
 target_link_libraries(disc_patch_test PRIVATE psxr_vr_disc_patch ZLIB::ZLIB)
 add_test(NAME disc_patch COMMAND disc_patch_test)
 
+# PSXR next-files: Azahar's preload budget (Preload's rules and question, header only), its test
+add_executable(preload_budget_test "${CMAKE_CURRENT_SOURCE_DIR}/../tests/preload_budget_test.cpp")
+target_include_directories(preload_budget_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+add_test(NAME preload_budget COMMAND preload_budget_test)
+
 # The service's backend: HTTPS (libcurl on the desktop and the Frame, HttpsURLConnection through
 # JNI on Android), archives (the tree's libzip for zips everywhere; libarchive for 7z and rar), the
 # catalogue, the cheat index and cheat files, texture packs, a CHD's serial (libchdr).
@@ -92,14 +97,18 @@ target_link_libraries(archive_zip_only_test PRIVATE zip)
 add_test(NAME archive_zip_only COMMAND archive_zip_only_test)
 
 # Between the VR menu's Mods tab and the service (mods_bus.h): the shared menu's model types only.
-add_library(psxr_vr_mods_bus STATIC mods_bus.cpp mods_bus.h)
+# PSXR next-files: cheat_codes (Add Cheat's and Install Cheat File's code forms): the menu checks a
+# typed code with it, the service reads files with it.
+add_library(psxr_vr_mods_bus STATIC mods_bus.cpp mods_bus.h cheat_codes.cpp cheat_codes.h)
 target_include_directories(psxr_vr_mods_bus PUBLIC "${PSXR_ROOT}/src")
 target_link_libraries(psxr_vr_mods_bus PUBLIC vr_shared_menu psxr_vr_log)
 
 # The service (mods_service.h): the running game's Mods tab, and what reaches its core.
 add_library(psxr_vr_mods STATIC mods_service.cpp mods_service.h)
 target_include_directories(psxr_vr_mods PRIVATE "${PSXR_ROOT}/3rdparty/rapidjson/include")
-target_link_libraries(psxr_vr_mods PUBLIC psxr_vr_mods_backend psxr_vr_mods_bus PRIVATE psxr_libretro)
+# PSXR next-files: Install from Zip's Custom Shader (shader_files) and Import Lossless.dll (dll_files)
+target_link_libraries(psxr_vr_mods PUBLIC psxr_vr_mods_backend psxr_vr_mods_bus PRIVATE psxr_libretro
+	psxr_vr_framegen_cpu psxr_vr_post_cpu)
 if(NOT MSVC)
 	target_compile_options(psxr_vr_mods_bus PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 	target_compile_options(psxr_vr_mods PRIVATE -Wall -Wextra -Wno-missing-field-initializers)

@@ -1570,4 +1570,78 @@ void Downloader::Run(Entry entry, Place place, std::string update_folder) {
     state_.installed = dst.string();
 }
 
+// PSXR next-files: Azahar's Install from Zip for a texture pack the player has (Zip::InstallTextures):
+// unpacked beside the library, its pack folder found as a download's is, and moved in under the
+// archive's name. Not switched on (Azahar's: the pack is listed, the player turns it on).
+LocalInstall InstallLocalPack(const std::string& archive, const Place& place, PackStyle style,
+                              bool replace) {
+    LocalInstall out;
+    std::error_code ec;
+    const fs::path lib = place.Library();
+    fs::create_directories(lib, ec);
+    std::string stem = fs::path(archive).stem().string();
+    out.name = SanitizeFolderName(stem.empty() ? std::string("Pack") : stem);
+    const fs::path dst = lib / out.name;
+    if (!replace && fs::exists(fs::symlink_status(dst, ec))) {
+        out.result = LocalInstall::Result::Conflict;
+        return out;
+    }
+    const fs::path work = lib / ".local.x";
+    struct Cleanup {
+        fs::path p;
+        ~Cleanup() {
+            std::error_code e;
+            fs::remove_all(p, e);
+        }
+    } cleanup{work};
+    fs::remove_all(work, ec);
+    const std::string error = Archive::Extract(archive, (work / "out").string(), 64ull << 30, nullptr, nullptr);
+    if (!error.empty()) {
+        out.result = LocalInstall::Result::Error;
+        out.error = error;
+        return out;
+    }
+    const fs::path out_root = work / "out";
+    const auto found = FindPackFolder(ListFiles(out_root.string()), style, "");
+    if (!found) {
+        out.result = LocalInstall::Result::Error;
+        out.error = "No textures found";
+        return out;
+    }
+    const fs::path staged = lib / ".local.new";
+    fs::remove_all(staged, ec);
+    const fs::path src = found->dir.empty() ? out_root : out_root / found->dir;
+    if (found->wrap_in_replacements) {
+        fs::create_directories(staged, ec);
+        fs::rename(src, staged / "replacements", ec);
+    } else {
+        fs::rename(src, staged, ec);
+    }
+    if (ec) {
+        out.result = LocalInstall::Result::Error;
+        out.error = "Cannot move the pack into the library";
+        return out;
+    }
+    if (replace) {
+        // The old copy: switched off if in use, then replaced (Azahar's replace)
+        for (const Pack& p : ListPacks(place, {})) {
+            if (fs::path(p.path).filename() == out.name && p.active) {
+                Deactivate(place);
+            }
+        }
+        fs::remove_all(dst, ec);
+    }
+    fs::rename(staged, dst, ec);
+    if (ec) {
+        fs::remove_all(staged, ec);
+        out.result = LocalInstall::Result::Error;
+        out.error = "Cannot move the pack into the library";
+        return out;
+    }
+    VR_LOG_INFO("mods: textures: %s installed in %s", fs::path(archive).filename().c_str(), dst.c_str());
+    out.result = LocalInstall::Result::Ok;
+    out.folder = dst.string();
+    return out;
+}
+
 } // namespace PSXR::VR::Mods::Tex

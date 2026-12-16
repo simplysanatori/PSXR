@@ -10,6 +10,14 @@
 
 #include "vr/shell/vr_shell.h"
 #include "vr/qt_mirror/window_panel.h"
+#include "vr/covers/cover_feed.h"
+#include "vr/covers/frame_covers.h"
+#include "common/cover_strings.h"
+#include "pcsx2/Host.h"
+#include "common/Console.h"
+#include "pcsx2-qt/MainWindow.h"
+#include "pcsx2-qt/QtHost.h"
+#include "pcsx2/VMManager.h"
 
 #include "pcsx2/Input/InputManager.h"
 
@@ -17,6 +25,12 @@
 
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
+#include <QtCore/QBuffer>
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtGui/QImage>
+#include <QtGui/QImageReader>
+#include <QtWidgets/QFileDialog>
 #include <QtWidgets/QAbstractItemView>
 #include <QtCore/QItemSelectionModel>
 #include <QtWidgets/QMainWindow>
@@ -260,6 +274,119 @@ namespace PsxrWindow
 			LOG_INFO(Frontend, "xr: in-game menu: About (pcsx2-qt's, in PSXR's window)");
 			QMetaObject::invokeMethod(s_main.data(), "onAboutActionTriggered", Qt::QueuedConnection);
 		}
+	}
+
+	// Azahar's GMainWindow::FrameMenuRequest AddGameFolder: Qt's own dialog in the window, which
+	// shows it in VR (the system's would be out of sight), then back to the menu.
+	void AddGameFolder()
+	{
+		if (!s_mirror || !s_mirror->MenuOpen())
+			return;
+		s_mirror->SetMenuWindow(true);
+		QTimer::singleShot(0, s_mirror, [] {
+			QWidget* owner = g_main_window; // Azahar's: the main window owns it
+			const QString dir = QFileDialog::getExistingDirectory(owner, QObject::tr("Select Directory"), QDir::homePath(),
+				QFileDialog::ShowDirsOnly | QFileDialog::DontUseNativeDialog);
+			if (!dir.isEmpty())
+			{
+				// Azahar's AddGameDirectory: once, not its subfolders.
+				const std::string spath = QDir::toNativeSeparators(QDir::cleanPath(dir)).toStdString();
+				const auto has = [&spath](const char* key) {
+					for (const std::string& p : Host::GetBaseStringListSetting("GameList", key))
+					{
+						if (p == spath)
+							return true;
+					}
+					return false;
+				};
+				if (has("Paths") || has("RecursivePaths"))
+				{
+					Console.Warning("PSXR: Add Folder: %s is in the game folders already", spath.c_str());
+				}
+				else
+				{
+					Host::AddBaseValueToStringList("GameList", "Paths", spath.c_str());
+					Host::CommitBaseSettingChanges();
+					Console.WriteLn("PSXR: Add Folder: %s", spath.c_str());
+					PsxrDesktop::GameListFoldersChanged(); // the Games tab's library scans it
+					if (g_main_window && VMManager::HasValidVM())
+					{
+						// A PS2 game holds the disc reader: PCSX2's list is read again once it stops
+						// (now its "in use" error box would come up over the menu).
+						QObject::connect(g_emu_thread, &EmuThread::onVMStopped, g_main_window,
+							[] { g_main_window->refreshGameList(false, false); }, Qt::SingleShotConnection);
+					}
+					else if (g_main_window)
+					{
+						g_main_window->refreshGameList(false, true);
+					}
+				}
+			}
+			else
+			{
+				Console.WriteLn("PSXR: Add Folder: none chosen");
+			}
+			if (s_mirror)
+				s_mirror->SetMenuWindow(false); // back to the menu
+		});
+	}
+
+	// Azahar's FrameCoverCommand Own and FrameGames::UseOwnImage: Qt's image dialog in the window;
+	// a PNG or JPEG up to kMaxOwnBytes, decoded here (PSXR's cover reader takes 8-bit PNG only, so
+	// the picture is kept as one), then the feed keeps it as the game's own cover.
+	void UseOwnImage(const std::string& path)
+	{
+		namespace Covers = PSXR::VR::Covers;
+		namespace Text = Common::CoverText;
+		if (!s_mirror || !s_mirror->MenuOpen())
+			return;
+		s_mirror->SetMenuWindow(true);
+		QTimer::singleShot(0, s_mirror, [path] {
+			QWidget* owner = g_main_window; // Azahar's: the main window owns it
+			const QString file = QFileDialog::getOpenFileName(owner, QString::fromUtf8(Text::kOwnPick), QDir::homePath(),
+				QStringLiteral("PNG, JPEG (*.png *.jpg *.jpeg)"), nullptr, QFileDialog::DontUseNativeDialog);
+			if (!file.isEmpty())
+			{
+				QFile f(file);
+				QString why;
+				QByteArray png;
+				if (f.size() > static_cast<qint64>(Covers::kMaxOwnBytes))
+				{
+					why = QString::fromUtf8(Text::kOwnTooLarge);
+				}
+				else
+				{
+					const QByteArray bytes = f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
+					QBuffer in;
+					in.setData(bytes);
+					QImageReader reader(&in);
+					const QSize size = reader.size();
+					const QByteArray format = reader.format().toLower();
+					// Kept no bigger than a tile needs: a photo as a PNG would pass kMaxOwnBytes.
+					if (size.isValid() && (size.width() > 1024 || size.height() > 1024))
+						reader.setScaledSize(size.scaled(1024, 1024, Qt::KeepAspectRatio));
+					const QImage image = size.isValid() && (format == "png" || format == "jpeg" || format == "jpg") ?
+											 reader.read().convertToFormat(QImage::Format_RGBA8888) :
+											 QImage{};
+					QBuffer out(&png);
+					if (image.isNull() || !out.open(QIODevice::WriteOnly) || !image.save(&out, "PNG"))
+						why = QString::fromUtf8(Text::kOwnNotImage);
+				}
+				if (!why.isEmpty())
+				{
+					Console.Warning("PSXR: Use My Own Image: %s: %s", file.toUtf8().constData(), why.toUtf8().constData());
+					if (PSXR::VR::VrShell* shell = PsxrVrHost::Shell())
+						shell->ShowToast(why.toStdString(), FrameXr::ToastTime::Long);
+				}
+				else
+				{
+					Console.WriteLn("PSXR: Use My Own Image: %s (%d bytes as PNG)", file.toUtf8().constData(), static_cast<int>(png.size()));
+					Covers::UseOwnImage(path, png.toStdString());
+				}
+			}
+			if (s_mirror)
+				s_mirror->SetMenuWindow(false); // back to the menu
+		});
 	}
 
 	void Back()

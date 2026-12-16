@@ -74,6 +74,12 @@ void InstallHostRules();
 /// The Console section's button (Id::HostConsoleButton) for the running game: a string literal
 /// ("Analog"), or "" for none. BuildModel sets it; the drawing thread reads it.
 void SetConsoleButton(const char* name);
+/// PSXR next-files: PSXR's Window has a Qt side (HostState::can_window): Add Folder and Use My Own
+/// Image show (Qt's dialogs there). Any thread.
+void SetHasWindow(bool window);
+/// "PS1", "PS2", "PSP" for the console the caps are for (PSXR next-files: Add Cheat's code form).
+const char* ConsoleName(const Menu::CoreCaps& caps);
+bool HasWindow();
 /// Its name where it shows (PS2).
 inline constexpr const char* kAnalogButton = "Analog";
 void ShowRow(Menu::CoreCaps& caps, Menu::Id id, bool shown);

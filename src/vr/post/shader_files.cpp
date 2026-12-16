@@ -74,6 +74,16 @@ std::vector<std::string> CustomShaderFiles() {
 }
 
 std::filesystem::path ResolveCustomShader(const std::string& name) {
+    // PSXR next-files: a file picked anywhere with Install from Zip's browser is kept by its path
+    // (Azahar's custom_shader): a .slang or .slangp file that is there.
+    if (const std::filesystem::path p{name}; p.is_absolute()) {
+        std::string ext = p.extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return std::tolower(c); });
+        std::error_code ec;
+        return (ext == ".slang" || ext == ".slangp") && std::filesystem::is_regular_file(p, ec)
+                   ? p
+                   : std::filesystem::path{};
+    }
     if (name.empty() || name.find('/') != std::string::npos ||
         name.find('\\') != std::string::npos || name == "." || name == "..") {
         return {};

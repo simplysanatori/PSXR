@@ -21,7 +21,9 @@ std::vector<std::filesystem::path> ShaderFolders();
 /// The .slang and .slangp files of the folders, by name, sorted, each name once (the first
 /// folder's file wins). Lists the folders again at most once a second.
 std::vector<std::string> CustomShaderFiles();
-/// The file a stored name means (the first folder that has it), or empty.
+/// The file a stored name means (the first folder that has it), or empty. PSXR next-files: an
+/// absolute path (the VR menu's file browser keeps one) means that file, if it is a .slang or
+/// .slangp file.
 std::filesystem::path ResolveCustomShader(const std::string& name);
 
 /// The Custom Shader row's number for a stored name: its place in CustomShaderFiles() plus one,

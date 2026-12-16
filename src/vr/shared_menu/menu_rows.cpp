@@ -11,6 +11,17 @@
 
 namespace PSXR::VR::SharedMenu {
 
+const char* ConsoleName(const Menu::CoreCaps& caps) {
+    switch (caps.kind) {
+    case Common::AltCore::CoreKind::PS1:
+        return "PS1";
+    case Common::AltCore::CoreKind::PSP:
+        return "PSP";
+    default:
+        return "PS2";
+    }
+}
+
 namespace {
 
 using Menu::Id;
@@ -30,6 +41,7 @@ constexpr const char* kWindowLane = "gate rows-<console>: beam and write only (t
 
 // The Console section's button for the running game (a literal: the drawing thread reads it).
 std::atomic<const char*> g_console_button{""};
+std::atomic<bool> g_has_window{false}; ///< PSXR next-files (SetHasWindow)
 
 const std::vector<RowEntry> kRows = {
     // Main tab: the tiles (Azahar's), each a shell action.
@@ -175,9 +187,6 @@ const std::vector<RowEntry> kRows = {
 // (shared_menu_test checks it): drawn and handled elsewhere, left out with its reason, or another
 // console's. A row moves from kLeftOut to kRows when PSXR has it.
 constexpr const char* kOneScreen = "PSXR shows one screen: there is no second screen";
-constexpr const char* kFilesLane =
-    "the next-files lane's (Games search and folders, shader and DLL files, cheats, zips, "
-    "texture packs)";
 
 const std::vector<LeftOut> kLeftOut = {
     // Main and Position
@@ -276,25 +285,20 @@ const std::vector<LeftOut> kLeftOut = {
      "PSXR's Immersive picture is always the projection layer it was drawn for"},
     {{Id::HudSpacingX, Id::HudSpacingY}, "Settings, Immersive: HUD Spacing",
      "it moves the HUD of Azahar's Full modes; PSXR's Immersive has no HUD layer of its own"},
-    // Mods tab: the next-files lane's, and what the mods lane hasn't wired
-    {{Id::CheatsWindow}, "Mods tab: Azahar's cheat editor in its window", kFilesLane},
-    {{Id::AddCheat, Id::InstallCheatFile, Id::InstallFromZip, Id::ZipBack, Id::ZipChip, Id::ZipUp,
-      Id::ZipEntry, Id::ZipChoice, Id::TexturePreload, Id::PackCustomize, Id::PartsBack,
-      Id::PartsAllOn, Id::PartsAllOff, Id::TexturePart, Id::PartUp, Id::PartDown,
-      Id::TextureLayer, Id::LayerUp, Id::LayerDown, Id::OptimizePack, Id::OptimizeStop,
-      Id::UseOriginal, Id::OptimizeNudge, Id::RemoveOriginal},
-     "Mods tab: Add Cheat, a cheat file, Install from Zip, Preload, a pack's Customize, Enabled "
-     "Textures' order, Optimize for Frame",
-     kFilesLane},
+    // Mods tab
+    {{Id::CheatsWindow}, "Mods tab: Azahar's cheat editor in its window",
+     "Add Cheat and Install from File do it in the menu; pcsx2-qt's cheats are its own page"},
+    {{Id::PackCustomize, Id::PartsBack, Id::PartsAllOn, Id::PartsAllOff, Id::TexturePart, Id::PartUp,
+      Id::PartDown, Id::TextureLayer, Id::LayerUp, Id::LayerDown},
+     "Mods tab: a texture pack's Customize, Enabled Textures' order",
+     "not in PSXR yet: the cores read one folder a game and know no parts or order"},
+    {{Id::OptimizePack, Id::OptimizeStop, Id::UseOriginal, Id::OptimizeNudge, Id::RemoveOriginal},
+     "Mods tab: Optimize for Frame",
+     "not in PSXR yet: only PCSX2 reads Azahar's KTX copies as they are; it takes the converter and "
+     "astcenc (notes/handoff/files.md)"},
     {{Id::TurnBackOn, Id::DialogExtra, Id::DialogCheck},
      "Mods tab: the Turned Off snackbar's Turn Back On, a dialog's third button and checkbox",
      "not wired in menu_mods.cpp ModsClick"},
-    // Games tab
-    {{Id::GamesSearch, Id::GamesSearchChip, Id::GamesSearchClear, Id::GamesAddFolder,
-      Id::GameOption, Id::BrowseShader, Id::ImportLosslessDll},
-     "Games tab: Search, Add Folder, a tile's Use My Own Image; Settings: Custom Shader's Browse, "
-     "Import Lossless.dll",
-     kFilesLane},
 };
 
 const std::vector<OtherPlace> kOtherPlaces = {
@@ -330,8 +334,24 @@ const std::vector<OtherPlace> kOtherPlaces = {
     {Id::GameOptions, "menu_panel.cpp GamesAction: a tile's three dots"},
     {Id::GameChip, "menu_panel.cpp GamesClick: the system chips"},
     {Id::GamesSort, "menu_panel.cpp GamesClick: Sort"},
+    {Id::GameOption, "menu_panel.cpp Click, GamesAction: a tile's Options (Use My Own Image too)"},
+    {Id::GamesSearch, "menu_panel.cpp GamesClick: the search field (menu_keyboard.cpp)"},
+    {Id::GamesSearchChip, "menu_panel.cpp GamesClick: a search chip"},
+    {Id::GamesSearchClear, "menu_panel.cpp GamesClick: clears the search"},
+    {Id::GamesAddFolder, "menu_panel.cpp GamesClick: PsxrWindow AddGameFolder"},
+    {Id::BrowseShader, "menu_panel.cpp Click: the file browser (.slangp, .slang)"},
+    {Id::ImportLosslessDll, "menu_panel.cpp Click: the file browser (Lossless.dll)"},
     {Id::ModsSegment, "menu_mods.cpp ModsClick"},
     {Id::DownloadCheats, "menu_mods.cpp ModsClick"},
+    {Id::AddCheat, "menu_mods.cpp ModsClick"},
+    {Id::InstallCheatFile, "menu_mods.cpp ModsClick"},
+    {Id::InstallFromZip, "menu_mods.cpp ModsClick"},
+    {Id::ZipBack, "menu_mods.cpp ModsClick"},
+    {Id::ZipChip, "menu_mods.cpp ModsClick"},
+    {Id::ZipUp, "menu_mods.cpp ModsClick"},
+    {Id::ZipEntry, "menu_mods.cpp ModsClick"},
+    {Id::ZipChoice, "menu_mods.cpp ModsClick"},
+    {Id::TexturePreload, "menu_mods.cpp ModsClick"},
     {Id::Cheat, "menu_mods.cpp ModsClick"},
     {Id::CheatGroup, "menu_mods.cpp ModsClick"},
     {Id::CheatsOtherVersion, "menu_mods.cpp ModsClick"},
@@ -407,22 +427,27 @@ bool HostRow(Id id, const Menu::CoreCaps& caps) {
     if (id == Id::GameOptions) { // PSXR covers: a tile's three dots (menu_panel.cpp GamesAction)
         return true;
     }
-    if (id == Id::GameOption) { // its Use My Own Image: no file picker in VR (vr_shared 0010)
-        return false;
+    if (id == Id::GamesSearch) { // PSXR next-files: the game keyboard over the menu
+        return true;
+    }
+    // PSXR next-files: Custom Shader's file and Import Lossless.dll: the mods service's browser
+    // (the shared rows show them under Shader on Custom and Frame Generation on)
+    if (id == Id::BrowseShader || id == Id::ImportLosslessDll) {
+        return true;
+    }
+    // PSXR next-files: Add Cheat (the game keyboard), Install Cheat File and Install from Zip (the
+    // mods service's browser) for every console's cheats and packs (vr_shared 0020)
+    if (id == Id::AddCheat || id == Id::InstallCheatFile || id == Id::InstallFromZip) {
+        return true;
+    }
+    // PSXR next-files: Add Folder and a tile's Use My Own Image open Qt's dialog in PSXR's Window,
+    // as Azahar's in its window; without one (Android) they're left out (vr_shared 0010)
+    if (id == Id::GamesAddFolder || id == Id::GameOption) {
+        return g_has_window.load();
     }
     return RowShown(caps, id);
 }
 
-const char* ConsoleName(const Menu::CoreCaps& caps) {
-    switch (caps.kind) {
-    case Common::AltCore::CoreKind::PS1:
-        return "PS1";
-    case Common::AltCore::CoreKind::PSP:
-        return "PSP";
-    default:
-        return "PS2";
-    }
-}
 
 // A PSXR lock (UI::Lock) the menu shows with PSXR's own reason (menu_host.cpp MenuLock).
 std::string HostLockText(uint8_t lock) {
@@ -478,10 +503,9 @@ std::vector<std::string> HostImmersiveChoices(const Menu::CoreCaps&) {
 // file browser, which PSXR's menu hasn't, so it stays on the Qt page.
 std::vector<int> HostShaders(const Menu::CoreCaps& caps) {
     std::vector<int> out;
+    // PSXR next-files: Custom too (its file from Install from Zip's browser, BrowseShader)
     for (const Post::PostShaderId id : Post::ShadersFor(ConsoleName(caps))) {
-        if (id != Post::PostShaderId::Custom) {
-            out.push_back(static_cast<int>(id));
-        }
+        out.push_back(static_cast<int>(id));
     }
     return out;
 }
@@ -512,6 +536,14 @@ UI::SettingId SettingOf(const RowEntry& row, UI::Console console) {
 
 void SetConsoleButton(const char* name) {
     g_console_button.store(name ? name : "");
+}
+
+void SetHasWindow(bool window) {
+    g_has_window.store(window);
+}
+
+bool HasWindow() {
+    return g_has_window.load();
 }
 
 const std::vector<LeftOut>& LeftOutRows() {

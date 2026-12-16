@@ -6,10 +6,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <filesystem>
 
 #include "vr/controls/controls_page.h"
 #include "vr/log.h"
 #include "vr/menu/menu_settings_3d.h"
+#include "vr/post/post_shaders.h"
+#include "vr/post/shader_files.h"
 #include "vr/refresh_rate.h"
 #include "vr/settings_keys.h"
 #include "vr/shared_menu/menu_rows.h"
@@ -367,6 +370,14 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     m.stats = host.stats;
     m.games.download_covers = s.IsOn(SettingId::DownloadGameCovers); // PSXR covers
     m.refresh_rates = host.refresh_rates;
+    // PSXR next-files: Custom Shader's file, by its name (Azahar's custom_shader, the path's name)
+    {
+        const std::string global = store.GetString(Keys::kCustomShader, "");
+        const std::string own = m.scope == 1 && !host.game.empty()
+                                    ? store.GetString(PerGameKey(Keys::kCustomShader, host.game), global)
+                                    : global;
+        m.custom_shader = own.empty() ? std::string() : std::filesystem::path(own).filename().string();
+    }
     // Which rows show and their locks: the table's, each by PSXR's own rules (a row the game or
     // mode can't use shows locked with its reason); the tiles while a game runs.
     m.core.host_rows = {};
@@ -389,6 +400,12 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
             shown = now.shown;
             Fill(m, r.id, now.stored, host);
             m.locked[i] = now.lock;
+            // PSXR next-files: Azahar's Frame Generation has no lock without Lossless.dll: turned on,
+            // the row says "Missing Lossless.dll" and Import Lossless.dll shows under it (the Qt
+            // page, which has no import, keeps the lock)
+            if (r.id == Id::FrameGen && now.lock == MenuLock(UI::Lock::NoLosslessDll)) {
+                m.locked[i] = Menu::Lock::None;
+            }
             m.game_value[i] = now.own;
             if (now.own && m.scope == 0 && now.lock == Menu::Lock::None) {
                 m.locked[i] = Menu::Lock::GameValue;
@@ -423,6 +440,9 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     }
     // PSXR next-picture: Azahar's Help header over About
     ShowRow(m.core, Id::HelpHeader, RowShown(m.core, Id::AboutApp));
+    // PSXR next-files: Azahar's Preload, where the core preloads a pack (PCSX2's Precache, DuckStation's
+    // Preload Textures); PPSSPP has none
+    ShowRow(m.core, Id::TexturePreload, playing && host.console != UI::Console::PSP);
     // PSXR covers: Azahar's Games header over Download Game Covers
     ShowRow(m.core, Id::GamesHeader, RowShown(m.core, Id::DownloadGameCovers));
     // and Download Thumbnails under it (Azahar's; the covers feed asks, then downloads)
@@ -458,6 +478,26 @@ void SetSetting(SettingsStore& store, const HostState& host, int scope, Menu::Id
                      host.game);
     VR_LOG_INFO("menu: %s = %g (%s)", row.key.c_str(), stored, per_game ? "this game" : "global");
     events->push_back({Action::SettingChanged, per_game ? 1 : 0, {}, setting}); // index: per game
+}
+
+// PSXR next-files: Install from Zip's Custom Shader (Azahar's ZipShader): the file, and Shader on
+// Custom. A file in one of the shader folders by its name (as the Qt page keeps it), else its path.
+void PickCustomShader(SettingsStore& store, const std::string& path, bool per_game,
+                      const std::string& game) {
+    namespace fs = std::filesystem;
+    std::string value = path;
+    const fs::path file = fs::path(path).lexically_normal();
+    for (const fs::path& folder : Post::ShaderFolders()) {
+        if (file.parent_path() == folder.lexically_normal() &&
+            Post::ResolveCustomShader(file.filename().string()) == folder / file.filename()) {
+            value = file.filename().string();
+        }
+    }
+    const bool own = per_game && !game.empty();
+    store.Set(own ? PerGameKey(Keys::kCustomShader, game) : std::string(Keys::kCustomShader), value);
+    UI::WriteSetting(store, SettingId::Shader, static_cast<double>(Post::PostShaderId::Custom),
+                     own ? UI::Scope::PerGame : UI::Scope::Global, game);
+    VR_LOG_INFO("menu: Custom Shader = %s (%s)", value.c_str(), own ? "this game" : "global");
 }
 
 void UseGlobal(SettingsStore& store, const HostState& host, Menu::Id id,

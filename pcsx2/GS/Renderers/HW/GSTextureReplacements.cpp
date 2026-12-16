@@ -1068,6 +1068,7 @@ void GSTextureReplacements::PrecacheReplacementTextures()
 	const bool mipmap = GSConfig.HWMipmap || GSConfig.TriFilter == TriFiltering::Forced;
 
 	// pretty simple, just go through the filenames and if any aren't cached, cache them
+	u32 queued = 0;
 	for (const auto& it : s_replacement_texture_filenames)
 	{
 		if (s_replacement_texture_cache.find(it.first) != s_replacement_texture_cache.end())
@@ -1075,7 +1076,10 @@ void GSTextureReplacements::PrecacheReplacementTextures()
 
 		// precaching always goes async.. for now
 		QueueAsyncReplacementTextureLoad(it.first, it.second, mipmap, true);
+		queued++;
 	}
+	// PSXR: the VR menu's Preload is seen in the log
+	Console.WriteLnFmt("Texture replacements: precaching {} of {}", queued, s_replacement_texture_filenames.size());
 }
 
 void GSTextureReplacements::ClearReplacementTextures()

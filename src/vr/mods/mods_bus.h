@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <vector>
 #include <mutex>
 #include <utility>
 #include <string>
@@ -40,7 +41,21 @@ enum class Command : uint8_t {
     TexturesDialog,     ///< value: 1 confirm
     CustomTextures,     ///< value: 1 on (Azahar's is a setting the menu writes; PSXR's is the core's)
     OpenUrl,            ///< text: a link the model showed
+    // PSXR next-files: Azahar's Add Cheat and Install from Zip (its file browser, model.zip)
+    AddCheat,       ///< text: the name, '\n', the code as typed
+    InstallFromZip, ///< value: ZipTarget | kZipPerGame; text: Shaders: the custom shader now
+    ZipBrowse,      ///< text: a folder
+    ZipPick,        ///< text: a file
+    ZipChoose,      ///< value: zip.choices' index
+    ZipDialog,      ///< value: 1 confirm
+    ZipClose,
+    // PSXR next-files: Azahar's Preload, its memguard question first
+    AskPreload, ///< "Preload Textures?" with this moment's numbers (preload_budget.h)
+    Preload,    ///< value: 1 on (the question's Turn On), 0 off
 };
+
+/// InstallFromZip's value: the shader picked for the game (Azahar's MenuRequest per_game).
+constexpr int kZipPerGame = 0x100;
 
 const char* CommandName(Command c);
 
@@ -74,6 +89,22 @@ public:
     std::deque<Request> Take();
     /// The service waits on it for requests.
     void SetWaker(void (*wake)(void*), void* arg);
+    /// PSXR next-files: the service's toasts (Azahar's ShowToastText from frame_mods.cpp), for the
+    /// shell to show whether the menu is open or not.
+    void Toast(std::string text, bool long_time = true);
+    struct ToastText {
+        std::string text;
+        bool long_time = true;
+    };
+    std::vector<ToastText> TakeToasts();
+    /// PSXR next-files: Install from Zip's Custom Shader (Azahar's shader_selected_cb): the file
+    /// picked, for the shell to keep as the shader (on its thread, with the game it knows).
+    struct ShaderPick {
+        std::string path;
+        bool per_game = false;
+    };
+    void PickShader(ShaderPick pick);
+    std::vector<ShaderPick> TakeShaderPicks();
 
 private:
     mutable std::mutex mutex;
@@ -81,6 +112,8 @@ private:
     TabCaps caps;
     uint64_t serial = 0;
     std::deque<Request> requests;
+    std::vector<ToastText> toasts;
+    std::vector<ShaderPick> shader_picks;
     void (*waker)(void*) = nullptr;
     void* waker_arg = nullptr;
 };

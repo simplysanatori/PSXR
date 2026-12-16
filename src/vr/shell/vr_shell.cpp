@@ -38,6 +38,8 @@
 #include "vr/qt_mirror/window_panel.h" // PSXR display
 #include "vr/refresh_rate.h"
 #include "vr/settings_keys.h"
+#include "vr/mods/mods_bus.h"             // PSXR next-files: the service's toasts, a shader pick
+#include "vr/shared_menu/menu_keyboard.h" // PSXR next-files
 #include "vr/shared_menu/menu_panel.h"
 #include "vr/shared_menu/menu_rows.h"
 #include "vr/shared_menu/stats_source.h"
@@ -273,6 +275,10 @@ struct VrShell::State {
     In::PadFilter filter;
     // PSXR next: Azahar VR's in-game menu (vr_shared), its panel and input (shared_menu).
     SharedMenu::Panel menu;
+    /// PSXR next-files: Azahar's game keyboard over the menu (Search, Add Cheat), on the menu's
+    /// image in its place while it shows.
+    SharedMenu::SwkbdPanel swkbd{opt.px_per_dp};
+    bool swkbd_shown = false;
     SharedMenu::HostState host; ///< what the menu shows of the game (FillHost)
     std::atomic<bool> store_changed{false}; ///< from any thread (the Qt pages)
     int store_subscription = 0;
@@ -370,6 +376,7 @@ struct VrShell::State {
             VR_LOG_INFO("autosave: test run: a minute is %d s", std::atoi(s));
         }
         SharedMenu::InstallHostRules();
+        SharedMenu::SetGameKeyboardHost(true); // PSXR next-files: Azahar's VrShowing
         screen_grab.SetDirectory(opt.placement_dir); // PSXR display: screen-placement.txt
         // A change from the Qt pages (or the menu itself) is read on the next XR frame.
         store_subscription = opt.settings->Subscribe(
@@ -389,6 +396,7 @@ struct VrShell::State {
     }
 
     ~State() {
+        SharedMenu::SetGameKeyboardHost(false);
         opt.settings->Unsubscribe(display_subscription);
         opt.settings->Unsubscribe(store_subscription);
     }
@@ -1024,6 +1032,8 @@ struct VrShell::State {
         if (!IsOpen()) {
             return;
         }
+        SharedMenu::CancelMenuKeyboard(); // Azahar's LeaveMenu: a keyboard over the menu goes too
+        swkbd_shown = false;
         menu.Close();
         // PSXR display: Azahar's LeaveMenu and SetInGameMenu(false): the window back home, the
         // next menu opens on the tab menu.
@@ -1117,7 +1127,21 @@ struct VrShell::State {
                 Covers::ToggleFavourite(e.path);
                 break;
             case Action::GameCover:
+                // PSXR next-files: Use My Own Image: Qt's image dialog in PSXR's Window (Azahar's
+                // FrameCoverCommand), the rest on the feed's thread
+                if (static_cast<Covers::CoverAction>(e.index) == Covers::CoverAction::Own &&
+                    opt.own_image) {
+                    VR_LOG_INFO("shell: Use My Own Image for %s", e.path.c_str());
+                    opt.own_image(e.path);
+                    break;
+                }
                 Covers::ChooseCover(e.path, static_cast<Covers::CoverAction>(e.index));
+                break;
+            case Action::AddGameFolder: // PSXR next-files: Azahar's AddGameFolder
+                VR_LOG_INFO("shell: Add Folder");
+                if (opt.add_game_folder) {
+                    opt.add_game_folder();
+                }
                 break;
             case Action::DownloadThumbnails: {
                 std::vector<std::string> paths;
@@ -1226,6 +1250,45 @@ struct VrShell::State {
                     menu.Move(*moved);
                 }
             }
+        }
+        // PSXR next-files: Azahar's game keyboard over the menu (controls.cpp EnterSwkbd,
+        // SwkbdFrame, LeaveSwkbd): asked for by the menu (Search, Add Cheat), it shows on the
+        // menu's image in the menu's place until a button answers; then the menu as it was
+        // (Resume: what is held from the keyboard clicks nothing).
+        const bool want_swkbd = swkbd.Poll() && SharedMenu::GameKeyboardOverMenu();
+        if (want_swkbd && !swkbd_shown) {
+            swkbd.Place(menu.Pose(), menu.Width());
+            swkbd_shown = true;
+            fresh = true; // the menu's picture is out of date until the keyboard's is in
+            VR_LOG_INFO("shell: game keyboard shown over the menu");
+        } else if (!want_swkbd && swkbd_shown) {
+            swkbd_shown = false;
+            menu.Resume();
+            fresh = true;
+            VR_LOG_INFO("shell: game keyboard hidden");
+        }
+        if (swkbd_shown) {
+            SharedMenu::SwkbdPanel::Output kb;
+            swkbd.Frame(in, fin.have_input, fin.now_ns, &kb);
+            if (kb.pixels) {
+                out->upload[static_cast<int>(OverlayImage::Panel)] = {
+                    kb.pixels, static_cast<uint32_t>(swkbd.TextureWidth()),
+                    static_cast<uint32_t>(swkbd.TextureHeight()), fresh && kb.ready};
+                if (kb.ready) {
+                    fresh = false;
+                }
+            }
+            OverlayQuad& q = out->quads[kQuadPanel];
+            q.visible = kb.ready;
+            q.image = OverlayImage::Panel;
+            q.pose = ToXr(swkbd.Pose());
+            q.width_m = swkbd.Width();
+            q.height_m = swkbd.Height();
+            pointer_hand = kb.active_hand;
+            if (fin.have_input) {
+                Beams(in, kb.ends, kb.active_hand, out);
+            }
+            return;
         }
         SharedMenu::Panel::Output shown;
         Handle(menu.Frame(host, in, fin.have_input, fin.now_ns, &shown));
@@ -1515,6 +1578,7 @@ void VrShell::SetCore(CoreControl* core, const ShellGame& game) {
         st.open_games = st.user_stop && !st.playing_next;
         st.user_stop = st.playing_next = false;
     }
+    Covers::GameRunning(core != nullptr); // PSXR next-files: the new games' question waits
     st.FillHost(false);
 }
 
@@ -1552,6 +1616,16 @@ ShellPad VrShell::Pad() const {
 void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     std::scoped_lock lock{core_mutex};
     State& st = *s;
+    // PSXR next-files: the mods service's toasts and Install from Zip's Custom Shader pick
+    for (const Mods::Bus::ToastText& t : Mods::TheBus().TakeToasts()) {
+        st.owner->ShowToast(t.text, t.long_time ? FrameXr::ToastTime::Long : FrameXr::ToastTime::Short);
+    }
+    for (const Mods::Bus::ShaderPick& p : Mods::TheBus().TakeShaderPicks()) {
+        if (st.opt.settings) {
+            SharedMenu::PickCustomShader(*st.opt.settings, p.path, p.per_game,
+                                         st.core ? st.game.key : std::string());
+        }
+    }
     st.passthrough_ok = in.passthrough_ok; // PSXR android
     st.display_period_ns = in.display_period_ns; // PSXR next-picture
     st.can_curve = in.can_curve;           // PSXR next-rows

@@ -5,6 +5,8 @@
 
 #include "QtHost.h"
 
+#include <QtCore/QTimer>
+
 #include "pcsx2/Config.h"
 #include "pcsx2/Host.h"
 #include "pcsx2/INISettingsInterface.h"
@@ -35,20 +37,61 @@ namespace
 	std::string s_ps2; // the PS2 game this side gave the service ("" none)
 	std::atomic<unsigned> s_frames{0};
 	uint64_t s_packs = 0; // Wanted::packs last seen (the service's thread)
+	// PSXR next-files: the game whose ini Preload set Precache on in (UI thread). The next boot reads
+	// that ini before the service can look at the room, so it goes back off when the game stops
+	// and the service sets it again for the new start.
+	std::string s_precache_serial;
+	u32 s_precache_crc = 0;
 
-	/// The game's LoadTextureReplacements, in its own settings (as the Qt pages write them).
-	void SetTextureReplacements(const std::string& serial, u32 crc, bool on)
+	/// The game's LoadTextureReplacements or PrecacheTextureReplacements (PSXR next-files: Azahar's
+	/// Preload), in its own settings (as the Qt pages write them).
+	void SetGameGsBool(const std::string& serial, u32 crc, const char* key, bool on)
 	{
 		const std::string path = VMManager::GetGameSettingsPath(serial, crc);
 		INISettingsInterface ini(path);
 		ini.Load();
-		if (ini.ContainsValue("EmuCore/GS", "LoadTextureReplacements") &&
-			ini.GetBoolValue("EmuCore/GS", "LoadTextureReplacements", false) == on)
+		if (ini.ContainsValue("EmuCore/GS", key) && ini.GetBoolValue("EmuCore/GS", key, false) == on)
 			return;
-		ini.SetBoolValue("EmuCore/GS", "LoadTextureReplacements", on);
+		ini.SetBoolValue("EmuCore/GS", key, on);
 		ini.Save();
-		Console.WriteLnFmt("PSXR mods: {} LoadTextureReplacements = {}", path, on);
+		Console.WriteLnFmt("PSXR mods: {} {} = {}", path, key, on);
 		g_emu_thread->reloadGameSettings();
+	}
+
+	/// The service's texture settings into the running game's ini, then a switched pack read again.
+	/// While the game is still starting (the first Wanted comes then) it's tried again every 250 ms:
+	/// the settings are applied only to a running game (PSXR next-files: Preload's Precache is set
+	/// for each start, as Azahar decides at each).
+	void ApplyGameSettings(const std::string& key, int custom, int preload, bool repack, int tries)
+	{
+		if (!VMManager::HasValidVM() && VMManager::GetState() == VMState::Initializing && tries > 0)
+		{
+			QTimer::singleShot(250, [key, custom, preload, repack, tries] {
+				ApplyGameSettings(key, custom, preload, repack, tries - 1);
+			});
+			return;
+		}
+		const bool ours = VMManager::HasValidVM() && VMManager::GetDiscSerial() == key;
+		if (ours && custom >= 0)
+			SetGameGsBool(key, VMManager::GetDiscCRC(), "LoadTextureReplacements", custom != 0);
+		if (ours && preload >= 0)
+		{
+			SetGameGsBool(key, VMManager::GetDiscCRC(), "PrecacheTextureReplacements", preload != 0);
+			s_precache_serial = preload != 0 ? key : std::string();
+			s_precache_crc = VMManager::GetDiscCRC();
+		}
+		if (!repack)
+			return;
+		// A pack switched or deleted: the folder read again, as the Reload Texture Replacements
+		// hotkey does
+		Host::RunOnCPUThread([] {
+			MTGS::RunOnGSThread([]() {
+				if (!g_gs_renderer || !GSConfig.LoadTextureReplacements)
+					return;
+				GSTextureReplacements::ReloadReplacementMap();
+				g_gs_renderer->PurgeTextureCache(true, false, true);
+			});
+		});
 	}
 
 	void Ps2Sink(const Mods::Wanted& w)
@@ -57,27 +100,15 @@ namespace
 		for (const Mods::Code& c : w.codes)
 			texts.push_back(c.text);
 		Host::RunOnCPUThread([texts = std::move(texts)] { Patch::SetFrontendCheats(texts); });
-		if (w.packs != s_packs)
-		{
-			// A pack switched or deleted: the folder read again, as the Reload Texture
-			// Replacements hotkey does
-			s_packs = w.packs;
-			MTGS::RunOnGSThread([]() {
-				if (!g_gs_renderer || !GSConfig.LoadTextureReplacements)
-					return;
-				GSTextureReplacements::ReloadReplacementMap();
-				g_gs_renderer->PurgeTextureCache(true, false, true);
-			});
-		}
-		if (w.custom_textures >= 0)
-		{
-			const std::string key = w.key;
-			const bool on = w.custom_textures != 0;
-			QtHost::RunOnUIThread([key, on] {
-				if (VMManager::HasValidVM() && VMManager::GetDiscSerial() == key)
-					SetTextureReplacements(key, VMManager::GetDiscCRC(), on);
-			});
-		}
+		// The game's settings first, then a switched pack read again (PSXR next-files): both queue on
+		// the CPU thread in this order, so a pack too large to preload is read with Precache off
+		// already (read first, the old Precache would load all of it)
+		const bool repack = w.packs != s_packs;
+		s_packs = w.packs;
+		const std::string key = w.key;
+		const int custom = w.custom_textures;
+		const int preload = w.preload;
+		QtHost::RunOnUIThread([key, custom, preload, repack] { ApplyGameSettings(key, custom, preload, repack, 40); });
 	}
 } // namespace
 
@@ -103,6 +134,12 @@ void PsxrMods::GameChanged(const std::string& serial)
 	Init();
 	if (serial.empty())
 	{
+		QtHost::RunOnUIThread([] {
+			if (s_precache_serial.empty())
+				return;
+			SetGameGsBool(s_precache_serial, s_precache_crc, "PrecacheTextureReplacements", false);
+			s_precache_serial.clear();
+		});
 		if (!s_ps2.empty() && Mods::CurrentGame().key == s_ps2 && Mods::CurrentGame().console == "PS2")
 			Mods::SetGame({}); // only the PS2 game this side gave (a PS1 or PSP core's is CoreGame's)
 		s_ps2.clear();
