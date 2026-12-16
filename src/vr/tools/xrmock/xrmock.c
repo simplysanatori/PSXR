@@ -2179,10 +2179,15 @@ static void checkPoses(const XrCompositionLayerProjection* p, XrTime displayTime
 static XrResult XRAPI_CALL mReqRefresh(XrSession s, float hz) {
     (void)s;
     trace("requestRefreshRate %.0f", hz);
-    // PSXR display: an offered rate takes effect, as on a real runtime.
-    if (hz == 72.0f || hz == 90.0f || hz == 120.0f) {
-        gPeriod = (int64_t)(1e9 / hz);
-        gResync = 1; // the frame count starts again at the new period
+    // PSXR display: an offered rate takes effect, as on a real runtime. PSXR next-picture: by
+    // nearness, not ==: the rate an app read back (xrGetDisplayRefreshRateFB, 1e9 / the period)
+    // is 120.0000048, and asking for it again kept the old rate.
+    static const float kOffered[] = {72.0f, 90.0f, 120.0f};
+    for (int k = 0; k < 3; k++) {
+        if (fabsf(hz - kOffered[k]) < 0.5f) {
+            gPeriod = (int64_t)(1e9 / kOffered[k]);
+            gResync = 1; // the frame count starts again at the new period
+        }
     }
     return XR_SUCCESS;
 }

@@ -230,8 +230,9 @@ const std::vector<LeftOut> kLeftOut = {
      "Azahar's filters are its 3DS renderer's; PCSX2, DuckStation and PPSSPP each have their own "
      "(the owner's call which to offer)"},
     {{Id::OptimizePreset}, "Settings, Graphics: Optimize",
-     "it measures and sets Azahar's own renderer settings (notes/handoff/picture-rows.md says "
-     "which PSXR has)"},
+     "not in PSXR yet: it measures 10 s of the game's GPU time and the XR pass, then sets Internal "
+     "Resolution and Dynamic Resolution; PSXR has both, but its game GPU timer runs only while "
+     "Dynamic Resolution is on and there is no probe (notes/handoff/picture-rows.md)"},
     {{Id::MetaSuperResolution}, "Settings, Graphics: Meta Super Resolution",
      "Quest's XR_FB_composition_layer_settings; PSXR's Android host doesn't ask for it"},
     // A choice or a stat, not a row (the row is in): no id.
@@ -256,7 +257,10 @@ const std::vector<LeftOut> kLeftOut = {
     {{Id::MatchBottom, Id::MatchBottomNormal}, "Settings, Graphics and Immersive: Match Bottom "
      "Screen Brightness", kOneScreen},
     // Settings, Immersive
-    {{Id::WorldScale}, "Settings, Immersive: World Scale", "not in PSXR yet"},
+    {{Id::WorldScale}, "Settings, Immersive: World Scale",
+     "not in PSXR yet: on PS2 only a game whose profile has camera.lens unitsPerMetre has a scale "
+     "to change; the PS1 core's option takes five values, as a units-a-metre factor; the PSP core "
+     "has none; and Azahar's tooltip names a grip gesture PSXR does not have"},
     {{Id::FillView, Id::ScaleMode, Id::ScaleX, Id::ScaleY, Id::MarginX, Id::MarginY,
       Id::FollowScreen},
      "Settings, Immersive: Fill View, Scale Mode, Horizontal and Vertical Scale, Render Margin, "
