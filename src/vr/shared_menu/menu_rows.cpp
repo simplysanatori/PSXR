@@ -260,7 +260,8 @@ const std::vector<LeftOut> kLeftOut = {
     {{Id::WorldScale}, "Settings, Immersive: World Scale",
      "not in PSXR yet: on PS2 only a game whose profile has camera.lens unitsPerMetre has a scale "
      "to change; the PS1 core's option takes five values, as a units-a-metre factor; the PSP core "
-     "has none; and Azahar's tooltip names a grip gesture PSXR does not have"},
+     "has none; and Azahar's tooltip says a grip and the stick change it, where PSXR's grip and "
+     "stick move and size the screen"},
     {{Id::FillView, Id::ScaleMode, Id::ScaleX, Id::ScaleY, Id::MarginX, Id::MarginY,
       Id::FollowScreen},
      "Settings, Immersive: Fill View, Scale Mode, Horizontal and Vertical Scale, Render Margin, "
