@@ -8,6 +8,7 @@
 #include <cmath>
 #include <filesystem>
 
+#include "frame_xr/immersive_names.h" // PSXR next-scale: World Scale's stops
 #include "vr/controls/controls_page.h"
 #include "vr/log.h"
 #include "vr/menu/menu_settings_3d.h"
@@ -264,6 +265,9 @@ void Fill(Menu::MenuModel& m, Id id, double stored, const HostState& host) {
     case Id::PrimaryScreenSize: // PSXR's Size is the screen's height: 1.0 m is 100 %
         m.primary_screen_size = static_cast<int>(std::lround(stored / Keys::kScreenHeightDefault * 100.0));
         break;
+    case Id::WorldScale: // PSXR next-scale: the stop nearest the percent (a grip's is exact)
+        m.world_scale_stop = FrameXr::Immersive::Names::WorldScaleStop(static_cast<float>(stored));
+        break;
     default:
         break;
     }
@@ -304,6 +308,11 @@ bool ToStored(Id id, int value, const HostState& host, const UI::SettingRow& row
     case Id::PrimaryScreenSize:
         *out = std::clamp(value / 100.0 * Keys::kScreenHeightDefault, row.minimum, row.maximum);
         return true;
+    case Id::WorldScale: { // PSXR next-scale: the slider's stop (Azahar's menu_panel.cpp)
+        const auto& stops = FrameXr::Immersive::Names::kWorldScaleStops;
+        *out = stops[static_cast<std::size_t>(std::clamp(value, 0, static_cast<int>(stops.size()) - 1))];
+        return true;
+    }
     case Id::DepthEdges: // Overscan: PSXR has only the game's picture, nothing beyond its edge
         if (value == 2) {
             return false;

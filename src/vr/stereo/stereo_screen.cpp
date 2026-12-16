@@ -27,6 +27,9 @@ constexpr const char* kWatched[] = {
     Keys::kDisplay,          Keys::kImmersiveMode,
     // PSXR picture: Internal Resolution (each console's; a game only reads its own).
     Keys::kInternalResolutionPs1, Keys::kInternalResolutionPs2, Keys::kInternalResolutionPsp,
+    // PSXR next-scale: World Scale (<prefix>_world_scale; the eased value goes by
+    // PSXR_GET_WORLD_SCALE, vr/stereo/world_scale.h).
+    Keys::kWorldScale,
 };
 
 /// Geometry 3D's separation at 100%: 1.1% of the picture's width per eye (Azahar's 3D Depth 50).
@@ -43,6 +46,15 @@ std::string PrefixOf(const std::string& console) {
 }
 
 } // namespace
+
+std::string WorldScaleOption(const SettingsStore& settings, const std::string& game) {
+    const double global = settings.GetDouble(Keys::kWorldScale, Keys::kWorldScaleDefault);
+    const double v = game.empty() ? global : settings.GetDouble(UI::PerGameKey(Keys::kWorldScale, game), global);
+    const double p = std::isfinite(v) ? std::clamp(v, 10.0, 400.0) : Keys::kWorldScaleDefault;
+    char text[16];
+    std::snprintf(text, sizeof text, "%g", std::round(p * 10.0) / 10.0); // "100", "87.3"
+    return text;
+}
 
 int GeometrySeparation(int depth, int convergence, float max_shift) {
     int sep = std::clamp(depth, 0, 100) * 2;
@@ -253,6 +265,9 @@ std::map<std::string, std::string> StereoScreen::OptionsFor(Mode mode, bool imme
         o[key] = value;
         g_drawn_scale.store(static_cast<uint32_t>(scale), std::memory_order_relaxed); // Stats
     }
+    // PSXR next-scale: World Scale, the percent as stored (a grip's value is exact, not a stop):
+    // what a core uses where the frontend doesn't answer PSXR_GET_WORLD_SCALE.
+    o[prefix + "_world_scale"] = WorldScaleOption(settings, game);
     const int dominant = Number(Keys::kDominantEye, Keys::kDominantBoth);
     o[prefix + "_dominant_eye"] = dominant == Keys::kDominantLeft    ? "left"
                                   : dominant == Keys::kDominantRight ? "right"
@@ -468,6 +483,9 @@ ThreeDCaps StereoScreen::Caps() const {
                    core.read_back(prefix + "_has_3d") != "false";
         c.immersive_ok = core.read_back(prefix + "_immersive_ok") == "true";
     }
+    // PSXR next-scale: a core with World Scale, and (PS2) a game whose Immersive has a scale.
+    c.world_scale = CoreHas(prefix + "_world_scale", {}) &&
+                    !(core.read_back && core.read_back(prefix + "_immersive_3d") == "false");
     c.geometry_depth = CoreHas(prefix + "_stereo_separation", {});
     c.geometry_convergence = CoreHas(prefix + "_stereo_convergence", {});
     c.geometry_hud_depth = CoreHas(prefix + "_hud_depth", {});

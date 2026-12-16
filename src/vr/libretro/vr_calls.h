@@ -3,8 +3,8 @@
 // PSXR desktop: the VR calls a core makes, answered by the host, for a dlopen'd libretro core
 // (libretro_core.cpp) and for pcsx2-qt's native PS2 (pcsx2-qt/PSXR) alike: libretro's
 // GET_VIDEO_VIEWS_STATUS, SET_VIDEO_VIEWS, GET_VR_FRAME_STATE and GET_VR_HEAD_POSE (95-98), and
-// PSXR's SET_VARIABLE read-backs, PSXR_SET_VIEW_POSES, PSXR_SET_DEPTH_IMAGE and PSXR_GET_FOVEATION
-// (psxr_libretro_vr.h); then the headset's frame from what the core said for it (BuildVrFrame).
+// PSXR's SET_VARIABLE read-backs, PSXR_SET_VIEW_POSES, PSXR_SET_DEPTH_IMAGE, PSXR_GET_FOVEATION and
+// PSXR_GET_WORLD_SCALE (psxr_libretro_vr.h); then the headset's frame from what the core said for it (BuildVrFrame).
 
 #pragma once
 
@@ -40,6 +40,8 @@ struct VrSide
   /// mutex the caller hands VrEnvironment.
   std::map<std::string, std::string> readback;
   unsigned foveation_calls = 0; ///< PSXR foveation: PSXR_GET_FOVEATION
+  float world_scale_logged = 0.0f;
+  bool world_scale_near = false; ///< PSXR next-scale: PSXR_GET_WORLD_SCALE's log
   /// RETRO_ENVIRONMENT_SHUTDOWN: the core asked to stop (a boot that failed after load); the host
   /// ends the run and goes back to the game list.
   bool shutdown_asked = false;

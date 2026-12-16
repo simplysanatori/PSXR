@@ -36,6 +36,10 @@
 
 namespace PSXR::VR {
 
+/// PSXR next-scale: World Scale as a core option's value: the game's own percent, else the global
+/// one, clamped to 10..400, to a tenth ("100", "87.3").
+std::string WorldScaleOption(const SettingsStore& settings, const std::string& game);
+
 class StereoScreen {
 public:
     /// Sets a core option; false when the core has no such option (or no core runs).

@@ -31,8 +31,11 @@ void SetGame(const std::string& key);
 /// setting, the ceiling (the setting plus Immersive's steps) and the factor the core was told.
 void NoteFactor(bool on, int setting, int ceiling, int drawn);
 
-/// Whether the game's GPU work is timed now (Dynamic Resolution on). Any thread.
+/// Whether the game's GPU work is timed now: Dynamic Resolution or Show Stats on (PSXR next-scale:
+/// Azahar's vk_gpu_busy.cpp runs its timer while vr_show_stats is on too). Any thread.
 bool Timing();
+/// PSXR next-scale: Show Stats (VR/show_stats), from the shell.
+void NoteStatsShown(bool on);
 
 /// The game ran a frame (a retro_run, a PS2 vsync); `new_picture`: it drew a new picture. Any
 /// thread.
@@ -42,6 +45,12 @@ uint64_t GameFrames();
 
 /// A game picture's GPU time, ms (any thread).
 void NoteGameGpu(double ms);
+/// PSXR next-scale: an XR pass image's GPU time, ms (the controller pass, vis/controller_pass.cpp).
+void NotePassGpu(double ms);
+/// PSXR next-scale: Azahar's GPU stat (frame_xr/app.cpp, "GPU busy"): last second's timed GPU
+/// work a refresh, the game's and the XR pass's, over the display period, 0..100; -1 when nothing
+/// was timed (the Stats rows then read sysfs).
+float GpuBusyPct();
 
 /// The XR thread, once a second: its display frames and period, and whether a game's screen is
 /// live.

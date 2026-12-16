@@ -112,6 +112,8 @@ enum class SettingId : int {
     UseAllCpuCores,
     // PSXR next-picture: Azahar VR's Black Frame Insertion (Settings, Graphics, last; per game)
     MotionClarityNormal,
+    // PSXR next-scale: Azahar VR's World Scale (Settings, Immersive, under Immersive Mode; per game)
+    WorldScale,
     Count,
 };
 
@@ -257,7 +259,8 @@ struct SettingState {
 
 /// Why a row can't be changed.
 enum class Lock { None, GlobalOnly, NoGame, CannotCurve, NoImmersive, No3D, Not3DMode, NoLayers,
-                  Game3D, NoScreen, NoLosslessDll, CannotFoveate, AtLowest, PadModeLocked };
+                  Game3D, NoScreen, NoLosslessDll, CannotFoveate, AtLowest, PadModeLocked,
+                  ImmersiveOff, NoWorldScale };
 
 /// Refresh Rate's choices (Azahar's RefreshRate::kHz).
 inline constexpr std::array<int, 3> kRefreshRates{72, 90, 120};

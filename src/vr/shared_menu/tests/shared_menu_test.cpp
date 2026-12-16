@@ -7,6 +7,7 @@
 // row without a setting or action behind it (menu_rows.h). Then what a click on each row writes,
 // through MenuPanel's own Click (the beam's release), and only that key.
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <regex>
@@ -690,6 +691,47 @@ int main() {
         Menu::MenuModel m;
         SM::BuildModel(store, HostFor(UI::Console::PS2, false), 1, &m);
         CHECK(m.controls_picture_aspect == 0.0f);
+    }
+
+    // ---- PSXR next-scale: World Scale (Settings, Immersive): Azahar's 33 stops, per game, locked
+    // with PSXR's reasons until Immersive Mode is on in a game that has it; PSXR's Immersive Mode On
+    // counts as Azahar's Full modes ----
+    {
+        CHECK(Menu::HostFullModeFrom() == 1);
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        SM::HostState host = HostFor(UI::Console::PS1, true);
+        const auto lock = [&](int scope) {
+            Menu::MenuModel m;
+            SM::BuildModel(store, host, scope, &m);
+            return m.locked[static_cast<std::size_t>(Id::WorldScale)];
+        };
+        const auto host_lock = [](UI::Lock l) {
+            return static_cast<Menu::Lock>(Menu::kHostLock + static_cast<uint8_t>(l));
+        };
+        CHECK(lock(1) == host_lock(UI::Lock::NoImmersive));
+        host.three_d.immersive = host.three_d.immersive_ok = true;
+        host.three_d.world_scale = false;
+        CHECK(lock(1) == host_lock(UI::Lock::NoWorldScale));
+        host.three_d.world_scale = true;
+        CHECK(lock(1) == host_lock(UI::Lock::ImmersiveOff));
+        std::vector<SM::Event> ev;
+        SM::SetSetting(store, host, 1, Id::ImmersiveMode, 1, &ev);
+        CHECK(lock(1) == Menu::Lock::None);
+        Menu::MenuModel m;
+        SM::BuildModel(store, host, 1, &m);
+        CHECK(m.world_scale_stop == 20); // 100%
+        const auto ids = Menu::RowIds(Menu::Tab::Settings, m, Menu::SettingsSection::Immersive);
+        CHECK(std::find(ids.begin(), ids.end(), Id::WorldScale) != ids.end());
+        const std::string key = UI::PerGameKey(Keys::kWorldScale, host.game);
+        const auto keys = Written(store, [&] { SM::SetSetting(store, host, 1, Id::WorldScale, 26, &ev); });
+        CHECK(keys == std::vector<std::string>{key});
+        CHECK(store.GetDouble(key, 0.0) == 200.0 && store.GetDouble(Keys::kWorldScale, 0.0) == 100.0);
+        store.Set(key, 87.25); // a grip's value: the slider shows the nearest stop
+        SM::BuildModel(store, host, 1, &m);
+        CHECK(m.world_scale_stop == 19); // 90%
+        SM::SetSetting(store, host, 0, Id::WorldScale, 14, &ev); // Global: 50%
+        CHECK(store.GetDouble(Keys::kWorldScale, 0.0) == 50.0 && store.GetDouble(key, 0.0) == 87.25);
     }
 
     // ---- The table: one entry per row, each with its reader and proof ----

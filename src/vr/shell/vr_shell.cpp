@@ -17,7 +17,9 @@
 #include <vector>
 
 #include "common/cpu_affinity.h" // PSXR next-picture: Use All CPU Cores (vr_shared)
+#include "frame_xr/input/controls_in_use.h" // PSXR next-scale: the tooltips' controls
 #include "frame_xr/input/geometry.h"
+#include "frame_xr/immersive_layout.h" // PSXR next-scale: World Scale's grip (Adjuster)
 #include "frame_xr/immersive_names.h" // PSXR next-picture: Black Frame Insertion's toast
 #include "frame_xr/motion_clarity.h" // PSXR next-picture: Black Frame Insertion's note (UnevenHz)
 #include "frame_xr/menu/md3.h"
@@ -44,6 +46,8 @@
 #include "vr/shared_menu/menu_rows.h"
 #include "vr/shared_menu/stats_source.h"
 #include "vr/stereo/immersive_resolution.h"
+#include "vr/stereo/world_scale.h" // PSXR next-scale
+#include "vr/dynamic_res.h" // PSXR next-scale: the GPU timer while Show Stats is on, the GPU stat
 #include "vr/shell/autosave.h"        // PSXR next-controls
 #include "vr/shell/autosave_thumbs.h"
 #include "vr/shell/disc_id.h"
@@ -266,6 +270,19 @@ struct VrShell::State {
     std::atomic<bool> close_menu{false}; ///< CloseMenu
     /// PSXR display: Azahar VR's grip on the game's screen and its place per game.
     ScreenGrab screen_grab;
+    /// PSXR next-scale: Azahar VR's grip in its Full modes (immersive.cpp OnGameInput): in
+    /// Immersive a grip and that hand's stick forward or back change World Scale (the Adjuster's
+    /// world_ratio; its pitch and size have no screen to move here), the game's own value written
+    /// when it is let go. The value while it holds is `world_live` (eased to the core each frame).
+    FrameXr::Immersive::Layout::Adjuster world_grip;
+    FrameXr::Immersive::Layout::Placement world_place;
+    FrameXr::Immersive::Names::WorldScaleToastGate world_toast;
+    float world_live = -1.0f;   ///< the grip's World Scale, -1 while no grip holds
+    long world_toasted = -1;    ///< Azahar's world_toasted: the stick changed it this grab
+    bool world_grabbed = false; ///< a grip held it on the frame before
+    int64_t world_last_ns = 0;
+    ThreeDCaps world_caps;      ///< the core's Immersive, asked once a second
+    int64_t world_caps_ns = 0;
 
     /// The toast's quad (the last of the overlay's), and its picture when it is new: Azahar VR's
     /// hud.cpp (vr/ui/hud_toast.h).
@@ -299,6 +316,7 @@ struct VrShell::State {
     /// Wrist), from the same rows.
     Vis::StatsOverlay stats{*opt.settings};
     int64_t stats_at_ns = 0;
+    int64_t stats_shown_ns = 0; // PSXR next-scale: Show Stats read for the GPU timer
     double display_hz = -1.0;
     uint32_t late_frames = 0;
     bool screen_logged = false;  // PSXR next-rows: the screen as last logged
@@ -417,6 +435,76 @@ struct VrShell::State {
     }
     void HideToastText(const std::string& text) {
         hud.Hide(text);
+    }
+
+    /// PSXR next-scale: Immersive runs for the game now (the setting, and the core says the game
+    /// has it; the core's answer asked once a second).
+    bool ImmersiveNow(int64_t now_ns) {
+        if (!core || !opt.settings || !owner->three_d_caps) {
+            return false;
+        }
+        if (world_caps_ns == 0 || now_ns - world_caps_ns >= 1'000'000'000) {
+            world_caps = owner->three_d_caps();
+            world_caps_ns = now_ns;
+        }
+        const bool global = opt.settings->GetBool(Keys::kImmersiveMode, Keys::kImmersiveModeDefault);
+        const bool on = game.key.empty() ? global
+                                         : opt.settings->GetBool(PerGameKey(Keys::kImmersiveMode, game.key), global);
+        return on && world_caps.immersive_ok && world_caps.world_scale;
+    }
+
+    /// PSXR next-scale: Azahar VR's World Scale grip and its toast (immersive.cpp OnGameInput, the
+    /// Full modes), then this frame's eased value for the core (vr/stereo/world_scale.h). Returns
+    /// the hand that holds it (-1: none): its grip, stick and the D-pad stay from the game.
+    int WorldScaleFrame(const FrameInput& in, const Fx::InputFrame& input, bool head_valid,
+                        const Fx::Posef& head) {
+        namespace L = FrameXr::Immersive::Layout;
+        namespace Names = FrameXr::Immersive::Names;
+        const float dt = world_last_ns && in.now_ns > world_last_ns
+                             ? static_cast<float>(in.now_ns - world_last_ns) * 1e-9f
+                             : 0.0f;
+        world_last_ns = in.now_ns;
+        const bool enabled = in.have_input && head_valid && !IsOpen() &&
+                             profile == UI::Profile::Frame && ImmersiveNow(in.now_ns);
+        const float setting = opt.settings && core ? WorldScale::Setting(*opt.settings, game.key)
+                                                   : Names::kWorldScaleAuto;
+        float world_ratio = 1.0f;
+        world_place = L::Placement{}; // nothing of it is shown: only the ratio is used
+        const L::Adjuster::Result r =
+            world_grip.Update(input, head, dt, enabled, world_place, &world_ratio);
+        if (r.active && !world_grabbed) {
+            world_live = setting; // the grab starts from the game's value
+            world_toasted = -1;
+            world_toast.Reset();
+        }
+        if (r.active && world_ratio != 1.0f) {
+            world_live = Names::WorldScaleAfterGrip(world_live, world_ratio); // exact, not a stop
+            world_toasted = Names::WorldScaleWhole(world_live);
+        }
+        // The toast follows the exact value at a readable rate (kWorldToastIntervalNs).
+        if (r.active && world_toasted >= 0 &&
+            world_toast.Due(Names::WorldScaleWhole(world_live), in.now_ns)) {
+            ShowToastText(Names::WorldScaleToast(world_live));
+        }
+        if (!r.active && world_grabbed) {
+            // Let go (or the menu opened, Immersive stopped): the final value, to the game's own.
+            if (world_toasted >= 0 && opt.settings && core) {
+                if (world_toast.Due(Names::WorldScaleWhole(world_live), in.now_ns, true)) {
+                    ShowToastText(Names::WorldScaleToast(world_live));
+                }
+                UI::WriteSetting(*opt.settings, UI::SettingId::WorldScale, world_live,
+                                 game.key.empty() ? UI::Scope::Global : UI::Scope::PerGame, game.key);
+                VR_LOG_INFO("shell: World Scale %.1f %% by the grip (%s)", world_live,
+                            game.key.empty() ? "global" : "this game");
+            }
+            world_live = -1.0f;
+            world_toasted = -1;
+        }
+        world_grabbed = r.active;
+        if (core) {
+            WorldScale::Ease(world_live > 0.0f ? world_live : setting, in.now_ns);
+        }
+        return r.active ? r.hand : -1;
     }
 
     /// Azahar VR's StepScreenCurve: grip + D-pad up or down while a grip holds the screen. The
@@ -929,6 +1017,7 @@ struct VrShell::State {
         }
         n.display_hz = display_hz;
         n.late_frames = late_frames;
+        n.gpu_busy_pct = DynamicRes::GpuBusyPct(); // PSXR next-scale: Azahar's GPU stat
         host.stats = playing ? stats_source.Rows(n) : SharedMenu::StatsGroups{};
         static const bool log = std::getenv("PSXR_MENU_PLACES") != nullptr;
         if (log && playing) {
@@ -1172,6 +1261,15 @@ struct VrShell::State {
                 VR_LOG_INFO("shell: setting %s changed", UI::GetSettingRow(e.setting).key.c_str());
                 if (e.setting == UI::SettingId::MenuPausesGame) {
                     ApplyPause();
+                }
+                // PSXR next-scale: Azahar's toast for World Scale's slider (menu_panel.cpp): the
+                // value the row wrote (the game's own in Per-Game, else the global one)
+                if (e.setting == UI::SettingId::WorldScale) {
+                    const UI::SettingValues v =
+                        UI::ReadSettings(*opt.settings, core ? game.key : std::string());
+                    const size_t i = static_cast<size_t>(UI::SettingId::WorldScale);
+                    ShowToastText(FrameXr::Immersive::Names::WorldScaleToast(
+                        static_cast<float>(e.index == 1 ? v.game[i] : v.global[i])));
                 }
                 // PSXR next-picture: Azahar's toast when Black Frame Insertion is turned on
                 if (e.setting == UI::SettingId::MotionClarityNormal &&
@@ -1564,6 +1662,14 @@ void VrShell::SetCore(CoreControl* core, const ShellGame& game) {
     } else {
         st.autosave.Stop();
     }
+    // PSXR next-scale: World Scale's ease starts again with the new game (its value at once).
+    if (core != st.core || game.key != st.game.key) {
+        WorldScale::Reset();
+        st.world_grip.Cancel();
+        st.world_grabbed = false;
+        st.world_live = -1.0f;
+        st.world_caps_ns = 0;
+    }
     st.core = core;
     st.game = game;
     st.paused_by_menu = false;
@@ -1631,6 +1737,11 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     st.can_curve = in.can_curve;           // PSXR next-rows
     st.display_hz = in.display_hz;
     st.late_frames = in.late_frames;
+    // PSXR next-scale: Show Stats times the game's GPU work too (Azahar's vk_gpu_busy.cpp gate).
+    if (in.now_ns - st.stats_shown_ns >= 250'000'000) {
+        st.stats_shown_ns = in.now_ns;
+        DynamicRes::NoteStatsShown(st.opt.settings && st.opt.settings->GetBool(Keys::kShowStats, Keys::kShowStatsDefault));
+    }
     // PSXR next-visuals: and while the stats panel shows (Show Stats), the same rows.
     const bool stats_rows = st.stats.WantsRows(st.WhereNow());
     if ((st.IsOpen() || stats_rows) && in.now_ns - st.stats_at_ns >= 1'000'000'000) {
@@ -1708,6 +1819,11 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
         st.profile_path = in.profile;
         st.console = console;
         st.profile = ProfileOf(in.profile);
+        // PSXR next-scale: Azahar's texts that name controls (World Scale's tooltip) follow the
+        // controllers in use, as its XR thread sets them (input/controls_in_use.h).
+        FrameXr::Input::g_profile_seen.store(!in.profile.empty(), std::memory_order_relaxed);
+        FrameXr::Input::g_pc_scheme_active.store(st.profile != UI::Profile::Frame,
+                                                 std::memory_order_relaxed);
         st.filter.SetConfig(st.PadConfigFor());
         st.FillHost(st.IsOpen());
     }
@@ -1748,12 +1864,16 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
 
     // PSXR display: Azahar VR's grip on the game's screen (the Frame's grips; the menu shut),
     // before the pad: the hand that holds it keeps its stick and the D-pad from the game.
+    // PSXR next-scale: in Immersive the grip is World Scale's (Azahar's Full modes), not the
+    // screen's; outside it the screen's grab as before.
+    const int world_hand = st.WorldScaleFrame(in, input, head_valid, head);
+    const bool world_on = world_hand >= 0 || st.ImmersiveNow(in.now_ns);
     st.screen_grab.SetGame(st.core ? st.game.key : std::string());
     st.screen_grab.Update(
-        in_taken, st.core && !st.IsOpen() && st.profile == UI::Profile::Frame, out,
+        in_taken, st.core && !st.IsOpen() && st.profile == UI::Profile::Frame && !world_on, out,
         [&st](const std::string& t, FrameXr::ToastTime time) { st.owner->ShowToast(t, time); },
         [&st](int dir) { return st.StepScreenCurve(dir); });
-    st.filter.SetScreenHeld(st.screen_grab.HoldingHand());
+    st.filter.SetScreenHeld(world_hand >= 0 ? world_hand : st.screen_grab.HoldingHand());
 
     ShellPad game_pad;
     if (in.have_input) {

@@ -26,7 +26,7 @@ void TimerDevice(VkDevice device, uint32_t family, PFN_vkGetDeviceProcAddr gdpa,
 /// Before the device goes (under the queue's lock, the queue idle or about to be waited on).
 void TimerDeviceGone(VkQueue queue);
 
-/// The core's submit on the shared queue, timed while Dynamic Resolution is on.
+/// The core's submit on the shared queue, timed while Dynamic Resolution or Show Stats is on (Timing()).
 VkResult TimedSubmit(PFN_vkQueueSubmit real, VkQueue queue, uint32_t count, const VkSubmitInfo* submits,
                      VkFence fence);
 VkResult TimedSubmit2(PFN_vkQueueSubmit2 real, VkQueue queue, uint32_t count, const VkSubmitInfo2* submits,

@@ -313,6 +313,10 @@ std::string HostConsoleButton() {
     return g_host_rules.console_button ? g_host_rules.console_button() : std::string{};
 }
 
+int HostFullModeFrom() {
+    return g_host_rules.full_mode_from;
+}
+
 bool RowApplies(Id id, const CoreCaps& core) {
     if (g_host_rules.row) {
         return g_host_rules.row(id, core);

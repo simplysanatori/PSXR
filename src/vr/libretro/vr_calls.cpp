@@ -6,6 +6,7 @@
 #include "vr_calls.h"
 
 #include "vr/foveation/foveation_state.h" // PSXR foveation
+#include "vr/stereo/world_scale.h"         // PSXR next-scale
 
 #include <algorithm>
 #include <cmath>
@@ -186,6 +187,29 @@ bool VrEnvironment(VrSide& v, unsigned cmd, void* data, unsigned frame, VR::Runt
         Log("frame %u: PSXR_GET_FOVEATION: level %u, rings %.2f/%.2f, rates %u/%u", frame, out->level,
             out->inner_radius, out->middle_radius, out->middle_rate, out->outer_rate);
       *result = true;
+      return true;
+    }
+
+    case RETRO_ENVIRONMENT_PSXR_GET_WORLD_SCALE:
+    {
+      // PSXR next-scale: World Scale as the XR thread eased it this frame (vr/stereo/world_scale.h).
+      auto* out = static_cast<float*>(data);
+      const float now = PSXR::VR::WorldScale::Now();
+      *result = out && now > 0.0f;
+      if (*result)
+      {
+        *out = now;
+        // The first value, each 5 % of a change on the way, and where it settles (within 0.005 of
+        // the target, which prints as the target): the ease in the log.
+        const bool near = std::abs(now - PSXR::VR::WorldScale::Target()) < 0.005f;
+        const bool settled = near && !v.world_scale_near;
+        v.world_scale_near = near;
+        if (v.world_scale_logged <= 0.0f || settled || std::abs(now / v.world_scale_logged - 1.0f) >= 0.05f)
+        {
+          Log("frame %u: PSXR_GET_WORLD_SCALE: %.2f%%%s", frame, now, settled ? " (settled)" : "");
+          v.world_scale_logged = now;
+        }
+      }
       return true;
     }
 

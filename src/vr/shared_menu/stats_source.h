@@ -28,6 +28,7 @@ struct StatsNumbers {
     uint32_t frame_gen_mode = 0;  ///< VR/frame_gen
     uint8_t frame_gen_state = 0;  ///< FrameGen::FrameGenState (Azahar's values)
     uint32_t frame_gen_generated_fps = 0, frame_gen_total_fps = 0;
+    float gpu_busy_pct = -1.0f;   ///< PSXR next-scale: Azahar's GPU stat (DynamicRes::GpuBusyPct; < 0: sysfs)
 };
 
 using StatsGroups = std::vector<std::vector<std::pair<std::string, std::string>>>;

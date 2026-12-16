@@ -618,7 +618,7 @@ std::vector<Row> AllRowsFor(Tab tab, const MenuModel& m, SettingsSection section
     } else if (tab == Tab::Settings) {
         // Render Margin and on: the Full (6DoF) modes only.
         const auto full = [&](Row r) {
-            if (r.lock == Lock::None && m.immersive_mode < 2) {
+            if (r.lock == Lock::None && m.immersive_mode < HostFullModeFrom()) {
                 r.lock = Lock::FullOnly;
             }
             return r;
