@@ -999,10 +999,13 @@ void Panel::LogPlaces() {
         std::snprintf(page + n, sizeof page - n, "/z%s.%zu.%d%s", zip.folder_text.c_str(),
                       zip.entries.size(), static_cast<int>(zip.dialog.kind), zip.working ? ".w" : "");
     }
-    if (places_logged == page) {
+    // PSXR next-files: and again when the page's hits change (a row that shows under a choice, as
+    // Import Lossless.dll under Frame Generation)
+    const std::string logged_key = std::string(page) + "#" + std::to_string(layout.hits.size());
+    if (places_logged == logged_key) {
         return;
     }
-    places_logged = page;
+    places_logged = logged_key;
     for (const Menu::MenuLayout::Hit& h : layout.hits) {
         // Its name: the tab's, the row's label, and a choice's word ("3D Conversion: Off").
         std::string name = h.t.id == Id::TabButton ? kTabNames[std::clamp(h.t.index, 0, 7)]
