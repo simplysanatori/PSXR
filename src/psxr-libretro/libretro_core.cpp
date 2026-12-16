@@ -99,9 +99,16 @@ struct CoreState
   float geometry_aspect = 0.0f;
   bool depth_refused = false;  // the frontend said no to PSXR_SET_DEPTH_IMAGE: not again this session
   int has_3d_sent = -1;        // psxr_ps1_has_3d last sent with SET_VARIABLE
+  const char* pad_mode_sent = nullptr; // psxr_ps1_pad_mode last sent with SET_VARIABLE
+  bool analog_held = false;    // the Analog button last frame
   std::vector<AudioStream::SampleType> audio_buffer;
 };
 } // namespace
+
+// The host's input id for the DualShock's Analog button (src/vr/libretro/psxr_libretro_vr.h).
+#ifndef PSXR_DEVICE_ID_JOYPAD_ANALOG
+#define PSXR_DEVICE_ID_JOYPAD_ANALOG 16
+#endif
 
 static CoreState s_core;
 
@@ -157,6 +164,8 @@ static const retro_variable s_core_variables[] = {
   {"psxr_depth", "Depth Layer; disabled|enabled"},
   // Read back: the core sets it (SET_VARIABLE) once the game draws 3D, so the frontend can offer 2D modes instead.
   {"psxr_ps1_has_3d", "Game Has 3D (set by the core); false|true"},
+  // Read back: controller 1's mode, and whether the game holds it there (the Analog button then does nothing).
+  {"psxr_ps1_pad_mode", "Controller Mode (set by the core); digital|analog|digital_locked|analog_locked"},
   // PSXR settings entries (the mods lane's catalogue): free text from the frontend, "Section/Key=value" pairs
   // separated by ';' (e.g. "GPU/WidescreenHack=true;Display/AspectRatio=16:9"), set on DuckStation's settings.
   {"psxr_ps1_ini", "Extra Settings (set by the frontend); "},
@@ -567,6 +576,12 @@ static void UpdateInput()
     controller->SetBindState(static_cast<u32>(button), pressed ? 1.0f : 0.0f);
   }
 
+  // Analog: DuckStation switches the mode at every call with the button down, so only as it goes down.
+  const bool analog = s_core.input_state(0, RETRO_DEVICE_JOYPAD, 0, PSXR_DEVICE_ID_JOYPAD_ANALOG) != 0;
+  if (analog && !s_core.analog_held)
+    controller->SetBindState(static_cast<u32>(AnalogController::Button::Analog), 1.0f);
+  s_core.analog_held = analog;
+
   // Sticks: libretro gives -0x8000..0x7fff per axis, DuckStation wants two half axes per axis.
   static constexpr u32 HALF_AXIS_BASE = static_cast<u32>(AnalogController::Button::Count);
   auto set_axis = [controller](unsigned stick, unsigned axis, AnalogController::HalfAxis negative,
@@ -676,9 +691,26 @@ static void SendHas3D()
            PSXRStereo::GetStatus().draws);
 }
 
+// psxr_ps1_pad_mode is read back by the frontend, for its Analog button.
+static void SendPadMode()
+{
+  const Controller* controller = System::GetController(0);
+  if (!controller || controller->GetType() != ControllerType::AnalogController)
+    return;
+  const bool locked = static_cast<const AnalogController*>(controller)->IsAnalogLocked();
+  const char* mode = controller->InAnalogMode() ? (locked ? "analog_locked" : "analog") :
+                                                  (locked ? "digital_locked" : "digital");
+  if (s_core.pad_mode_sent == mode)
+    return;
+  s_core.pad_mode_sent = mode;
+  retro_variable var = {"psxr_ps1_pad_mode", mode};
+  s_core.environment(RETRO_ENVIRONMENT_SET_VARIABLE, &var);
+}
+
 static void PresentFrame()
 {
   SendHas3D();
+  SendPadMode();
 
   const s32 width = g_gpu ? g_gpu->GetDisplayTextureViewWidth() : 0;
   const s32 height = g_gpu ? g_gpu->GetDisplayTextureViewHeight() : 0;
@@ -1229,6 +1261,8 @@ RETRO_EXPORT void retro_unload_game(void)
   s_core.geometry_aspect = 0.0f;
   s_core.depth_refused = false;
   s_core.has_3d_sent = -1;
+  s_core.pad_mode_sent = nullptr;
+  s_core.analog_held = false;
   PSXRStereo::GetStatus() = {};
   PSXRImmersive::Reset(s_core.environment); // PSXR Immersive
   PSXRLayers::Reset();                      // PSXR layers (ps1-layers lane)
