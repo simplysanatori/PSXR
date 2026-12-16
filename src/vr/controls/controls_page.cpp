@@ -39,6 +39,56 @@ const Sides& GetSides(In::PadFamily family)
 
 }  // namespace
 
+UI::PadKind GetPadKind(In::PadFamily family)
+{
+  return family == In::PadFamily::Psp ? UI::PadKind::Psp : UI::PadKind::DualShock;
+}
+
+UI::PadLabels GetPadLabels(In::Profile profile, In::PadFamily family, const In::Bindings& bindings)
+{
+  using UI::PadControl;
+  const UI::PadKind kind = GetPadKind(family);
+  UI::PadLabels labels = UI::DefaultPadLabels(
+      kind, profile == In::Profile::Quest ? UI::PadProfile::Quest : UI::PadProfile::Frame);
+  const auto describe = [&](PadTarget t) {
+    return In::DescribeBinding(profile, family, t, bindings[t]);
+  };
+  const bool psp = kind == UI::PadKind::Psp;
+  labels[PadControl::Cross] = describe(PadTarget::Cross);
+  labels[PadControl::Circle] = describe(PadTarget::Circle);
+  labels[PadControl::Square] = describe(PadTarget::Square);
+  labels[PadControl::Triangle] = describe(PadTarget::Triangle);
+  labels[psp ? PadControl::L : PadControl::L1] = describe(PadTarget::L1);
+  labels[psp ? PadControl::R : PadControl::R1] = describe(PadTarget::R1);
+  if (!psp)
+  {
+    labels[PadControl::L2] = describe(PadTarget::L2);
+    labels[PadControl::R2] = describe(PadTarget::R2);
+  }
+  labels[PadControl::Select] = describe(PadTarget::Select);
+  labels[PadControl::Start] = describe(PadTarget::Start);
+  return labels;
+}
+
+PadPicture GetPadPicture(const SettingsStore& store, UI::Profile profile, UI::Console console,
+                         const std::string& game)
+{
+  PadPicture picture;
+  if (console != UI::Console::PS1 && console != UI::Console::PS2 && console != UI::Console::PSP)
+    return picture;
+  const In::Profile in = ToInput(profile);
+  const In::PadFamily family = FamilyOf(console);
+  picture.shown = true;
+  picture.kind = GetPadKind(family);
+  picture.labels = GetPadLabels(in, family, CurrentBindings(store, profile, console, game));
+  return picture;
+}
+
+float GetPadPictureAspect()
+{
+  return 392.0f / 704.0f;
+}
+
 In::Profile ToInput(UI::Profile profile)
 {
   return profile == UI::Profile::Quest ? In::Profile::Quest : In::Profile::Frame;

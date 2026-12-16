@@ -625,6 +625,9 @@ std::vector<Row> AllRowsFor(Tab tab, const MenuModel& m, SettingsSection section
         };
         // AzaharVR: Console (DS, GBA and Game Boy games): what is used while playing first.
         if (section == SettingsSection::Console) {
+            if (!HostConsoleButton().empty()) { // the host's own button
+                rows.push_back(row(Id::HostConsoleButton, RowKind::Button));
+            }
             Row solar = row(Id::GbaSolarLevel, RowKind::Slider);
             const SliderRange sr = SliderFor(Id::GbaSolarLevel);
             const float sv = std::clamp(static_cast<float>(m.gba_solar_level), sr.min, sr.max);
@@ -1277,6 +1280,7 @@ SettingsSection SectionOf(Id id) {
     case Id::DsPrimaryScreen: // AzaharVR ds-follow3d
     case Id::DsConsoleMode:
     case Id::ImportSave:
+    case Id::HostConsoleButton:
         return SettingsSection::Console;
     default:
         return SettingsSection::General;
@@ -2793,6 +2797,8 @@ std::string LabelFor(Id id) {
         return "Primary Screen";
     case Id::ImportSave:
         return "Import Save";
+    case Id::HostConsoleButton:
+        return HostConsoleButton();
     default:
         return {};
     }

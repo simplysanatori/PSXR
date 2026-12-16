@@ -28,7 +28,7 @@ endif()
 add_library(psxr_vr_shared_menu STATIC menu_rows.cpp menu_rows.h menu_host.cpp menu_host.h
 	menu_panel.cpp menu_panel.h menu_mods.cpp menu_mods.h stats_source.cpp stats_source.h)
 target_link_libraries(psxr_vr_shared_menu PUBLIC vr_shared_menu psxr_vr_menu psxr_vr_settings psxr_vr_log
-	psxr_vr_mods_bus)
+	psxr_vr_mods_bus psxr_vr_controls)
 target_include_directories(psxr_vr_shared_menu PUBLIC "${PSXR_ROOT}/src")
 if(NOT MSVC)
 	target_compile_options(psxr_vr_shared_menu PRIVATE -Wall -Wextra -Wno-missing-field-initializers)

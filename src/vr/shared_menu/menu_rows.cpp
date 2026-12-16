@@ -4,6 +4,8 @@
 #include "vr/shared_menu/menu_rows.h"
 
 #include <algorithm>
+#include <atomic>
+#include <string>
 
 #include "vr/post/post_shaders.h"
 
@@ -25,6 +27,9 @@ static_assert(static_cast<int>(Menu::Tab::Count) <= 32);
 constexpr const char* kGate = "gate rows-<console>: beam, write, the reader's log line";
 // A row whose drawing is the window lane's: the gate proves the beam and the write only.
 constexpr const char* kWindowLane = "gate rows-<console>: beam and write only (the window lane draws it)";
+
+// The Console section's button for the running game (a literal: the drawing thread reads it).
+std::atomic<const char*> g_console_button{""};
 
 const std::vector<RowEntry> kRows = {
     // Main tab: the tiles (Azahar's), each a shell action.
@@ -58,6 +63,11 @@ const std::vector<RowEntry> kRows = {
      "VR/show_controllers (the window lane draws the controllers)", kWindowLane},
     {Id::ControllersInFront, SettingId::ControllersInFront, Kind::Choice,
      "VR/controllers_in_front (the window lane draws the controllers)", kWindowLane},
+    // Settings, Console: the console's own button (PLAN-2: PSXR's Window took its Main tile).
+    // PS2 only: PCSX2 takes PAD_ANALOG; PS1's core reads no Analog id, the PSP has no Home here.
+    {Id::HostConsoleButton, SettingId::None, Kind::Action,
+     "vr_shell.cpp Analog (CoreCommand::Analog -> PsxrVrHost Pad::SetControllerState PAD_ANALOG)",
+     "gate rows-ps2: beam, PCSX2's OSD 'Analog light is now on/off'"},
     // Stats tab: the 17 stats under these rows are stats_source.cpp's (vr_shell.cpp FillStats).
     {Id::ShowStats, SettingId::ShowStats, Kind::Switch,
      "VR/show_stats (the window lane draws the panel)", kWindowLane},
@@ -125,10 +135,14 @@ const std::vector<RowEntry> kRows = {
 };
 
 const std::vector<LeftOut> kLeftOut = {
-    {"Controls tab: the picture, its pages, Face Buttons, Edit Controls; Settings, Console: "
-     "Analog, Home",
-     "not done in this lane yet: PSXR's mapping (notes/PLAN.md Controls) and its bindings "
-     "(controls_page) still need their page in the shared menu"},
+    {"Controls tab: Edit Controls, the pages (In Game / Azahar's Window)",
+     "Edit Controls needs Azahar's page to draw PSXR's controllers and targets (its RemapTable is "
+     "the 3DS's buttons); PSXR has one page. The picture is in (controls_page GetPadPicture)"},
+    {"Controls tab: Face Buttons", "PSXR's is Quest and XR Elite only (the Frame's four are one "
+     "diamond): Azahar's PcFaceButtons, not run here (xrmock is the Frame's controllers)"},
+    {"Settings, Console: Analog on PS1, Home on PSP",
+     "PS1's core reads no Analog id (psxr-libretro button_map), the PSP core has no Home input; "
+     "PS2's Analog is in"},
     {"Position tab: Distance, Window Scale",
      "Distance has no Azahar row; Window Scale is the window lane's (not landed)"},
     {"Stats tab: GPU (Azahar's own GPU time)",
@@ -170,6 +184,8 @@ std::string HostLockText(uint8_t lock) {
 // modes), PSXR's own (its settings table's).
 std::string HostExplain(Id id, const Menu::CoreCaps&) {
     switch (id) {
+    case Id::HostConsoleButton: // draft
+        return "Presses the controller's Analog button.";
     case Id::ImmersiveMode:
         return UI::GetSettingRow(SettingId::ImmersiveMode).tooltip;
     case Id::ScreenCurve:
@@ -243,6 +259,10 @@ UI::SettingId SettingOf(const RowEntry& row, UI::Console console) {
     return row.setting;
 }
 
+void SetConsoleButton(const char* name) {
+    g_console_button.store(name ? name : "");
+}
+
 const std::vector<LeftOut>& LeftOutRows() {
     return kLeftOut;
 }
@@ -259,6 +279,7 @@ void InstallHostRules() {
     // Dynamic Resolution's floor is the Internal Resolution setting, its ceiling Immersive's two
     // steps over it: at 1x it still has steps (owner, PLAN-2).
     rules.own_dynamic_resolution_lock = true;
+    rules.console_button = [] { return std::string{g_console_button.load()}; };
     Menu::SetHostRules(rules);
 }
 

@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 
+#include "vr/controls/controls_page.h"
 #include "vr/log.h"
 #include "vr/menu/menu_settings_3d.h"
 #include "vr/refresh_rate.h"
@@ -339,7 +340,9 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     for (const RowEntry& r : Rows()) {
         bool shown = false;
         const auto i = static_cast<std::size_t>(r.id);
-        if (r.setting == SettingId::None) {
+        if (r.id == Id::HostConsoleButton) { // PS2's Analog: PCSX2 takes PAD_ANALOG
+            shown = playing && host.console == UI::Console::PS2;
+        } else if (r.setting == SettingId::None) {
             shown = r.id == Id::ResetPosition ||
                     (playing && (r.id != Id::SwitchToFlat || host.can_flat) &&
                      (r.id != Id::AzaharWindow || host.can_window));
@@ -358,7 +361,11 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     ShowTab(m.core, Menu::Tab::Main, playing);
     ShowTab(m.core, Menu::Tab::Settings, true);
     ShowTab(m.core, Menu::Tab::Position, true);
+    SetConsoleButton(playing && host.console == UI::Console::PS2 ? kAnalogButton : "");
     ShowTab(m.core, Menu::Tab::Controls, true);
+    // The Controls tab's picture: the running game's controller (menu_panel.cpp SetPadDiagram).
+    m.controls_page = 0;
+    m.controls_picture_aspect = playing ? Controls::GetPadPictureAspect() : 0.0f;
     ShowTab(m.core, Menu::Tab::Stats, true);
     // PSXR covers: Azahar's Games header over Download Game Covers
     ShowRow(m.core, Id::GamesHeader, RowShown(m.core, Id::DownloadGameCovers));

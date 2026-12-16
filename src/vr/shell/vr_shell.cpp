@@ -696,6 +696,10 @@ struct VrShell::State {
             case Action::PlayGame:
                 Play(e.path);
                 break;
+            case Action::ConsoleButton: // Settings, Console: the DualShock's Analog (PS2)
+                VR_LOG_INFO("shell: Analog");
+                Analog();
+                break;
             case Action::ResetPosition: // Azahar's Reset Position: as View + Right Stick Click
                 VR_LOG_INFO("shell: Reset Position");
                 recentre = true;

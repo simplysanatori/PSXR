@@ -20,6 +20,7 @@
 #include "vr/menu/menu_settings.h"
 #include "vr/settings_keys.h"
 #include "vr/settings_store.h"
+#include "vr/controls/controls_page.h"
 #include "vr/shared_menu/menu_host.h"
 #include "vr/shared_menu/menu_panel.h"
 #include "vr/shared_menu/menu_rows.h"
@@ -415,6 +416,41 @@ int main() {
         CHECK(one({Id::Slot, 3}, SM::Action::LoadSlot, 3));
         panel.ClickForTest(host, {Id::TabButton, static_cast<int>(Menu::Tab::Games)});
         CHECK(panel.View().tab == Menu::Tab::Games);
+        // Settings, Console: PS2's Analog (PSXR's Window took its Main tile), nothing on PS1/PSP.
+        CHECK(one({Id::HostConsoleButton}, SM::Action::ConsoleButton));
+        const auto console_rows = [](UI::Console console) {
+            Menu::MenuModel m;
+            MemorySettingsStore s;
+            UI::SetDefaults(s);
+            SM::BuildModel(s, HostFor(console, true), 1, &m);
+            return Menu::RowIds(Menu::Tab::Settings, m, Menu::SettingsSection::Console);
+        };
+        CHECK(console_rows(UI::Console::PS2) == std::vector<Id>{Id::HostConsoleButton});
+        CHECK(Menu::LabelFor(Id::HostConsoleButton) == "Analog");
+        CHECK(console_rows(UI::Console::PS1).empty());
+        CHECK(console_rows(UI::Console::PSP).empty());
+        CHECK(Menu::LabelFor(Id::HostConsoleButton).empty());
+    }
+
+    // ---- The Controls tab's picture: the game's controller with what presses each button ----
+    {
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        for (const UI::Console console : {UI::Console::PS2, UI::Console::PSP}) {
+            const SM::HostState host = HostFor(console, true);
+            const Controls::PadPicture pad =
+                Controls::GetPadPicture(store, host.profile, host.console, host.game);
+            CHECK(pad.shown);
+            CHECK(pad.kind == (console == UI::Console::PSP ? UI::PadKind::Psp : UI::PadKind::DualShock));
+            CHECK(!pad.labels[UI::PadControl::Cross].empty());
+            Menu::MenuModel m;
+            SM::BuildModel(store, host, 1, &m);
+            CHECK(m.controls_picture_aspect > 0.0f && m.controls_page == 0);
+        }
+        CHECK(!Controls::GetPadPicture(store, UI::Profile::Frame, UI::Console::None, "").shown);
+        Menu::MenuModel m;
+        SM::BuildModel(store, HostFor(UI::Console::PS2, false), 1, &m);
+        CHECK(m.controls_picture_aspect == 0.0f);
     }
 
     // ---- The table: one entry per row, each with its reader and proof ----

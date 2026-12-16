@@ -10,6 +10,7 @@
 
 #include "vr/input/bindings.h"
 #include "vr/input/controls_edit.h"
+#include "vr/padart/pad_art.h"
 #include "frame_xr/menu/md3.h"
 #include "vr/menu/menu_settings.h"
 #include "vr/settings_store.h"
@@ -41,5 +42,24 @@ std::vector<ChipPlace> GetChipPlaces(In::PadFamily family, const FrameXr::Menu::
 FrameXr::Menu::Rect GetArtArea(const FrameXr::Menu::Rect& area);
 // "PS2 controller", "PSP".
 std::string GetPadName(UI::Console console);
+
+// The drawing of the game's controller with what presses each of its buttons (the bindings'
+// descriptions, PadArt's own words for the rest): the Qt Edit Controls page's picture and the VR
+// menu's Controls tab picture alike.
+UI::PadKind GetPadKind(In::PadFamily family);
+UI::PadLabels GetPadLabels(In::Profile profile, In::PadFamily family, const In::Bindings& bindings);
+
+// The Controls tab's picture of the running game's controller (`shown` false with no game).
+struct PadPicture
+{
+  bool shown = false;
+  UI::PadKind kind = UI::PadKind::DualShock;
+  UI::PadLabels labels;
+  bool operator==(const PadPicture&) const = default;
+};
+PadPicture GetPadPicture(const SettingsStore& store, UI::Profile profile, UI::Console console,
+                         const std::string& game);
+// The picture's height over its width (the Qt page's 704 x 392 dp).
+float GetPadPictureAspect();
 
 }  // namespace PSXR::VR::Controls

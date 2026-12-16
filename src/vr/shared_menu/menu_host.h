@@ -35,6 +35,7 @@ enum class Action {
     CloseGame,
     SwitchToFlat,
     ResetPosition, ///< the Position tab's Reset Position: the screen back in front of the head
+    ConsoleButton, ///< Settings, Console: the console's own button (PS2: Analog)
     Window,       ///< PSXR display: PSXR's Window (Azahar's window in the in-game menu)
     PlayGame,     ///< path
     SettingChanged, ///< setting: already in the store

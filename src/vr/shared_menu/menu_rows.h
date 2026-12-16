@@ -55,6 +55,11 @@ const std::vector<LeftOut>& LeftOutRows();
 
 /// The shared menu's host rules (core_rows.h SetHostRules): rows and tabs from the bits below.
 void InstallHostRules();
+/// The Console section's button (Id::HostConsoleButton) for the running game: a string literal
+/// ("Analog"), or "" for none. BuildModel sets it; the drawing thread reads it.
+void SetConsoleButton(const char* name);
+/// Its name where it shows (PS2).
+inline constexpr const char* kAnalogButton = "Analog";
 void ShowRow(Menu::CoreCaps& caps, Menu::Id id, bool shown);
 void ShowTab(Menu::CoreCaps& caps, Menu::Tab tab, bool shown);
 bool RowShown(const Menu::CoreCaps& caps, Menu::Id id);

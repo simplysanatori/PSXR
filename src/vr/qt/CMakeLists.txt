@@ -33,7 +33,7 @@ set_target_properties(psxr_vr_qt PROPERTIES AUTOMOC ON)
 # The menu's headers have a member named `slots`: Q_SIGNALS and Q_EMIT here, not the keywords.
 # PRIVATE: pcsx2-qt links this and keeps its keywords (its PSXR files turn them off themselves).
 target_compile_definitions(psxr_vr_qt PRIVATE QT_NO_KEYWORDS)
-target_link_libraries(psxr_vr_qt PUBLIC Qt6::Widgets psxr_vr_menu psxr_vr_input psxr_vr_padart psxr_vr_log)
+target_link_libraries(psxr_vr_qt PUBLIC Qt6::Widgets psxr_vr_menu psxr_vr_input psxr_vr_padart psxr_vr_controls psxr_vr_log)
 if(NOT MSVC)
 	target_compile_options(psxr_vr_qt PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 endif()

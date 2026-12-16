@@ -305,6 +305,10 @@ bool HostLocksDynamicResolution() {
     return g_host_rules.own_dynamic_resolution_lock;
 }
 
+std::string HostConsoleButton() {
+    return g_host_rules.console_button ? g_host_rules.console_button() : std::string{};
+}
+
 bool RowApplies(Id id, const CoreCaps& core) {
     if (g_host_rules.row) {
         return g_host_rules.row(id, core);
