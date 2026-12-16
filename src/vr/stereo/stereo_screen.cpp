@@ -216,7 +216,9 @@ std::map<std::string, std::string> StereoScreen::OptionsFor(Mode mode, bool imme
     const bool geometry = mode == Mode::Geometry && !immersive;
     const bool zbuffer = mode == Mode::ZBuffer && !immersive;
     if (console == "PS1") {
-        o[kPs1Option] = geometry ? "geometry" : zbuffer ? "zbuffer" : kOff;
+        // Immersive is drawn an eye at a time too: the core then puts each eye half the headset's IPD
+        // from the head camera (psxr_stereo.h), and 3D Depth and Convergence don't apply.
+        o[kPs1Option] = geometry || immersive ? "geometry" : zbuffer ? "zbuffer" : kOff;
         o[kPs1Immersive] = immersive ? kOn : kOff;
     } else if (console == "PSP") {
         o[kPspOption] = immersive ? "immersive" : geometry ? "stereo" : kOff;
