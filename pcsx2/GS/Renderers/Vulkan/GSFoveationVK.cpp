@@ -512,6 +512,23 @@ namespace GSFoveationVK
 		const bool first = r->key == ~0ull;
 		r->key = key;
 		s_uploads++;
+		{
+			// PSXR next-rows: each change of level, ring or rate as the rate images take it (the
+			// menu's Foveated Rendering and its four rows mid-game; the line below is only for the
+			// first uploads and every 600th).
+			static u32 s_said_level = ~0u, s_said_rates = ~0u;
+			static float s_said_inner = -1.0f, s_said_middle = -1.0f;
+			const u32 rates = (static_cast<u32>(f.middle_rate) << 8) | f.outer_rate;
+			if (f.level != s_said_level || f.inner != s_said_inner || f.middle != s_said_middle || rates != s_said_rates)
+			{
+				s_said_level = f.level;
+				s_said_inner = f.inner;
+				s_said_middle = f.middle;
+				s_said_rates = rates;
+				Console.WriteLn("VK: foveation: now level %u, rings %.2f/%.2f, rates %s/%s (upload %u, %ux%u)", f.level,
+					f.inner, f.middle, RateName(f.middle_rate), RateName(f.outer_rate), s_uploads, width, height);
+			}
+		}
 
 		// The bytes go in with the command buffer (vkCmdUpdateBuffer: at most 64 KiB each), so a rate
 		// image still read by an earlier pass is never written from the CPU.
