@@ -840,7 +840,11 @@ private:
 
     bool HasPackOffers() const {
         const auto place = PlaceOf();
-        return place && !downloader.ListFor(cur_serial, *place).empty();
+        if (!place) {
+            return false;
+        }
+        const auto list = downloader.ListFor(cur_serial, *place);
+        return std::any_of(list.begin(), list.end(), [](const Tex::PackInfo& p) { return !p.unavailable; });
     }
 
     void RefreshPacks() {
@@ -854,6 +858,10 @@ private:
         offers.clear();
         if (const auto place = PlaceOf()) {
             offers = downloader.ListFor(cur_serial, *place);
+            // A pack only a browser can fetch ("link") has nothing behind its button here: not listed
+            offers.erase(std::remove_if(offers.begin(), offers.end(),
+                                        [](const Tex::PackInfo& p) { return p.unavailable && !p.installed; }),
+                         offers.end());
             std::sort(offers.begin(), offers.end(), Tex::ListedBefore);
         }
     }
@@ -875,6 +883,7 @@ private:
                 SaveState(state_path, state);
             }
             tex_needs_restart = r.ok && cur.console == "PSP"; // PPSSPP reads it as the game starts
+            packs_changed++;
         }
         RefreshPacks();
         PublishWanted();
@@ -887,10 +896,12 @@ private:
                 const Tex::Result r = Tex::DeletePack(*place, p);
                 VR_LOG_INFO("mods: texture pack %s deleted: %s", p.name.c_str(),
                             r.ok ? "done" : r.error.c_str());
+                packs_changed++;
             }
         }
         RefreshPacks();
         ListOffers();
+        PublishWanted();
     }
 
     void StartPack(const std::string& id) {
@@ -1167,9 +1178,6 @@ private:
                 o.note = pack_error;
             } else if (p.update) {
                 o.state = Menu::PackOfferState::Update;
-            } else if (p.unavailable) {
-                o.state = Menu::PackOfferState::Failed;
-                o.note = "Only a Browser Can Download It";
             }
             if ((o.state == Menu::PackOfferState::Download || o.state == Menu::PackOfferState::Update) &&
                 p.partial) {
@@ -1207,6 +1215,7 @@ private:
                 }
             }
             w.custom_textures = state.custom_textures;
+            w.packs = packs_changed;
         }
         std::function<void(const Wanted&)> sink;
         {
@@ -1214,6 +1223,7 @@ private:
             const uint64_t gen = wanted.generation;
             const bool same = w.console == wanted.console && w.key == wanted.key &&
                               w.codes == wanted.codes && w.custom_textures == wanted.custom_textures &&
+                              w.packs == wanted.packs &&
                               w.settings.size() == wanted.settings.size() &&
                               std::equal(w.settings.begin(), w.settings.end(), wanted.settings.begin(),
                                          [](const Catalog::Setting& a, const Catalog::Setting& b) {
@@ -1268,6 +1278,7 @@ private:
     bool tex_downloading = false;
     bool tex_shown = false;
     bool tex_needs_restart = false;
+    uint64_t packs_changed = 0;
     std::string pack_failed, pack_error;
     std::string pending_pack, pending_delete;
     Menu::ModsDialog tex_dialog;

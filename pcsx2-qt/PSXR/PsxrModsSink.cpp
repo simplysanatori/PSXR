@@ -9,7 +9,10 @@
 #include "pcsx2/Host.h"
 #include "pcsx2/INISettingsInterface.h"
 #include "pcsx2/Memory.h"
+#include "pcsx2/MTGS.h"
 #include "pcsx2/Patch.h"
+#include "pcsx2/GS/Renderers/HW/GSTextureReplacements.h"
+#include "pcsx2/GS/Renderers/Common/GSRenderer.h"
 #include "pcsx2/VMManager.h"
 
 #include "common/Console.h"
@@ -28,6 +31,7 @@ namespace
 	bool s_init = false;
 	std::string s_ps2; // the PS2 game this side gave the service ("" none)
 	std::atomic<unsigned> s_frames{0};
+	uint64_t s_packs = 0; // Wanted::packs last seen (the service's thread)
 
 	/// The game's LoadTextureReplacements, in its own settings (as the Qt pages write them).
 	void SetTextureReplacements(const std::string& serial, u32 crc, bool on)
@@ -50,6 +54,18 @@ namespace
 		for (const Mods::Code& c : w.codes)
 			texts.push_back(c.text);
 		Host::RunOnCPUThread([texts = std::move(texts)] { Patch::SetFrontendCheats(texts); });
+		if (w.packs != s_packs)
+		{
+			// A pack switched or deleted: the folder read again, as the Reload Texture
+			// Replacements hotkey does
+			s_packs = w.packs;
+			MTGS::RunOnGSThread([]() {
+				if (!g_gs_renderer || !GSConfig.LoadTextureReplacements)
+					return;
+				GSTextureReplacements::ReloadReplacementMap();
+				g_gs_renderer->PurgeTextureCache(true, false, true);
+			});
+		}
 		if (w.custom_textures >= 0)
 		{
 			const std::string key = w.key;

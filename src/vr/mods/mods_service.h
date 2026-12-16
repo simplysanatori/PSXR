@@ -73,6 +73,7 @@ struct Wanted {
     std::vector<Code> codes;
     std::vector<Catalog::Setting> settings; ///< of the game's emulator
     int custom_textures = -1; ///< -1 leave it; 0 off, 1 on (the emulator's texture replacement)
+    uint64_t packs = 0;       ///< raised when a pack is switched or deleted: read the folder again
 };
 Wanted GetWanted();
 uint64_t WantedGeneration();
