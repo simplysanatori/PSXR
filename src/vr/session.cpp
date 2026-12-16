@@ -1547,6 +1547,9 @@ void Runtime::FrameLoop() {
                 pixels.fresh = true;
                 if (overlays.Upload(session, swapchain_format, OverlayImage::Backdrop, pixels)) {
                     backdrop_uploaded = backdrop;
+                    static const char* const kKeyNames[] = {"green", "blue", "magenta"};
+                    VR_LOG_INFO("xr: background image: %s", backdrop == 0 ? "clear (passthrough)"
+                                                                       : kKeyNames[key_color]);
                 }
             }
             const XrSwapchain backdrop_sc = backdrop >= 0 && backdrop == backdrop_uploaded
