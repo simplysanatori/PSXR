@@ -98,6 +98,8 @@ const char* CommandName(CoreCommand c) {
         return "change disc";
     case CoreCommand::FrameAdvance:
         return "frame advance";
+    case CoreCommand::Thumbnail:
+        return "thumbnail";
     }
     return "?";
 }
@@ -330,6 +332,7 @@ struct VrShell::State {
     AutosaveThumbs thumbs;
     int64_t autosave_unit_ms = 60'000; ///< PSXR_AUTOSAVE_SECONDS: a test run's "minute"
     int64_t autosave_tick_ms = 0;
+    int64_t pictures_until_ms = 0; ///< a picture was asked for: the card again till then
     std::string autosave_blocked; ///< the timer's last "not now", logged once
     /// The autosaves asked for and not answered yet, in order: where and for what.
     struct PendingAutosave {
@@ -671,7 +674,7 @@ struct VrShell::State {
         VR_LOG_INFO("autosave: %s: asked for (%s)", Autosave::ReasonName(reason), path.c_str());
         autosaves_asked.push_back({reason, path, dir, game.key, a.keep});
         Request(CoreCommand::SaveState, path, false, TagOf(reason));
-        Request(CoreCommand::Screenshot, Autosave::ThumbPathFor(path), false, kTagThumb);
+        Request(CoreCommand::Thumbnail, Autosave::ThumbPathFor(path), false, kTagThumb);
         autosave.Fired(now);
         return true;
     }
@@ -695,6 +698,12 @@ struct VrShell::State {
         const AutosaveValues a = AutosaveNow();
         if (a.on && autosave.Due(a.every * autosave_unit_ms)) {
             RequestAutosave(Autosave::Reason::Timer);
+        }
+        // The card again while the menu shows it ("3 Minutes Ago" moves on) or a picture is on
+        // its way: the reader takes a file once it has stopped changing, and PCSX2 writes its
+        // picture a second or two after it answers.
+        if (IsOpen() || now < pictures_until_ms) {
+            FillAutosaves();
         }
     }
 
@@ -804,6 +813,7 @@ struct VrShell::State {
                 // The timer's only (the menu's and the quit's say nothing): Azahar's "Autosaved"
                 // label over the screen's corner, its toast where there is no label.
                 if (p.reason == Autosave::Reason::Timer && !IsOpen()) {
+                    VR_LOG_INFO("autosave: toast \"Autosaved\"");
                     ShowToastText("Autosaved");
                 }
             }
@@ -825,6 +835,10 @@ struct VrShell::State {
             }
             break;
         case kTagThumb:
+            if (r.ok && r.views > 1) {
+                thumbs.Views(d.path, r.views);
+            }
+            pictures_until_ms = SteadyMs() + 5000;
             FillAutosaves();
             break;
         default:
@@ -942,9 +956,9 @@ struct VrShell::State {
         }
         VR_LOG_INFO("shell: %s%s%s", CommandName(command), path.empty() ? "" : " ", path.c_str());
         VrShell* shell = owner;
-        core->Request(command, path, [shell, quick, tag](const CoreCommandResult& r) {
+        core->Request(command, path, [shell, quick, tag, path](const CoreCommandResult& r) {
             std::scoped_lock lock{shell->done_mutex};
-            shell->done.push_back({r, quick, tag});
+            shell->done.push_back({r, quick, tag, path});
         });
     }
 

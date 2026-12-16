@@ -163,6 +163,11 @@ void TestFit() {
     CHECK(card.size() == static_cast<std::size_t>(kThumbW * kThumbH * 4));
     CHECK(card.size() > 400 && card[0] == 0 && card[(60 * kThumbW + 100) * 4] == 128);
     CHECK(Fit({}, 0, 0, 10, 10).empty());
+    // 2048x896 shown at 4:3: 160x120, centred (the PS1 core's eye at 4x)
+    const std::vector<uint8_t> eye(2048 * 896 * 4, 200);
+    const std::vector<uint8_t> shown = Fit(eye, 2048, 896, kThumbW, kThumbH, 4.0f / 3.0f);
+    CHECK(shown.size() > 400 && shown[(60 * kThumbW + 10) * 4] == 0 &&
+          shown[(60 * kThumbW + 25) * 4] == 200);
 }
 
 } // namespace

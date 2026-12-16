@@ -32,6 +32,9 @@ public:
     /// The picture of `png` as the file is now, or null: then it is read, and a later call has it
     /// (TakeNew says when).
     Picture Get(const std::string& png);
+    /// `png` (being written) holds `views` pictures side by side: its card picture is the left
+    /// one's, and the file becomes that card picture once read (so it stays one picture).
+    void Views(const std::string& png, int views);
     /// A picture was made since the last call.
     bool TakeNew() {
         return fresh.exchange(false);
@@ -48,6 +51,7 @@ private:
     std::condition_variable cv;
     std::deque<std::pair<std::string, int64_t>> queue;
     std::map<std::string, Made> made;
+    std::map<std::string, int> views_of; ///< Views()' files not read yet
     bool quit = false;
     std::atomic<bool> fresh{false};
     std::thread worker; ///< last: it ends before the rest goes

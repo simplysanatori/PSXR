@@ -169,8 +169,10 @@ private:
 
 // ---- The card's picture ------------------------------------------------------------------------
 
-/// `rgba` (w x h, rows top down) fit in out_w x out_h keeping its shape, centred on black
-/// (Azahar's alt-core cards); box-filtered. Empty when the picture is.
-std::vector<uint8_t> Fit(const std::vector<uint8_t>& rgba, int w, int h, int out_w, int out_h);
+/// `rgba` (w x h, rows top down) fit in out_w x out_h keeping its shape (`aspect`, width over
+/// height as shown; 0: its pixels'), centred on black (Azahar's alt-core cards); box-filtered.
+/// Empty when the picture is.
+std::vector<uint8_t> Fit(const std::vector<uint8_t>& rgba, int w, int h, int out_w, int out_h,
+                         float aspect = 0.0f);
 
 } // namespace PSXR::VR::Autosave

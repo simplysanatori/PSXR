@@ -28,12 +28,18 @@ enum class CoreCommand : uint8_t {
     Analog,    ///< the DualShock's Analog button, pressed for a few of the core's frames
     ChangeDisc, ///< PSXR qt-cores: the disc `path` (its index in the game's .m3u, "0", "1"...)
     FrameAdvance, ///< PSXR qt-cores: paused, then exactly one frame of the core (paused after it)
+    /// PSXR next-controls: an autosave's picture for Load State's card: the last picture, its left
+    /// eye in 3D, at most 200 x 120 as PNG to `path` (a core may write a bigger one, later)
+    Thumbnail,
 };
 
 struct CoreCommandResult {
     CoreCommand command;
     bool ok = false;
     std::string detail; ///< a path, a size, why it failed: for the log and a toast
+    /// PSXR next-controls: Thumbnail: the picture holds this many views side by side, the left
+    /// eye's first (1: one picture)
+    int views = 1;
 };
 
 class CoreControl {

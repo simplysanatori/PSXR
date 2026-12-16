@@ -410,14 +410,17 @@ std::string FailureNotice::Show(int64_t now_ms) {
 
 // ---- The card's picture ------------------------------------------------------------------------
 
-std::vector<uint8_t> Fit(const std::vector<uint8_t>& rgba, int w, int h, int out_w, int out_h) {
+std::vector<uint8_t> Fit(const std::vector<uint8_t>& rgba, int w, int h, int out_w, int out_h,
+                         float aspect) {
     if (w <= 0 || h <= 0 || out_w <= 0 || out_h <= 0 ||
         rgba.size() < static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4) {
         return {};
     }
-    const double scale = std::min(static_cast<double>(out_w) / w, static_cast<double>(out_h) / h);
-    const int fw = std::clamp(static_cast<int>(w * scale + 0.5), 1, out_w);
-    const int fh = std::clamp(static_cast<int>(h * scale + 0.5), 1, out_h);
+    // The box of its shape in out_w x out_h
+    const double a = aspect > 0.0f ? aspect : static_cast<double>(w) / h;
+    const double scale = std::min(static_cast<double>(out_w) / a, static_cast<double>(out_h));
+    const int fw = std::clamp(static_cast<int>(a * scale + 0.5), 1, out_w);
+    const int fh = std::clamp(static_cast<int>(scale + 0.5), 1, out_h);
     const int x0 = (out_w - fw) / 2;
     const int y0 = (out_h - fh) / 2;
     std::vector<uint8_t> out(static_cast<std::size_t>(out_w) * out_h * 4, 0);
@@ -430,14 +433,20 @@ std::vector<uint8_t> Fit(const std::vector<uint8_t>& rgba, int w, int h, int out
         for (int x = 0; x < fw; x++) {
             const int sx0 = x * w / fw;
             const int sx1 = std::max(sx0 + 1, (x + 1) * w / fw);
+            // At most 4 x 4 of the box's pixels, spread over it: a whole 4K box per pixel held the
+            // core's thread tens of ms.
+            const int ny = std::min(sy1 - sy0, 4);
+            const int nx = std::min(sx1 - sx0, 4);
             uint32_t sum[3] = {0, 0, 0};
             uint32_t n = 0;
-            for (int sy = sy0; sy < sy1; sy++) {
-                const uint8_t* row = rgba.data() + (static_cast<std::size_t>(sy) * w + sx0) * 4;
-                for (int sx = sx0; sx < sx1; sx++, row += 4) {
-                    sum[0] += row[0];
-                    sum[1] += row[1];
-                    sum[2] += row[2];
+            for (int j = 0; j < ny; j++) {
+                const int sy = sy0 + (2 * j + 1) * (sy1 - sy0) / (2 * ny);
+                const uint8_t* row = rgba.data() + static_cast<std::size_t>(sy) * w * 4;
+                for (int i = 0; i < nx; i++) {
+                    const uint8_t* p = row + static_cast<std::size_t>(sx0 + (2 * i + 1) * (sx1 - sx0) / (2 * nx)) * 4;
+                    sum[0] += p[0];
+                    sum[1] += p[1];
+                    sum[2] += p[2];
                     n++;
                 }
             }
