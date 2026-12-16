@@ -71,4 +71,7 @@ Result Remove(const Image& image, const std::string& restore, const Progress& pr
 /// Whether the image is a kind Apply can change (a BIN/CUE or an ISO, not compressed).
 bool Patchable(const std::string& game_path);
 
+/// For the tests: a raw 2352-byte Mode 2 Form 1 sector's EDC and ECC, from its subheader and data.
+void FixForm1Sector(uint8_t* sector);
+
 } // namespace PSXR::VR::Mods::DiscPatch
