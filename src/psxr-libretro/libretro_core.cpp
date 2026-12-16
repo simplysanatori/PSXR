@@ -363,7 +363,7 @@ static bool InitializeConfig()
   g_settings.Save(si, false);
   si.SetStringValue("GPU", "Renderer", Settings::GetRendererName(GPURenderer::HardwareVulkan));
   si.SetBoolValue("GPU", "ThreadedPresentation", false);
-  si.SetBoolValue("GPU", "DisableShaderCache", true);
+  si.SetBoolValue("GPU", "DisableShaderCache", false); // in <save directory>/psxr_ps1/cache
   si.SetBoolValue("Display", "VSync", false);
   si.SetStringValue("Pad1", "Type", Controller::GetControllerInfo(ControllerType::AnalogController)->name);
   si.SetStringValue("Pad2", "Type", Controller::GetControllerInfo(ControllerType::None)->name);

@@ -515,13 +515,17 @@ std::string GPUDevice::GetShaderCacheBaseName(std::string_view type) const
 
 bool GPUDevice::OpenPipelineCache(const std::string& filename)
 {
-  if (FileSystem::GetPathFileSize(filename.c_str()) <= 0)
-    return false;
+  // PSXR: no file yet is the first run; an empty cache has to be made for there to be one to write at the end.
+  const bool exists = (FileSystem::GetPathFileSize(filename.c_str()) > 0);
 
   Error error;
-  CompressHelpers::OptionalByteBuffer data =
-    CompressHelpers::DecompressFile(CompressHelpers::CompressType::Zstandard, filename.c_str(), std::nullopt, &error);
-  if (!data.has_value())
+  CompressHelpers::OptionalByteBuffer data;
+  if (exists)
+  {
+    data =
+      CompressHelpers::DecompressFile(CompressHelpers::CompressType::Zstandard, filename.c_str(), std::nullopt, &error);
+  }
+  if (exists && !data.has_value())
   {
     ERROR_LOG("Failed to load pipeline cache from '{}': {}", Path::GetFileName(filename), error.GetDescription());
     data.reset();

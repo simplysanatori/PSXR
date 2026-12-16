@@ -12,7 +12,10 @@
 #include "common/dimensional_array.h"
 #include "common/gsvector.h"
 
+#include <array>
+#include <functional>
 #include <limits>
+#include <set>
 #include <tuple>
 #include <utility>
 
@@ -391,6 +394,14 @@ private:
 
   // [depth_test][transparency_mode][render_mode][texture_mode][dithering][interlacing][check_mask]
   DimensionalArray<std::unique_ptr<GPUPipeline>, 2, 2, 2, NUM_TEXTURE_MODES, 5, 5, 2> m_batch_pipelines{};
+
+  // PSXR: the batch pipelines and their shaders are made by the first draw that wants them (CompilePipelines).
+  using BatchPipelineKey = std::array<u8, 7>; // the indices above
+  GPUPipeline* GetBatchPipeline(const BatchPipelineKey& key);
+  DimensionalArray<std::unique_ptr<GPUShader>, 2, 2, 2> m_batch_vertex_shaders{};
+  DimensionalArray<std::unique_ptr<GPUShader>, 2, 2, 2, NUM_TEXTURE_MODES, 5, 5, 2> m_batch_fragment_shaders{};
+  std::function<bool(const BatchPipelineKey&, Error*)> m_make_batch_pipeline;
+  std::set<BatchPipelineKey> m_used_batch_pipelines;
 
   // PSXR Geometry 3D: the other eye's VRAM (the right eye's while m_eye_swapped is false). Swapped with the
   // members above by SwapEyes().
