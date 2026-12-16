@@ -24,6 +24,7 @@
 //   MOCK_XR_SWAY=0            keep the head still (default: it turns slowly
 //                             from side to side, so poses located for
 //                             different times differ)
+//   MOCK_XR_EYE=WxH[,WxH]    PSXR display: the recommended (and largest) eye image
 //   MOCK_XR_EYE_WOBBLE=<deg>  the right eye's view pitched up and down by this much
 //                             relative to the head, the sign alternating each display
 //                             frame (eye views that differ from frame to frame)
@@ -1044,11 +1045,15 @@ static XrResult XRAPI_CALL mEnumViewConfigViews(XrInstance i, XrSystemId s, XrVi
     (void)t;
     *count = 2;
     if (cap == 0) return XR_SUCCESS;
+    // PSXR display: MOCK_XR_EYE=WxH[,MWxMH] the recommended (and largest) eye image.
+    unsigned rw = 1680, rh = 1760, mw = 4096, mh = 4096;
+    const char* eye = getenv("MOCK_XR_EYE");
+    if (eye) sscanf(eye, "%ux%u,%ux%u", &rw, &rh, &mw, &mh);
     for (int e = 0; e < 2; e++) {
-        v[e].recommendedImageRectWidth = 1680;
-        v[e].recommendedImageRectHeight = 1760;
-        v[e].maxImageRectWidth = 4096;
-        v[e].maxImageRectHeight = 4096;
+        v[e].recommendedImageRectWidth = rw;
+        v[e].recommendedImageRectHeight = rh;
+        v[e].maxImageRectWidth = mw;
+        v[e].maxImageRectHeight = mh;
         v[e].recommendedSwapchainSampleCount = 1;
         v[e].maxSwapchainSampleCount = 1;
     }
@@ -2162,6 +2167,11 @@ static void checkPoses(const XrCompositionLayerProjection* p, XrTime displayTime
 static XrResult XRAPI_CALL mReqRefresh(XrSession s, float hz) {
     (void)s;
     trace("requestRefreshRate %.0f", hz);
+    // PSXR display: an offered rate takes effect, as on a real runtime.
+    if (hz == 72.0f || hz == 90.0f || hz == 120.0f) {
+        gPeriod = (int64_t)(1e9 / hz);
+        gResync = 1; // the frame count starts again at the new period
+    }
     return XR_SUCCESS;
 }
 static XrResult XRAPI_CALL mEnumRefresh(XrSession s, uint32_t cap, uint32_t* count, float* r) {

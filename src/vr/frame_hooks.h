@@ -19,6 +19,12 @@ enum class OverlayImage : int {
     Panel, ///< the menu
     Beam,  ///< the beam art (vr/pointer/beam.h), uploaded once
     Toast, ///< PSXR desktop: a short message ("Immersive Mode: On")
+    Stats, ///< PSXR display: the stats panel, In Front or On Wrist (vr/shell/stats_overlay.h)
+    Window, ///< PSXR display: PSXR's Qt window in the headset (vr/shell/window_panel.h)
+    Dot,    ///< PSXR display: the pointer dot where a beam meets a screen or panel
+    KbKeys, ///< PSXR display: the headset keyboard's keys (vr/keyboard), under the window
+    KbRing, ///< ... the ring on the key under the beam
+    KbPill, ///< ... its move bar
     Count,
 };
 constexpr int kOverlayImages = static_cast<int>(OverlayImage::Count);
@@ -44,13 +50,46 @@ struct OverlayQuad {
     XrRect2Di rect{}; ///< pixels of the image shown; zero size: all of it
 };
 
-constexpr int kOverlayQuads = 4; ///< the panel, two beams and a toast
+/// The panel, two beams and a toast (vr-menu); PSXR display: the stats, the Qt window, the headset
+/// keyboard (keys, bar, ring) and two dots. Their slots, in drawing order (the later over the
+/// earlier):
+constexpr int kQuadStats = 0;
+constexpr int kQuadWindow = 1;
+constexpr int kQuadKbKeys = 2;
+constexpr int kQuadKbBar = 3;
+constexpr int kQuadKbRing = 4;
+constexpr int kQuadPanel = 5;
+constexpr int kQuadBeam = 6; ///< + hand (0 left, 1 right)
+constexpr int kQuadDot = 8;  ///< + hand
+constexpr int kQuadToast = 10;
+constexpr int kOverlayQuads = 11;
+
+/// PSXR display: a grip moved or sized the game's screen (Azahar VR's screen grab, vr/shell/
+/// screen_grab.h). LOCAL space.
+struct ScreenMove {
+    bool active = false;
+    XrPosef pose{{0, 0, 0, 1}, {0, 0, 0}}; ///< the screen's middle, facing the viewer
+    float height_m = 0.0f;                 ///< its height (its width follows the game's shape)
+};
 
 struct FrameOverlay {
     std::array<OverlayPixels, kOverlayImages> upload{};
     std::array<OverlayQuad, kOverlayQuads> quads{}; ///< drawn in this order, after the screen
     /// The game's screen goes in front of the head as it is now (Reset Position).
     bool recentre_screen = false;
+    /// PSXR display: the screen's new place and size this frame (it stays there).
+    ScreenMove screen_move;
+};
+
+/// PSXR display: the game's screen as the session showed it on the frame before (LOCAL), for the
+/// beam and the grip. Not visible: no screen (no game, or a tracked frame or the Diorama, which
+/// have no screen of their own to point at).
+struct ScreenShown {
+    bool visible = false;
+    XrPosef pose{{0, 0, 0, 1}, {0, 0, 0}};
+    float width_m = 0.0f, height_m = 0.0f;
+    float curve_radius_m = 0.0f; ///< a cylinder's radius; 0 flat
+    bool moved = false;          ///< a grip placed it (ScreenMove), not the settings
 };
 
 /// One frame's input.
@@ -61,6 +100,10 @@ struct FrameInput {
     int64_t now_ns = 0;      ///< steady clock
     uint64_t frame = 0;      ///< XR frames since the session began
     bool passthrough_ok = false; ///< Background Passthrough can show (PSXR android: Meta's, HTC's)
+    /// PSXR display: the runtime's display period this frame (predictedDisplayPeriod), ns.
+    int64_t display_period_ns = 0;
+    /// PSXR display: the game's screen as shown on the frame before.
+    ScreenShown screen;
 };
 
 class FrameHooks {

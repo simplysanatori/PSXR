@@ -271,8 +271,11 @@ bool VrEnvironment(VrSide& v, unsigned cmd, void* data, unsigned frame, VR::Runt
       auto* out = const_cast<retro_video_views*>(in);
       if (v.vr_status & RETRO_VIDEO_VIEWS_STATUS_HMD)
       {
-        out->recommended_view_width = 1440;
-        out->recommended_view_height = 1440;
+        // PSXR display: the runtime's recommended eye (SteamVR's Render Resolution), within the
+        // GPU's image limit (eye_size.h); 1440 before a session.
+        const VR::EyeSize eye = xr ? xr->RecommendedEye() : VR::EyeFor(0, 0, 0, 0);
+        out->recommended_view_width = eye.width;
+        out->recommended_view_height = eye.height;
       }
       else
       {

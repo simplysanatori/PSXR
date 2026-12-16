@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "vr/diorama/diorama_host.h"
+#include "vr/eye_size.h"
 
 #include <algorithm>
 #include <chrono>
@@ -288,12 +289,12 @@ bool DioramaHost::EnsureSwapchain(XrSession session, XrSystemId system, XrInstan
     if (count < 2) {
         return false;
     }
-    eye_w = std::min<uint32_t>(cv[0].recommendedImageRectWidth, 2048);
-    eye_h = std::min<uint32_t>(cv[0].recommendedImageRectHeight, 2048);
-    const uint32_t max_w = cv[0].maxImageRectWidth ? cv[0].maxImageRectWidth * 2 : 8192;
-    if (eye_w * 2 > max_w) {
-        eye_w = max_w / 2;
-    }
+    // PSXR display: the runtime's recommended eye (was at most 2048), both eyes side by side
+    // within the GPU's image limit (eye_size.h: 1728 wide each on the Frame's Turnip).
+    const EyeSize eye = EyeFor(cv[0].recommendedImageRectWidth, cv[0].recommendedImageRectHeight,
+                               cv[0].maxImageRectWidth, cv[0].maxImageRectHeight, 2);
+    eye_w = eye.width;
+    eye_h = eye.height;
     XrSwapchainCreateInfo ci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
     ci.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
     ci.format = format;

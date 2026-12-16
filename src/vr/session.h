@@ -25,6 +25,9 @@
 #include <vector>
 
 #include "vr/core_frame.h"
+#include "vr/eye_size.h"
+#include "vr/refresh_rate.h"
+#include "vr/settings_keys.h"
 #include "vr/frame_passes.h"
 #include "vr/pacing.h"
 #include "vr/pose_lead.h"
@@ -54,7 +57,8 @@ struct RuntimeOptions {
     std::string app_name = "PSXR";
     /// Values the screen reads (settings_keys.h). Null: the defaults.
     SettingsStore* settings = nullptr;
-    /// Ask for 120 Hz on the Steam Frame (XR_FB_display_refresh_rate). Other headsets keep theirs.
+    /// Ask for VR/refresh_rate's rate (120 Hz by default) where the runtime offers a choice
+    /// (XR_FB_display_refresh_rate). False: the runtime's own rate stays.
     bool frame_120hz = true;
     /// The menu, the pointer and the pad (vr/shell): called on the XR thread each frame. Null: no
     /// input is read and nothing is drawn over the screen.
@@ -102,6 +106,13 @@ public:
     bool Start(VkQueue queue);
     /// The core's frame rate (retro_system_av_info::timing.fps): the pacing's game period.
     void SetCoreFps(double fps);
+    /// PSXR display: the eye the runtime recommends (SteamVR's per-app Render Resolution on the
+    /// Frame), within kMaxImageSide (eye_size.h); `across` eyes side by side in one image. The
+    /// fallback before a session. Any thread.
+    EyeSize RecommendedEye(uint32_t across = 1) const {
+        return EyeFor(rec_eye_w.load(), rec_eye_h.load(), max_eye_w.load(), max_eye_h.load(),
+                      across);
+    }
     /// Asks the runtime to end the session (xrRequestExitSession), for a clean xrEndSession.
     void RequestExit();
     /// Waits until the session ended (EXITING or lost) or `timeout_ms` passed.
@@ -183,6 +194,16 @@ private:
     bool PollEvents();
     void OnState(XrSessionState new_state);
     void RequestRefreshRate();
+    // PSXR display: Refresh Rate (Azahar VR's, refresh_rate.h), the XR thread.
+    int ReadRefreshSetting();
+    /// Each frame: `game_live` a game's pictures are coming, `dt_sec` since the frame before.
+    void FollowRefreshRate(bool game_live, double dt_sec);
+    int refresh_setting = Keys::kRefreshRateDefault; ///< VR/refresh_rate, read once a second
+    int chosen_hz = 0;              ///< the rate asked for last (0: the session's own)
+    float native_refresh_hz = 0.0f; ///< the rate the session started at
+    RefreshRate::AutoSelector auto_refresh;
+    /// PSXR display: the runtime's eye image (xrEnumerateViewConfigurationViews), 0 before.
+    std::atomic<uint32_t> rec_eye_w{0}, rec_eye_h{0}, max_eye_w{0}, max_eye_h{0};
     /// `layers` 2: an eye a layer, each up to the runtime's largest image (stacked eyes got half of
     /// its height each: 1728 on the Frame). The core's thread.
     bool EnsureSwapchain(uint32_t width, uint32_t height, uint32_t layers);
@@ -281,6 +302,13 @@ private:
     /// Where the screen is placed from (LOCAL): the head's yaw and place at the last Reset
     /// Position; LOCAL's origin until then. The XR thread.
     XrPosef anchor{{0, 0, 0, 1}, {0, 0, 0}};
+    /// PSXR display: a grip placed and sized the screen (FrameOverlay::screen_move): it stays
+    /// there, whatever Distance and Height say, until Reset Position. The XR thread.
+    bool screen_moved = false;
+    XrPosef moved_pose{{0, 0, 0, 1}, {0, 0, 0}};
+    float moved_height = 1.0f;
+    /// PSXR display: the screen as shown last frame, for the hooks (FrameInput::screen).
+    ScreenShown screen_shown;
 
     // The screen. Order: screens_mutex, then the queue lock (as in Azahar's EndFrame).
     std::mutex screens_mutex;

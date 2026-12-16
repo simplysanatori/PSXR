@@ -60,7 +60,7 @@ void Pacing::Configure(bool set_release_) {
         realign_switch = RealignOn();
         realigner.Reset();
     }
-    VR_LOG_INFO("xr: pacing at 120 Hz: gate %s (%s%s), lock %s (PSXR_XR_PACE_GATE, "
+    VR_LOG_INFO("xr: pacing (its gate and lock at 120 Hz only; the rate is read each frame): gate %s (%s%s), lock %s (PSXR_XR_PACE_GATE, "
                 "PSXR_XR_PACE_PICTURES, PSXR_XR_PACE_LOCK, %s)",
                 !gate_switch   ? "off"
                 : !set_release ? "off (needs set releases)"

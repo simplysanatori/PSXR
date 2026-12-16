@@ -6,6 +6,7 @@
 // src/frame_xr/session.cpp and app.cpp (b10dbbfca), with one screen instead of three.
 
 #include "vr/session.h"
+#include "vr/refresh_rate.h"
 
 #include <algorithm>
 #include <chrono>
@@ -387,6 +388,24 @@ bool Runtime::CreateSession() {
         return false;
     }
     RequestRefreshRate();
+    { // PSXR display: the eye image the runtime asks for (SteamVR's per-app Render Resolution)
+        uint32_t n = 0;
+        XrViewConfigurationView cv[2]{{XR_TYPE_VIEW_CONFIGURATION_VIEW},
+                                      {XR_TYPE_VIEW_CONFIGURATION_VIEW}};
+        if (XR_SUCCEEDED(xr.xrEnumerateViewConfigurationViews(
+                instance, system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 2, &n, cv)) &&
+            n >= 1) {
+            rec_eye_w = cv[0].recommendedImageRectWidth;
+            rec_eye_h = cv[0].recommendedImageRectHeight;
+            max_eye_w = cv[0].maxImageRectWidth;
+            max_eye_h = cv[0].maxImageRectHeight;
+        }
+        const EyeSize e = RecommendedEye();
+        VR_LOG_INFO("xr: the runtime's eye image: %ux%u recommended, %ux%u at most; PSXR draws an "
+                    "eye at %ux%u (no image side over %u)",
+                    rec_eye_w.load(), rec_eye_h.load(), max_eye_w.load(), max_eye_h.load(),
+                    e.width, e.height, kMaxImageSide);
+    }
 
     XrReferenceSpaceCreateInfo rs{XR_TYPE_REFERENCE_SPACE_CREATE_INFO};
     rs.poseInReferenceSpace = {{0, 0, 0, 1}, {0, 0, 0}};
@@ -427,8 +446,10 @@ bool Runtime::CreateSession() {
     return true;
 }
 
-// AzaharFrame dbl: the rates offered, logged; 120 Hz asked for on the Steam Frame only (PS1/PS2
-// at 59.94 show each picture twice; PAL's 50 has no even cadence there, xr_pacer.h).
+// AzaharFrame dbl: the rates offered, logged. PSXR display: then Azahar VR's Refresh Rate
+// (refresh_rate.h): the highest rate offered up to VR/refresh_rate (120 by default; PS1/PS2 at
+// 59.94 show each picture twice there, PAL's 50 has no even cadence, xr_pacer.h). SteamVR on the
+// Frame offers only its per-app rate (the launcher sets it with vrcmd): nothing to choose there.
 void Runtime::RequestRefreshRate() {
     auto& xr = Xr();
     if (!xr.xrEnumerateDisplayRefreshRatesFB || !xr.xrGetDisplayRefreshRateFB ||
@@ -453,16 +474,83 @@ void Runtime::RequestRefreshRate() {
     }
     VR_LOG_INFO("xr: display refresh rates offered: %s Hz (now %.1f Hz)",
                 list.empty() ? "none listed" : list.c_str(), now);
-    const bool frame = Platform::kMaySteamFrame &&
-                       Platform::IsSteamFrameRuntime(runtime_name, system_name);
-    const bool has_120 =
-        std::any_of(rates.begin(), rates.end(), [](float hz) { return std::abs(hz - 120.0f) < 0.5f; });
-    if (!options.frame_120hz || !frame || !has_120 || std::abs(now - 120.0f) < 0.5f ||
-        !xr.xrRequestDisplayRefreshRateFB) {
+    native_refresh_hz = now;
+    chosen_hz = 0;
+    auto_refresh.Reset();
+    RefreshRate::g_offered = RefreshRate::Mask(rates);
+    refresh_setting = ReadRefreshSetting();
+    FollowRefreshRate(false, 0.0);
+}
+
+// PSXR display: VR/refresh_rate, the game's own, else the global one (the XR thread, once a second).
+int Runtime::ReadRefreshSetting() {
+    std::string game;
+    {
+        std::scoped_lock lock{game_mutex};
+        game = game_key;
+    }
+    int setting = Keys::kRefreshRateDefault;
+    if (SettingsStore* st = options.settings) {
+        setting = static_cast<int>(st->GetInt(Keys::kRefreshRate, setting));
+        if (!game.empty()) {
+            setting = static_cast<int>(st->GetInt(PerGameKey(Keys::kRefreshRate, game), setting));
+        }
+    }
+    return setting;
+}
+
+// Azahar VR's Runtime::FollowRefreshRate (release/v1.6.0-rc3 c00087c07 frame_xr/session.cpp):
+// Off back to the rate the session started at, Auto by the game's pictures (AutoSelector), else
+// the highest offered rate up to the setting; asked for only when it changes. PSXR: not while
+// Frame Generation holds a rate of its own; Motion Clarity is not in PSXR (false). The XR thread,
+// each frame.
+void Runtime::FollowRefreshRate(bool game_live, double dt_sec) {
+    auto& xr = Xr();
+    const unsigned offered = RefreshRate::g_offered.load(std::memory_order_relaxed);
+    if (offered == 0 || !xr.xrRequestDisplayRefreshRateFB || !options.frame_120hz ||
+        fg_asked_hz != 0.0f) {
         return;
     }
-    const XrResult r = xr.xrRequestDisplayRefreshRateFB(session, 120.0f);
-    VR_LOG_INFO("xr: refresh rate: asked for 120 Hz (Steam Frame): %s", ResultName(r));
+    const int setting = refresh_setting;
+    int want = RefreshRate::Wanted(offered, setting);
+    const auto ask = [&](float hz, const char* why) {
+        const XrResult r = xr.xrRequestDisplayRefreshRateFB(session, hz);
+        VR_LOG_INFO("xr: Refresh Rate: asked for %.0f Hz (%s): %s", hz, why, ResultName(r));
+    };
+    if (want == RefreshRate::kOffSetting) {
+        auto_refresh.Reset();
+        const int native = static_cast<int>(std::lround(native_refresh_hz));
+        if (chosen_hz != 0 && native > 0) {
+            chosen_hz = 0;
+            ask(native_refresh_hz, "Off: the rate the session started at");
+        }
+        return;
+    }
+    const bool automatic = want == RefreshRate::kAutoSetting;
+    if (automatic) {
+        want = auto_refresh.Update(offered, pacing.GameSwaps(), game_live, false, dt_sec);
+    } else {
+        auto_refresh.Reset();
+    }
+    if (want > 0 && want != chosen_hz) { // another choice, Auto step, or another game's
+        chosen_hz = want;
+        float now = 0.0f;
+        if (xr.xrGetDisplayRefreshRateFB) {
+            xr.xrGetDisplayRefreshRateFB(session, &now);
+        }
+        if (std::abs(now - static_cast<float>(want)) < 0.5f) {
+            VR_LOG_INFO("xr: Refresh Rate %d Hz (setting %d): the display is at it", want, setting);
+            return;
+        }
+        char why[64];
+        if (automatic) {
+            std::snprintf(why, sizeof(why), "Auto, the game at %.0f FPS",
+                          static_cast<double>(auto_refresh.measured_fps()));
+        } else {
+            std::snprintf(why, sizeof(why), "setting %d Hz", setting);
+        }
+        ask(static_cast<float>(want), why);
+    }
 }
 
 void Runtime::OnState(XrSessionState new_state) {
@@ -848,6 +936,18 @@ void Runtime::FrameLoop() {
         if (seconds >= 1.0) {
             LogSummary(seconds);
             second_start = now;
+            if (running.load()) {
+                refresh_setting = ReadRefreshSetting(); // PSXR display: a game's own, a change
+            }
+        }
+        {
+            // PSXR display: Refresh Rate, Auto's steps by the game's pictures (AutoSelector).
+            static thread_local Clock::time_point last_follow{};
+            const double dt = last_follow == Clock::time_point{}
+                                  ? 0.0
+                                  : std::chrono::duration<double>(now - last_follow).count();
+            last_follow = now;
+            FollowRefreshRate(running.load(), dt);
         }
         if (session_ended.load() || lost.load()) {
             break;
@@ -895,11 +995,18 @@ void Runtime::FrameLoop() {
                             .count();
             in.frame = xr_frame;
             in.passthrough_ok = fb_passthrough_supported || htc_passthrough_supported; // PSXR android
+            in.display_period_ns = fs.predictedDisplayPeriod; // PSXR display
+            in.screen = screen_shown;
             const auto hooks_start = Clock::now();
             options.hooks->OnFrame(in, &overlay);
             overlays.Poll(); // copies that finished are released, queued ones start
             if (overlay.recentre_screen) {
                 recentre = true;
+            }
+            if (overlay.screen_move.active) { // PSXR display: a grip holds the screen
+                screen_moved = true;
+                moved_pose = overlay.screen_move.pose;
+                moved_height = overlay.screen_move.height_m;
             }
             for (int i = 0; i < kOverlayImages; i++) {
                 if (overlay.upload[i].pixels) {
@@ -992,6 +1099,17 @@ void Runtime::FrameLoop() {
         const uint32_t curve_deg = static_cast<uint32_t>(
             std::max(0.0, std::round(number(Keys::kScreenCurve, Keys::kScreenCurveDefault))));
         const bool cylinder_ok = HasExtension(XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
+        // PSXR display: where a grip left the screen, else the settings' place (after Reset
+        // Position too).
+        const auto place_screen = [&](float aspect) {
+            if (!screen_moved) {
+                return Anchored(anchor, Screen::PlaceScreen(distance, offset_y, height, aspect));
+            }
+            Screen::Placement p = Screen::PlaceScreen(1.0f, 0.0f, moved_height, aspect);
+            p.pose = moved_pose;
+            return p;
+        };
+        screen_shown = {};
 
         // PSXR diorama: while it shows, its projection layer is the screen (in the layers' own
         // shape), drawn at the screen's place and size; outside screens_mutex (it waits for its
@@ -1001,8 +1119,7 @@ void Runtime::FrameLoop() {
             float shape = 4.0f / 3.0f;
             if (diorama->Active(game, &shape)) {
                 // At the screen's place after Reset Position too (Anchored, as the quad).
-                const Screen::Placement place =
-                    Anchored(anchor, Screen::PlaceScreen(distance, offset_y, height, shape));
+                const Screen::Placement place = place_screen(shape);
                 const float radius = cylinder_ok ? Screen::CurveRadius(place.size.width, curve_deg)
                                                  : 0.0f;
                 diorama_layer = diorama->Frame(session, system, instance, local_space,
@@ -1024,11 +1141,18 @@ void Runtime::FrameLoop() {
                                                : (old_chain.has_image ? &old_chain : nullptr);
             screen_layers.clear();
             if (c && fs.shouldRender && screen_live.load()) {
-                const Screen::Placement place = Anchored(
-                    anchor, Screen::PlaceScreen(distance, offset_y, height, c->aspect));
+                const Screen::Placement place = place_screen(c->aspect);
                 const float radius = cylinder_ok ? Screen::CurveRadius(place.size.width, curve_deg)
                                                  : 0.0f;
                 UpdateWindowParallax(place, located, located_ok);
+                if (!c->tracked && !diorama_layer) { // PSXR display: for the beam and the grip
+                    screen_shown.visible = true;
+                    screen_shown.pose = place.pose;
+                    screen_shown.width_m = place.size.width;
+                    screen_shown.height_m = place.size.height;
+                    screen_shown.curve_radius_m = radius;
+                    screen_shown.moved = screen_moved;
+                }
                 { // PSXR foveation: where each eye looks in this picture, for the cores
                     Foveation::FramePicture fp;
                     fp.screen = !c->tracked && !diorama_layer;
@@ -1274,6 +1398,7 @@ void Runtime::Recentre(XrTime time) {
     const float yaw = std::hypot(f.x, f.z) > 0.1f ? std::atan2(-f.x, -f.z) : 0.0f;
     anchor.orientation = {0.0f, std::sin(yaw * 0.5f), 0.0f, std::cos(yaw * 0.5f)};
     anchor.position = loc.pose.position;
+    screen_moved = false; // PSXR display: back to the settings' place in front of the head
     recentres++; // host3d: RETRO_VR_FRAME_RECENTERED for the core
     VR_LOG_INFO("xr: Reset Position: the screen faces yaw %.1f degrees from %.2f, %.2f, %.2f",
                 yaw * 180.0f / 3.14159265f, anchor.position.x, anchor.position.y,
