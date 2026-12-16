@@ -44,6 +44,14 @@ public:
     /// Reset Position: back to the settings' place; the game's line goes.
     void Reset();
     bool Holding() const { return dragging; }
+    /// The hand that holds it (0 left, 1 right; -1 none).
+    int HoldingHand() const { return dragging ? drag_hand : -1; }
+    /// The mapper's cursor while it holds the screen: the dot where its beam meets it (LOCAL).
+    bool Cursor(XrPosef* at, float* size_m) const {
+        *at = cursor;
+        *size_m = cursor_m;
+        return dragging && cursor_shown;
+    }
 
 private:
     void Save(const char* why);
@@ -60,9 +68,11 @@ private:
     bool dragging = false;
     int drag_hand = -1;
     FrameXr::Input::Vec3f grab_offset;
-    FrameXr::Input::Vec3f viewer;
+    XrPosef cursor{{0, 0, 0, 1}, {0, 0, 0}};
+    float cursor_m = 0.0f;
+    bool cursor_shown = false;
     bool reanchor = false;
-    // Where the screen is (LOCAL) while held, and its scale (its height in metres: 1 m at 1).
+    // Where the screen is (in the anchor's frame, as saved) while held, and its scale (its height in metres: 1 m at 1).
     FrameXr::Input::Posef pose;
     float scale = 1.0f;
     bool moved = false; ///< a grip or the file placed it (else the settings' place)

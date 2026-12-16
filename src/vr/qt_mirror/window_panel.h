@@ -54,4 +54,13 @@ void Restore();
 /// The XR thread, before the session ends: the swapchains go with it.
 void Destroy();
 
+/// PSXR display: Azahar's Flat game list (controls.cpp FlatFrame, no game): the D-pad or the left
+/// stick step the window's game list, A twice quickly starts the game (no beam: one A does
+/// nothing). Any thread that reads the Flat pad, once a frame; false when the list does not take
+/// the pad now (the window's other controls have it).
+/// PSXR display: Azahar VR's cursor dot (AddCursor, the mapper's Cursor) at `pose`, `size_m`
+/// wide, in the right hand's dot slot (a grip holding the game's screen).
+void CursorDot(const XrPosef& pose, float size_m, FrameOverlay* out);
+bool FlatListFrame(bool dpad_up, bool dpad_down, float stick_y, bool a, int64_t now_ns);
+
 } // namespace PSXR::VR::WindowPanel

@@ -97,7 +97,8 @@ float ToastLineWidth(int font, const std::string& text) {
 }
 
 // One toast: the rounded box, as wide as the text needs (toast_fit.h), and the text centred in
-// it; one line in the large font, else two in the small one. PSXR: the canvas is the box.
+// it; one line in the large font, else two in the small one. PSXR: one row as wide as Azahar's
+// atlas (one picture size, so its swapchain is made once); the quad shows the box only.
 ToastFit::Box DrawToast(frame_xr::ui::Canvas& canvas, const std::string& text) {
     namespace ui = frame_xr::ui;
     ui::InitFonts();
@@ -112,7 +113,7 @@ ToastFit::Box DrawToast(frame_xr::ui::Canvas& canvas, const std::string& text) {
             }
             return w;
         });
-    canvas.Init(box.box_px, static_cast<int>(kToastHeight));
+    canvas.Init(static_cast<int>(kToastWidth), static_cast<int>(kToastHeight));
     canvas.Clear({0.0f, 0.0f, 0.0f, 0.0f});
     const float top = 0.0f;
     const float w = static_cast<float>(box.box_px);
@@ -306,6 +307,7 @@ void HudToast::Frame(const FrameInput& in, FrameOverlay* out) {
     q.pose = pose;
     q.width_m = box.width_m;
     q.height_m = box.height_m;
+    q.rect = {{0, 0}, {static_cast<int32_t>(box.box_px), static_cast<int32_t>(kToastHeight)}};
     if (corner && in.screen.visible) {
         const Placed p = corner_place();
         q.pose = ToXr(p.pose);

@@ -105,6 +105,9 @@ struct FrameInput {
     int64_t display_period_ns = 0;
     /// PSXR display: the game's screen as shown on the frame before.
     ScreenShown screen;
+    /// PSXR display: where Reset Position left the screens' frame (LOCAL; yaw only): Azahar VR's
+    /// LOCAL after its recenter, which its screen grab works in.
+    XrPosef anchor{{0, 0, 0, 1}, {0, 0, 0}};
     /// PSXR display: the eyes (LOCAL space) and their fields of view on the frame before (Azahar
     /// VR's hud.cpp InView: a toast goes in the screen's corner only when both eyes see it).
     bool eyes_valid = false;

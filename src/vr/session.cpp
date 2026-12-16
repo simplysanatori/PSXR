@@ -997,6 +997,7 @@ void Runtime::FrameLoop() {
             in.passthrough_ok = fb_passthrough_supported || htc_passthrough_supported; // PSXR android
             in.display_period_ns = fs.predictedDisplayPeriod; // PSXR display
             in.screen = screen_shown;
+            in.anchor = anchor; // PSXR display: the screen grab's frame
             in.eyes_valid = eyes_shown_ok; // PSXR display: the toast's corner (hud.cpp InView)
             in.eyes[0] = eyes_shown[0];
             in.eyes[1] = eyes_shown[1];

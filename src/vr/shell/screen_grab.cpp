@@ -36,6 +36,11 @@ XrPosef ToXr(const Fx::Posef& p) {
     return {{p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w},
             {p.position.x, p.position.y, p.position.z}};
 }
+
+// `b` in `a`'s frame, in the frame `a` is in.
+Fx::Posef Compose(const Fx::Posef& a, const Fx::Posef& b) {
+    return {Fx::Normalized(Fx::Multiply(a.orientation, b.orientation)), Fx::Transform(a, b.position)};
+}
 }  // namespace
 
 void ScreenGrab::SetDirectory(const std::string& d) {
@@ -124,11 +129,11 @@ void ScreenGrab::Update(const FrameInput& in, bool holding_allowed, FrameOverlay
         }
         const auto saved = Title() != 0 ? file.Get(Title()) : std::nullopt;
         if (saved) {
-            pose = saved->main;
+            pose = saved->main; // in the frame Reset Position left (Azahar's recentred LOCAL)
             scale = Rig::ClampScale(saved->main_scale);
             moved = true;
             out->screen_move.active = true;
-            out->screen_move.pose = ToXr(pose);
+            out->screen_move.pose = ToXr(Compose(ToInput(in.anchor), pose));
             out->screen_move.height_m = scale;
             VR_LOG_INFO("xr: screen saved for this game: %.2f, %.2f, %.2f, size %.2f",
                         pose.position.x, pose.position.y, pose.position.z, scale);
@@ -154,8 +159,16 @@ void ScreenGrab::Update(const FrameInput& in, bool holding_allowed, FrameOverlay
         const float g = input->hand[h].grip;
         grip_down[h] = g > (grip_down[h] ? kGripRelease : kGripPress);
     }
+    // Azahar's maths run in its recentred LOCAL: here the frame Reset Position left (the anchor),
+    // the viewer at its origin.
+    const Fx::Posef anchor = ToInput(in.anchor);
+    const Fx::Posef to_anchor = Fx::Inverse(anchor);
+    const auto ray_of = [&](int h) {
+        const Fx::Ray r = Fx::RayFromPose(input->hand[h].aim);
+        return Fx::Ray{Fx::Transform(to_anchor, r.origin), Fx::Rotate(to_anchor.orientation, r.direction)};
+    };
     Fx::PanelQuad screen;
-    screen.pose = ToInput(in.screen.pose);
+    screen.pose = Compose(to_anchor, ToInput(in.screen.pose));
     screen.width_m = in.screen.width_m;
     screen.height_m = in.screen.height_m;
     screen.curve_radius = in.screen.curve_radius_m;
@@ -175,14 +188,13 @@ void ScreenGrab::Update(const FrameInput& in, bool holding_allowed, FrameOverlay
             if (!grip_down[h] || grip_was_down[h] || !input->hand[h].active) {
                 continue;
             }
-            const Fx::QuadHit hit = Fx::IntersectQuad(Fx::RayFromPose(input->hand[h].aim), screen);
+            const Fx::QuadHit hit = Fx::IntersectQuad(ray_of(h), screen);
             if (hit.on_plane && hit.in_bounds) {
                 dragging = true;
                 drag_hand = h;
                 pose = screen.pose;
                 scale = Rig::ClampScale(in.screen.height_m);
                 grab_offset = hit.point_world - pose.position;
-                viewer = input->head_active ? input->head.position : Fx::Vec3f{};
                 reanchor = false;
                 VR_LOG_INFO("xr: the %s grip holds the screen", h == 0 ? "left" : "right");
             }
@@ -197,23 +209,27 @@ void ScreenGrab::Update(const FrameInput& in, bool holding_allowed, FrameOverlay
         return;
     }
     const Fx::HandInput& hand = input->hand[drag_hand];
-    const Fx::Ray ray = Fx::RayFromPose(hand.aim);
-    const Fx::QuadHit hit = Fx::IntersectQuad(ray, screen);
-    // Round the viewer (Azahar's LOCAL origin): the screen relative to where the head was.
+    const Fx::QuadHit hit = Fx::IntersectQuad(ray_of(drag_hand), screen);
     Fx::Posef rel = pose;
-    rel.position = pose.position - viewer;
     if (hit.on_plane && reanchor) {
         reanchor = false; // nudged under the hand: carry on from where it is now
         grab_offset = hit.point_world - screen.pose.position;
     }
     if (hit.on_plane) {
-        Fx::Vec3f target = hit.point_world - grab_offset - viewer;
+        Fx::Vec3f target = hit.point_world - grab_offset;
         target.x = rel.position.x; // horizontal_lock: not sideways (the D-pad turns it)
         Fx::DragLimits limits;
         limits.max_z = Rig::kNearestTopZ;
         if (auto m = Fx::SolveSphereDrag(rel, target, {0, 0, 0}, nullptr, limits)) {
             rel = *m;
         }
+        // The mapper's cursor: the dot where the beam meets the held screen.
+        Fx::Posef dot{screen.pose.orientation, hit.point_world};
+        cursor = ToXr(Compose(anchor, dot));
+        cursor_m = 0.01f + 0.003f * hit.t;
+        cursor_shown = true;
+    } else {
+        cursor_shown = false;
     }
     if (std::abs(hand.stick.y) > kDepthThreshold) {
         rel.position.z = Fx::ApplyDepth(rel.position.z, -hand.stick.y * kDepthSpeedMps * dt,
@@ -228,8 +244,7 @@ void ScreenGrab::Update(const FrameInput& in, bool holding_allowed, FrameOverlay
             reanchor = true;
             toast(Rig::MovedToast(nudge.right, 0), FrameXr::ToastTime::Short);
             VR_LOG_INFO("xr: screens nudged %d: top at %.2f, %.2f, %.2f", nudge.right,
-                        rel.position.x + viewer.x, rel.position.y + viewer.y,
-                        rel.position.z + viewer.z);
+                        rel.position.x, rel.position.y, rel.position.z);
         }
     }
     if (nudge.up_presses != 0) {
@@ -240,10 +255,9 @@ void ScreenGrab::Update(const FrameInput& in, bool holding_allowed, FrameOverlay
         }
     }
     pose = rel;
-    pose.position = rel.position + viewer;
     moved = true;
     out->screen_move.active = true;
-    out->screen_move.pose = ToXr(pose);
+    out->screen_move.pose = ToXr(Compose(anchor, pose));
     out->screen_move.height_m = scale;
 }
 }  // namespace PSXR::VR

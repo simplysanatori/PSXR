@@ -928,6 +928,15 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     }
     st.last_frame = in.frame;
 
+    // PSXR display: Azahar VR's grip on the game's screen (the Frame's grips; the menu shut),
+    // before the pad: the hand that holds it keeps its stick and the D-pad from the game.
+    st.screen_grab.SetGame(st.core ? st.game.key : std::string());
+    st.screen_grab.Update(
+        in, st.core && !st.IsOpen() && st.profile == UI::Profile::Frame, out,
+        [&st](const std::string& t, FrameXr::ToastTime time) { st.owner->ShowToast(t, time); },
+        [&st](int dir) { return st.StepScreenCurve(dir); });
+    st.filter.SetScreenHeld(st.screen_grab.HoldingHand());
+
     ShellPad game_pad;
     if (in.have_input) {
         const In::PadOutput o =
@@ -985,7 +994,6 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
         } else if (!st.IsOpen() && o.events.reset_view) {
             VR_LOG_INFO("shell: reset the screen (pad)");
             st.recentre = true;
-            st.screen_grab.Reset(); // Azahar VR's ResetPlacement: the game's saved place goes
             st.ShowToastText("Position Reset"); // Azahar VR's reset_placement
         } else if (!st.IsOpen() && o.events.stereo_or_immersive) {
             st.StereoToggle();
@@ -1000,12 +1008,9 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     if (st.display_check.exchange(false)) {
         st.RefuseImmersive();
     }
-    // PSXR display: Azahar VR's grip on the game's screen (the Frame's grips; the menu shut).
-    st.screen_grab.SetGame(st.core ? st.game.key : std::string());
-    st.screen_grab.Update(
-        in, st.core && !st.IsOpen() && st.profile == UI::Profile::Frame, out,
-        [&st](const std::string& t, FrameXr::ToastTime time) { st.owner->ShowToast(t, time); },
-        [&st](int dir) { return st.StepScreenCurve(dir); });
+    if (st.recentre) {
+        st.screen_grab.Reset(); // Azahar VR's ResetPlacement: the game's saved place goes too
+    }
     out->recentre_screen = std::exchange(st.recentre, false);
     if (st.open_games && st.IsOpen()) {
         // The game went while the menu shows (a PS2 game's Close Game ends a moment later): the
@@ -1055,6 +1060,17 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
             st.Window(in, input, out);
         } else {
             WindowPanel::Hide();
+        }
+        // PSXR display: a grip holds the game's screen: its beam and the mapper's cursor dot
+        // where it meets the screen (Azahar VR's AddCursor).
+        XrPosef dot;
+        float dot_m = 0.0f;
+        if (st.core && in.have_input && st.screen_grab.Cursor(&dot, &dot_m)) {
+            std::array<std::optional<Fx::Vec3f>, 2> ends;
+            const int h = st.screen_grab.HoldingHand();
+            ends[static_cast<size_t>(h)] = Fx::Vec3f{dot.position.x, dot.position.y, dot.position.z};
+            st.Beams(input, ends, h, out);
+            WindowPanel::CursorDot(dot, dot_m, out);
         }
     }
     st.Toast(in, out);

@@ -123,6 +123,15 @@ bool Enabled() {
     return FrameXr::g_mirror.Enabled();
 }
 
+void CursorDot(const XrPosef& pose, float size_m, FrameOverlay* out) {
+    if (!g_dot_sent) {
+        g_dot_sent = true;
+        g_dot = MakeDot();
+        out->upload[static_cast<int>(OverlayImage::Dot)] = {g_dot.data(), kDotSize, kDotSize};
+    }
+    Dot(kQuadDot + 1, pose, size_m, out);
+}
+
 bool MenuWindow() {
     return FrameXr::g_menu_window;
 }
@@ -217,6 +226,23 @@ void Restore() {
         FrameXr::g_mirror.SetPlacement(g_home);
         g_home_saved = false;
     }
+}
+
+bool FlatListFrame(bool dpad_up, bool dpad_down, float stick_y, bool a, int64_t now_ns) {
+    using FrameXr::g_mirror;
+    static FrameXr::Input::ListNav flat_list_nav;
+    const bool takes = g_mirror.Enabled() && g_mirror.ListNavEnabled();
+    const FrameXr::Input::ListNav::Result list =
+        flat_list_nav.Update(takes, dpad_up, dpad_down, stick_y, a, now_ns);
+    if (list.step != 0) {
+        FrameXr::HomePanelEvent e{FrameXr::HomePanelEvent::Type::ListStep};
+        e.step = list.step;
+        g_mirror.Send(e);
+    }
+    if (list.activate) {
+        g_mirror.Send({FrameXr::HomePanelEvent::Type::ListStart});
+    }
+    return takes;
 }
 
 void Destroy() {
