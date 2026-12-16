@@ -16,37 +16,37 @@ static_assert(static_cast<std::size_t>(Menu::kIdCount) <=
               std::tuple_size_v<decltype(Menu::CoreCaps{}.host_rows)> * 64);
 static_assert(static_cast<int>(Menu::Tab::Count) <= 32);
 
-// The run that proves a row, named by its script (builds/next-scratch/gates.py); "test" rows are
-// checked by shared_menu_test through TabMenu's own layout (a click where the row is drawn).
-constexpr const char* kMainRun = "gate main-tiles (xrmock, controller beam)";
-constexpr const char* kThreeDRun = "gate pointer3d (xrmock, controller beam, PSP game)";
+// The run that proves a row by controller input (builds/next-scratch/gates.py, xrmock with
+// valve/frame_controller actions and a PSP game running); shared_menu_test checks the same
+// writes through TabMenu's own layout.
+constexpr const char* kRowsRun = "gate rows (beam click)";
+constexpr const char* kSliderRun = "gate rows (beam press, drag, let go: one write)";
 
 const std::vector<RowEntry> kRows = {
     // Main tab: the tiles (Azahar's), each a shell action.
-    {Id::QuickSave, SettingId::None, "vr_shell.cpp Request(SaveState)", kMainRun},
-    {Id::QuickLoad, SettingId::None, "vr_shell.cpp Request(LoadState)", kMainRun},
+    {Id::QuickSave, SettingId::None, "vr_shell.cpp QuickSave (Request SaveState, quick)",
+     "gate rows (tile, toast Quick Saved); gate ffmenu (View + Right Bumper)"},
+    {Id::QuickLoad, SettingId::None, "vr_shell.cpp QuickLoad (Request LoadState, quick)",
+     "gate rows (tile, toast Quick Loaded); gate ffmenu (View + Left Bumper)"},
     {Id::SaveState, SettingId::None, "vr_shell.cpp Request(SaveState, slot)",
-     "shared_menu_test (Save State page, slot click)"},
+     "gate rows (tile, then Slot 2)"},
     {Id::LoadState, SettingId::None, "vr_shell.cpp Request(LoadState, slot)",
-     "shared_menu_test (Load State page, slot click)"},
-    {Id::Screenshot, SettingId::None, "vr_shell.cpp Screenshot (CoreCommand::Screenshot)",
-     "shared_menu_test (tile click)"},
-    {Id::Restart, SettingId::None, "vr_shell.cpp Request(Reset)", "shared_menu_test (tile click)"},
-    {Id::CloseGame, SettingId::None, "vr_shell.cpp Stop (CoreCommand::Unload)", kMainRun},
-    {Id::SwitchToFlat, SettingId::None, "PsxrVrHost switch_to_flat (desktop only)",
-     "shared_menu_test (button click); needs a desktop run with Flat"},
+     "gate rows (tile, then Slot 2)"},
+    {Id::Screenshot, SettingId::None, "vr_shell.cpp Screenshot (CoreCommand::Screenshot)", kRowsRun},
+    {Id::Restart, SettingId::None, "vr_shell.cpp Request(Reset)", kRowsRun},
+    {Id::CloseGame, SettingId::None, "vr_shell.cpp Stop (CoreCommand::Unload)",
+     "gate rows (tile, then Play on the Games tab)"},
+    {Id::SwitchToFlat, SettingId::None, "PsxrVrHost switch_to_flat (desktop only)", kRowsRun},
     // Settings, General
     {Id::MenuPausesGame, SettingId::MenuPausesGame, "vr_shell.cpp ApplyPause (VR/menu_pauses_game)",
-     "shared_menu_test (switch click writes the key); gate main-tiles logs pause"},
+     "gate rows (switch off resumes, on pauses)"},
     // Settings, Graphics: the 3D rows the running core has (PSXR's own locks hide the rest)
-    {Id::Depth3d, SettingId::ThreeDDepth, "stereo_screen.cpp (VR/3d_depth)",
-     "shared_menu_test (slider drag writes the key)"},
+    {Id::Depth3d, SettingId::ThreeDDepth, "stereo_screen.cpp (VR/3d_depth)", kSliderRun},
     {Id::Synthetic3d, SettingId::ThreeDConversion, "stereo_screen.cpp (VR/3d_conversion)",
-     kThreeDRun},
+     "gate pointer3d-stick (Off, kept across a reopen, Geometry 3D); gate rows (Z-Buffer 3D)"},
     {Id::HudDepth, SettingId::HudDepth, "stereo_screen.cpp (VR/hud_depth)",
-     "shared_menu_test (slider drag writes the key)"},
-    {Id::Convergence, SettingId::Convergence, "stereo_screen.cpp (VR/convergence)",
-     "shared_menu_test (slider drag writes the key)"},
+     "gate rows (in Z-Buffer 3D: PPSSPP has none in Geometry 3D)"},
+    {Id::Convergence, SettingId::Convergence, "stereo_screen.cpp (VR/convergence)", kSliderRun},
 };
 
 const std::vector<LeftOut> kLeftOut = {

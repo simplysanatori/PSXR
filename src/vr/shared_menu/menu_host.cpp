@@ -37,13 +37,17 @@ int ModelValue(const UI::SettingState& s, SettingId id) {
 
 /// A row's setting is shown when PSXR's own rules show it unlocked (menu_settings.cpp
 /// IsShown, GetLock): Azahar's menu has no words for PSXR's locks, so a locked row hides (3D
-/// Depth at Off, a 3D row the core's mode has no option for). The scope isn't a lock here: as
-/// Azahar's, a global row shows in Per-Game too and writes the global value (SetSetting).
+/// Depth at Off, a 3D row the core's mode has no option for). The rules read the values of the
+/// scope the row writes: a Per-Game row in Per-Game the game's (its 3D Conversion), a global
+/// row the global ones. The scope isn't a lock here: as Azahar's, a global row shows in
+/// Per-Game too and writes the global value (SetSetting).
 bool SettingShown(const UI::SettingState& s, SettingId id) {
     const UI::SettingRow& row = UI::GetSettingRow(id);
-    UI::SettingState global = s;
-    global.scope = UI::Scope::Global;
-    return UI::IsShown(row, global) && UI::GetLock(row, global) == UI::Lock::None;
+    UI::SettingState in = s;
+    if (row.scope == UI::Scope::Global) {
+        in.scope = UI::Scope::Global;
+    }
+    return UI::IsShown(row, in) && UI::GetLock(row, in) == UI::Lock::None;
 }
 
 } // namespace

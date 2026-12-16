@@ -105,6 +105,7 @@ struct Seen {
     std::set<std::string> texts;
     std::set<Id> ids;
     int pages = 0;
+    int tooltips = 0;
 };
 
 void Look(const Menu::MenuModel& m, Menu::MenuView v, Seen* seen) {
@@ -124,12 +125,29 @@ void Look(const Menu::MenuModel& m, Menu::MenuView v, Seen* seen) {
         for (const Menu::DrawnText& d : drawn) {
             seen->texts.insert(d.text);
         }
-        for (const Menu::MenuLayout::Hit& h : menu.Layout().hits) {
+        const std::vector<Menu::MenuLayout::Hit> hits = menu.Layout().hits;
+        for (const Menu::MenuLayout::Hit& h : hits) {
             seen->ids.insert(h.t.id);
             seen->texts.insert(Menu::LabelFor(h.t.id));
             seen->texts.insert(Menu::ExplainFor(h.t.id, m.core));
             for (const std::string& o : Menu::OptionsFor(h.t.id)) {
                 seen->texts.insert(o);
+            }
+            // The tooltip the beam resting on it shows (a choice's, a lock's, the Per-Game
+            // count, a game tile's lines), as drawn.
+            Menu::MenuView tip = v;
+            tip.hover = h.t;
+            tip.tooltip = h.t.id;
+            tip.tooltip_index = h.t.index;
+            std::vector<Menu::DrawnText> tip_drawn;
+            kit.RecordText(&tip_drawn);
+            kit.Begin(canvas);
+            Menu::TabMenu tip_menu;
+            tip_menu.Draw(kit, m, tip);
+            kit.RecordText(nullptr);
+            seen->tooltips++;
+            for (const Menu::DrawnText& d : tip_drawn) {
+                seen->texts.insert(d.text);
             }
         }
         if (scroll >= menu.Layout().max_scroll) {
@@ -208,8 +226,30 @@ int main() {
             std::set<Menu::Tab> got(tabs.begin(), tabs.end());
             CHECK(got == std::set<Menu::Tab>(want.begin(), want.end()));
 
-            const Seen seen = LookEverywhere(m);
+            Seen seen = LookEverywhere(m);
             CHECK(seen.pages >= 4);
+            CHECK(seen.tooltips > 20);
+            if (playing) {
+                // Global scope with a value of the game's own: the Per-Game lock's words too.
+                Menu::MenuModel g;
+                store.Set(PerGameKey(Keys::kThreeDDepth, host.game), int64_t{30});
+                SM::BuildModel(store, host, 0, &g);
+                CHECK(g.locked[static_cast<std::size_t>(Id::Depth3d)] == Menu::Lock::GameValue);
+                const Seen in_global = LookEverywhere(g);
+                seen.texts.insert(in_global.texts.begin(), in_global.texts.end());
+                // The drawn tooltips are in: the Per-Game count and the lock's words.
+                const auto drawn = [&seen](const std::string& part) {
+                    for (const std::string& t : seen.texts) {
+                        if (t.find(part) != std::string::npos) {
+                            return true;
+                        }
+                    }
+                    return false;
+                };
+                CHECK(drawn("Per-Game Value"));
+                CHECK(drawn(Menu::ExplainLock(Menu::Lock::GameValue)));
+                store.Erase(PerGameKey(Keys::kThreeDDepth, host.game));
+            }
             for (const std::string& t : seen.texts) {
                 if (std::regex_search(t, kBanned)) {
                     std::printf("%s%s: \"%s\" is another console's or Azahar's\n",
@@ -256,6 +296,23 @@ int main() {
         const Seen seen = LookEverywhere(m);
         CHECK(!seen.ids.count(Id::Synthetic3d));
         CHECK(!seen.ids.count(Id::Convergence));
+    }
+
+    // ---- PSXR's 3D locks read the scope's values: the game's 3D Conversion in Per-Game ----
+    {
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        SM::HostState host = HostFor(UI::Console::PSP, true);
+        host.three_d.geometry_hud_depth = false; // PPSSPP: no HUD Depth in Geometry 3D
+        store.Set(Keys::kThreeDConversion, Keys::kThreeDGeometry);
+        store.Set(PerGameKey(Keys::kThreeDConversion, host.game), Keys::kThreeDZBuffer);
+        Menu::MenuModel per_game;
+        SM::BuildModel(store, host, 1, &per_game);
+        CHECK(LookEverywhere(per_game).ids.count(Id::HudDepth));  // the game's Z-Buffer 3D
+        Menu::MenuModel global;
+        SM::BuildModel(store, host, 0, &global);
+        CHECK(!LookEverywhere(global).ids.count(Id::HudDepth));   // the global Geometry 3D
+        CHECK(LookEverywhere(per_game).ids.count(Id::MenuPausesGame)); // a global row, Per-Game
     }
 
     // ---- What a click writes (MenuPanel::Click): the row's key for the game, nothing else ----
