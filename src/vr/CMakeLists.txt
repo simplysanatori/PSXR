@@ -51,6 +51,8 @@ add_library(psxr_vr STATIC
 	frame_passes.cpp
 	screen_present.cpp
 	session.cpp
+	dynamic_res.cpp
+	dynamic_res_timer.cpp
 	stereo/depth_shift_pass.cpp
 	vulkan_bridge.cpp
 	xr_actions.cpp
@@ -65,6 +67,8 @@ add_library(psxr_vr STATIC
 	# PSXR foveation: the eye gaze action and each frame's answer for the cores
 	foveation/foveation_xr.cpp)
 target_link_libraries(psxr_vr PUBLIC psxr_vr_headers psxr_vr_settings psxr_vr_log Threads::Threads ${CMAKE_DL_LIBS})
+# PSXR next-rows: Dynamic Resolution's controller is Azahar's (vr_shared, in the shared menu's library).
+target_link_libraries(psxr_vr PUBLIC vr_shared_menu)
 target_link_libraries(psxr_vr PUBLIC psxr_vr_foveation) # PSXR foveation
 # Azahar's own include paths for the ported files ("common/diorama_layers.h").
 target_include_directories(psxr_vr PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/diorama")

@@ -37,6 +37,35 @@ static_assert(std::size(kTabNames) == static_cast<std::size_t>(Menu::Tab::Count)
 
 } // namespace
 
+namespace {
+
+/// Azahar's TabMenu::SetDiagram for PSXR: the Controls tab's picture is the game's controller
+/// with what presses each button (PadArt, as the Qt Edit Controls page draws it). `pad` and
+/// `canvas` are read when the menu draws, on the drawing's thread.
+void SetPadDiagram(Menu::TabMenu& menu, frame_xr::ui::Canvas& canvas,
+                   const Controls::PadPicture& pad) {
+    menu.SetDiagram([&canvas, &pad, drawn = Controls::PadPicture{}](
+                        Menu::Kit& kit, const Menu::Rect& area, int page) mutable {
+        if (page != 0 || !pad.shown) {
+            return;
+        }
+        UI::DrawPad(&kit, &canvas, area, pad.kind, pad.labels);
+        if (!(drawn == pad)) { // once a controller and its bindings: what the menu shows
+            drawn = pad;
+            int callouts = 0;
+            for (const std::string& label : pad.labels.text) {
+                callouts += label.empty() ? 0 : 1;
+            }
+            VR_LOG_INFO("menu: the Controls picture: %s, %d callouts (%s: %s)",
+                        pad.kind == UI::PadKind::Psp ? "PSP" : "DualShock", callouts,
+                        UI::PadActionOf(pad.kind, UI::PadControl::Cross),
+                        pad.labels[UI::PadControl::Cross].c_str());
+        }
+    });
+}
+
+} // namespace
+
 // MenuPanel::Shared: what the drawing thread and the XR thread share.
 struct Panel::Shared {
     std::mutex mutex;
@@ -46,6 +75,7 @@ struct Panel::Shared {
     uint64_t job_seq = 0;
     Menu::MenuModel job_model;
     Menu::MenuView job_view;
+    Controls::PadPicture job_pad;
     uint64_t done_seq = 0;
     std::vector<uint32_t> pixels;
     Menu::MenuLayout layout;
@@ -213,6 +243,11 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
         break;
     case Id::ResetPosition: // Azahar's host.reset_position
         ask(Action::ResetPosition);
+        break;
+    case Id::HostConsoleButton: // Settings, Console: PS2's Analog (locked: only its tooltip)
+        if (model.locked[static_cast<std::size_t>(Id::HostConsoleButton)] == Menu::Lock::None) {
+            ask(Action::ConsoleButton);
+        }
         break;
     default:
         // Azahar's Click for a row by its kind (menu_rows.h): a switch toggles, a segmented row
@@ -432,6 +467,9 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
     last_ns = now_ns;
     BuildModel(store, host, scope, &model);
     FillMods(model, view, now_ns / 1000000); // the mods service's Mods tab (menu_mods.cpp)
+    if (view.tab == Menu::Tab::Controls) { // the bindings read only where the picture shows
+        pad = Controls::GetPadPicture(store, host.profile, host.console, host.game);
+    }
     if (!Menu::TabShown(view.tab, model)) { // a tab that went (the game ended): the first one
         const auto tabs = Menu::RailTabs(model);
         view.tab = tabs.empty() ? Menu::Tab::Settings : tabs.front();
@@ -638,16 +676,19 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
     GamesTitleScroll(dt);
 
     // ---- A redraw when anything changed; the newest drawing ----
-    if (!posted_any || !(model == posted_model) || !(view == posted_view)) {
+    if (!posted_any || !(model == posted_model) || !(view == posted_view) ||
+        !(pad == posted_pad)) {
         posted_any = true;
         posted_model = model;
         posted_view = view;
+        posted_pad = pad;
         {
             std::scoped_lock lock{shared->mutex};
             shared->job = true;
             shared->job_seq = ++posted;
             shared->job_model = model;
             shared->job_view = view;
+            shared->job_pad = pad;
         }
         shared->cv.notify_one();
     }
@@ -704,7 +745,9 @@ void Panel::LogPlaces() {
         table_logged = true;
         std::string all;
         for (const RowEntry& r : Rows()) {
-            all += (all.empty() ? "" : "|") + Menu::LabelFor(r.id);
+            // The Console section's button by the name it has where it shows (PS2's Analog).
+            all += (all.empty() ? "" : "|") +
+                   (r.id == Id::HostConsoleButton ? std::string{kAnalogButton} : Menu::LabelFor(r.id));
         }
         VR_LOG_INFO("menu: table rows: %s", all.c_str());
     }
@@ -775,6 +818,7 @@ std::vector<uint32_t> Panel::DrawNow(Menu::MenuLayout* layout_out) const {
     Menu::Kit kit(px_per_dp);
     Menu::TabMenu menu;
     frame_xr::ui::Canvas canvas;
+    SetPadDiagram(menu, canvas, pad);
     canvas.Init(tex_w, tex_h);
     kit.Begin(canvas);
     menu.Draw(kit, model, view);
@@ -789,6 +833,8 @@ void Panel::Worker() {
     Menu::Kit kit(px_per_dp);
     Menu::TabMenu menu;
     frame_xr::ui::Canvas canvas;
+    Controls::PadPicture p;
+    SetPadDiagram(menu, canvas, p);
     bool logged = false;
     while (true) {
         Menu::MenuModel m;
@@ -804,6 +850,7 @@ void Panel::Worker() {
             seq = shared->job_seq;
             m = shared->job_model;
             v = shared->job_view;
+            p = shared->job_pad;
         }
         const auto t0 = std::chrono::steady_clock::now();
         canvas.Init(tex_w, tex_h);

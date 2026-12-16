@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "vr/controls/controls_page.h"
 #include "vr/input/controls_edit.h"
 #include "frame_xr/menu/md3.h"
 #include "vr/padart/pad_art.h"
@@ -193,27 +194,9 @@ void EditControlsPage::Read()
 
 void EditControlsPage::DrawPicture(const In::Bindings& bindings)
 {
-  using UI::PadControl;
-  const UI::PadKind kind = m_family == In::PadFamily::Psp ? UI::PadKind::Psp : UI::PadKind::DualShock;
-  UI::PadLabels labels = UI::DefaultPadLabels(
-      kind, m_profile == In::Profile::Quest ? UI::PadProfile::Quest : UI::PadProfile::Frame);
-  const auto describe = [&](In::PadTarget t) {
-    return In::DescribeBinding(m_profile, m_family, t, bindings[t]);
-  };
-  const bool psp = kind == UI::PadKind::Psp;
-  labels[PadControl::Cross] = describe(In::PadTarget::Cross);
-  labels[PadControl::Circle] = describe(In::PadTarget::Circle);
-  labels[PadControl::Square] = describe(In::PadTarget::Square);
-  labels[PadControl::Triangle] = describe(In::PadTarget::Triangle);
-  labels[psp ? PadControl::L : PadControl::L1] = describe(In::PadTarget::L1);
-  labels[psp ? PadControl::R : PadControl::R1] = describe(In::PadTarget::R1);
-  if (!psp)
-  {
-    labels[PadControl::L2] = describe(In::PadTarget::L2);
-    labels[PadControl::R2] = describe(In::PadTarget::R2);
-  }
-  labels[PadControl::Select] = describe(In::PadTarget::Select);
-  labels[PadControl::Start] = describe(In::PadTarget::Start);
+  // The VR menu's Controls tab draws the same (controls_page.h GetPadLabels).
+  const UI::PadKind kind = Controls::GetPadKind(m_family);
+  const UI::PadLabels labels = Controls::GetPadLabels(m_profile, m_family, bindings);
 
   FrameXr::Menu::Kit kit(PICTURE_PX);
   FrameXr::Menu::Canvas canvas;

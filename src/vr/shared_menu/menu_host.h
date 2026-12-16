@@ -35,6 +35,7 @@ enum class Action {
     CloseGame,
     SwitchToFlat,
     ResetPosition, ///< the Position tab's Reset Position: the screen back in front of the head
+    ConsoleButton, ///< Settings, Console: the console's own button (PS2: Analog)
     Window,       ///< PSXR display: PSXR's Window (Azahar's window in the in-game menu)
     PlayGame,     ///< path
     SettingChanged, ///< setting: already in the store
@@ -69,6 +70,7 @@ struct HostState {
     bool lossless_dll = false;   ///< Frame Generation's Lossless.dll is there
     unsigned refresh_rates = 0;  ///< RefreshRate::g_offered (bit i: kHz[i])
     bool android = false;        ///< Quest / XR Elite: Immersive takes no extra resolution steps
+    bool pad_mode_locked = false; ///< CoreControl::PadModeLocked: Analog locked
     int frame_gen_state = 0;     ///< Azahar's FrameGenState (Frame Generation's note)
     /// The Stats tab's rows, Azahar's stats_rows.h groups (FillStats).
     std::vector<std::vector<std::pair<std::string, std::string>>> stats;

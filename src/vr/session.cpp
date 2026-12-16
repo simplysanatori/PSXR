@@ -14,6 +14,7 @@
 #include <cstring>
 
 #include "vr/diorama/diorama_host.h"
+#include "vr/dynamic_res.h" // PSXR next-rows: Dynamic Resolution
 #include "vr/foveation/foveation_xr.h" // PSXR foveation
 #include "vr/layer_plan.h"
 #include "vr/log.h"
@@ -328,6 +329,8 @@ bool Runtime::Start(VkQueue queue_) {
                         &queue_lock)) {
         return false;
     }
+    // PSXR next-rows: Dynamic Resolution's controller runs with the session (Azahar's Install).
+    DynamicRes::Start(options.user_dir);
     // host3d's Z-Buffer 3D, PSXR's Super Resolution and Shader (vr/frame_passes.h).
     passes.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
                 vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock);
@@ -766,6 +769,17 @@ void Runtime::SubmitFrame(const CoreFrame& core_frame) {
         return;
     }
     std::scoped_lock produce{produce_mutex};
+    { // PSXR next-rows: the size the game draws at, each time it changes (Internal Resolution,
+      // Immersive's steps, Dynamic Resolution's).
+        static uint64_t s_size = 0;
+        const PixelRect l = core_frame.RectOf(Eye::Left);
+        const uint64_t size = (uint64_t{l.width} << 32) | l.height | (core_frame.stereo ? 1ull << 63 : 0);
+        if (size != s_size) {
+            s_size = size;
+            VR_LOG_INFO("xr: the game's picture is %ux%u%s", l.width, l.height,
+                        core_frame.stereo ? " an eye" : "");
+        }
+    }
     // One frame in flight: the last one is released (its fence waited, its pacing slot taken).
     WaitReleased();
     if (!WantsFrames()) {
@@ -1346,6 +1360,8 @@ void Runtime::LogSummary(double seconds) {
     if (diorama) {
         diorama->LogSecond(seconds); // PSXR diorama
     }
+    // PSXR next-rows: Dynamic Resolution judges the second (Azahar's, from Runtime::LogSummary).
+    DynamicRes::NoteSecond(seconds, frames, p > 0 ? p / 1e6 : 0.0, screen_live.load());
 }
 
 // PSXR shaders: Super Resolution, then the Shader, for the running game (vr/frame_passes.h).
@@ -1361,6 +1377,7 @@ bool Runtime::ShadeFrame(const CoreFrame& in, CoreFrame* out) {
 void Runtime::SetGame(const std::string& key) {
     std::scoped_lock lock{game_mutex};
     game_key = key;
+    DynamicRes::SetGame(key); // PSXR next-rows: its remembered levels
 }
 
 void Runtime::CoreStopped() {
@@ -1645,6 +1662,7 @@ void Runtime::Shutdown() {
     if (session) {
         DestroySession();
     }
+    DynamicRes::Stop(); // PSXR next-rows
     passes.Shutdown(); // Z-Buffer 3D, PSXR shaders, PSXR super resolution
     frame_gen.Destroy();  // PSXR frame gen
     fg_presenter.Shutdown();

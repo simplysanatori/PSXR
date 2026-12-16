@@ -24,6 +24,7 @@
 #include "frame_xr/menu/grid_focus.h"
 #include "frame_xr/menu/list_scroll.h"
 #include "frame_xr/menu/tab_menu.h"
+#include "vr/controls/controls_page.h"
 #include "vr/shared_menu/menu_host.h"
 
 namespace PSXR::VR::SharedMenu {
@@ -114,6 +115,10 @@ private:
     bool open = false;
     Menu::MenuModel model;
     Menu::MenuView view;
+    /// The Controls tab's picture (Azahar's TabMenu::SetDiagram): the game's controller and what
+    /// presses each button, as the Qt Edit Controls page draws it.
+    Controls::PadPicture pad;
+    Controls::PadPicture posted_pad;
     Menu::MenuLayout layout; ///< as last drawn
     int scope = 1;
     std::array<bool, 2> trigger_down{};

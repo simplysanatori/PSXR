@@ -58,6 +58,9 @@ struct HostRules {
     /// The host locks Dynamic Resolution itself (its floor is not 1x, so the menu adds no
     /// AtLowest of its own).
     bool own_dynamic_resolution_lock = false;
+    /// The name of a button of the host's own for the running game, first in the Console section
+    /// (Id::HostConsoleButton; "" or null: none).
+    std::string (*console_button)() = nullptr;
 };
 void SetHostRules(const HostRules& rules);
 /// The host's rules leave out an item drawn for every console (a Main tab tile, the Controls
@@ -72,5 +75,6 @@ std::string HostExplainOption(Id id, int index, const CoreCaps& core);
 std::vector<std::string> HostImmersiveChoices(const CoreCaps& core);
 std::vector<int> HostShaders(const CoreCaps& core);
 bool HostLocksDynamicResolution();
+std::string HostConsoleButton();
 
 } // namespace FrameXr::Menu

@@ -61,6 +61,9 @@ public:
     /// PSXR next-rows: the game's last whole second for the Stats tab (App FPS, Speed, Frame Time,
     /// Peak Frame Time, Slow Frames). Any thread; `valid` false before one.
     virtual GameSecond LastSecond() const { return {}; }
+    /// PSXR next-rows: the game holds the DualShock in its mode (PS2: PCSX2's IsAnalogLocked), so
+    /// the Analog button changes nothing. Any thread.
+    virtual bool PadModeLocked() const { return false; }
 };
 
 } // namespace PSXR::VR

@@ -37,6 +37,8 @@ ROOT_FILE = "frame_xr/menu/tab_menu.cpp"
 # cover_art.cpp: the Games tab's covers as a tile draws them (the host makes them; tab_menu.cpp
 # only draws GameEntry::cover). PSXR next-rows: and the Stats tab's rows (vis/stats_rows.cpp,
 # which tab_menu.cpp doesn't include: the host builds the rows and the menu draws them).
+# PSXR next-rows: and Dynamic Resolution's controller (dynamic_resolution.cpp; PSXR feeds it each
+# second and applies its steps: src/vr/dynamic_res).
 # PSXR next-visuals: the stats panel's drawing (vis/panel_art.cpp) and where it goes
 # (vis/stats_place.cpp), which PSXR's stats overlay uses (src/vr/vis); Flat's Menu held 3 s
 # (input/flat_vr_hold.h, a header alone), which pcsx2-qt/PSXR/PsxrFlatVr.cpp uses. Show
@@ -47,7 +49,8 @@ EXTRA_SOURCES = ["frame_xr/menu/gba_drawing.cpp", "frame_xr/menu/cover_art.cpp",
                  "frame_xr/vis/stats_rows.cpp", "frame_xr/vis/panel_art.cpp",
                  "frame_xr/vis/stats_place.cpp", "frame_xr/input/flat_vr_hold.h",
                  "core/frame_controller_models.cpp", "core/frame_controller_models.h",
-                 "common/common_types.h", "frame_xr/vis/model_file.cpp"]
+                 "common/common_types.h", "frame_xr/vis/model_file.cpp",
+                 "frame_xr/dynamic_resolution.cpp"]
 # The host's own versions (they name a host's consoles, product and settings; Azahar's log, its
 # Windows strings and its art folder). Not copied, and their own includes not followed.
 HOST_HEADERS = {
@@ -58,6 +61,11 @@ HOST_HEADERS = {
     "common/logging/log.h",
     "common/string_util.h",
     "frame_xr/picker/logo_loader.h",
+    # PSXR next-rows: what dynamic_resolution.cpp reads of Azahar's common/ (host/common: the
+    # setting, the user folder, an atomic write; the log above).
+    "common/atomic_file.h",
+    "common/file_util.h",
+    "common/settings.h",
 }
 # What this tool writes besides the copies.
 OWN_FILES = {"MANIFEST", "PATCHES.md", "README.md", "refresh.py", "check_manifest.cmake",

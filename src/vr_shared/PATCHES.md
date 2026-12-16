@@ -68,3 +68,11 @@ Without host rules all of these are empty or false and nothing changes.
 
 The 3D block draws Dominant Eye after 3D Field of View for a core that isn't the 3DS. Azahar
 VR's other cores don't draw the 3D block, so nothing changes there.
+
+## 0009-host-console-button.patch (core_rows.h/.cpp, tab_menu.h/.cpp)
+
+`HostRules::console_button` names a button of the host's own, drawn first in the Console section
+as `Id::HostConsoleButton` (a new id before `Count`), with that name as its label. PSXR: the
+DualShock's Analog on PS2, which lost its Main tile to PSXR's Window. The host's row rule shows it
+and the host's `explain` gives its tooltip (it keeps its place while locked, so its lock's tooltip shows; a click on it then does nothing). Without host rules the name is empty and the row is
+never added, so Azahar VR's Console section is unchanged.

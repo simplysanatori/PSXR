@@ -552,6 +552,7 @@ struct VrShell::State {
         host.lossless_dll = FrameGen::LosslessDllFound();
         host.refresh_rates = RefreshRate::g_offered.load(std::memory_order_relaxed);
         host.android = Platform::kAndroid;
+        host.pad_mode_locked = playing && core->PadModeLocked(); // PSXR next-rows: Analog
     }
 
     /// PSXR next-rows: Azahar's 17 stats (stats_source.h) from the core, the session and the
@@ -722,6 +723,10 @@ struct VrShell::State {
                 break;
             case Action::PlayGame:
                 Play(e.path);
+                break;
+            case Action::ConsoleButton: // Settings, Console: the DualShock's Analog (PS2)
+                VR_LOG_INFO("shell: Analog");
+                Analog();
                 break;
             case Action::ResetPosition: // Azahar's Reset Position: as View + Right Stick Click
                 VR_LOG_INFO("shell: Reset Position");

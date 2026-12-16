@@ -473,6 +473,9 @@ enum class Id : int {
     MoveScreensMode,
     /// Edit Controls: Share Buttons (global): a pressed button is added, nothing swaps (draft label)
     ShareButtons,
+    /// A button of the host's own, first in the Console section (HostRules::console_button names
+    /// it; there is none without it)
+    HostConsoleButton,
     Count
 };
 constexpr int kIdCount = static_cast<int>(Id::Count);

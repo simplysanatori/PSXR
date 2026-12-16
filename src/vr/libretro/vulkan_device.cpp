@@ -9,6 +9,8 @@
 
 #include "adapter_internal.h"
 #include "vr/foveation/foveation_state.h" // PSXR foveation
+#include "vr/dynamic_res.h"                // PSXR next-rows: Dynamic Resolution
+#include "vr/dynamic_res_timer.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -712,6 +714,12 @@ bool CreateSharedDevice()
   }
   LoadDeviceFunctions();
   vk.GetDeviceQueue(vk.device, vk.queue_family, 0, &vk.queue);
+  { // PSXR next-rows: Dynamic Resolution times the cores' submits on this queue (vr/dynamic_res_timer.h).
+    VkPhysicalDeviceProperties props{};
+    vk.GetPhysicalDeviceProperties(vk.gpu, &props);
+    PSXR::VR::DynamicRes::TimerDevice(vk.device, vk.queue_family, vk.GetDeviceProcAddr,
+                                      qprops[vk.queue_family].timestampValidBits, props.limits.timestampPeriod);
+  }
   if (s_xr)
   {
     // The session binds queue 0 of this family; the cores and the screen pass share it and its lock.
@@ -757,6 +765,8 @@ VKAPI_ATTR VkResult VKAPI_CALL HostQueueSubmit(VkQueue queue, uint32_t count, co
   if (queue != s_vk.queue)
     return s_vk.QueueSubmit(queue, count, submits, fence);
   QueueGuard lock;
+  if (PSXR::VR::DynamicRes::Timing()) // PSXR next-rows: the game's GPU time
+    return PSXR::VR::DynamicRes::TimedSubmit(s_vk.QueueSubmit, queue, count, submits, fence);
   return s_vk.QueueSubmit(queue, count, submits, fence);
 }
 
@@ -767,6 +777,8 @@ VKAPI_ATTR VkResult VKAPI_CALL HostQueueSubmit2(VkQueue queue, uint32_t count, c
   if (queue != s_vk.queue)
     return real(queue, count, submits, fence);
   QueueGuard lock;
+  if (PSXR::VR::DynamicRes::Timing()) // PSXR next-rows: the game's GPU time
+    return PSXR::VR::DynamicRes::TimedSubmit2(real, queue, count, submits, fence);
   return real(queue, count, submits, fence);
 }
 
@@ -777,6 +789,8 @@ VKAPI_ATTR VkResult VKAPI_CALL HostQueueSubmit2KHR(VkQueue queue, uint32_t count
   if (queue != s_vk.queue)
     return real(queue, count, submits, fence);
   QueueGuard lock;
+  if (PSXR::VR::DynamicRes::Timing()) // PSXR next-rows: the game's GPU time
+    return PSXR::VR::DynamicRes::TimedSubmit2(real, queue, count, submits, fence);
   return real(queue, count, submits, fence);
 }
 
@@ -884,6 +898,11 @@ void StopVulkan(std::unique_ptr<VR::Runtime>& xr)
       s_vk.messenger = VK_NULL_HANDLE;
     });
     s_tag = "teardown";
+    if (s_vk.queue)
+    {
+      QueueGuard lock;
+      PSXR::VR::DynamicRes::TimerDeviceGone(s_vk.queue); // PSXR next-rows
+    }
     xr->Shutdown();
     xr.reset();
     s_xr = nullptr;
@@ -894,6 +913,7 @@ void StopVulkan(std::unique_ptr<VR::Runtime>& xr)
   if (s_vk.device && s_vk.device_is_shared)
   {
     s_vk.DeviceWaitIdle(s_vk.device);
+    PSXR::VR::DynamicRes::TimerDeviceGone(VK_NULL_HANDLE); // PSXR next-rows: the device is idle
     Log("destroying the shared device (validation reports objects cores left on it)");
     s_tag = "teardown";
     s_vk.DestroyDevice(s_vk.device, nullptr);

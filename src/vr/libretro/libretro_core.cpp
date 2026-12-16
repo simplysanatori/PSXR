@@ -12,6 +12,7 @@
 
 #include "vr/audio/audio_output.h" // PSXR audio
 #include "vr/core_frame.h"
+#include "vr/dynamic_res.h" // PSXR next-rows: Dynamic Resolution
 #include "vr/post/post_shaders.h"
 #include "vr/ui/png_write.h"
 
@@ -1334,6 +1335,7 @@ void LibretroCore::RunFrames(unsigned n)
     const unsigned presented_before = s.frames_presented;
     s.core.retro_run();
     game_meter.Frame(s.frames_presented != presented_before, s.fps); // PSXR next-rows: Stats
+    VR::DynamicRes::NoteGameFrame(s.frames_presented != presented_before); // and Dynamic Resolution
     s.frame++;
     frames = s.frame;
     if (analog_frames > 0)

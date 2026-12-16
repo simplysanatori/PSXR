@@ -94,6 +94,10 @@ public:
     /// answer changes.
     void SetResolutionDrop(std::function<int()> drop, std::function<void(int scale)> took_effect);
     void ResolutionDropChanged();
+    /// PSXR next-rows: Dynamic Resolution (vr/dynamic_res.h): Poll gives it VR/dynamic_resolution,
+    /// the setting, the ceiling and the factor drawn each frame, and draws at its drop when that
+    /// changes.
+    void AttachDynamicResolution();
     /// The Internal Resolution multiplier the core is told to draw at now (setting, Immersive's
     /// steps, the drop).
     int ResolutionScale(bool immersive) const;
@@ -137,6 +141,8 @@ private:
     std::string last_read_back;
     bool seen_3d = false; ///< this game was drawn in 3D once (Keys::kSeen3D), `mutex` held
     float last_max_shift = -1.0f;
+    bool dynamic_res = false; ///< AttachDynamicResolution
+    int last_drop = 0;        ///< the drop Poll saw last, `mutex` held
     std::vector<int> subs;
 };
 

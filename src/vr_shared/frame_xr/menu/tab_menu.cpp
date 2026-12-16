@@ -625,6 +625,9 @@ std::vector<Row> AllRowsFor(Tab tab, const MenuModel& m, SettingsSection section
         };
         // AzaharVR: Console (DS, GBA and Game Boy games): what is used while playing first.
         if (section == SettingsSection::Console) {
+            if (!HostConsoleButton().empty()) { // the host's own button
+                rows.push_back(row(Id::HostConsoleButton, RowKind::Button));
+            }
             Row solar = row(Id::GbaSolarLevel, RowKind::Slider);
             const SliderRange sr = SliderFor(Id::GbaSolarLevel);
             const float sv = std::clamp(static_cast<float>(m.gba_solar_level), sr.min, sr.max);
@@ -1277,6 +1280,7 @@ SettingsSection SectionOf(Id id) {
     case Id::DsPrimaryScreen: // AzaharVR ds-follow3d
     case Id::DsConsoleMode:
     case Id::ImportSave:
+    case Id::HostConsoleButton:
         return SettingsSection::Console;
     default:
         return SettingsSection::General;
@@ -2793,6 +2797,8 @@ std::string LabelFor(Id id) {
         return "Primary Screen";
     case Id::ImportSave:
         return "Import Save";
+    case Id::HostConsoleButton:
+        return HostConsoleButton();
     default:
         return {};
     }
@@ -5306,7 +5312,8 @@ float TabMenu::DrawRowItems(Kit& kit, const MenuModel& model, const MenuView& vi
         if (r.kind == RowKind::Button) {
             // AzaharFrame menuux: a full-width tonal button (Fill View), no label.
             const Rect b{c.x0, cy - 28.0f, c.x1, cy + 28.0f};
-            if (r.id == Id::DsMicBlow && row.y1 > list.y0 && row.y0 < list.y1) {
+            if ((r.id == Id::DsMicBlow || r.id == Id::HostConsoleButton) && row.y1 > list.y0 &&
+                row.y0 < list.y1) { // the tooltip, locked or not
                 anchors.push_back({r.id, c.x0, std::max(row.y0, list.y0) + 6.0f, r.lock, -1, b.Cx()});
             }
             kit.Button(b, ButtonStyle::Tonal,
@@ -5318,7 +5325,7 @@ float TabMenu::DrawRowItems(Kit& kit, const MenuModel& model, const MenuView& vi
                                                        : Sym::kTv,
                        LabelFor(r.id),
                        StateOf(view, whole, enabled), Type::Title);
-            if (enabled) {
+            if (enabled || r.id == Id::HostConsoleButton) { // the host's: its lock's tooltip
                 AddHit(b, whole, list);
             }
             y += kRowH;

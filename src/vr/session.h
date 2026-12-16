@@ -68,6 +68,9 @@ struct RuntimeOptions {
     /// the application context (a plain context leaves the session in IDLE).
     void* android_vm = nullptr;
     void* android_activity = nullptr;
+    /// PSXR next-rows: the folder (with its last '/') where Dynamic Resolution remembers each
+    /// game's level (Azahar's dynamic-resolution.txt). Empty: nothing is remembered.
+    std::string user_dir;
 };
 
 /// PSXR: the layers a frame can really carry. Meta's runtime reports 32 and drops the whole frame

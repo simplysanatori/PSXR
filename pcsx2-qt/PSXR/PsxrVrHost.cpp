@@ -17,6 +17,7 @@
 #include "pcsx2/SIO/Pad/Pad.h"
 #include "pcsx2/SIO/Pad/PadDualshock2.h"
 #include "pcsx2/SPU2/spu2.h"
+#include "pcsx2/Counters.h"
 #include "pcsx2/PerformanceMetrics.h"
 #include "pcsx2/VMManager.h"
 #include "pcsx2/VR/PsxrHooks.h"
@@ -39,6 +40,7 @@
 #define RETRO_VIDEO_VIEWS_STATUS_HMD (1 << 2)
 #endif
 #include "vr/libretro/libretro_frontend.h"
+#include "vr/dynamic_res.h" // PSXR next-rows: Dynamic Resolution
 #include "vr/flat/flat_presenter.h"
 #include "vr/framegen/dll_files.h"
 #include "vr/post/post_shaders.h"
@@ -306,6 +308,7 @@ constexpr u32 kPadFromRetro[16] = {
 
 std::atomic<u64> s_frames{0};
 std::atomic<unsigned> s_analog_frames{0};
+std::atomic<bool> s_pad_mode_locked{false}; // PSXR next-rows: the game locked pad 1's mode (each vsync)
 std::atomic<bool> s_fast_forward{false};
 u32 s_sent_buttons = 0;
 float s_sent_axes[8] = {};
@@ -335,6 +338,8 @@ void VSync()
 		PsxrFrameCalls::NoteHas3d(NativeEnvironment);
 	if (s_analog_frames > 0 && --s_analog_frames == 0)
 		Pad::SetControllerState(0, PadDualshock2::PAD_ANALOG, 0.0f);
+	if (const PadBase* const pad = Pad::GetPad(0))
+		s_pad_mode_locked.store(pad->IsAnalogLocked(), std::memory_order_relaxed);
 	if (!s_shell || !s_vr)
 		return;
 	if (const auto stereo = Stereo())
@@ -401,9 +406,23 @@ public:
 					r.ok = GSQueueSnapshot(path);
 					break;
 				case VR::CoreCommand::Analog:
+				{
+					// PSXR next-rows: a game can lock the pad's mode (config command 0x44): the
+					// press then changes nothing, so say so.
+					const PadBase* const pad = Pad::GetPad(0);
+					if (pad && pad->IsAnalogLocked())
+					{
+						r.ok = false;
+						r.detail = std::string("the game holds the controller in ") +
+						           (pad->IsAnalogLightEnabled() ? "analog" : "digital") + " mode";
+						break;
+					}
+					r.detail = std::string("analog light was ") +
+					           (pad && pad->IsAnalogLightEnabled() ? "on" : "off");
 					Pad::SetControllerState(0, PadDualshock2::PAD_ANALOG, 1.0f);
 					s_analog_frames = 6;
 					break;
+				}
 				case VR::CoreCommand::ChangeDisc:
 				case VR::CoreCommand::FrameAdvance:
 					r.ok = false; // PCSX2's own menu and hotkey
@@ -471,6 +490,8 @@ public:
 	// game's pictures, percent of full speed, the time from one vsync to the next as Azahar's is
 	// from one vblank to the next); Slow Frames are the game's pictures later than 125% of its own
 	// picture time (OnGsFrame).
+	bool PadModeLocked() const override { return s_pad_mode_locked.load(std::memory_order_relaxed); }
+
 	VR::GameSecond LastSecond() const override
 	{
 		VR::GameSecond g = meter.Last();
@@ -537,6 +558,20 @@ void OnGsFrame(const VKLibretro::Frame& f, void*)
 		const float vsync = VMManager::GetFrameRate(), fps = PerformanceMetrics::GetInternalFPS();
 		const float per = fps > 1.0f ? std::max(1.0f, std::round(vsync / fps)) : 1.0f;
 		s_core.meter.Frame(true, vsync / per);
+		// Dynamic Resolution: a frame is a vsync (PCSX2's count), a picture each present (PCSX2
+		// skips the duplicate ones), its GPU time PCSX2's own timestamps around its command buffers
+		// since the present before (GSDeviceVK's GPU timing).
+		static uint s_last_vsync = 0;
+		const uint vsyncs_now = std::atomic_ref<uint>(g_FrameCount).load(std::memory_order_relaxed);
+		uint vsyncs = vsyncs_now - s_last_vsync;
+		s_last_vsync = vsyncs_now;
+		if (vsyncs == 0 || vsyncs > 8) // the first present, or a jump (a state loaded)
+			vsyncs = 1;
+		for (uint i = 1; i < vsyncs; i++)
+			VR::DynamicRes::NoteGameFrame(false);
+		VR::DynamicRes::NoteGameFrame(true);
+		if (VR::DynamicRes::Timing() && PerformanceMetrics::HasGPUTimer())
+			VR::DynamicRes::NoteGameGpu(PerformanceMetrics::GetLastGPUTime());
 	}
 	{
 		std::lock_guard lock(s_env_mutex);
@@ -627,6 +662,7 @@ bool StartXr()
 	xo.app_name = "PSXR";
 	xo.settings = s_store;
 	xo.hooks = s_shell.get();
+	xo.user_dir = EmuFolders::DataRoot + "/"; // PSXR next-rows: Dynamic Resolution's levels
 	s_xr = std::make_unique<VR::Runtime>(xo);
 	PSXR::Libretro::FrontendOptions fo;
 	PsxrVrHost::FillFrontendOptions(&fo);
@@ -771,6 +807,8 @@ void AttachGame()
 				flat->SetZBuffer(z);
 		});
 		stereo->Attach(NativeAccess());
+		if (s_xr)
+			stereo->AttachDynamicResolution(); // PSXR next-rows: through armsx2_upscale (AdjustConfig)
 		SetStereo(std::move(stereo));
 	}
 	if (s_shell)
