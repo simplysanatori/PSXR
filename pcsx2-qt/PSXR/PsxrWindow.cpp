@@ -8,6 +8,11 @@
 #include "frame_log.h"
 
 #include "vr/shell/vr_shell.h"
+#include "vr/qt_mirror/window_panel.h"
+
+#include "pcsx2/Input/InputManager.h"
+
+#include <chrono>
 
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
@@ -26,6 +31,28 @@ bool s_game = false;
 // in the headset); one press switches, as the chord does.
 QPointer<QPushButton> s_vr_button;
 QPointer<QPushButton> s_flat_button;
+// Azahar's Flat game list (controls.cpp FlatFrame): read 60 times a second while it may take
+// the pad.
+QPointer<QTimer> s_flat_list;
+unsigned s_flat_pad = 0;
+bool s_flat_takes = false;
+
+bool FlatListWanted()
+{
+	return s_mirror && PsxrDesktop::IsFlat() && PsxrDesktop::VrAvailable() && !PsxrVrHost::GameRunning();
+}
+
+void FlatListTick()
+{
+	const auto held = [](GenericInputBinding b) { return (s_flat_pad >> static_cast<unsigned>(b)) & 1u; };
+	const float stick_y = held(GenericInputBinding::LeftStickUp) ? 1.0f :
+	                      held(GenericInputBinding::LeftStickDown) ? -1.0f : 0.0f;
+	const int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+		std::chrono::steady_clock::now().time_since_epoch()).count();
+	s_flat_takes = FlatListWanted() &&
+		PSXR::VR::WindowPanel::FlatListFrame(held(GenericInputBinding::DPadUp), held(GenericInputBinding::DPadDown),
+			stick_y, held(GenericInputBinding::Cross), now_ns);
+}
 
 QPushButton* SwitchButton(QStatusBar* bar, const QString& text, bool flat)
 {
@@ -96,6 +123,22 @@ void Follow()
 	ShowSwitchButtons();
 	if (!s_mirror)
 		return;
+	if (FlatListWanted() != (s_flat_list && s_flat_list->isActive()))
+	{
+		if (!s_flat_list)
+		{
+			s_flat_list = new QTimer(s_mirror);
+			s_flat_list->setInterval(16);
+			QObject::connect(s_flat_list, &QTimer::timeout, s_mirror, [] { FlatListTick(); });
+		}
+		if (FlatListWanted())
+			s_flat_list->start();
+		else
+		{
+			s_flat_list->stop();
+			s_flat_takes = false;
+		}
+	}
 	const bool vr = PsxrVrHost::Active();
 	if (vr != s_vr)
 	{
@@ -181,5 +224,15 @@ namespace PsxrWindow
 	bool Started()
 	{
 		return s_mirror != nullptr;
+	}
+
+	bool FlatTakesList()
+	{
+		return s_flat_takes && FlatListWanted();
+	}
+
+	void SetFlatPad(unsigned down)
+	{
+		s_flat_pad = down;
 	}
 } // namespace PsxrWindow

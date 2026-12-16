@@ -24,6 +24,6 @@ void Fit(QWidget* window, const QWidget* main, bool first);
 
 /// The dialog's content (its layout but the last QDialogButtonBox) into a scroll area. False,
 /// changing nothing, for Qt's own dialogs, a fixed-size layout, no layout, or when done already.
-bool AddScrollArea(QDialog* dialog);
+bool AddScrollArea(QWidget* dialog); // PSXR: any window with a layout (PCSX2's settings windows are QWidgets)
 
 } // namespace FrameFlatDialog

@@ -28,4 +28,10 @@ namespace PsxrWindow
 	bool ListTakesPad();
 	/// The mirror exists (a Qt window for the headset).
 	bool Started();
+	/// Azahar's Flat game list: in Flat with a headset at hand and no game, the D-pad, the left
+	/// stick and A's double tap step and start the window's game list (`down`: PCSX2's generic
+	/// pad buttons held, a bit per GenericInputBinding). True while the list takes those (PadNav
+	/// steps aside for them then). The Qt thread.
+	bool FlatTakesList();
+	void SetFlatPad(unsigned down);
 } // namespace PsxrWindow

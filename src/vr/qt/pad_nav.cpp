@@ -5,6 +5,8 @@
 // hooks and binding listeners are left out (pad_nav.h).
 
 #include "vr/qt/pad_nav.h"
+#include "vr/qt/pad_keyboard.h"
+#include "vr/log.h"
 
 #include <algorithm>
 #include <cmath>
@@ -23,6 +25,7 @@
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QButtonGroup>
 #include <QtWidgets/QComboBox>
+#include <QtWidgets/QDialog>
 #include <QtWidgets/QGroupBox>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QListView>
@@ -248,15 +251,34 @@ QWidget* ReadingNext(QWidget* window, QWidget* focus, bool forward) {
             all.emplace_back(InWindow(w, window), w);
         }
     }
-    // Rows: a control starting above another's middle is on an earlier row.
-    std::sort(all.begin(), all.end(), [](const auto& a, const auto& b) {
-        if (a.first.top() < b.first.center().y() && b.first.top() < a.first.center().y()) {
-            return a.first.left() < b.first.left(); // the same row
+    // Rows: by top; a control that starts above the row's first control's middle joins it.
+    // (Azahar VR c00087c07: the old comparison was no strict order, and std::sort could lose
+    // controls.)
+    std::stable_sort(all.begin(), all.end(),
+                     [](const auto& x, const auto& y) { return x.first.top() < y.first.top(); });
+    std::vector<int> row(all.size(), 0);
+    for (std::size_t i = 1, start = 0; i < all.size(); i++) {
+        if (all[i].first.top() >= all[start].first.center().y()) {
+            start = i;
+            row[i] = row[i - 1] + 1;
+        } else {
+            row[i] = row[start];
         }
-        return a.first.top() < b.first.top();
+    }
+    std::vector<std::size_t> order(all.size());
+    for (std::size_t i = 0; i < order.size(); i++) {
+        order[i] = i;
+    }
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) {
+        return row[x] != row[y] ? row[x] < row[y] : all[x].first.left() < all[y].first.left();
     });
-    const auto at = std::find_if(all.begin(), all.end(),
-                                 [focus](const auto& e) { return e.second == focus; });
+    std::vector<std::pair<QRect, QWidget*>> sorted;
+    for (const std::size_t i : order) {
+        sorted.push_back(all[i]);
+    }
+    all = std::move(sorted);
+    const auto at =
+        std::find_if(all.begin(), all.end(), [focus](const auto& e) { return e.second == focus; });
     if (at == all.end()) {
         return nullptr;
     }
@@ -266,7 +288,7 @@ QWidget* ReadingNext(QWidget* window, QWidget* focus, bool forward) {
     return at == all.begin() ? nullptr : (at - 1)->second;
 }
 
-/// The D-pad's step from `focus`: spatial, and for Left and Right the Tab order past the row.
+/// The D-pad's step from `focus`: spatial, and for Left and Right reading order past the row.
 QWidget* PadNext(QWidget* window, QWidget* focus, NavAction action) {
     if (QWidget* next = SpatialNext(window, focus, action)) {
         return next;
@@ -616,6 +638,10 @@ void PadNav::Accept(QWidget* window, QWidget* focus) {
         ShowFocus(window);
         return;
     }
+    if (auto* line = qobject_cast<QLineEdit*>(focus); line && !line->isReadOnly()) {
+        PadKeyboard::Edit(line); // the pad's keyboard (Azahar VR c00087c07)
+        return;
+    }
     if (IsText(focus) || qobject_cast<QAbstractSpinBox*>(focus) ||
         qobject_cast<QAbstractSlider*>(focus)) {
         return; // Return here would press the dialog's OK
@@ -754,6 +780,13 @@ void PadNav::Back(QWidget* window) {
         return; // the main window itself has nothing to go back from
     }
     Key(window, Qt::Key_Escape); // a dialog: Cancel, a message box: its Escape button
+    // PSXR display: PCSX2's settings windows are plain windows, which Escape leaves open: B
+    // closes them then (Azahar's window mirror does the same, CloseAfterEscape).
+    if (window && window->isVisible() && window->isWindow() && !qobject_cast<QDialog*>(window) &&
+        window != main) {
+        VR_LOG_INFO("xr: windows: B closes %s (Escape left it open)", window->metaObject()->className());
+        window->close();
+    }
 }
 
 }  // namespace PSXR::VR::QtUi
