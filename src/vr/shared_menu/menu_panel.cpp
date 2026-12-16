@@ -926,6 +926,7 @@ void Panel::LogPlaces() {
                 : h.t.id == Id::Shader             ? Menu::ShaderOptions(model.core)
                 : h.t.id == Id::InternalResolution ? Menu::ResolutionOptions(model.core)
                 : h.t.id == Id::RefreshRate        ? Menu::RefreshRateOptions(model.refresh_rates)
+                : h.t.id == Id::Background         ? Menu::BackgroundOptions(model.passthrough_ok)
                                                    : std::vector<std::string>{};
             const std::vector<std::string>& options = own.empty() ? Menu::OptionsFor(h.t.id) : own;
             if (h.t.index < static_cast<int>(options.size())) {
