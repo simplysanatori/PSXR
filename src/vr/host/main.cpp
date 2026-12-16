@@ -15,6 +15,8 @@
 //             state_at=N state=PATH (save a state at frame N) | load_state=PATH (load before frame 0)
 //             seconds=S (run for S s of wall time; frames= still caps it) idle_us=N (sleep after a duped frame)
 //             pace=1 (real time at the core's fps) pace_fps=HZ (pace at HZ: 50 for PAL timing) shots=N (PNG every N frames)
+//             cheat=FRAME:CODE|reset|off:INDEX  poke=FRAME:ADDR:VALUE32  peek=FRAME:ADDR[:VALUE]  opt_at=FRAME:key=value
+//               (host_run.h RunSpec: cheats, system RAM, live option changes)
 //             ctl=FRAME:pause|resume|reset|save:PATH|load:PATH|unload|sleep:MS|ff:on|off (repeatable, in order): CoreControl
 //               from the main thread once the core ran FRAME frames (sleep: the main thread waits). After save and
 //               load the first new picture goes to <png>-ctl-after-save/-after-load.png (and -before-load.png),
@@ -230,6 +232,40 @@ bool ParseRunArg(RunSpec& spec, const std::string& arg)
   {
     const unsigned stereo = RETRO_VIDEO_VIEWS_STATUS_PRESENTS | RETRO_VIDEO_VIEWS_STATUS_STEREO;
     spec.run.vr_status = value == "hmd" ? (stereo | RETRO_VIDEO_VIEWS_STATUS_HMD) : value == "stereo" ? stereo : 0;
+  }
+  else if (key == "cheat") // FRAME:CODE | FRAME:reset | FRAME:off:INDEX
+  {
+    const size_t colon = value.find(':');
+    if (colon == std::string::npos)
+      return false;
+    spec.cheats.emplace(static_cast<unsigned>(std::strtoul(value.c_str(), nullptr, 10)), value.substr(colon + 1));
+  }
+  else if (key == "peek" || key == "poke") // FRAME:ADDR[:VALUE], hex
+  {
+    const auto f = Split(value, ':');
+    if (f.size() < 2 || f.size() > 3 || (key == "poke" && f.size() != 3))
+      return false;
+    PSXR::Host::RunSpec::RamStep step;
+    step.frame = static_cast<unsigned>(std::strtoul(f[0].c_str(), nullptr, 10));
+    step.address = static_cast<unsigned>(std::strtoul(f[1].c_str(), nullptr, 16));
+    if (f.size() == 3)
+    {
+      std::string digits = f[2];
+      if (digits.rfind("0x", 0) == 0 || digits.rfind("0X", 0) == 0)
+        digits = digits.substr(2);
+      step.value = static_cast<unsigned>(std::strtoul(digits.c_str(), nullptr, 16));
+      step.digits = static_cast<int>(digits.size());
+    }
+    (key == "peek" ? spec.peeks : spec.pokes).push_back(step);
+  }
+  else if (key == "opt_at") // FRAME:key=value
+  {
+    const size_t colon = value.find(':');
+    const size_t eq2 = value.find('=');
+    if (colon == std::string::npos || eq2 == std::string::npos || eq2 < colon)
+      return false;
+    spec.options_at.emplace(static_cast<unsigned>(std::strtoul(value.c_str(), nullptr, 10)),
+                            std::make_pair(value.substr(colon + 1, eq2 - colon - 1), value.substr(eq2 + 1)));
   }
   else if (key == "ctl") // FRAME:COMMAND[:ARG]; ARG is the rest (a path may hold ':')
   {

@@ -11,6 +11,7 @@
 #include "libretro_frontend.h"
 #include "vr/shell/vr_shell.h"
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -47,6 +48,20 @@ struct RunSpec
     Libretro::Pose pose;
   };
   std::vector<PoseStep> poses;
+  // Cheats and RAM (the frame numbers are the core's own, as state_at's). Before that frame's retro_run:
+  //   cheat=FRAME:CODE (retro_cheat_set, enabled, at the next index), cheat=FRAME:reset (retro_cheat_reset),
+  //   cheat=FRAME:off:INDEX (retro_cheat_set(INDEX, false, its code)), poke=FRAME:ADDR:VALUE32 (hex, little-endian),
+  //   opt_at=FRAME:key=value (a live option change).
+  // After that frame's retro_run: peek=FRAME:ADDR[:VALUE] (hex; 16 bits compared when VALUE has at most 4 digits,
+  //   else 32; without VALUE only logged). ADDR is an offset into RETRO_MEMORY_SYSTEM_RAM; past its end, masked to it.
+  std::multimap<unsigned, std::string> cheats;
+  struct RamStep
+  {
+    unsigned frame = 0, address = 0, value = 0;
+    int digits = 0; ///< VALUE's hex digits; 0: none (peek logs only)
+  };
+  std::vector<RamStep> pokes, peeks;
+  std::multimap<unsigned, std::pair<std::string, std::string>> options_at;
 };
 
 /// One --run (or a game the menu started): the core on its thread, ctl= from this one. True when it passed.
