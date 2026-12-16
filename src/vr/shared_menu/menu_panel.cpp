@@ -655,12 +655,23 @@ void Panel::LogPlaces() {
     }
     places_logged = page;
     for (const Menu::MenuLayout::Hit& h : layout.hits) {
+        // Its name: the tab's, the row's label, and a choice's word ("3D Conversion: Off").
+        std::string name = h.t.id == Id::TabButton ? kTabNames[std::clamp(h.t.index, 0, 7)]
+                                                   : Menu::LabelFor(h.t.id);
+        if (h.t.id == Id::Slot) {
+            name = "Slot " + std::to_string(h.t.index);
+        } else if (h.t.id == Id::GameTile && layout.games && h.t.index >= 0 &&
+                   h.t.index < static_cast<int>(layout.games->games.size())) {
+            name = "Game: " + layout.games->games[static_cast<std::size_t>(h.t.index)].title;
+        } else if (h.t.id != Id::TabButton && h.t.index >= 0) {
+            const std::vector<std::string>& options = Menu::OptionsFor(h.t.id);
+            if (h.t.index < static_cast<int>(options.size())) {
+                name += (name.empty() ? "" : ": ") + options[static_cast<std::size_t>(h.t.index)];
+            }
+        }
         VR_LOG_INFO("menu: places %s: %d,%d \"%s\" at %.0f,%.0f (%.0f-%.0f, %.0f-%.0f)", page,
-                    static_cast<int>(h.t.id), h.t.index,
-                    h.t.id == Id::TabButton
-                        ? kTabNames[std::clamp(h.t.index, 0, 7)]
-                        : Menu::LabelFor(h.t.id).c_str(),
-                    h.r.Cx(), (h.r.y0 + h.r.y1) * 0.5f, h.r.x0, h.r.x1, h.r.y0, h.r.y1);
+                    static_cast<int>(h.t.id), h.t.index, name.c_str(), h.r.Cx(),
+                    (h.r.y0 + h.r.y1) * 0.5f, h.r.x0, h.r.x1, h.r.y0, h.r.y1);
     }
     for (const Menu::MenuLayout::SliderTrack& s : layout.sliders) {
         VR_LOG_INFO("menu: places %s: slider %d \"%s\" track %.0f-%.0f", page,

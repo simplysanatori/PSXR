@@ -4,7 +4,7 @@
  bool RowApplies(Id id, const CoreCaps& core);
  bool TabApplies(Tab tab, const CoreCaps& core); ///< Games: see TabShown (tab_menu.h)
  
-+/// Another emulator that shares this menu (src/vr_shared in PSXR) says which rows and tabs its
++/// Another emulator that shares this menu says which rows and tabs its
 +/// games have: RowApplies and TabApplies ask it first. Null: the rules above (Azahar's).
 +struct HostRules {
 +    bool (*row)(Id id, const CoreCaps& core) = nullptr;
