@@ -155,6 +155,40 @@ Diff Compare(const Picture& a, unsigned ax, unsigned ay, const Picture& b, unsig
 
 
 
+// The views the core last sent (SET_VIDEO_VIEWS) and, for an eye pair, how far the eyes' halves of `pic` differ.
+void LogViews(LibretroCore& core, const Picture& pic, const char* what)
+{
+  const std::vector<retro_video_view>& views = core.Views();
+  std::string list;
+  for (const retro_video_view& v : views)
+  {
+    char one[96];
+    std::snprintf(one, sizeof(one), "%s%s %u,%u %ux%u", list.empty() ? "" : "; ",
+                  v.eye == RETRO_VIDEO_VIEW_EYE_LEFT ? "L" : v.eye == RETRO_VIDEO_VIEW_EYE_RIGHT ? "R" : "mono", v.x,
+                  v.y, v.width, v.height);
+    list += one;
+  }
+  std::string diff;
+  if (views.size() == 2 && views[0].eye != views[1].eye && !pic.rgba.empty())
+  {
+    const retro_video_view& l = views[0].eye == RETRO_VIDEO_VIEW_EYE_LEFT ? views[0] : views[1];
+    const retro_video_view& r = views[0].eye == RETRO_VIDEO_VIEW_EYE_LEFT ? views[1] : views[0];
+    const unsigned w = std::min({l.width, r.width, pic.w > l.x ? pic.w - l.x : 0u, pic.w > r.x ? pic.w - r.x : 0u});
+    const unsigned h = std::min({l.height, r.height, pic.h > l.y ? pic.h - l.y : 0u, pic.h > r.y ? pic.h - r.y : 0u});
+    if (w && h)
+    {
+      const Diff d = Compare(pic, l.x, l.y, pic, r.x, r.y, w, h);
+      char one[96];
+      std::snprintf(one, sizeof(one), "; left vs right: mean abs diff %.2f, %.1f%% pixels differ", d.mad,
+                    d.changed_percent);
+      diff = one;
+    }
+  }
+  const Libretro::VRCalls calls = core.Calls();
+  Log("views %s: status %u, %zu view(s) [%s], flags %u, set_views calls %u, picture %ux%u%s", what,
+      core.ViewsStatus(), views.size(), list.c_str(), core.ViewsFlags(), calls.set_views, pic.w, pic.h, diff.c_str());
+}
+
 //////////////////////////////////////////////////////////////////////////
 // VRTest
 //////////////////////////////////////////////////////////////////////////
@@ -305,10 +339,13 @@ struct CtlCheck
     {
       want_save = false;
       have_save = Grab(core, &after_save, Path("-after-save.png"));
+      LogViews(core, after_save, "after save");
       return;
     }
     want_load = false;
-    if (!Grab(core, &after_load, Path("-after-load.png")) || !have_save || !have_before)
+    const bool loaded_ok = Grab(core, &after_load, Path("-after-load.png"));
+    LogViews(core, after_load, "after load");
+    if (!loaded_ok || !have_save || !have_before)
       return;
     if (after_load.w != after_save.w || after_load.h != after_save.h || before_load.w != after_save.w ||
         before_load.h != after_save.h)
@@ -343,6 +380,7 @@ struct CtlCheck
       case VR::CoreCommand::LoadState:
         // The image is still the one from before the load until the next retro_run.
         have_before = Grab(core, &before_load, Path("-before-load.png"));
+        LogViews(core, before_load, "before load");
         want_load = true;
         presented_mark = core.FramesPresented() + kPicturesAfter;
         break;
@@ -406,14 +444,122 @@ void EndSession(VR::Runtime* xr)
   Log("XR session %s", xr->WaitEnded(5000) ? "ended" : "did not end within 5 s");
 }
 
+namespace {
+
+// cheat=, poke=, peek=, opt_at= (RunSpec), on the core's thread.
+struct RamSteps
+{
+  const RunSpec& spec;
+  std::vector<std::string> codes; // by index, as last set
+  bool ok = true;
+
+  uint8_t* At(LibretroCore& core, unsigned frame, const char* what, unsigned address, unsigned* at)
+  {
+    size_t size = 0;
+    uint8_t* ram = core.SystemRam(&size);
+    if (!ram)
+    {
+      Log("frame %u: %s no system RAM from the core", frame, what);
+      ok = false;
+      return nullptr;
+    }
+    // An offset into what the core gives; past it, a console address masked to it (KSEG mirrors).
+    *at = address < size ? address : ((size & (size - 1)) == 0 ? address & static_cast<unsigned>(size - 1) : address);
+    if (*at + 4 > size)
+    {
+      Log("frame %u: %s %08x is past the core's %zu bytes", frame, what, address, size);
+      ok = false;
+      return nullptr;
+    }
+    return ram;
+  }
+
+  void Before(LibretroCore& core, unsigned frame)
+  {
+    for (auto [it, end] = spec.cheats.equal_range(frame); it != end; ++it)
+    {
+      const std::string& c = it->second;
+      bool done;
+      if (c == "reset")
+      {
+        done = core.ResetCheats();
+        codes.clear();
+        Log("frame %u: cheats reset%s", frame, done ? "" : ": the core has no retro_cheat_reset");
+      }
+      else if (c.rfind("off:", 0) == 0)
+      {
+        const unsigned index = static_cast<unsigned>(std::strtoul(c.c_str() + 4, nullptr, 10));
+        const std::string code = index < codes.size() ? codes[index] : std::string();
+        done = core.SetCheat(index, false, code);
+        Log("frame %u: cheat %u off (%s)%s", frame, index, code.c_str(), done ? "" : ": the core has no retro_cheat_set");
+      }
+      else
+      {
+        const unsigned index = static_cast<unsigned>(codes.size());
+        codes.push_back(c);
+        done = core.SetCheat(index, true, c);
+        Log("frame %u: cheat %u = %s%s", frame, index, c.c_str(), done ? "" : ": the core has no retro_cheat_set");
+      }
+      ok &= done;
+    }
+    for (const RunSpec::RamStep& p : spec.pokes)
+    {
+      if (p.frame != frame)
+        continue;
+      unsigned at = 0;
+      if (uint8_t* ram = At(core, frame, "POKE", p.address, &at))
+      {
+        for (int b = 0; b < 4; b++)
+          ram[at + b] = static_cast<uint8_t>(p.value >> (8 * b));
+        Log("frame %u: POKE %08x = %08x", frame, p.address, p.value);
+      }
+    }
+    for (auto [it, end] = spec.options_at.equal_range(frame); it != end; ++it)
+    {
+      const bool known = core.SetOption(it->second.first, it->second.second);
+      Log("frame %u: option %s = %s (live)%s", frame, it->second.first.c_str(), it->second.second.c_str(),
+          known ? "" : ": not one of the core's keys");
+      ok &= known;
+    }
+  }
+
+  void After(LibretroCore& core, unsigned frame)
+  {
+    for (const RunSpec::RamStep& p : spec.peeks)
+    {
+      if (p.frame != frame)
+        continue;
+      unsigned at = 0;
+      uint8_t* ram = At(core, frame, "PEEK", p.address, &at);
+      if (!ram)
+        continue;
+      const unsigned v = ram[at] | (ram[at + 1] << 8) | (ram[at + 2] << 16) | (static_cast<unsigned>(ram[at + 3]) << 24);
+      if (p.digits == 0)
+      {
+        Log("frame %u: PEEK %08x = %08x", frame, p.address, v);
+        continue;
+      }
+      const unsigned mask = p.digits <= 4 ? 0xFFFFu : 0xFFFFFFFFu;
+      const bool match = (v & mask) == (p.value & mask);
+      Log("frame %u: PEEK %08x = %0*x (want %0*x): %s", frame, p.address, p.digits <= 4 ? 4 : 8, v & mask,
+          p.digits <= 4 ? 4 : 8, p.value & mask, match ? "ok" : "FAILED");
+      ok &= match;
+    }
+  }
+};
+
+} // namespace
+
 bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std::string& states_dir)
 {
   CtlCheck check;
+  RamSteps ram{spec};
   if (spec.png.size() > 4)
     check.prefix = spec.png.substr(0, spec.png.size() - 4) + "-ctl";
 
   Libretro::RunHooks hooks;
   hooks.before_frame = [&](LibretroCore& core, unsigned frame) {
+    ram.Before(core, frame);
     // PSXR ps2-immersive: pose=FRAME:YAW:PITCH, the head from that frame on (the latest one started).
     for (auto it = spec.poses.rbegin(); it != spec.poses.rend(); ++it)
     {
@@ -428,6 +574,7 @@ bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std
   };
   hooks.after_frame = [&](LibretroCore& core) {
     const unsigned frame = static_cast<unsigned>(core.Frames());
+    ram.After(core, frame - 1); // the frame that just ran, as before_frame numbered it
     if (!spec.state.empty() && frame == spec.state_at)
       core.SaveState(spec.state);
     if (spec.shots && frame % spec.shots == 0 && !spec.png.empty())
@@ -445,7 +592,9 @@ bool RunCore(const RunSpec& spec, VR::Runtime* xr, VR::VrShell* shell, const std
       image_ok = pic.lit_percent > 1.0;
     if (!spec.vrtest.empty())
       image_ok &= VRTest(core, spec.vrtest);
-    return image_ok;
+    if (!ram.ok)
+      Log("cheat, poke, peek or opt_at steps FAILED");
+    return image_ok && ram.ok;
   };
 
   // The game's wiring (its key, 3D, Diorama, the shell's pad and menu): core_game.h.

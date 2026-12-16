@@ -228,7 +228,7 @@ void ConsolesOptions() {
         core.read_back["psxr_ps1_immersive_ok"] = "true";
         s.Poll();
         CHECK(core.values["psxr_ps1_immersive"] == "enabled");
-        CHECK(core.values["psxr_ps1_stereo"] == "disabled");
+        CHECK(core.values["psxr_ps1_stereo"] == "geometry"); // a picture an eye, also with Z-Buffer 3D chosen
         CHECK(core.values["psxr_depth"] == "disabled");
         CHECK(core.hmd);
         core.read_back["psxr_ps1_immersive_ok"] = "false";
