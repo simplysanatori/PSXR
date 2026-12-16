@@ -662,6 +662,69 @@ int main() {
         CHECK(!SM::LeftOutRows().empty());
     }
 
+    // ---- Every id of tab_menu.h is a table row, drawn and handled elsewhere, left out with its
+    // reason, or another console's: once, never none (a new Azahar id fails here until it is
+    // placed). What is left out or another console's never shows on PS1, PS2 or PSP. ----
+    {
+        std::vector<int> bucket(static_cast<std::size_t>(Menu::kIdCount), 0);
+        std::vector<std::string> where(static_cast<std::size_t>(Menu::kIdCount));
+        const auto put = [&](Id id, const char* list) {
+            const auto i = static_cast<std::size_t>(id);
+            if (i >= bucket.size()) {
+                CHECK(!"an id past Id::Count");
+                return;
+            }
+            bucket[i]++;
+            where[i] += where[i].empty() ? list : std::string(", ") + list;
+        };
+        for (const SM::RowEntry& r : SM::Rows()) {
+            put(r.id, "Rows");
+        }
+        for (const SM::OtherPlace& o : SM::OtherPlaces()) {
+            put(o.id, "OtherPlaces");
+            CHECK(o.where && *o.where);
+        }
+        std::set<Id> hidden;
+        for (const SM::LeftOut& l : SM::LeftOutRows()) {
+            CHECK(l.row && *l.row && l.why && *l.why);
+            for (const Id id : l.ids) {
+                put(id, "LeftOutRows");
+                hidden.insert(id);
+            }
+        }
+        for (const Id id : SM::OtherConsoles()) {
+            put(id, "OtherConsoles");
+            hidden.insert(id);
+        }
+        int unplaced = 0;
+        for (int i = 0; i < Menu::kIdCount; i++) {
+            const auto n = static_cast<std::size_t>(i);
+            if (bucket[n] != 1) {
+                unplaced++;
+                std::printf("id %d (\"%s\"): %s\n", i, Menu::LabelFor(static_cast<Id>(i)).c_str(),
+                            bucket[n] == 0 ? "in no list: add it to Rows, OtherPlaces, LeftOutRows "
+                                             "or OtherConsoles (menu_rows.cpp)"
+                                           : ("in " + where[n]).c_str());
+            }
+        }
+        CHECK(unplaced == 0);
+        for (const UI::Console console : {UI::Console::PS1, UI::Console::PS2, UI::Console::PSP}) {
+            for (const bool playing : {false, true}) {
+                MemorySettingsStore store;
+                UI::SetDefaults(store);
+                Menu::MenuModel m;
+                SM::BuildModel(store, HostFor(console, playing), 1, &m);
+                for (const Id id : hidden) {
+                    if (SM::RowShown(m.core, id)) {
+                        std::printf("id %d (\"%s\") is listed as not in PSXR, but shows\n",
+                                    static_cast<int>(id), Menu::LabelFor(id).c_str());
+                        CHECK(!SM::RowShown(m.core, id));
+                    }
+                }
+            }
+        }
+    }
+
     std::printf("shared_menu_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

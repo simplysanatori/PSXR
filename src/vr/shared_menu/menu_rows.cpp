@@ -147,30 +147,232 @@ const std::vector<RowEntry> kRows = {
      "stereo_screen.cpp ImmersiveActive (VR/immersive_mode)", kGate},
 };
 
+// Every id of tab_menu.h that isn't a row of kRows is in one of the three lists below, once
+// (shared_menu_test checks it): drawn and handled elsewhere, left out with its reason, or another
+// console's. A row moves from kLeftOut to kRows when PSXR has it.
+constexpr const char* kOneScreen = "PSXR shows one screen: there is no second screen";
+constexpr const char* kFilesLane =
+    "the next-files lane's (Games search and folders, shader and DLL files, cheats, zips, "
+    "texture packs)";
+
 const std::vector<LeftOut> kLeftOut = {
-    {"Controls tab: the pages (In Game / Azahar's Window)",
+    // Main and Position
+    {{Id::SwapScreens, Id::ScreenLayout, Id::SecondaryScreenSize, Id::FreeScreenPosition,
+      Id::MoveScreens, Id::ScreenGap, Id::GazeDimSecondary, Id::GazeDimAmount,
+      Id::WristScreenSize, Id::WristScreenOpacity, Id::WristScreenAngle, Id::WristScreenAlong},
+     "Position tab: Swap Screens, Screen Layout, Secondary Screen Size, Detach Screens, Move "
+     "Screens, Screen Gap, the gaze-dimmed secondary screen, the wrist screen",
+     kOneScreen},
+    {{Id::ScreenShape}, "Position tab: Screen Shape",
+     "Azahar's choices are the 3DS's shapes; PSXR's Aspect Ratio (VR/aspect_ratio, Automatic, "
+     "4:3, 16:9) has other choices and nothing reads it yet"},
+    {{Id::ImmersiveOffset, Id::ImmersiveOffsetReset}, "Position tab: Immersive Offset and its Reset",
+     "it moves Azahar's immersive screen; PSXR's Immersive picture is a projection layer drawn "
+     "for the eyes, with no screen to move"},
+    {{Id::MoveScreensMode}, "Position tab: Move Screens (the PC schemes' button)",
+     "Azahar's PC builds only (Quest, Index and Vive controllers, whose grips are L and R); PSXR "
+     "builds for the Frame and the Android host"},
+    // Controls
+    {{Id::FaceButtons}, "Controls tab: Face Buttons",
+     "the Frame's choices are Nintendo's and Xbox's labels (the Frame's four are the PlayStation "
+     "diamond already)"},
+    {{Id::PcFaceButtons}, "Controls tab: Face Buttons (Quest, XR Elite, Index)",
+     "its By Label writes nothing in PSXR (PSXR's row is By Position and Alternate), and xrmock "
+     "runs the Frame's controllers only"},
+    {{Id::ControllerType}, "Controls tab: Controllers",
+     "Azahar's PC builds only (which controllers its help draws); PSXR builds for the Frame and "
+     "the Android host"},
+    {{Id::ControlsPage}, "Controls tab: the pages (In Game / Azahar's Window)",
      "PSXR has one table for the game; the window has no pad of its own. Edit Controls is in "
      "(menu_edit.cpp, vr_shared 0011), the picture too (controls_page GetPadPicture)"},
-    {"Controls tab: Face Buttons", "the Frame's choices are Nintendo's and Xbox's labels (the "
-     "Frame's four are the PlayStation diamond already); Quest's PcFaceButtons has By Label, which "
-     "writes nothing in PSXR (its row is By Position and Alternate), and xrmock runs the Frame's "
-     "controllers only"},
-    {"Settings, Console: Home on PSP", "the PSP core has no Home input"},
-    {"Position tab: Distance, Window Scale",
-     "Distance has no Azahar row; Window Scale is the window lane's (not landed)"},
-    {"Stats tab: GPU (Azahar's own GPU time)",
+    {{}, "Settings, Console: Home on PSP", "the PSP core has no Home input"},
+    {{}, "Stats tab: GPU (Azahar's own GPU time)",
      "GPU is the sysfs reading (Adreno's on the Frame and Quest), '-' where there is none: the "
      "game's GPU time (vr/dynamic_res_timer) is timed only while Dynamic Resolution is on; the "
      "other 16 stats are in (stats_source.h, gates.py Stats tab)"},
-    {"Settings, General: Background, Key Colour", "no reader in PSXR (Passthrough is Android only)"},
-    {"Settings, General: Menu Sounds", "where its sounds come from is the owner's call"},
-    {"Settings, General: Report a Problem, About", "Report a Problem is hidden (PLAN-2); no About page in VR"},
-    {"Settings, Graphics: Custom Shader, Import Lossless.dll", "need Azahar's file browser in VR"},
-    {"Settings, Graphics: Edge Fill's Overscan", "no PSXR value: the choice writes nothing"},
-    {"Games tab: Search, Add Folder, a tile's Options' Use My Own Image; Download Thumbnails? for "
-     "the games a scan found",
-     "no keyboard on the shared menu yet, no file or folder picker in VR (Azahar shows Qt's in its "
-     "window); Azahar's after-scan question (FrameGames::AskForNewGames, NewGames) isn't wired"},
+    {{Id::UseDevice}, "Controls tab: Use This Device",
+     "PSXR's Edit Controls has the controllers only (menu_edit.cpp), no keyboard or mouse device"},
+    // Settings, General
+    {{Id::WindowScale}, "Settings, General: Window Scale",
+     "the window lane reads VR/window_scale (frame_mirror.cpp WindowSizeFor), but the row isn't "
+     "in this table nor run by the beam yet"},
+    {{Id::Background, Id::KeyColor}, "Settings, General: Background, Key Colour",
+     "no reader on the Frame or the desktop (Passthrough is Android only)"},
+    {{Id::UseAllCpuCores}, "Settings, General: Use All CPU Cores", "not in PSXR yet"},
+    {{Id::MenuSounds}, "Settings, General: Menu Sounds",
+     "where its sounds come from is the owner's call"},
+    {{Id::MoreSettings}, "Settings, General: More Settings",
+     "not wired: it would open pcsx2-qt's Settings in PSXR's Window"},
+    {{Id::ReportProblem}, "Settings, General: Report a Problem", "hidden (PLAN-2)"},
+    {{Id::HelpHeader, Id::AboutApp}, "Settings, General: Help, About", "no About in VR yet"},
+    // Settings, Graphics
+    {{Id::TextureFilter}, "Settings, Graphics: Texture Filter",
+     "Azahar's filters are its 3DS renderer's; PCSX2, DuckStation and PPSSPP each have their own "
+     "(the owner's call which to offer)"},
+    {{Id::OptimizePreset}, "Settings, Graphics: Optimize",
+     "it measures and sets Azahar's own renderer settings (notes/handoff/picture-rows.md says "
+     "which PSXR has)"},
+    {{Id::MetaSuperResolution}, "Settings, Graphics: Meta Super Resolution",
+     "Quest's XR_FB_composition_layer_settings; PSXR's Android host doesn't ask for it"},
+    // A choice or a stat, not a row (the row is in): no id.
+    {{}, "Settings, Graphics: Edge Fill's Overscan",
+     "no PSXR value: the choice writes nothing (the row itself is in)"},
+    {{Id::EyeTrackedConvergence, Id::EyeConvergenceSpeed},
+     "Settings, Graphics: Eye-Tracked Convergence and its speed",
+     "PSXR's 3D has no gaze-driven convergence"},
+    {{Id::SeeThroughSky}, "Settings, Graphics: See-Through Sky",
+     "the cores mark no sky in their pictures"},
+    {{Id::StereoDebugTint}, "Settings, Graphics: the Diorama's debug tint",
+     "a debug view PSXR's Diorama hasn't"},
+    {{Id::DioramaShader}, "Settings, Graphics: Shader in the Diorama",
+     "PSXR's shaders go over the screen; the Diorama draws its layers without them"},
+    {{Id::ShaderSecondary}, "Settings, Graphics: Shader on the secondary screen", kOneScreen},
+    {{Id::ExperimentalHeader}, "Settings, Graphics and Immersive: the Experimental subheader",
+     "PSXR's Graphics layout (owner 2026-12-09) puts the layers' rows under the 3D rows, with no "
+     "subheader; nothing of Immersive's Experimental rows is in"},
+    {{Id::MotionClarityNormal, Id::MotionClarity, Id::MatchBottom, Id::MatchBottomNormal},
+     "Settings, Graphics and Immersive: Black Frame Insertion, Match Bottom Screen Brightness",
+     "not in PSXR yet"},
+    // Settings, Immersive
+    {{Id::WorldScale}, "Settings, Immersive: World Scale", "not in PSXR yet"},
+    {{Id::FillView, Id::ScaleMode, Id::ScaleX, Id::ScaleY, Id::MarginX, Id::MarginY,
+      Id::FollowScreen},
+     "Settings, Immersive: Fill View, Scale Mode, Horizontal and Vertical Scale, Render Margin, "
+     "Follow Screen Size",
+     "they size and stretch Azahar's Full modes' screen; PSXR's Immersive picture is drawn for "
+     "the eyes at the headset's own field of view, with no screen to size"},
+    {{Id::GameFov, Id::MatchCamera}, "Settings, Immersive: Immersive Game FOV, Detect Game FOV",
+     "PSXR's Immersive draws the game at the headset's field of view; no game FOV to set or detect"},
+    {{Id::CameraPullback}, "Settings, Immersive: Camera Pullback",
+     "PSXR's Immersive cameras sit at the eyes; the cores have no pullback"},
+    {{Id::ScreenAsPanel}, "Settings, Immersive: Primary Screen as Panel",
+     "PSXR's Immersive picture is always the projection layer it was drawn for"},
+    {{Id::HudSpacingX, Id::HudSpacingY}, "Settings, Immersive: HUD Spacing",
+     "it moves the HUD of Azahar's Full modes; PSXR's Immersive has no HUD layer of its own"},
+    // Mods tab: the next-files lane's, and what the mods lane hasn't wired
+    {{Id::CheatsWindow}, "Mods tab: Azahar's cheat editor in its window", kFilesLane},
+    {{Id::AddCheat, Id::InstallCheatFile, Id::InstallFromZip, Id::ZipBack, Id::ZipChip, Id::ZipUp,
+      Id::ZipEntry, Id::ZipChoice, Id::TexturePreload, Id::PackCustomize, Id::PartsBack,
+      Id::PartsAllOn, Id::PartsAllOff, Id::TexturePart, Id::PartUp, Id::PartDown,
+      Id::TextureLayer, Id::LayerUp, Id::LayerDown, Id::OptimizePack, Id::OptimizeStop,
+      Id::UseOriginal, Id::OptimizeNudge, Id::RemoveOriginal},
+     "Mods tab: Add Cheat, a cheat file, Install from Zip, Preload, a pack's Customize, Enabled "
+     "Textures' order, Optimize for Frame",
+     kFilesLane},
+    {{Id::TurnBackOn, Id::DialogExtra, Id::DialogCheck},
+     "Mods tab: the Turned Off snackbar's Turn Back On, a dialog's third button and checkbox",
+     "not wired in menu_mods.cpp ModsClick"},
+    // Games tab
+    {{Id::GamesSearch, Id::GamesSearchChip, Id::GamesSearchClear, Id::GamesAddFolder,
+      Id::GameOption, Id::BrowseShader, Id::ImportLosslessDll},
+     "Games tab: Search, Add Folder, a tile's Use My Own Image; Settings: Custom Shader's Browse, "
+     "Import Lossless.dll",
+     kFilesLane},
+};
+
+const std::vector<OtherPlace> kOtherPlaces = {
+    {Id::None, "nothing under the beam"},
+    {Id::TabButton, "menu_panel.cpp Click: the rail"},
+    {Id::Continue, "menu_panel.cpp Click: closes the menu"},
+    {Id::SlotsBack, "menu_panel.cpp Click: the slot pages' back arrow"},
+    {Id::Slot, "menu_panel.cpp Click: Save State and Load State's slots"},
+    {Id::AutosaveCard, "menu_panel.cpp Click: Load State's Autosave card (menu_host.cpp shows it)"},
+    {Id::AutosaveEntry, "menu_panel.cpp Click: the card's list"},
+    {Id::AutosaveSettings, "menu_panel.cpp Click: Autosave: Off's Settings"},
+    {Id::UndoLoad, "menu_panel.cpp Click: the snackbar's Undo Load"},
+    {Id::Scope, "menu_panel.cpp Click: Global / Per-Game"},
+    {Id::ScopeMore, "menu_panel.cpp Click: Use Global Values for All"},
+    {Id::SettingsSection, "menu_panel.cpp Click: the Settings sections"},
+    {Id::UseGlobal, "menu_panel.cpp: a row's Use Global Value (Use Global Values for All)"},
+    {Id::Scrollbar, "menu_panel.cpp Click: a long list's scrollbar"},
+    {Id::DialogConfirm, "menu_panel.cpp and menu_mods.cpp: a question's yes"},
+    {Id::DialogCancel, "menu_panel.cpp and menu_mods.cpp: a question's no"},
+    {Id::ControlsSection, "the Controls tab's one section (Buttons): no section buttons"},
+    {Id::SavesHeader, "menu_host.cpp: over Autosave"},
+    {Id::GamesHeader, "menu_host.cpp: over Download Game Covers"},
+    {Id::DownloadThumbnails, "menu_host.cpp: under Download Game Covers (the covers feed asks)"},
+    {Id::EditControls, "menu_edit.cpp: Edit Controls"},
+    {Id::RemapChip, "menu_edit.cpp: a control's chip"},
+    {Id::RemapCancel, "menu_edit.cpp: stop listening"},
+    {Id::RemapReset, "menu_edit.cpp: Reset to Default"},
+    {Id::RemapDone, "menu_edit.cpp: Done"},
+    {Id::EditDevice, "menu_edit.cpp: the controller's row"},
+    {Id::ShareButtons, "menu_edit.cpp: Share Buttons (VR/share_buttons)"},
+    {Id::GameTile, "menu_panel.cpp GamesClick: a game's tile"},
+    {Id::GameOptions, "menu_panel.cpp GamesAction: a tile's three dots"},
+    {Id::GameChip, "menu_panel.cpp GamesClick: the system chips"},
+    {Id::GamesSort, "menu_panel.cpp GamesClick: Sort"},
+    {Id::ModsSegment, "menu_mods.cpp ModsClick"},
+    {Id::DownloadCheats, "menu_mods.cpp ModsClick"},
+    {Id::Cheat, "menu_mods.cpp ModsClick"},
+    {Id::CheatGroup, "menu_mods.cpp ModsClick"},
+    {Id::CheatsOtherVersion, "menu_mods.cpp ModsClick"},
+    {Id::InstallMods, "menu_mods.cpp ModsClick"},
+    {Id::ModsBack, "menu_mods.cpp ModsClick"},
+    {Id::Mod, "menu_mods.cpp ModsClick"},
+    {Id::ModRemove, "menu_mods.cpp ModsClick"},
+    {Id::ModInstall, "menu_mods.cpp ModsClick"},
+    {Id::ModCancel, "menu_mods.cpp ModsClick"},
+    {Id::ModLink, "menu_mods.cpp ModsClick"},
+    {Id::CustomTextures, "menu_mods.cpp ModsClick"},
+    {Id::TexturePack, "menu_mods.cpp ModsClick"},
+    {Id::RestartGame, "menu_mods.cpp ModsClick"},
+    {Id::DownloadPacks, "menu_mods.cpp ModsClick"},
+    {Id::TexturesBack, "menu_mods.cpp ModsClick"},
+    {Id::PackDownload, "menu_mods.cpp ModsClick"},
+    {Id::PackCancel, "menu_mods.cpp ModsClick"},
+    {Id::PackLink, "menu_mods.cpp ModsClick"},
+    {Id::PackDelete, "menu_mods.cpp ModsClick"},
+    {Id::UpdateNote, "menu_mods.cpp ModsClick"},
+    {Id::ModNote, "the Mods tab's drawing: a tooltip's anchor, no action"},
+    {Id::PackNote, "the Mods tab's drawing: a tooltip's anchor, no action"},
+    {Id::ModVersion, "the Mods tab's drawing: a tooltip's anchor, no action"},
+    {Id::ModCompat, "the Mods tab's drawing: a tooltip's anchor, no action"},
+    {Id::PackCompat, "the Mods tab's drawing: a tooltip's anchor, no action"},
+};
+
+// Only a 3DS, DS, GBA or Game Boy game, Kid Icarus: Uprising, PokeDaisy, CTGP-7 or the Homebrew
+// tab has these.
+const std::vector<Id> kOtherConsoles = {
+    // the 3DS's bottom screen, its touch, motion and renderer
+    Id::HideBottomScreen, Id::TouchpadTouch, Id::MouseMode, Id::RecentreAtEdge, Id::CursorSpeed,
+    Id::BottomScreenReticle, Id::ReticleAtEdge, Id::ReticleSpeed, Id::ReticleCenter,
+    Id::ReticleStick, Id::ReticleEdgeCStick, Id::MotionControls, Id::AsyncShaders,
+    Id::AccurateImageCopies,
+    // Kid Icarus: Uprising (Angel's Aim)
+    Id::GyroAim, Id::GyroSensitivity, Id::TurnZone, Id::TurnSpeed, Id::TurnSpeedVertical,
+    Id::Recoil, Id::WeaponInHand, Id::LaserSight, Id::MuzzleFlash, Id::Projectiles,
+    Id::ProjectileSize, Id::ProjectileSpeed, Id::RecoilCharged, Id::RecoilRapid, Id::WeaponSize,
+    Id::WeaponScale, Id::CalibrateAim, Id::CalibrateAimReset, Id::AimingDivider,
+    Id::AngelsAimLink, Id::AngelsAimReport, Id::AngelsAimSend, Id::KeepOnScreen,
+    Id::GripFreesAim, Id::TurnZoneFrom, Id::WeaponOpacity, Id::ProjectileOpacity,
+    Id::MuzzleFlashSize, Id::TriggerLayout, Id::KiuBottomScreen, Id::KiuBottomSize,
+    Id::KiuOverShoulder, Id::KiuSnapTurn, Id::KiuBottomOpacity, Id::KiuBottomReset,
+    Id::KiuReticleSize, Id::KiuMarkerSize, Id::KiuPitOpacity, Id::KiuWristAngle,
+    Id::KiuWristAlong, Id::KiuCutscenes, Id::KiuHud, Id::KiuHudSize, Id::KiuHudOpacity,
+    Id::KiuArm, Id::KiuHudLinked, Id::KiuHudAcross, Id::KiuHudHeight, Id::KiuBarAcross,
+    Id::KiuBarHeight, Id::KiuScoreAcross, Id::KiuScoreHeight, Id::KiuSubtitleHeight,
+    Id::KiuSubtitleSize, Id::KiuTalkPortraits, Id::KiuTalkPortraitsOpacity,
+    Id::KiuPortraitsLinked, Id::KiuPortraitsAcross, Id::KiuPortraitsHeight, Id::KiuStickClick,
+    Id::Kiu60Fps, Id::KiuHideOffHand, Id::KiuPowerMenu, Id::KiuPowerMenuAcross,
+    Id::KiuPowerMenuHeight, Id::KiuPowerMenuOpacity, Id::KiuBottomHudHeader,
+    Id::KiuBottomHudHearts, Id::KiuBottomHudItems, Id::KiuBottomHudPopup, Id::AngelsAimGroup,
+    // PokeDaisy
+    Id::Pd3dsCamera, Id::Pd3dsZoom, Id::Pd3dsCompanion, Id::Pd3dsCompanionLocation,
+    Id::PdCompanionFlat, Id::PokeHudUpscaling, Id::PokeDaisyHeader, Id::RotatePages,
+    Id::TurnPage, Id::MapRefresh, Id::AutoRun, Id::RunIndoors, Id::WildEncounters,
+    Id::ReusableTms, Id::InstantText, Id::TradeEvolutions, Id::PokeHud, Id::PokeDarkMode,
+    Id::BattleInfo, Id::BattleHints, Id::OneTapMoves, Id::BattleStyle, Id::QuickMenuStyle,
+    // DS, GBA and Game Boy games
+    Id::CoreHeader, Id::GbaSolarLevel, Id::DsConsoleMode, Id::DsTouchEnabled, Id::DsMicBlow,
+    Id::DsLidToggle, Id::DsScreenRotation, Id::DsPrimaryScreen, Id::ImportSave,
+    Id::SecondScreen, Id::AllowGameEditing, Id::GbaDsHeader, Id::Ds3dDepth, Id::DepthOn,
+    Id::DepthFollows, Id::ColorCorrection, Id::GbPalette, Id::GbaMapSplit,
+    // the Homebrew tab and CTGP-7 (3DS)
+    Id::HomebrewInstall, Id::HomebrewUpdate, Id::HomebrewPlay, Id::HomebrewReinstall,
+    Id::HomebrewCheck, Id::HomebrewUninstall, Id::HomebrewDialogCheck,
+    Id::HomebrewDialogConfirm, Id::HomebrewDialogCancel, Id::Ctgp7Install, Id::Ctgp7Launch,
+    Id::Ctgp7Cancel, Id::Ctgp7Website, Id::Ctgp7Uninstall,
 };
 
 bool HostRow(Id id, const Menu::CoreCaps& caps) {
@@ -284,6 +486,14 @@ void SetConsoleButton(const char* name) {
 
 const std::vector<LeftOut>& LeftOutRows() {
     return kLeftOut;
+}
+
+const std::vector<OtherPlace>& OtherPlaces() {
+    return kOtherPlaces;
+}
+
+const std::vector<Id>& OtherConsoles() {
+    return kOtherConsoles;
 }
 
 void InstallHostRules() {
