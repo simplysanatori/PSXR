@@ -133,6 +133,7 @@ private:
 struct StatsSource::Impl {
     CpuSampler cpu;
     SysStatsPoller sys;
+    std::vector<Vis::StatsRow> last; // PSXR next-visuals: LastRows
 };
 
 StatsSource::StatsSource() : impl(std::make_unique<Impl>()) {}
@@ -169,9 +170,18 @@ StatsGroups StatsSource::Rows(const StatsNumbers& n) {
         .slow_frames = in.slow_frames,
         .late_frames = in.late_frames,
     });
+    impl->last = Vis::BuildStatsRows(in);
+    // PSXR next-visuals: no whole second of the game measured yet: its five rows say "-", not 0.
+    if (!n.game.valid) {
+        for (Vis::StatsRow& row : impl->last) {
+            if (row.group == Vis::StatsGroup::Game) {
+                row.value = "-";
+            }
+        }
+    }
     StatsGroups groups;
     int last = -1;
-    for (const Vis::StatsRow& row : Vis::BuildStatsRows(in)) {
+    for (const Vis::StatsRow& row : impl->last) {
         if (static_cast<int>(row.group) != last) {
             groups.emplace_back();
             last = static_cast<int>(row.group);
@@ -179,6 +189,10 @@ StatsGroups StatsSource::Rows(const StatsNumbers& n) {
         groups.back().emplace_back(row.label, row.value);
     }
     return groups;
+}
+
+const std::vector<Vis::StatsRow>& StatsSource::LastRows() const {
+    return impl->last;
 }
 
 std::string StatsLine(const StatsGroups& groups) {

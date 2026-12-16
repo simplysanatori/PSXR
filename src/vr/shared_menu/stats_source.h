@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "frame_xr/vis/stats_rows.h"
 #include "vr/game_second.h"
 
 namespace PSXR::VR::SharedMenu {
@@ -41,6 +42,9 @@ public:
     /// The rows in Azahar's groups (Game, Display, Picture, Frame Gen, Hardware, Limit), for
     /// HostState::stats. Reads /proc/stat (CPU since the call before): once a second at most.
     StatsGroups Rows(const StatsNumbers& numbers);
+    /// PSXR next-visuals: the rows of the last Rows() as Azahar's stats panel draws them (with
+    /// their gauges, tones and groups: vr/vis/stats_overlay.h).
+    const std::vector<FrameXr::Vis::StatsRow>& LastRows() const;
 
 private:
     struct Impl;

@@ -52,13 +52,14 @@ struct OverlayQuad {
 
 /// The panel, two beams and a toast (vr-menu); PSXR display: the stats, the Qt window, the headset
 /// keyboard (keys, bar, ring) and two dots. Their slots, in drawing order (the later over the
-/// earlier):
-constexpr int kQuadStats = 0;
-constexpr int kQuadWindow = 1;
-constexpr int kQuadKbKeys = 2;
-constexpr int kQuadKbBar = 3;
-constexpr int kQuadKbRing = 4;
-constexpr int kQuadPanel = 5;
+/// earlier). PSXR next-visuals: the stats after the window and the menu, as Azahar VR's (over
+/// them: On Wrist held up in front of the menu shows).
+constexpr int kQuadWindow = 0;
+constexpr int kQuadKbKeys = 1;
+constexpr int kQuadKbBar = 2;
+constexpr int kQuadKbRing = 3;
+constexpr int kQuadPanel = 4;
+constexpr int kQuadStats = 5;
 constexpr int kQuadBeam = 6; ///< + hand (0 left, 1 right)
 constexpr int kQuadDot = 8;  ///< + hand
 constexpr int kQuadToast = 10;

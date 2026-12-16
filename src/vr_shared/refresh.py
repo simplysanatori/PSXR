@@ -37,14 +37,21 @@ ROOT_FILE = "frame_xr/menu/tab_menu.cpp"
 # cover_art.cpp: the Games tab's covers as a tile draws them (the host makes them; tab_menu.cpp
 # only draws GameEntry::cover). PSXR next-rows: and the Stats tab's rows (vis/stats_rows.cpp,
 # which tab_menu.cpp doesn't include: the host builds the rows and the menu draws them).
+# PSXR next-visuals: the stats panel's drawing (vis/panel_art.cpp) and where it goes
+# (vis/stats_place.cpp), which PSXR's stats overlay uses (src/vr/vis).
 EXTRA_SOURCES = ["frame_xr/menu/gba_drawing.cpp", "frame_xr/menu/cover_art.cpp",
-                 "frame_xr/vis/stats_rows.cpp"]
-# Outside frame_xr/: the host's own versions (they name a host's consoles, product and settings).
+                 "frame_xr/vis/stats_rows.cpp", "frame_xr/vis/panel_art.cpp",
+                 "frame_xr/vis/stats_place.cpp"]
+# The host's own versions (they name a host's consoles, product and settings; Azahar's log, its
+# Windows strings and its art folder). Not copied, and their own includes not followed.
 HOST_HEADERS = {
     "common/alt_core_types.h",
     "common/frame_product.h",
     "common/game_system.h",
     "common/console_group.h",
+    "common/logging/log.h",
+    "common/string_util.h",
+    "frame_xr/picker/logo_loader.h",
 }
 # What this tool writes besides the copies.
 OWN_FILES = {"MANIFEST", "PATCHES.md", "README.md", "refresh.py", "check_manifest.cmake",
@@ -63,7 +70,7 @@ def closure(azahar, commit):
     todo = [ROOT_FILE] + EXTRA_SOURCES
     while todo:
         f = todo.pop()
-        if f in seen:
+        if f in seen or f in HOST_HEADERS:
             continue
         data = git_show(azahar, commit, f)
         if data is None:
@@ -74,7 +81,7 @@ def closure(azahar, commit):
         for inc in INCLUDE.findall(data):
             inc = inc.decode()
             todo.append(inc)
-            if inc.startswith("frame_xr/") and inc.endswith(".h"):
+            if inc.startswith("frame_xr/") and inc.endswith(".h") and inc not in HOST_HEADERS:
                 cpp = inc[:-2] + ".cpp"
                 if git_show(azahar, commit, cpp) is not None:
                     todo.append(cpp)

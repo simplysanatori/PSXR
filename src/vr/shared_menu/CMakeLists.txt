@@ -12,6 +12,9 @@ add_library(vr_shared_menu STATIC ${PSXR_VR_SHARED_SOURCES})
 target_include_directories(vr_shared_menu PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/host" "${PSXR_VR_SHARED}")
 target_compile_features(vr_shared_menu PUBLIC cxx_std_20)
 target_link_libraries(vr_shared_menu PUBLIC Threads::Threads)
+# PSXR next-visuals: the shared files that log (vis/panel_art.cpp) write PSXR's log through PSXR's
+# own common/logging/log.h (host).
+target_link_libraries(vr_shared_menu PUBLIC psxr_vr_log)
 # Azahar's stats rows (vis/stats_rows.cpp) format with fmt: PCSX2's, or the tree's own where src/vr
 # builds alone (the Android host).
 if(NOT TARGET fmt::fmt)
