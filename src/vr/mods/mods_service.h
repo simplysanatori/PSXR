@@ -81,6 +81,9 @@ struct Wanted {
     /// PSXR next-files: Azahar's Preload. -1 leave it (also while no pack is in use); 0 off; 1 on
     /// (on and the pack fits now: preload_budget.h ShouldPreload)
     int preload = -1;
+    /// PSXR next-memory: custom_textures is 0 for TexturesOffForMemory, not the player's choice (a
+    /// sink that wrote it somewhere puts back what was there once this goes false again)
+    bool textures_off_for_memory = false;
 };
 Wanted GetWanted();
 uint64_t WantedGeneration();

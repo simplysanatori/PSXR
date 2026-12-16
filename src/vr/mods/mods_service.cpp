@@ -1936,6 +1936,7 @@ private:
                 }
             }
             w.custom_textures = textures_off_for_memory ? 0 : state.custom_textures;
+            w.textures_off_for_memory = textures_off_for_memory;
             w.packs = packs_changed;
             // PSXR next-files: Azahar's Preload, only while the pack fits now (preload_budget.h)
             // (no pack in use: left as it is, so a switch of packs doesn't turn it on in between)
@@ -1952,6 +1953,7 @@ private:
             const uint64_t gen = wanted.generation;
             const bool same = w.console == wanted.console && w.key == wanted.key &&
                               w.codes == wanted.codes && w.custom_textures == wanted.custom_textures &&
+                              w.textures_off_for_memory == wanted.textures_off_for_memory &&
                               w.packs == wanted.packs && w.preload == wanted.preload &&
                               w.settings.size() == wanted.settings.size() &&
                               std::equal(w.settings.begin(), w.settings.end(), wanted.settings.begin(),

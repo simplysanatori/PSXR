@@ -1199,6 +1199,9 @@ void GSTextureReplacements::StopPrecache(u32 generation)
 		loaded, total, bytes >> 20, freed >> 20);
 	const std::function<void(u32, u32, u64)> stopped = s_precache_stopped;
 	lock.unlock();
+#ifdef __GLIBC__
+	malloc_trim(0); // what was dropped goes back to the system (Azahar's Unload does the same)
+#endif
 	if (stopped)
 		stopped(loaded, total, bytes);
 }
