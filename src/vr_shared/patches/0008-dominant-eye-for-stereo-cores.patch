@@ -1,0 +1,15 @@
+--- a/frame_xr/menu/tab_menu.cpp
++++ b/frame_xr/menu/tab_menu.cpp
+@@ -941,6 +941,12 @@
+                 czoom.t = (zv - zr.min) / (zr.max - zr.min);
+                 czoom.value = SliderText(Id::CameraZoom, zv);
+                 rows.push_back(czoom);
++                // Another emulator's 3D games: which eye sees the picture unshifted (2D games
++                // have theirs in the Layer Separation rows).
++                if (!Is3ds(m.core)) {
++                    rows.push_back(row(Id::DominantEye, RowKind::Segmented,
++                                       std::clamp(m.dominant_eye, 0, 2)));
++                }
+                 Row sky = row(Id::SeeThroughSky, RowKind::Switch, 0, m.see_through_sky);
+                 if (sky.lock == Lock::None) {
+                     sky.lock = SeeThroughSkyLock(m.passthrough_ok, m.background);

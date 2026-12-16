@@ -130,9 +130,11 @@ bool FramePasses::Shade(const CoreFrame& in, SettingsStore* settings, const std:
         post_log_at = now;
         const double ms = post.TakeGpuMs();
         if (ms >= 0.0) {
-            VR_LOG_INFO("post: %s %ux%u per eye (%s), GPU %.3f ms a frame", Post::ShaderLabel(params.shader),
-                        out->eye_rect[0].width, out->eye_rect[0].height,
-                        in.stereo ? "stereo" : "mono", ms);
+            VR_LOG_INFO("post: %s %ux%u per eye (%s), strength %.0f%%, curvature %.0f%%, GPU %.3f ms "
+                        "a frame",
+                        Post::ShaderLabel(params.shader), out->eye_rect[0].width,
+                        out->eye_rect[0].height, in.stereo ? "stereo" : "mono",
+                        params.strength * 100.0f, params.curvature * 100.0f, ms);
         }
     }
     if (!drawn && up) { // PSXR super resolution: a Shader not ready yet shows the upscaled frame
@@ -168,10 +170,11 @@ bool FramePasses::Upscale(const CoreFrame& in, SettingsStore* settings, const st
         super_res_log_at = now;
         const double ms = super_res.TakeGpuMs();
         if (ms >= 0.0 && drawn) {
-            VR_LOG_INFO("super resolution: %s %ux%u -> %ux%u per eye (%s), GPU %.3f ms a frame",
+            VR_LOG_INFO("super resolution: %s %ux%u -> %ux%u per eye (%s), sharpness %.0f%%, GPU "
+                        "%.3f ms a frame",
                         Post::SuperResLabel(params.mode), in.eye_rect[0].width,
                         in.eye_rect[0].height, out->eye_rect[0].width, out->eye_rect[0].height,
-                        in.stereo ? "stereo" : "mono", ms);
+                        in.stereo ? "stereo" : "mono", params.sharpness * 100.0f, ms);
         }
     }
     return drawn;

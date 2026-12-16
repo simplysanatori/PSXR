@@ -16,6 +16,8 @@
 #include "pcsx2/MTGS.h"
 #include "pcsx2/SIO/Pad/Pad.h"
 #include "pcsx2/SIO/Pad/PadDualshock2.h"
+#include "pcsx2/SPU2/spu2.h"
+#include "pcsx2/PerformanceMetrics.h"
 #include "pcsx2/VMManager.h"
 #include "pcsx2/VR/PsxrHooks.h"
 #include "pcsx2/VR/PsxrFrameCalls.h" // before any other libretro header (its include order)
@@ -418,9 +420,71 @@ public:
 	void SetFastForward(bool on) override
 	{
 		s_fast_forward = on;
-		Host::RunOnCPUThread([on] { VMManager::SetLimiterMode(on ? LimiterModeType::Turbo : LimiterModeType::Nominal); });
+		const int speed = s_ff_speed.load();
+		// PSXR next-rows: Fast Forward Audio (VR/fast_forward_audio, the game's own value else the
+		// global one) through PCSX2's own sound (SPU2): Muted is the fast-forward volume at 0;
+		// Normal Pitch stretches the sound to the game's speed (time stretch, PCSX2's default);
+		// Normal Speed plays it as it comes, without stretching; Sped Up has no resampler in SPU2
+		// and plays as Normal Pitch. Off again: PCSX2's own values back.
+		VR::SettingsStore* store = PsxrDesktop::Store();
+		const std::string global = store->GetString(VR::Keys::kFastForwardAudio, VR::Keys::kFastForwardAudioDefault);
+		const std::string game = s_game; // the running PS2 game's serial, its per-game key
+		const std::string audio =
+			game.empty() ? global : store->GetString(VR::PerGameKey(VR::Keys::kFastForwardAudio, game), global);
+		Host::RunOnCPUThread([this, on, speed, audio] {
+			const Pcsx2Config old = EmuConfig;
+			if (on && !m_ff_saved)
+			{
+				m_ff_saved = true;
+				m_ff_volume = EmuConfig.SPU2.FastForwardVolume;
+				m_ff_sync = EmuConfig.SPU2.SyncMode;
+				m_ff_turbo = EmuConfig.EmulationSpeed.TurboScalar;
+			}
+			if (on)
+			{
+				EmuConfig.SPU2.FastForwardVolume = audio == "muted" ? 0 : EmuConfig.SPU2.StandardVolume;
+				EmuConfig.SPU2.SyncMode = audio == "normal_speed" ? Pcsx2Config::SPU2Options::SPU2SyncMode::Disabled :
+				                                                    Pcsx2Config::SPU2Options::SPU2SyncMode::TimeStretch;
+				EmuConfig.EmulationSpeed.TurboScalar = speed / 100.0f;
+			}
+			else if (m_ff_saved)
+			{
+				m_ff_saved = false;
+				EmuConfig.SPU2.FastForwardVolume = m_ff_volume;
+				EmuConfig.SPU2.SyncMode = m_ff_sync;
+				EmuConfig.EmulationSpeed.TurboScalar = m_ff_turbo;
+			}
+			SPU2::CheckForConfigChanges(old);
+			VMManager::SetLimiterMode(on ? LimiterModeType::Turbo : LimiterModeType::Nominal);
+			PSXR::Libretro::Log("PSXR: fast forward %s at %.0f%%, sound %s (volume %u, time stretch %s), frame %llu", on ? "on" : "off",
+				EmuConfig.EmulationSpeed.TurboScalar * 100.0f, on ? audio.c_str() : "as set", EmuConfig.SPU2.FastForwardVolume,
+				EmuConfig.SPU2.IsTimeStretchEnabled() ? "on" : "off", static_cast<unsigned long long>(s_frames));
+		});
 	}
+	bool m_ff_saved = false; // the CPU thread's
+	u32 m_ff_volume = 0;
+	Pcsx2Config::SPU2Options::SPU2SyncMode m_ff_sync = Pcsx2Config::SPU2Options::DEFAULT_SYNC_MODE;
+	float m_ff_turbo = 2.0f;
 	bool FastForward() const override { return s_fast_forward; }
+	void SetFastForwardSpeed(int percent) override { s_ff_speed = std::clamp(percent, 100, 1000); }
+	// PSXR next-rows: the Stats tab. App FPS, Speed, Frame Time and its peak are PCSX2's own (the
+	// game's pictures, percent of full speed, the time from one vsync to the next as Azahar's is
+	// from one vblank to the next); Slow Frames are the game's pictures later than 125% of its own
+	// picture time (OnGsFrame).
+	VR::GameSecond LastSecond() const override
+	{
+		VR::GameSecond g = meter.Last();
+		if (g.valid)
+		{
+			g.fps = PerformanceMetrics::GetInternalFPS();
+			g.speed = PerformanceMetrics::GetSpeed() / 100.0;
+			g.frame_ms = PerformanceMetrics::GetAverageFrameTime();
+			g.frame_peak_ms = PerformanceMetrics::GetMaximumFrameTime();
+		}
+		return g;
+	}
+	VR::GameSecondMeter meter; // the GS thread
+	std::atomic<int> s_ff_speed{200};
 };
 PcsxCore s_core;
 
@@ -446,6 +510,7 @@ void OnGsFrame(const VKLibretro::Frame& f, void*)
 			if (flat)
 				flat->CoreStopped();
 			s_stopped = true;
+			s_core.meter.Clear();
 		}
 		return;
 	}
@@ -468,6 +533,11 @@ void OnGsFrame(const VKLibretro::Frame& f, void*)
 	c.color.height = f.height;
 	c.aspect = f.height ? static_cast<float>(f.width) / static_cast<float>(f.height) : 4.0f / 3.0f; // the canvas, 1:1
 	c.picture = ++s_picture;
+	{ // PSXR next-rows: Stats. The game's picture rate: the vsync rate over a whole number of vsyncs.
+		const float vsync = VMManager::GetFrameRate(), fps = PerformanceMetrics::GetInternalFPS();
+		const float per = fps > 1.0f ? std::max(1.0f, std::round(vsync / fps)) : 1.0f;
+		s_core.meter.Frame(true, vsync / per);
+	}
 	{
 		std::lock_guard lock(s_env_mutex);
 		PSXR::Libretro::BuildVrFrame(s_side, f.width, f.height, c.aspect, xr, &c);

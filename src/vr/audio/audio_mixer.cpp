@@ -34,6 +34,9 @@ FastForwardMode FastForwardModeFromName(const std::string& name) {
     if (name == "muted") {
         return FastForwardMode::Muted;
     }
+    if (name == "normal_speed") {
+        return FastForwardMode::NormalSpeed;
+    }
     return FastForwardMode::NormalPitch;
 }
 
@@ -43,6 +46,8 @@ const char* FastForwardModeName(FastForwardMode mode) {
         return "sped_up";
     case FastForwardMode::Muted:
         return "muted";
+    case FastForwardMode::NormalSpeed:
+        return "normal_speed";
     case FastForwardMode::NormalPitch:
         break;
     }
@@ -113,6 +118,8 @@ void Mixer::Push(const int16_t* stereo, size_t frames) {
         peak = std::max(peak, std::fabs(convert[i]));
     }
     stats.peak_in = peak;
+    // Normal Speed (PSXR next-rows) takes this plain path as normal play does: the queue plays at
+    // the device's rate and what overflows it is dropped (Queue).
     if (!(fast_forward && ff_mode == FastForwardMode::NormalPitch)) {
         Queue(convert.data(), frames);
         return;

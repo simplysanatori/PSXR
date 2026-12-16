@@ -12,6 +12,12 @@ add_library(vr_shared_menu STATIC ${PSXR_VR_SHARED_SOURCES})
 target_include_directories(vr_shared_menu PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/host" "${PSXR_VR_SHARED}")
 target_compile_features(vr_shared_menu PUBLIC cxx_std_20)
 target_link_libraries(vr_shared_menu PUBLIC Threads::Threads)
+# Azahar's stats rows (vis/stats_rows.cpp) format with fmt: PCSX2's, or the tree's own where src/vr
+# builds alone (the Android host).
+if(NOT TARGET fmt::fmt)
+	add_subdirectory("${PSXR_ROOT}/3rdparty/fmt" "${CMAKE_BINARY_DIR}/3rdparty/fmt" EXCLUDE_FROM_ALL)
+endif()
+target_link_libraries(vr_shared_menu PUBLIC fmt::fmt)
 # Azahar's files as they are: their warnings are Azahar's (stb_truetype's are stb's).
 if(NOT MSVC)
 	target_compile_options(vr_shared_menu PRIVATE -w)
@@ -20,7 +26,7 @@ endif()
 # PSXR's side: the rows PSXR shows (menu_rows), the model and what a click does (menu_host),
 # Azahar's MenuPanel input and drawing thread (menu_panel).
 add_library(psxr_vr_shared_menu STATIC menu_rows.cpp menu_rows.h menu_host.cpp menu_host.h
-	menu_panel.cpp menu_panel.h menu_mods.cpp menu_mods.h)
+	menu_panel.cpp menu_panel.h menu_mods.cpp menu_mods.h stats_source.cpp stats_source.h)
 target_link_libraries(psxr_vr_shared_menu PUBLIC vr_shared_menu psxr_vr_menu psxr_vr_settings psxr_vr_log
 	psxr_vr_mods_bus)
 target_include_directories(psxr_vr_shared_menu PUBLIC "${PSXR_ROOT}/src")

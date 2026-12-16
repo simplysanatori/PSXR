@@ -49,3 +49,22 @@ Install from Zip ask `HostLeavesOut`, as the drawn items of 0005 do: PSXR has no
 menu yet, no zip browser and no preload behind them. Install from Zip's button is drawn without
 the model, so it asks with an empty `CoreCaps` (the host's rule decides alone). Without host
 rules `HostLeavesOut` is false everywhere, so nothing changes for Azahar VR.
+
+## 0007-host-locks-texts-choices.patch (core_rows.h/.cpp, tab_menu.cpp)
+
+The host rules can also word what Azahar's tables word for the 3DS:
+
+- `lock_text`: a lock value from `kHostLock` (0x80) up is the host's own reason; `ExplainLock`
+  asks for its text. Azahar's own locks keep their texts.
+- `explain`, `explain_option`: a row's or a choice's tooltip, asked before Azahar's.
+- `immersive_choices`: Immersive Mode's choices (PSXR: Off, On) instead of the 3DS games'.
+- `shaders`: the Shader row's list for the core.
+- `own_dynamic_resolution_lock`: the host decides Dynamic Resolution's lock itself, so
+  `AtLowest` at 1x isn't set (PSXR's floor is Internal Resolution, any value).
+
+Without host rules all of these are empty or false and nothing changes.
+
+## 0008-dominant-eye-for-stereo-cores.patch (tab_menu.cpp)
+
+The 3D block draws Dominant Eye after 3D Field of View for a core that isn't the 3DS. Azahar
+VR's other cores don't draw the 3D block, so nothing changes there.

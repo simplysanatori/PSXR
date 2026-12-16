@@ -71,6 +71,10 @@ inline constexpr const char* kAudioMute = "VR/audio_mute";
 inline constexpr bool kAudioMuteDefault = false;
 inline constexpr const char* kFastForwardAudio = "VR/fast_forward_audio";
 inline constexpr const char* kFastForwardAudioDefault = "normal_pitch";
+/// PSXR next-rows: Fast Forward Speed in percent (Azahar VR's turbo_limit choices: 150, 200, 300,
+/// 400; its default 200). Global.
+inline constexpr const char* kFastForwardSpeed = "VR/fast_forward_speed";
+inline constexpr int kFastForwardSpeedDefault = 200;
 
 /// Display: Stereo Screen or Immersive, before Immersive Mode (owner 2026-12-09): read once and
 /// moved to kImmersiveMode (vr/stereo/stereo_screen.h); no row writes it any more.
@@ -245,7 +249,7 @@ inline constexpr int kRefreshRateDefault = 120;
 #endif
 /// Dynamic Resolution (Azahar's vr_dynamic_resolution): the internal resolution goes down a step
 /// while the GPU misses frames and back up when it holds them, never under the Internal
-/// Resolution setting (vr/dynamic_resolution.h). Per game.
+/// Resolution setting (vr/dynamic_resolution.h). Global, as Azahar's.
 inline constexpr const char* kDynamicResolution = "VR/dynamic_resolution";
 inline constexpr bool kDynamicResolutionDefault = false;
 /// Show Stats (Azahar's vr_show_stats): the stats panel while a game runs. Global.

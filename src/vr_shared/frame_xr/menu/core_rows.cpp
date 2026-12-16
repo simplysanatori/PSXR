@@ -278,6 +278,33 @@ bool HostLeavesOut(Id id, const CoreCaps& core) {
     return g_host_rules.row && !g_host_rules.row(id, core);
 }
 
+std::string HostLockText(uint8_t lock) {
+    return g_host_rules.lock_text && lock >= kHostLock ? g_host_rules.lock_text(lock)
+                                                       : std::string{};
+}
+
+std::string HostExplain(Id id, const CoreCaps& core) {
+    return g_host_rules.explain ? g_host_rules.explain(id, core) : std::string{};
+}
+
+std::string HostExplainOption(Id id, int index, const CoreCaps& core) {
+    return g_host_rules.explain_option ? g_host_rules.explain_option(id, index, core)
+                                       : std::string{};
+}
+
+std::vector<std::string> HostImmersiveChoices(const CoreCaps& core) {
+    return g_host_rules.immersive_choices ? g_host_rules.immersive_choices(core)
+                                          : std::vector<std::string>{};
+}
+
+std::vector<int> HostShaders(const CoreCaps& core) {
+    return g_host_rules.shaders ? g_host_rules.shaders(core) : std::vector<int>{};
+}
+
+bool HostLocksDynamicResolution() {
+    return g_host_rules.own_dynamic_resolution_lock;
+}
+
 bool RowApplies(Id id, const CoreCaps& core) {
     if (g_host_rules.row) {
         return g_host_rules.row(id, core);

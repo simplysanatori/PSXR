@@ -576,8 +576,8 @@ bool Environment(unsigned cmd, void* data)
       auto* t = static_cast<retro_throttle_state*>(data);
       const bool ff = s_core && s_core->FastForward();
       t->mode = ff ? RETRO_THROTTLE_FAST_FORWARD : RETRO_THROTTLE_NONE;
-      // Normal running: the core's own rate. Fast Forward: 0, as fast as it goes.
-      t->rate = ff || !s_session ? 0.0f : s_session->fps;
+      // Normal running: the core's own rate. Fast Forward: Fast Forward Speed's (PSXR next-rows).
+      t->rate = !s_session ? 0.0f : ff ? s_session->fps * s_core->FastForwardSpeed() / 100.0f : s_session->fps;
       return true;
     }
 
@@ -1248,7 +1248,8 @@ void LibretroCore::SetFastForward(bool on)
     ff_since = now;
     ff_frames = frames;
     ff_pictures = s_pictures;
-    Log("control: fast forward on at frame %llu", static_cast<unsigned long long>(frames.load()));
+    Log("control: fast forward on at frame %llu, %d%%", static_cast<unsigned long long>(frames.load()),
+        ff_speed.load());
     return;
   }
   const double s = std::chrono::duration<double>(now - ff_since).count();
@@ -1262,6 +1263,11 @@ void LibretroCore::SetFastForward(bool on)
 bool LibretroCore::FastForward() const
 {
   return fast_forward;
+}
+
+void LibretroCore::SetFastForwardSpeed(int percent)
+{
+  ff_speed = std::clamp(percent, 100, 1000);
 }
 
 void LibretroCore::SetPad(unsigned port, const PadState& state)
@@ -1325,7 +1331,9 @@ void LibretroCore::RunFrames(unsigned n)
   {
     if (hooks.before_frame)
       hooks.before_frame(*this, s.frame);
+    const unsigned presented_before = s.frames_presented;
     s.core.retro_run();
+    game_meter.Frame(s.frames_presented != presented_before, s.fps); // PSXR next-rows: Stats
     s.frame++;
     frames = s.frame;
     if (analog_frames > 0)
@@ -1558,19 +1566,22 @@ bool LibretroCore::Run()
       if (paused)
       {
         // No retro_run: the headset keeps showing the last picture. Requests still run (load, unload, resume).
+        game_meter.Pause();
         std::unique_lock lock(queue_mutex);
         queue_cv.wait_for(lock, std::chrono::milliseconds(20), [&] { return !queue.empty(); });
         continue;
       }
       if (resumed.exchange(false))
         next = std::chrono::steady_clock::now(); // no catching up on the paused time
-      // Fast Forward drops the pacing while the core makes pictures. A core that paces itself (ARMSX2)
-      // answers an early retro_run with a dupe: that one is paced, so its frame count doesn't run away.
-      if (spec.pace && (!fast_forward || last_dupe))
+      // Fast Forward paces at Fast Forward Speed (PSXR next-rows: Azahar's 150 to 400%). A core that paces
+      // itself (ARMSX2) answers an early retro_run with a dupe: that one is paced too.
+      if (spec.pace)
       {
         if (fast_forward)
-          next = std::max(next, std::chrono::steady_clock::now()); // no catching up on the unpaced frames
-        next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(frame_time);
+          next = std::max(next, std::chrono::steady_clock::now() -
+                                    std::chrono::duration_cast<std::chrono::steady_clock::duration>(frame_time));
+        const double speed = fast_forward && !last_dupe ? ff_speed.load() / 100.0 : 1.0;
+        next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(frame_time / speed);
         std::this_thread::sleep_until(next);
       }
       const unsigned presented_before = session.frames_presented;
@@ -1675,6 +1686,7 @@ bool LibretroCore::Run()
 
     image_ok = (hooks.finished ? hooks.finished(*this) : true) && state_ok;
     running = false;
+    game_meter.Clear();
   }
 
   ContextDestroy();

@@ -35,8 +35,10 @@ DEFAULT_COMMIT = "c00087c07"
 ROOT_FILE = "frame_xr/menu/tab_menu.cpp"
 # Sources whose header has another name: gba_drawing.cpp defines what ds_drawing.h declares.
 # cover_art.cpp: the Games tab's covers as a tile draws them (the host makes them; tab_menu.cpp
-# only draws GameEntry::cover).
-EXTRA_SOURCES = ["frame_xr/menu/gba_drawing.cpp", "frame_xr/menu/cover_art.cpp"]
+# only draws GameEntry::cover). PSXR next-rows: and the Stats tab's rows (vis/stats_rows.cpp,
+# which tab_menu.cpp doesn't include: the host builds the rows and the menu draws them).
+EXTRA_SOURCES = ["frame_xr/menu/gba_drawing.cpp", "frame_xr/menu/cover_art.cpp",
+                 "frame_xr/vis/stats_rows.cpp"]
 # Outside frame_xr/: the host's own versions (they name a host's consoles, product and settings).
 HOST_HEADERS = {
     "common/alt_core_types.h",

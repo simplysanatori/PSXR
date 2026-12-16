@@ -34,6 +34,7 @@ enum class Action {
     Screenshot,
     CloseGame,
     SwitchToFlat,
+    ResetPosition, ///< the Position tab's Reset Position: the screen back in front of the head
     Window,       ///< PSXR display: PSXR's Window (Azahar's window in the in-game menu)
     PlayGame,     ///< path
     SettingChanged, ///< setting: already in the store
@@ -60,6 +61,17 @@ struct HostState {
     std::array<std::string, kSlots> slots; ///< each slot's time ("" empty)
     Menu::GamesList games;
     std::string running;         ///< the running game's path in `games`
+    // What the device and the running core can do (UI::SettingState's, for PSXR's locks).
+    bool can_curve = true;       ///< the runtime has cylinder layers (Screen Curve)
+    bool can_foveate = false;    ///< variable-rate shading (foveation_state.h)
+    bool layers_ok = false;      ///< a 2D game's layers (diorama/core_layers_state.h Is2D)
+    bool game_3d = false;        ///< the core says the game is 3D (Has3D)
+    bool lossless_dll = false;   ///< Frame Generation's Lossless.dll is there
+    unsigned refresh_rates = 0;  ///< RefreshRate::g_offered (bit i: kHz[i])
+    bool android = false;        ///< Quest / XR Elite: Immersive takes no extra resolution steps
+    int frame_gen_state = 0;     ///< Azahar's FrameGenState (Frame Generation's note)
+    /// The Stats tab's rows, Azahar's stats_rows.h groups (FillStats).
+    std::vector<std::vector<std::pair<std::string, std::string>>> stats;
 };
 
 /// Azahar's MenuPanel::BuildModel for PSXR: the rows of menu_rows.h, the scope (0 Global,
@@ -71,6 +83,9 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
 /// 0 or 1, a slider's value); written for the scope. Adds SettingChanged.
 void SetSetting(SettingsStore& store, const HostState& host, int scope, Menu::Id id, int value,
                 std::vector<Event>* events);
+
+/// The row's value now in the scope (a switch's 0 or 1): Click toggles a switch from it.
+int CurrentValue(const SettingsStore& store, const HostState& host, int scope, Menu::Id id);
 
 /// Azahar's MenuPanel::UseGlobal: the row's setting follows the global value again.
 void UseGlobal(SettingsStore& store, const HostState& host, Menu::Id id,

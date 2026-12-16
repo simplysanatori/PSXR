@@ -33,6 +33,7 @@ enum class FastForwardMode : int {
     SpedUp = 0,      ///< everything the game makes, played faster and higher pitched
     NormalPitch = 1, ///< time stretched: the pitch stays, the tempo follows the game's speed
     Muted = 2,
+    NormalSpeed = 3, ///< PSXR next-rows: Azahar's Normal Speed: played as it comes, the rest dropped
 };
 
 FastForwardMode FastForwardModeFromName(const std::string& name);

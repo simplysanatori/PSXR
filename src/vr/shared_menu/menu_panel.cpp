@@ -18,6 +18,7 @@
 #include "frame_xr/menu/games_tab.h"
 #include "frame_xr/menu/md3.h"
 #include "vr/log.h"
+#include "vr/shared_menu/menu_rows.h"
 #include "vr/shared_menu/menu_mods.h"
 
 namespace PSXR::VR::SharedMenu {
@@ -210,18 +211,32 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
             view.scroll[static_cast<std::size_t>(Menu::Tab::Settings)] = 0.0f;
         }
         break;
-    case Id::MenuPausesGame: // a switch
-        SetSetting(store, host, scope, t.id, model.menu_pauses_game ? 0 : 1, events);
-        break;
-    case Id::DownloadGameCovers: // PSXR covers: a switch
-        SetSetting(store, host, scope, t.id, model.games.download_covers ? 0 : 1, events);
-        break;
-    case Id::Synthetic3d: // a segmented row: the choice's index
-        if (t.index >= 0) {
-            SetSetting(store, host, scope, t.id, t.index, events);
-        }
+    case Id::ResetPosition: // Azahar's host.reset_position
+        ask(Action::ResetPosition);
         break;
     default:
+        // Azahar's Click for a row by its kind (menu_rows.h): a switch toggles, a segmented row
+        // takes the choice's index, a menu button opens its menu (an item is SetSetting's, at
+        // the top); a slider is written when it is let go (Update).
+        if (const RowEntry* row = FindRow(t.id)) {
+            switch (row->kind) {
+            case Kind::Switch:
+                SetSetting(store, host, scope, t.id,
+                           CurrentValue(store, host, scope, t.id) != 0 ? 0 : 1, events);
+                break;
+            case Kind::Choice:
+                if (t.index >= 0) {
+                    SetSetting(store, host, scope, t.id, t.index, events);
+                }
+                break;
+            case Kind::Menu:
+                view.open_menu = t.id;
+                break;
+            case Kind::Action:
+            case Kind::Slider:
+                break;
+            }
+        }
         break;
     }
 }
@@ -392,6 +407,9 @@ void Panel::Tooltip(Target hover, float dt) {
             row_text || (!indexed && !Menu::ExplainFor(rest, model.core).empty()) ||
             model.locked[static_cast<std::size_t>(rest)] != Menu::Lock::None;
         if (rest_s >= kTooltipRest && has_text) {
+            if (view.tooltip != rest || view.tooltip_index != rest_idx) {
+                LogTooltip(rest, rest_idx);
+            }
             view.tooltip = rest;
             view.tooltip_index = rest_idx;
         }
@@ -649,6 +667,24 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
     return events;
 }
 
+// PSXR_MENU_PLACES=1 (test aid): the tooltip as TabMenu words it (a lock's reason before the
+// row's own words), when it shows.
+void Panel::LogTooltip(Id id, int index) const {
+    static const bool wanted = std::getenv("PSXR_MENU_PLACES") != nullptr;
+    if (!wanted) {
+        return;
+    }
+    const Menu::Lock lock = model.locked[static_cast<std::size_t>(id)];
+    const std::string text = lock != Menu::Lock::None ? Menu::ExplainLock(lock)
+                             : index >= 0 && Menu::HasOptionTips(id)
+                                 ? (Menu::HostExplainOption(id, index, model.core).empty()
+                                        ? Menu::ExplainOption(id, index)
+                                        : Menu::HostExplainOption(id, index, model.core))
+                                 : Menu::ExplainFor(id, model.core);
+    VR_LOG_INFO("menu: tooltip %s (%d, lock %d): %s", Menu::LabelFor(id).c_str(), index,
+                static_cast<int>(lock), text.c_str());
+}
+
 // PSXR_MENU_PLACES=1 (test aid): every target's place on the panel (dp from its top left) as
 // drawn, once each time the page changes, for scripted beams in mock runs.
 void Panel::LogPlaces() {
@@ -661,6 +697,28 @@ void Panel::LogPlaces() {
                   static_cast<int>(view.section), static_cast<int>(view.page),
                   static_cast<int>(view.open_menu),
                   view.scroll[static_cast<std::size_t>(view.tab)]);
+    // Every row of the table once (gates.py fails one that no console ever ran unlocked), then the
+    // rows that show now and their locks (0: none; 128 and up: PSXR's own), each time that
+    // changes: gates.py runs every one of them.
+    if (!table_logged) {
+        table_logged = true;
+        std::string all;
+        for (const RowEntry& r : Rows()) {
+            all += (all.empty() ? "" : "|") + Menu::LabelFor(r.id);
+        }
+        VR_LOG_INFO("menu: table rows: %s", all.c_str());
+    }
+    std::string shown;
+    for (const RowEntry& r : Rows()) {
+        if (RowShown(model.core, r.id)) {
+            shown += (shown.empty() ? "" : "|") + Menu::LabelFor(r.id) + "=" +
+                     std::to_string(static_cast<int>(model.locked[static_cast<std::size_t>(r.id)]));
+        }
+    }
+    if (shown != rows_logged) {
+        rows_logged = shown;
+        VR_LOG_INFO("menu: rows shown: %s", shown.c_str());
+    }
     if (view.tab == Menu::Tab::Mods) { // its segment, page and what is on it (menu_mods.cpp)
         const std::size_t n = std::strlen(page);
         std::snprintf(page + n, sizeof page - n, "/m%d.%d.%d.%zu", static_cast<int>(view.mods_segment),
@@ -681,7 +739,14 @@ void Panel::LogPlaces() {
                    h.t.index < static_cast<int>(layout.games->games.size())) {
             name = "Game: " + layout.games->games[static_cast<std::size_t>(h.t.index)].title;
         } else if (h.t.id != Id::TabButton && h.t.index >= 0) {
-            const std::vector<std::string>& options = Menu::OptionsFor(h.t.id);
+            // The choices as drawn for the console (menu_rows.cpp's host rules).
+            const std::vector<std::string> own =
+                h.t.id == Id::ImmersiveMode        ? Menu::HostImmersiveChoices(model.core)
+                : h.t.id == Id::Shader             ? Menu::ShaderOptions(model.core)
+                : h.t.id == Id::InternalResolution ? Menu::ResolutionOptions(model.core)
+                : h.t.id == Id::RefreshRate        ? Menu::RefreshRateOptions(model.refresh_rates)
+                                                   : std::vector<std::string>{};
+            const std::vector<std::string>& options = own.empty() ? Menu::OptionsFor(h.t.id) : own;
             if (h.t.index < static_cast<int>(options.size())) {
                 name += (name.empty() ? "" : ": ") + options[static_cast<std::size_t>(h.t.index)];
             }
