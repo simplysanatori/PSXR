@@ -269,6 +269,12 @@ namespace PSXRImmersive
 				s_frame_state_said = true;
 			}
 		}
+		// PSXR next-scale: World Scale for the head's movement too. A profile's head_x/y/z ops take metres at
+		// their own scale (none of the shipped ones has one yet): a bigger world is fewer game units a metre,
+		// as for the eyes.
+		if (head.valid)
+			for (float& p : head.position)
+				p *= 100.0f / s_world;
 		VR::CameraDriver::SetHead(head);
 	}
 
