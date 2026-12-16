@@ -237,7 +237,8 @@ void OnPad(GenericInputBinding binding, float value)
 		s_down &= ~bit;
 	// PSXR display: the Flat game list reads what is held (Qt thread).
 	QMetaObject::invokeMethod(qApp, [down = s_down.load()] { PsxrWindow::SetFlatPad(down); }, Qt::QueuedConnection);
-	PsxrFlatVr::SetPad(s_down.load()); // PSXR next-visuals: Menu held 3 s, A and B for "Switch to VR?"
+	// PSXR next-visuals: Menu held 3 s, A and B for "Switch to VR?".
+	const bool question_takes = PsxrFlatVr::SetPad(s_down.load());
 	// PSXR display: both bumpers, then View and Menu: VR (Azahar's chord from Flat; in VR the
 	// shell's pad filter has it). Once per chord.
 	static std::atomic<bool> s_chord{false};
@@ -256,7 +257,7 @@ void OnPad(GenericInputBinding binding, float value)
 		}, Qt::QueuedConnection);
 		return;
 	}
-	if (PsxrFlatVr::Asking())
+	if (question_takes)
 		return; // PSXR next-visuals: "Switch to VR?" takes the pad (Azahar's flat_takes_all)
 	// Azahar VR's timing (frame_xr/input/qt_pad_nav.h, c00087c07): A acts when let go, and not
 	// when anything else was pressed while it was held (B closing the window, say); View tapped
@@ -435,7 +436,7 @@ void RunScript(const QString& path)
 				static const std::map<QString, GenericInputBinding> names = {{QStringLiteral("l1"), GenericInputBinding::L1},
 					{QStringLiteral("r1"), GenericInputBinding::R1}, {QStringLiteral("select"), GenericInputBinding::Select},
 					{QStringLiteral("start"), GenericInputBinding::Start}, {QStringLiteral("cross"), GenericInputBinding::Cross},
-					{QStringLiteral("l3"), GenericInputBinding::L3}, {QStringLiteral("r3"), GenericInputBinding::R3},
+					{QStringLiteral("circle"), GenericInputBinding::Circle}, {QStringLiteral("l3"), GenericInputBinding::L3}, {QStringLiteral("r3"), GenericInputBinding::R3},
 					{QStringLiteral("up"), GenericInputBinding::DPadUp}, {QStringLiteral("down"), GenericInputBinding::DPadDown}};
 				const float value = arg.section(QLatin1Char(' '), 1, 1).toFloat();
 				for (const QString& name : arg.section(QLatin1Char(' '), 0, 0).split(QLatin1Char('+')))

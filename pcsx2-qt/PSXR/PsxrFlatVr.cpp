@@ -34,10 +34,13 @@ QPointer<QWidget> s_main;
 QPointer<QTimer> s_timer;
 std::atomic<uint32_t> s_down{0};
 std::atomic<bool> s_asking{false};
+std::atomic<uint32_t> s_answering{0}; // the button that answered, until it is let go
 FrameXr::Input::FlatVrHold s_hold; // the Qt thread
 bool s_was_active = false;
 QPointer<QMessageBox> s_prompt;
 bool s_paused_game = false; // the game this question paused
+bool s_answered = false; // the question closed: the game goes on once the answer is let go
+bool s_answered_yes = false;
 
 constexpr uint32_t Bit(GenericInputBinding b)
 {
@@ -79,6 +82,23 @@ void ReleaseGame()
 		g_emu_thread->setVMPaused(false);
 }
 
+// After the answer, once A or B is let go (the game never sees the press that answered): No goes
+// back to the game, Yes goes on in VR.
+void AfterAnswer()
+{
+	if (!s_answered || s_answering.load() != 0)
+		return;
+	s_answered = false;
+	ReleaseGame();
+	if (s_answered_yes)
+	{
+		QTimer::singleShot(0, qApp, [] {
+			if (PsxrDesktop::IsFlat())
+				PsxrDesktop::SetFlat(false);
+		});
+	}
+}
+
 // Azahar's FrameVrPrompt (Open): its own kind of question box, clicked or answered with A (Yes)
 // and B (No). Yes is the switch; nothing else asks from Flat with the controller.
 void Prompt(bool from_game)
@@ -100,14 +120,9 @@ void Prompt(bool from_game)
 			const bool yes = box->clickedButton() == box->button(QMessageBox::Yes);
 			s_asking = false;
 			LOG_INFO(Frontend, "xr: flat: Switch to VR? {}", yes ? "Yes" : "No");
-			ReleaseGame(); // No: back to the game; Yes: it goes on in VR
-			if (yes)
-			{
-				QTimer::singleShot(0, qApp, [] { // once the box is gone
-					if (PsxrDesktop::IsFlat())
-						PsxrDesktop::SetFlat(false);
-				});
-			}
+			s_answered = true;
+			s_answered_yes = yes;
+			QTimer::singleShot(0, qApp, [] { AfterAnswer(); }); // once the box is gone
 		});
 		s_prompt = box;
 		if (from_game)
@@ -136,6 +151,7 @@ void Answer(bool yes)
 // press, and so does one that starts while the question shows.
 void Tick()
 {
+	AfterAnswer();
 	if (!Active())
 	{
 		s_was_active = false;
@@ -186,20 +202,26 @@ namespace PsxrFlatVr
 		s_timer = nullptr;
 	}
 
-	void SetPad(uint32_t down)
+	bool SetPad(uint32_t down)
 	{
 		// A or B pressed while the question shows (one held when it opened is let go first).
 		const uint32_t pressed = down & ~s_down.exchange(down);
+		const uint32_t answering = s_answering.fetch_and(down); // the answer let go: no longer taken
+		const bool taken = s_asking.load() || answering != 0;
 		if (!s_asking.load())
-			return;
+			return taken;
 		const bool yes = (pressed & Bit(GenericInputBinding::Cross)) != 0;
 		const bool no = (pressed & Bit(GenericInputBinding::Circle)) != 0;
 		if (yes || no)
+		{
+			s_answering |= pressed & (Bit(GenericInputBinding::Cross) | Bit(GenericInputBinding::Circle));
 			QMetaObject::invokeMethod(qApp, [yes] { Answer(yes); }, Qt::QueuedConnection);
+		}
+		return taken;
 	}
 
-	bool Asking()
+	bool TakesPad()
 	{
-		return s_asking.load();
+		return s_asking.load() || s_answering.load() != 0;
 	}
 } // namespace PsxrFlatVr
