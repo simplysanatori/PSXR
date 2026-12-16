@@ -11,7 +11,6 @@
 #include <mutex>
 
 #include "common/file_util.h"
-#include "common/logging/log.h"
 #include "common/settings.h"
 #include "frame_xr/dynamic_resolution.h"
 #include "video_core/vr_dynamic_resolution.h"
@@ -46,14 +45,6 @@ TestLoad ReadTestLoad() {
         }
     }
     return t;
-}
-
-void WriteLog(int level, const std::string& text) {
-    if (level == 0) {
-        VR_LOG_INFO("%s", text.c_str());
-    } else {
-        VR_LOG_ERROR("%s", text.c_str());
-    }
 }
 
 // What Azahar's controller decided, to the stereo screen.
@@ -94,7 +85,6 @@ void Start(const std::string& user_dir) {
         none.title = [] { return FrameXr::GameTitleId(); };
         DR::SetLevelStore(std::move(none));
     }
-    SharedLog::g_write = WriteLog;
     Settings::values.vr_dynamic_resolution.SetValue(g_on.load());
     DR::Install();
     Mirror();

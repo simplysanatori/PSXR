@@ -122,7 +122,7 @@ namespace PsxrFrameCalls
 			env(RETRO_ENVIRONMENT_SET_VIDEO_VIEWS, &info);
 		}
 		if (tracked)
-			PSXRImmersive::ShownFrame(env, frame.take); // PSXR Immersive: the poses it was drawn for
+			PSXRImmersive::ShownFrame(env, frame.take, frame.stereo); // PSXR Immersive: the poses it was drawn for
 		// ---- PSXR depth (ps2-depth lane) ----
 		// With the frame: the host takes it for this frame only. A frame
 		// without kept depth (FMVs, 2D screens) sends none and is shown flat.

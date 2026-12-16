@@ -4,6 +4,7 @@
 #include "PsxrWindow.h"
 #include "PsxrDesktop.h"
 #include "PsxrVrHost.h"
+#include "PsxrFlatVr.h"
 #include "frame_mirror.h"
 #include "frame_log.h"
 
@@ -85,7 +86,7 @@ void FlatListTick()
 	if (!any)
 		s_hold_off = false;
 	s_was_allowed = allowed;
-	allowed = allowed && !s_hold_off;
+	allowed = allowed && !s_hold_off && !PsxrFlatVr::TakesPad(); // next-visuals: the question has the pad
 	s_flat_takes = FlatListWanted() &&
 		PSXR::VR::WindowPanel::FlatListFrame(held(GenericInputBinding::DPadUp), held(GenericInputBinding::DPadDown),
 			stick_y, held(GenericInputBinding::Cross), now_ns, allowed);

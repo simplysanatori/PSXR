@@ -227,7 +227,11 @@ std::map<std::string, std::string> StereoScreen::OptionsFor(Mode mode, bool imme
     } else if (console == "PSP") {
         o[kPspOption] = immersive ? "immersive" : geometry ? "stereo" : kOff;
     } else {
-        o[kPs2Option] = geometry ? kOn : kOff;
+        // Immersive: each eye from its own place where the core knows the game's world scale
+        // (GSPsxrEyes.h); 3D Depth and Convergence don't apply. Else both eyes get one picture.
+        const bool eyes = immersive && core.read_back &&
+                          core.read_back(prefix + "_immersive_3d") == "true";
+        o[kPs2Option] = geometry || eyes ? kOn : kOff;
         o[kPs2Immersive] = immersive ? kOn : kOff; // psxr/ps2-immersive: games with a camera profile
     }
     o[kDepthOption] = zbuffer ? kOn : kOff;
@@ -411,7 +415,8 @@ void StereoScreen::Poll() {
                 seen_3d = true;
                 first_3d = true;
             }
-            rb = has_3d + "/" + core.read_back(prefix + "_immersive_ok");
+            rb = has_3d + "/" + core.read_back(prefix + "_immersive_ok") + "/" +
+                 core.read_back(prefix + "_immersive_3d");
         }
         const float ms = max_shift_fn ? max_shift_fn() : 1.0f;
         if (rb != last_read_back || std::abs(ms - last_max_shift) > 1e-4f) {

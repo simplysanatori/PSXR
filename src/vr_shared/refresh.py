@@ -39,19 +39,32 @@ ROOT_FILE = "frame_xr/menu/tab_menu.cpp"
 # which tab_menu.cpp doesn't include: the host builds the rows and the menu draws them).
 # PSXR next-rows: and Dynamic Resolution's controller (dynamic_resolution.cpp; PSXR feeds it each
 # second and applies its steps: src/vr/dynamic_res).
+# PSXR next-visuals: the stats panel's drawing (vis/panel_art.cpp) and where it goes
+# (vis/stats_place.cpp), which PSXR's stats overlay uses (src/vr/vis); Flat's Menu held 3 s
+# (input/flat_vr_hold.h, a header alone), which pcsx2-qt/PSXR/PsxrFlatVr.cpp uses. Show
+# Controllers: the controller models' converter (core/frame_controller_models.*, the owner's
+# GPLv3 one, with the common/common_types.h it includes) and their reader (vis/model_file.cpp),
+# src/vr/vis's psxr_vr_models. Outside frame_xr/ nothing is followed, so both halves are named.
 EXTRA_SOURCES = ["frame_xr/menu/gba_drawing.cpp", "frame_xr/menu/cover_art.cpp",
-                 "frame_xr/vis/stats_rows.cpp", "frame_xr/dynamic_resolution.cpp"]
-# Outside frame_xr/: the host's own versions (they name a host's consoles, product and settings).
+                 "frame_xr/vis/stats_rows.cpp", "frame_xr/vis/panel_art.cpp",
+                 "frame_xr/vis/stats_place.cpp", "frame_xr/input/flat_vr_hold.h",
+                 "core/frame_controller_models.cpp", "core/frame_controller_models.h",
+                 "common/common_types.h", "frame_xr/vis/model_file.cpp",
+                 "frame_xr/dynamic_resolution.cpp"]
+# The host's own versions (they name a host's consoles, product and settings; Azahar's log, its
+# Windows strings and its art folder). Not copied, and their own includes not followed.
 HOST_HEADERS = {
     "common/alt_core_types.h",
     "common/frame_product.h",
     "common/game_system.h",
     "common/console_group.h",
+    "common/logging/log.h",
+    "common/string_util.h",
+    "frame_xr/picker/logo_loader.h",
     # PSXR next-rows: what dynamic_resolution.cpp reads of Azahar's common/ (host/common: the
-    # setting, the user folder, the log, an atomic write).
+    # setting, the user folder, an atomic write; the log above).
     "common/atomic_file.h",
     "common/file_util.h",
-    "common/logging/log.h",
     "common/settings.h",
 }
 # What this tool writes besides the copies.
@@ -71,7 +84,7 @@ def closure(azahar, commit):
     todo = [ROOT_FILE] + EXTRA_SOURCES
     while todo:
         f = todo.pop()
-        if f in seen:
+        if f in seen or f in HOST_HEADERS:
             continue
         data = git_show(azahar, commit, f)
         if data is None:
@@ -82,7 +95,7 @@ def closure(azahar, commit):
         for inc in INCLUDE.findall(data):
             inc = inc.decode()
             todo.append(inc)
-            if inc.startswith("frame_xr/") and inc.endswith(".h"):
+            if inc.startswith("frame_xr/") and inc.endswith(".h") and inc not in HOST_HEADERS:
                 cpp = inc[:-2] + ".cpp"
                 if git_show(azahar, commit, cpp) is not None:
                     todo.append(cpp)

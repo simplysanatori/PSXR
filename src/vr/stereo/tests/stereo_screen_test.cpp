@@ -279,7 +279,10 @@ void ConsolesOptions() {
         core.read_back["armsx2_immersive_ok"] = "true";
         s.Poll();
         CHECK(core.values["armsx2_immersive"] == "enabled");
-        CHECK(core.values["armsx2_stereo"] == "disabled");
+        CHECK(core.values["armsx2_stereo"] == "disabled"); // the world's scale isn't known: one picture
+        core.read_back["armsx2_immersive_3d"] = "true";
+        s.Poll();
+        CHECK(core.values["armsx2_stereo"] == "enabled"); // each eye from its own place
         CHECK(core.hmd);
         CHECK(s.Toggle() == StereoScreen::Result::Off);
         CHECK(core.values["armsx2_immersive"] == "disabled");

@@ -40,6 +40,7 @@
 #include "vr/stereo/immersive_resolution.h"
 #include "vr/shell/disc_id.h"
 #include "vr/shell/game_scan.h"
+#include "vr/vis/stats_overlay.h" // PSXR next-visuals
 
 namespace PSXR::VR {
 
@@ -150,6 +151,24 @@ bool HandUsed(const Fx::InputFrame& in, int h, UI::Profile profile) {
     return used || (h == xy && (in.x || in.y || in.menu));
 }
 
+/// PSXR next-visuals: the head as Azahar VR's LatestViewPose gives it, LOCAL space: the view space
+/// the actions located, else (not focused) between the eyes the session located last frame.
+bool HeadNow(const FrameInput& in, Fx::Posef* head) {
+    if (in.have_input && in.input && in.input->head_active) {
+        *head = in.input->head;
+        return true;
+    }
+    if (in.eyes_valid) {
+        const XrPosef& a = in.eyes[0].pose;
+        const XrPosef& b = in.eyes[1].pose;
+        *head = {{a.orientation.x, a.orientation.y, a.orientation.z, a.orientation.w},
+                 {(a.position.x + b.position.x) * 0.5f, (a.position.y + b.position.y) * 0.5f,
+                  (a.position.z + b.position.z) * 0.5f}};
+        return true;
+    }
+    return false;
+}
+
 std::string When(const std::filesystem::path& path) {
     std::error_code ec;
     const auto t = std::filesystem::last_write_time(path, ec);
@@ -229,6 +248,9 @@ struct VrShell::State {
     bool can_curve = true;       // PSXR next-rows: the session's FrameInput
     // PSXR next-rows: the Stats tab's rows, once a second while the menu is open.
     SharedMenu::StatsSource stats_source;
+    /// PSXR next-visuals: Azahar VR's stats panel (Show Stats: In Front, beside the menu, On
+    /// Wrist), from the same rows.
+    Vis::StatsOverlay stats{*opt.settings};
     int64_t stats_at_ns = 0;
     double display_hz = -1.0;
     uint32_t late_frames = 0;
@@ -292,6 +314,11 @@ struct VrShell::State {
 
     bool IsOpen() const {
         return menu.IsOpen() || in_window;
+    }
+
+    /// PSXR next-visuals: Azahar VR's Visuals::Where: no game, its in-game menu, the game.
+    Vis::Where WhereNow() const {
+        return !core ? Vis::Where::Home : IsOpen() ? Vis::Where::Menu : Vis::Where::Game;
     }
 
     /// Azahar VR's ShowToastText and HideToastText (hud.cpp): a newer text replaces the shown
@@ -801,6 +828,46 @@ struct VrShell::State {
         }
     }
 
+    /// PSXR next-visuals: Azahar VR's Visuals::Frame, the stats part (vr/vis/stats_overlay.h):
+    /// the menu's panel (or PSXR's window as the menu) to go beside, the screen and the panels not
+    /// to go behind, the left controller for the wrist.
+    void StatsFrame(const FrameInput& fin, const Fx::InputFrame& in, bool head_valid,
+                    const Fx::Posef& head, FrameOverlay* out) {
+        Vis::StatsView v;
+        v.where = WhereNow();
+        v.game_live = core != nullptr && core->Running();
+        v.have_input = fin.have_input;
+        v.now_ns = fin.now_ns;
+        v.head_valid = head_valid;
+        v.head = head;
+        const OverlayQuad& panel = out->quads[kQuadPanel];
+        const OverlayQuad& window = out->quads[kQuadWindow];
+        const OverlayQuad* menu_quad = panel.visible ? &panel
+                                       : (in_window && window.visible) ? &window
+                                                                        : nullptr;
+        if (v.where == Vis::Where::Menu && menu_quad) {
+            v.menu_shown = true;
+            v.menu_pose = FromXr(menu_quad->pose);
+            v.menu_width = menu_quad->width_m;
+            v.menu_height = menu_quad->height_m;
+        }
+        if (fin.screen.visible) {
+            v.obstacles.push_back({FromXr(fin.screen.pose), fin.screen.width_m, fin.screen.height_m,
+                                   true, fin.screen.curve_radius_m});
+        }
+        v.screen_shown = fin.screen.visible; // PSXR next-visuals
+        for (const int slot : {kQuadWindow, kQuadKbKeys, kQuadPanel}) {
+            const OverlayQuad& q = out->quads[static_cast<size_t>(slot)];
+            if (q.visible) {
+                v.obstacles.push_back({FromXr(q.pose), q.width_m, q.height_m, true, 0.0f});
+            }
+        }
+        v.left_tracked = activity[0].Tracked();
+        v.left_aim = activity[0].Pose();
+        static_cast<void>(in);
+        stats.Frame(v, out);
+    }
+
     /// The beams (PSXR display: for the menu and PSXR's window): each active hand's, ending
     /// where it meets a panel (`ends`) or kBeamLength out; `strong`'s at full strength.
     void Beams(const Fx::InputFrame& in, const std::array<std::optional<Fx::Vec3f>, 2>& ends,
@@ -812,9 +879,18 @@ struct VrShell::State {
                 continue;
             }
             const Fx::Ray ray = Fx::RayFromPose(hh.aim);
-            const Fx::Vec3f end = ends[static_cast<size_t>(h)]
-                                      ? *ends[static_cast<size_t>(h)]
-                                      : ray.origin + ray.direction * kBeamLength;
+            Fx::Vec3f end = ends[static_cast<size_t>(h)]
+                                ? *ends[static_cast<size_t>(h)]
+                                : ray.origin + ray.direction * kBeamLength;
+            // PSXR next-visuals: Azahar VR's visuals.cpp: the stats in front (also in a game:
+            // what a grip there holds), or beside the menu, stop the beam.
+            if (const Fx::PanelQuad sq = stats.ShownQuad(); sq.visible) {
+                const Fx::QuadHit hit = Fx::IntersectQuad(ray, sq);
+                if ((hit.in_bounds || (stats.GrabHand() == h && hit.on_plane)) && hit.t > 0.0f &&
+                    hit.t < Fx::Dot(end - ray.origin, ray.direction)) {
+                    end = hit.point_world;
+                }
+            }
             const auto beam = FrameXr::Vis::PlaceBeam(ray.origin, end, head, kBeamWidth);
             // An idle controller's beam fades out (HandActivity), and back when it is used.
             const auto level =
@@ -952,9 +1028,14 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     st.can_curve = in.can_curve;           // PSXR next-rows
     st.display_hz = in.display_hz;
     st.late_frames = in.late_frames;
-    if (st.IsOpen() && in.now_ns - st.stats_at_ns >= 1'000'000'000) {
+    // PSXR next-visuals: and while the stats panel shows (Show Stats), the same rows.
+    const bool stats_rows = st.stats.WantsRows(st.WhereNow());
+    if ((st.IsOpen() || stats_rows) && in.now_ns - st.stats_at_ns >= 1'000'000'000) {
         st.stats_at_ns = in.now_ns;
         st.FillStats();
+        if (stats_rows && !st.host.stats.empty()) {
+            st.stats.SetRows(st.stats_source.LastRows());
+        }
     }
     // PSXR next-rows: the screen as shown, each time its size, curve or place changes (Primary
     // Screen Size, Screen Curve and Reset Position's effect).
@@ -1010,7 +1091,16 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
         st.FillHost(st.IsOpen());
     }
     static const Fx::InputFrame kNone{};
-    const Fx::InputFrame& input = in.have_input && in.input ? *in.input : kNone;
+    // PSXR next-visuals: Azahar VR's order (Visuals::TakeInput before the mapper): a grip with the
+    // beam on the stats holds them, and that hand's grip and stick reach neither the screen's grip
+    // nor the game.
+    Fx::InputFrame taken = in.have_input && in.input ? *in.input : kNone;
+    Fx::Posef head{{0, 0, 0, 1}, {0, 0, 0}};
+    const bool head_valid = HeadNow(in, &head);
+    st.stats.TakeInput(st.WhereNow(), taken, in.have_input, head_valid, head);
+    FrameInput in_taken = in;
+    in_taken.input = in.have_input && in.input ? &taken : nullptr;
+    const Fx::InputFrame& input = taken;
     if (!in.have_input && st.had_input) {
         st.filter.Reset(); // not FOCUSED: nothing held counts
     }
@@ -1020,6 +1110,7 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     if (st.last_frame == 0 || in.frame < st.last_frame) {
         WindowPanel::Destroy();
         st.beam_sent = false;
+        st.stats.NewSession(); // PSXR next-visuals: Azahar's Visuals::Create
     }
     st.last_frame = in.frame;
 
@@ -1027,7 +1118,7 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     // before the pad: the hand that holds it keeps its stick and the D-pad from the game.
     st.screen_grab.SetGame(st.core ? st.game.key : std::string());
     st.screen_grab.Update(
-        in, st.core && !st.IsOpen() && st.profile == UI::Profile::Frame, out,
+        in_taken, st.core && !st.IsOpen() && st.profile == UI::Profile::Frame, out,
         [&st](const std::string& t, FrameXr::ToastTime time) { st.owner->ShowToast(t, time); },
         [&st](int dir) { return st.StepScreenCurve(dir); });
     st.filter.SetScreenHeld(st.screen_grab.HoldingHand());
@@ -1105,6 +1196,7 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     }
     if (st.recentre) {
         st.screen_grab.Reset(); // Azahar VR's ResetPlacement: the game's saved place goes too
+        st.stats.Recentre();    // PSXR next-visuals: Azahar's RecentreStats
     }
     out->recentre_screen = std::exchange(st.recentre, false);
     if (st.open_games && st.IsOpen()) {
@@ -1167,7 +1259,13 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
             st.Beams(input, ends, h, out);
             WindowPanel::CursorDot(dot, dot_m, out);
         }
+        // PSXR next-visuals: a grip holds the stats: that hand's beam to them (Azahar VR draws
+        // the beams in a game; PSXR only while a grip holds something).
+        if (const int h = st.stats.GrabHand(); st.core && in.have_input && h >= 0) {
+            st.Beams(input, {}, h, out);
+        }
     }
+    st.StatsFrame(in, input, head_valid, head, out);
     st.Toast(in, out);
 }
 

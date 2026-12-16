@@ -86,7 +86,7 @@ int main(int argc, char** argv)
       ++pages;
     }
   }
-  CHECK(pages == 6);
+  CHECK(pages == 8);  // Position, Controls, Stats and Settings, global and for a game
 
   // ---- The steps ----
   QWidget window;

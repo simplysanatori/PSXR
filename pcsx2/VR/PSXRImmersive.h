@@ -23,7 +23,8 @@ namespace PSXRImmersive
 
 	/// A tracked frame is about to be presented: the eyes and lens it was drawn with
 	/// (RETRO_ENVIRONMENT_PSXR_SET_VIEW_POSES). `take`: VKLibretro::Frame::take.
-	void ShownFrame(retro_environment_t env, unsigned take);
+	/// `stereo`: the frame holds a picture for each eye.
+	void ShownFrame(retro_environment_t env, unsigned take, bool stereo);
 
 	/// End of retro_run: the armsx2_immersive_ok read-back (RETRO_ENVIRONMENT_SET_VARIABLE) when it changes.
 	void AfterFrame(retro_environment_t env);

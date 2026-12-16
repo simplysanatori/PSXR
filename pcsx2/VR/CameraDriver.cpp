@@ -781,6 +781,7 @@ namespace VR::CameraDriver
 				{
 					t.fov_tan_v = std::tan(fov * 0.5f * 3.14159265f / 180.0f);
 					t.fov_tan_h = t.fov_tan_v / aspect;
+					t.units_per_metre = lens.units_per_metre;
 				}
 			}
 			std::lock_guard lock(s_takes_mutex);
@@ -802,6 +803,8 @@ namespace VR::CameraDriver
 			s_status.serial = serial;
 			s_status.has_profile = profile && profile->camera.has_value();
 			s_status.drivable = s_status.has_profile && profile->camera->Drivable();
+			s_status.has_scale = s_status.drivable && profile->camera->lens.has_value() &&
+			                     profile->camera->lens->units_per_metre > 0.0f;
 			s_status.armed = armed;
 			s_status.writes = writes;
 		}
@@ -1063,6 +1066,11 @@ namespace VR::CameraDriver
 	u32 GsTag()
 	{
 		return s_gs_tag.load(std::memory_order_relaxed);
+	}
+
+	bool LatestTake(Take* out)
+	{
+		return TakeBefore(FrameTag(), 0, out);
 	}
 
 	bool TakeBefore(u32 tag, u32 back, Take* out)

@@ -6,6 +6,7 @@
 #include "PsxrGameList.h"
 #include "PsxrVrHost.h"
 #include "PsxrWindow.h"
+#include "PsxrFlatVr.h"
 
 #include "QtHost.h"
 
@@ -16,6 +17,8 @@
 #include "pcsx2/PerformanceMetrics.h"
 #include "pcsx2/INISettingsInterface.h"
 #include "pcsx2/VMManager.h"
+#include "pcsx2/SIO/Pad/Pad.h"
+#include "pcsx2/SIO/Pad/PadDualshock2.h"
 
 #include "common/Console.h"
 #include "common/FileSystem.h"
@@ -46,6 +49,7 @@
 #include <QtCore/QThread>
 #include <QtGui/QAction>
 #include <QtWidgets/QAbstractButton>
+#include <QtWidgets/QCheckBox>
 #include <QtWidgets/QMainWindow>
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QTableView>
@@ -221,7 +225,7 @@ void PadRepeat(PSXR::VR::QtUi::NavAction action, bool held)
 	}
 }
 
-void OnPad(GenericInputBinding binding, float value)
+bool OnPad(GenericInputBinding binding, float value)
 {
 	using PSXR::VR::QtUi::NavAction;
 	static std::atomic<uint32_t> s_down{0}; // pressed bindings (bit per GenericInputBinding)
@@ -229,13 +233,17 @@ void OnPad(GenericInputBinding binding, float value)
 	const bool pressed = value >= 0.5f;
 	const bool was = (s_down.load() & bit) != 0;
 	if (pressed == was)
-		return;
+		return false;
 	if (pressed)
 		s_down |= bit;
 	else
 		s_down &= ~bit;
 	// PSXR display: the Flat game list reads what is held (Qt thread).
 	QMetaObject::invokeMethod(qApp, [down = s_down.load()] { PsxrWindow::SetFlatPad(down); }, Qt::QueuedConnection);
+	// PSXR next-visuals: Menu held 3 s, A and B for "Switch to VR?"; Start kept from the game while
+	// it is held (a tap goes to it as it is let go).
+	const bool question_takes = PsxrFlatVr::SetPad(s_down.load());
+	const bool taken = binding == GenericInputBinding::Start && PsxrFlatVr::MenuButton(pressed);
 	// PSXR display: both bumpers, then View and Menu: VR (Azahar's chord from Flat; in VR the
 	// shell's pad filter has it). Once per chord.
 	static std::atomic<bool> s_chord{false};
@@ -252,8 +260,10 @@ void OnPad(GenericInputBinding binding, float value)
 			Console.WriteLn("PSXR: both bumpers + View + Menu (Flat): switching to VR");
 			PsxrDesktop::SetFlat(false);
 		}, Qt::QueuedConnection);
-		return;
+		return taken;
 	}
+	if (question_takes)
+		return true; // PSXR next-visuals: "Switch to VR?" takes the pad (Azahar's flat_takes_all)
 	// Azahar VR's timing (frame_xr/input/qt_pad_nav.h, c00087c07): A acts when let go, and not
 	// when anything else was pressed while it was held (B closing the window, say); View tapped
 	// (let go within half a second, nothing else pressed meanwhile) opens the menu bar, held or
@@ -307,7 +317,7 @@ void OnPad(GenericInputBinding binding, float value)
 		default: break;
 	}
 	if (!action)
-		return;
+		return taken;
 	// Azahar's Flat game list takes the D-pad, the left stick and A (the Qt thread decides).
 	const auto list_takes = [](NavAction a) {
 		return (a == NavAction::Up || a == NavAction::Down || a == NavAction::Accept) &&
@@ -318,12 +328,13 @@ void OnPad(GenericInputBinding binding, float value)
 		// Held: the repeat (Qt thread); let go: it stops.
 		QMetaObject::invokeMethod(qApp, [a = *action, pressed, list_takes]() { PadRepeat(a, pressed && !list_takes(a)); }, Qt::QueuedConnection);
 		if (!pressed)
-			return;
+			return taken;
 	}
 	QMetaObject::invokeMethod(qApp, [a = *action, list_takes]() {
 		if (s_pad_nav && QtWindowHasPad() && !list_takes(a))
 			s_pad_nav->Apply(a);
 	}, Qt::QueuedConnection);
+	return taken;
 }
 
 #ifdef PSXR_DESKTOP_TEST_DRIVER // CMake PSXR_DESKTOP_TEST_DRIVER, off in release builds
@@ -431,12 +442,77 @@ void RunScript(const QString& path)
 				static const std::map<QString, GenericInputBinding> names = {{QStringLiteral("l1"), GenericInputBinding::L1},
 					{QStringLiteral("r1"), GenericInputBinding::R1}, {QStringLiteral("select"), GenericInputBinding::Select},
 					{QStringLiteral("start"), GenericInputBinding::Start}, {QStringLiteral("cross"), GenericInputBinding::Cross},
-					{QStringLiteral("l3"), GenericInputBinding::L3}, {QStringLiteral("r3"), GenericInputBinding::R3},
+					{QStringLiteral("circle"), GenericInputBinding::Circle}, {QStringLiteral("l3"), GenericInputBinding::L3}, {QStringLiteral("r3"), GenericInputBinding::R3},
 					{QStringLiteral("up"), GenericInputBinding::DPadUp}, {QStringLiteral("down"), GenericInputBinding::DPadDown}};
 				const float value = arg.section(QLatin1Char(' '), 1, 1).toFloat();
 				for (const QString& name : arg.section(QLatin1Char(' '), 0, 0).split(QLatin1Char('+')))
 					if (const auto it = names.find(name); it != names.end())
 						OnPad(it->second, value);
+			}
+			else if (action == QLatin1String("vrcheck") || action == QLatin1String("vrread"))
+			{
+				// PSXR next-visuals: a switch row of the settings window's VR page by its label
+				// ("vrcheck Show Stats" clicks it, "vrread Show Stats" says how it stands).
+				bool found = false;
+				for (QWidget* w : QApplication::topLevelWidgets())
+				{
+					if (!w->inherits("SettingsWindow"))
+						continue;
+					for (QCheckBox* box : w->findChildren<QCheckBox*>())
+					{
+						if (found || box->accessibleName() != arg)
+							continue;
+						found = true;
+						if (action == QLatin1String("vrcheck"))
+							box->click();
+						Console.WriteLn("PSXR script: VR page \"%s\" %s", arg.toUtf8().constData(), box->isChecked() ? "on" : "off");
+					}
+				}
+				if (!found)
+					Console.Warning("PSXR script: VR page \"%s\" not found", arg.toUtf8().constData());
+			}
+			else if (action == QLatin1String("sdlpad"))
+			{
+				// PSXR next-visuals: a controller button through PCSX2's own input path ("sdlpad start
+				// 1"), as SDL's poll hands it to InputManager on the emulator thread: the generic pad
+				// callback first, then the pad's bindings (SDL-0/Start bound in the run's INI). Triangle:
+				// a button with no Qt window action, to see the bindings reach the game.
+				static const std::map<QString, std::pair<const char*, GenericInputBinding>> names = {
+					{QStringLiteral("start"), {"SDL-0/Start", GenericInputBinding::Start}},
+					{QStringLiteral("cross"), {"SDL-0/FaceSouth", GenericInputBinding::Cross}},
+					{QStringLiteral("triangle"), {"SDL-0/FaceNorth", GenericInputBinding::Triangle}}};
+				const float value = arg.section(QLatin1Char(' '), 1, 1).toFloat();
+				if (const auto it = names.find(arg.section(QLatin1Char(' '), 0, 0)); it != names.end())
+				{
+					const std::optional<InputBindingKey> key = InputManager::ParseInputBindingKey(it->second.first);
+					if (!key)
+						Console.Warning("PSXR script: no key %s", it->second.first);
+					else
+						QMetaObject::invokeMethod(g_emu_thread, [key = *key, generic = it->second.second, value] {
+							InputManager::InvokeEvents(key, value, generic);
+						}, Qt::QueuedConnection);
+				}
+			}
+			else if (action == QLatin1String("padwatch"))
+			{
+				// PSXR next-visuals: the game's Start and Triangle on controller 1 (what PCSX2 and the
+				// PS1/PSP slot read), a line at each change, read 250 times a second.
+				auto* t = new QTimer(qApp);
+				t->setInterval(4);
+				QObject::connect(t, &QTimer::timeout, [] {
+					static int s_last[2] = {-1, -1};
+					static const std::pair<u32, const char*> buttons[2] = {
+						{PadDualshock2::PAD_START, "Start"}, {PadDualshock2::PAD_TRIANGLE, "Triangle"}};
+					PadBase* pad = Pad::GetPad(0);
+					for (int i = 0; i < 2; i++)
+					{
+						const int now = pad && pad->GetEffectiveInput(buttons[i].first) >= 0.5f;
+						if (now != s_last[i])
+							Console.WriteLn("PSXR script: the game's %s %s", buttons[i].second, now ? "down" : "up");
+						s_last[i] = now;
+					}
+				});
+				t->start();
 			}
 			else if (action == QLatin1String("navpad"))
 			{
@@ -742,6 +818,7 @@ namespace PsxrDesktop
 		PsxrCoreHost::Shutdown(); // PSXR qt-cores: a PS1 or PSP game stops before the headset goes
 		InputManager::SetGenericPadCallback({});
 		PsxrWindow::Stop(); // PSXR display
+		PsxrFlatVr::Stop(); // PSXR next-visuals
 		delete s_pad_nav;
 		s_pad_nav = nullptr;
 		PsxrVrHost::Shutdown();
@@ -794,6 +871,8 @@ namespace PsxrDesktop
 			InputManager::SetGenericPadCallback(OnPad);
 			// PSXR display: the main window in the headset (Azahar's FrameMirror).
 			PsxrWindow::Start(view_menu->parentWidget() ? view_menu->parentWidget()->window() : nullptr);
+			// PSXR next-visuals: Menu held 3 s in Flat asks "Switch to VR?".
+			PsxrFlatVr::Start(view_menu->parentWidget() ? view_menu->parentWidget()->window() : nullptr);
 		}
 		view_menu->addSeparator();
 		QAction* flat = view_menu->addAction(QCoreApplication::translate("PsxrDesktop", "Flat"));
