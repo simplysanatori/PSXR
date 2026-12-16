@@ -18,6 +18,9 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <deque>
+#include <set>
+#include <vector>
 
 #include "frame_xr/menu/games_snapshot.h"
 #include "vr/covers/frame_covers.h"
@@ -35,6 +38,28 @@ inline constexpr const char* kDownloadKey = Keys::kDownloadGameCovers;
 /// A game's key for its covers and its favourite: Azahar's per-game key, from the file's name.
 uint64_t KeyOf(Common::GameSystem system, const std::string& file_name);
 
+/// Azahar's GameCoverAction (frame_xr.h): Choose Another Cover's Box Art, Title Screen and
+/// Screenshot, No Cover, Use My Own Image, Reset Cover.
+enum class CoverAction { Box, Title, Snap, None, Own, Reset };
+
+/// What the feed needs of the shell (Azahar's FrameGames hooks toast and confirm): a toast, and a
+/// question over the menu with its answer.
+struct ShellHooks {
+    std::function<void(const std::string& text)> toast;
+    std::function<void(const std::string& title, const std::string& body, const std::string& yes,
+                       const std::string& no, std::function<void(bool yes)> answer)>
+        confirm;
+};
+/// The shell's hooks (empty: none). Any thread.
+void SetShellHooks(ShellHooks hooks);
+
+/// A tile's Options and Settings' Download Thumbnails, for the feed there is (Azahar's
+/// FrameGames::ToggleFavourite, ChooseCover, NoCover, ResetCover, DownloadThumbnails); done on its
+/// thread. Any thread.
+void ToggleFavourite(const std::string& path);
+void ChooseCover(const std::string& path, CoverAction action);
+void DownloadThumbnails(const std::vector<std::string>& paths);
+
 class CoverFeed {
 public:
     using Publish = std::function<void(FrameXr::Menu::GamesList)>;
@@ -46,11 +71,34 @@ public:
 
     /// The library's list: dressed and passed on.
     void Listed(FrameXr::Menu::GamesList list);
+    /// A job for the feed's thread (the free functions above).
+    void Post(std::function<void(CoverFeed&)> job);
+
+    void DoFavourite(const std::string& path);
+    void DoCover(const std::string& path, CoverAction action);
+    void DoDownload(const std::vector<std::string>& paths);
 
 private:
+    struct Batch { ///< Azahar's CoverBatch: one toast when the last is done
+        int left = 0, found = 0;
+        bool stopped = false;
+    };
+    struct Fetch { ///< Azahar's CoverJob, asked for (not the automatic ones)
+        Game game;
+        Art art = Art::Box;
+        bool choose = false;
+        std::shared_ptr<Batch> batch;
+    };
     FrameXr::Menu::GamesList Dress(const FrameXr::Menu::GamesList& list);
     std::shared_ptr<const FrameXr::Menu::GameIcon> CoverOf(const std::string& file);
     void Worker();
+    void RunFetch(const Fetch& fetch);
+    void Republish();
+    bool GameOfPath(const std::string& path, Game* game);
+    void LoadFavourites();
+    void SaveFavourites();
+    void Toast(const std::string& text);
+    void Confirm(const std::string& body, std::function<void(bool)> answer);
 
     SettingsStore& store;
     Library library;
@@ -64,6 +112,10 @@ private:
     bool wanted = false, quit = false, stopped = false;
     /// by file: its time and the tile's picture (null: not readable)
     std::map<std::string, std::pair<int64_t, std::shared_ptr<const FrameXr::Menu::GameIcon>>> cache;
+    std::string dir;
+    std::deque<std::function<void(CoverFeed&)>> jobs; ///< mutex
+    std::deque<Fetch> fetches;                        ///< the feed's thread only
+    std::set<uint64_t> favourites;                    ///< mutex; <dir>favourites.txt
     std::thread thread;
 };
 

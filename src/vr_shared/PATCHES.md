@@ -68,3 +68,9 @@ Without host rules all of these are empty or false and nothing changes.
 
 The 3D block draws Dominant Eye after 3D Field of View for a core that isn't the 3DS. Azahar
 VR's other cores don't draw the 3D block, so nothing changes there.
+
+## 0009-host-leaves-out-own-image.patch (games_tab.cpp)
+
+A tile's Options leave out Use My Own Image when the host leaves out `Id::GameOption`: it has
+no file picker for the image (PSXR has none in VR). Reset Cover then comes fourth, so the host
+maps the items itself. Azahar VR sets no rules, so its menu is unchanged.

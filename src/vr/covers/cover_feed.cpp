@@ -10,6 +10,7 @@
 #include <iterator>
 #include <vector>
 
+#include "common/cover_strings.h"
 #include "frame_xr/menu/cover_art.h"
 #include "vr/covers/cover_png.h"
 #include "vr/log.h"
@@ -61,7 +62,40 @@ RawReply GetCover(const std::string& host, const std::string& path, std::size_t 
     return reply;
 }
 
+std::mutex g_live_mutex;
+CoverFeed* g_live = nullptr; ///< the feed there is
+ShellHooks g_hooks;
+
+/// A job for the feed there is (none: dropped).
+void PostLive(std::function<void(CoverFeed&)> job) {
+    std::scoped_lock lock{g_live_mutex};
+    if (g_live) {
+        g_live->Post(std::move(job));
+    }
+}
+
+bool IsPng(const std::string& bytes) {
+    return DecodePng(bytes).has_value();
+}
+
 } // namespace
+
+void SetShellHooks(ShellHooks hooks) {
+    std::scoped_lock lock{g_live_mutex};
+    g_hooks = std::move(hooks);
+}
+
+void ToggleFavourite(const std::string& path) {
+    PostLive([path](CoverFeed& f) { f.DoFavourite(path); });
+}
+
+void ChooseCover(const std::string& path, CoverAction action) {
+    PostLive([path, action](CoverFeed& f) { f.DoCover(path, action); });
+}
+
+void DownloadThumbnails(const std::vector<std::string>& paths) {
+    PostLive([paths](CoverFeed& f) { f.DoDownload(paths); });
+}
 
 uint64_t KeyOf(Common::GameSystem system, const std::string& file_name) {
     uint64_t hash = 14695981039346656037ull; // FNV-1a
@@ -72,8 +106,9 @@ uint64_t KeyOf(Common::GameSystem system, const std::string& file_name) {
     return hash == 0 ? 1 : hash;
 }
 
-CoverFeed::CoverFeed(SettingsStore& store_, std::string dir, Publish publish_)
-    : store{store_}, library{std::move(dir)}, publish{std::move(publish_)} {
+CoverFeed::CoverFeed(SettingsStore& store_, std::string dir_, Publish publish_)
+    : store{store_}, library{dir_}, publish{std::move(publish_)}, dir{std::move(dir_)} {
+    LoadFavourites();
     subscription = store.Subscribe(kDownloadKey, [this](auto&, auto&) {
         std::scoped_lock lock{mutex};
         wanted = true;
@@ -81,9 +116,17 @@ CoverFeed::CoverFeed(SettingsStore& store_, std::string dir, Publish publish_)
         cv.notify_all();
     });
     thread = std::thread([this] { Worker(); });
+    std::scoped_lock lock{g_live_mutex};
+    g_live = this;
 }
 
 CoverFeed::~CoverFeed() {
+    {
+        std::scoped_lock lock{g_live_mutex};
+        if (g_live == this) {
+            g_live = nullptr;
+        }
+    }
     if (subscription) {
         store.Unsubscribe(subscription);
     }
@@ -137,6 +180,11 @@ GamesList CoverFeed::Dress(const GamesList& list) {
         return list;
     }
     auto out = std::make_shared<GamesSnapshot>(*list);
+    std::set<uint64_t> favoured;
+    {
+        std::scoped_lock lock{mutex};
+        favoured = favourites;
+    }
     for (GameEntry& e : out->games) {
         if (!Covered(e.system)) {
             continue;
@@ -144,6 +192,7 @@ GamesList CoverFeed::Dress(const GamesList& list) {
         if (e.key == 0) {
             e.key = KeyOf(e.system, e.file_name);
         }
+        e.favorite = favoured.count(e.key) != 0; // Azahar's favorited_ids
         if (const std::string file = library.Shown(GameOf(e)); !file.empty()) {
             e.cover = CoverOf(file);
         }
@@ -151,17 +200,44 @@ GamesList CoverFeed::Dress(const GamesList& list) {
     return out;
 }
 
+void CoverFeed::Post(std::function<void(CoverFeed&)> job) {
+    std::scoped_lock lock{mutex};
+    jobs.push_back(std::move(job));
+    cv.notify_all();
+}
+
 void CoverFeed::Worker() {
     for (;;) {
         GamesList list;
+        std::deque<std::function<void(CoverFeed&)>> todo;
         {
             std::unique_lock lock{mutex};
-            cv.wait(lock, [&] { return quit || wanted; });
+            cv.wait(lock, [&] { return quit || wanted || !jobs.empty(); });
             if (quit) {
                 return;
             }
-            wanted = false;
+            todo.swap(jobs);
+            if (todo.empty()) {
+                wanted = false;
+            }
             list = last;
+        }
+        if (!todo.empty()) { // asked for: before the automatic ones, which go on after
+            for (auto& job : todo) {
+                job(*this);
+            }
+            while (!fetches.empty()) {
+                {
+                    std::scoped_lock lock{mutex};
+                    if (quit) {
+                        return;
+                    }
+                }
+                const Fetch fetch = fetches.front();
+                fetches.pop_front();
+                RunFetch(fetch);
+            }
+            continue;
         }
         if (!list || !store.GetBool(kDownloadKey, false) || !NetworkUp()) {
             continue;
@@ -170,8 +246,11 @@ void CoverFeed::Worker() {
         for (const GameEntry& listed : list->games) {
             {
                 std::scoped_lock lock{mutex};
+                if (!jobs.empty()) {
+                    wanted = true; // the asked for first, then this again
+                }
                 if (quit || stopped || wanted) {
-                    break; // a newer list, or no more asking
+                    break; // a newer list, a tile's Options, or no more asking
                 }
             }
             if (!Covered(listed.system)) {
@@ -216,6 +295,234 @@ void CoverFeed::Worker() {
         }
         (void)got;
     }
+}
+
+// Azahar's FrameGames (frame_games.cpp), on the feed's thread.
+
+void CoverFeed::Republish() {
+    std::scoped_lock out{publishing};
+    GamesList newest;
+    {
+        std::scoped_lock lock{mutex};
+        newest = last;
+    }
+    publish(Dress(newest));
+}
+
+bool CoverFeed::GameOfPath(const std::string& path, Game* game) {
+    GamesList list;
+    {
+        std::scoped_lock lock{mutex};
+        list = last;
+    }
+    if (!list) {
+        return false;
+    }
+    for (const GameEntry& listed : list->games) {
+        if (listed.path == path && Covered(listed.system)) {
+            GameEntry e = listed;
+            if (e.key == 0) {
+                e.key = KeyOf(e.system, e.file_name);
+            }
+            *game = GameOf(e);
+            return true;
+        }
+    }
+    return false;
+}
+
+void CoverFeed::Toast(const std::string& text) {
+    ShellHooks hooks;
+    {
+        std::scoped_lock lock{g_live_mutex};
+        hooks = g_hooks;
+    }
+    VR_LOG_INFO("covers: toast \"%s\"", text.c_str());
+    if (hooks.toast) {
+        hooks.toast(text);
+    }
+}
+
+void CoverFeed::Confirm(const std::string& body, std::function<void(bool)> answer) {
+    namespace Text = Common::CoverText;
+    ShellHooks hooks;
+    {
+        std::scoped_lock lock{g_live_mutex};
+        hooks = g_hooks;
+    }
+    VR_LOG_INFO("covers: asks \"%s\" \"%s\"", Text::kAskTitle, body.c_str());
+    if (hooks.confirm) {
+        hooks.confirm(Text::kAskTitle, body, Text::kAskYes, Text::kAskNo, std::move(answer));
+    }
+}
+
+// FrameGames::ToggleFavourite
+void CoverFeed::DoFavourite(const std::string& path) {
+    Game game;
+    if (!GameOfPath(path, &game) || game.key == 0) {
+        return;
+    }
+    bool now_on = false;
+    {
+        std::scoped_lock lock{mutex};
+        now_on = favourites.insert(game.key).second;
+        if (!now_on) {
+            favourites.erase(game.key);
+        }
+    }
+    SaveFavourites();
+    VR_LOG_INFO("covers: %s: %s Favourites", game.stem.c_str(), now_on ? "in" : "out of");
+    Republish();
+}
+
+// FrameGames::ChooseCover, NoCover, ResetCover
+void CoverFeed::DoCover(const std::string& path, CoverAction action) {
+    namespace Text = Common::CoverText;
+    Game game;
+    if (!GameOfPath(path, &game)) {
+        return;
+    }
+    switch (action) {
+    case CoverAction::None:
+    case CoverAction::Reset:
+        library.Choose(game, action == CoverAction::None ? Choice::None : Choice::Automatic);
+        VR_LOG_INFO("covers: %s: %s", game.stem.c_str(),
+                    action == CoverAction::None ? "No Cover" : "Reset Cover");
+        Republish();
+        return;
+    case CoverAction::Own: // no file picker in VR: the item is not offered (menu_rows.cpp)
+        VR_LOG_WARNING("covers: Use My Own Image has no picker here");
+        return;
+    default:
+        break;
+    }
+    const Art art = action == CoverAction::Title  ? Art::Title
+                    : action == CoverAction::Snap ? Art::Snap
+                                                  : Art::Box;
+    if (library.Has(game, art)) {
+        library.Choose(game, ChoiceFor(art));
+        VR_LOG_INFO("covers: %s: the %s kept is shown", game.stem.c_str(),
+                    art == Art::Title ? "title screen" : art == Art::Snap ? "screenshot" : "box art");
+        Republish();
+        return;
+    }
+    if (game.key == 0 || !Askable(game.system, game.stem) ||
+        library.KnownMissing(game, art, std::time(nullptr))) { // it has none: not asked for
+        Toast(Text::kNoneFound);
+        return;
+    }
+    const auto start = [game, art](bool yes) {
+        if (yes) {
+            PostLive([game, art](CoverFeed& f) {
+                auto batch = std::make_shared<Batch>();
+                batch->left = 1;
+                f.fetches.push_back({game, art, true, batch});
+            });
+        }
+    };
+    if (store.GetBool(kDownloadKey, false)) {
+        start(true);
+    } else {
+        Confirm(Text::AskBody(1, false), start);
+    }
+}
+
+// FrameGames::DownloadThumbnails and StartDownload
+void CoverFeed::DoDownload(const std::vector<std::string>& paths) {
+    namespace Text = Common::CoverText;
+    std::vector<Game> wanted_games;
+    const std::time_t now = std::time(nullptr);
+    for (const std::string& path : paths) {
+        Game game;
+        if (GameOfPath(path, &game) && library.Wanted(game, now)) {
+            wanted_games.push_back(game);
+        }
+    }
+    VR_LOG_INFO("covers: Download Thumbnails: %zu of %zu games could have one",
+                wanted_games.size(), paths.size());
+    if (wanted_games.empty()) {
+        Toast(Text::kNothingToAsk);
+        return;
+    }
+    Confirm(Text::AskBody(wanted_games.size(), false), [wanted_games](bool yes) {
+        if (!yes) {
+            return;
+        }
+        PostLive([wanted_games](CoverFeed& f) {
+            auto batch = std::make_shared<Batch>();
+            batch->left = static_cast<int>(wanted_games.size());
+            for (const Game& game : wanted_games) {
+                f.fetches.push_back({game, Art::Box, false, batch});
+            }
+        });
+    });
+}
+
+void CoverFeed::RunFetch(const Fetch& fetch) {
+    namespace Text = Common::CoverText;
+    bool got = false;
+    if (!fetch.batch || !fetch.batch->stopped) {
+        const Get get = [this](const std::string& host, const std::string& path,
+                               std::size_t max_bytes) {
+            return GetCover(host, path, max_bytes, &cancel);
+        };
+        const Outcome outcome =
+            Download(get, library, fetch.game, fetch.art, std::time(nullptr), IsPng);
+        VR_LOG_INFO("covers: %s (asked for): %s", fetch.game.stem.c_str(),
+                    outcome == Outcome::Got        ? "got"
+                    : outcome == Outcome::NotThere ? "not there"
+                    : outcome == Outcome::Stop     ? "failed, no more this time"
+                                                   : "failed");
+        got = outcome == Outcome::Got;
+        if (outcome == Outcome::Stop && fetch.batch) {
+            fetch.batch->stopped = true;
+        }
+        if (got && fetch.choose) {
+            library.Choose(fetch.game, ChoiceFor(fetch.art));
+        }
+    }
+    if (got) {
+        Republish();
+    }
+    if (fetch.batch) {
+        fetch.batch->found += got ? 1 : 0;
+        if (--fetch.batch->left == 0) {
+            Toast(fetch.batch->found > 0 ? Text::Downloaded(fetch.batch->found)
+                  : fetch.batch->stopped ? std::string(Text::kUnreachable)
+                                         : std::string(Text::kNoneFound));
+        }
+    }
+}
+
+void CoverFeed::LoadFavourites() {
+    std::ifstream in(dir + "favourites.txt");
+    std::string line;
+    std::scoped_lock lock{mutex};
+    while (std::getline(in, line)) {
+        if (!line.empty()) {
+            favourites.insert(std::strtoull(line.c_str(), nullptr, 16));
+        }
+    }
+}
+
+void CoverFeed::SaveFavourites() {
+    std::set<uint64_t> keys;
+    {
+        std::scoped_lock lock{mutex};
+        keys = favourites;
+    }
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    const std::string file = dir + "favourites.txt";
+    {
+        std::ofstream out(file + ".new", std::ios::trunc);
+        char hex[20];
+        for (const uint64_t key : keys) {
+            std::snprintf(hex, sizeof(hex), "%016llx", static_cast<unsigned long long>(key));
+            out << hex << '\n';
+        }
+    }
+    fs::rename(file + ".new", file, ec);
 }
 
 } // namespace PSXR::VR::Covers

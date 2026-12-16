@@ -139,13 +139,18 @@ const std::vector<LeftOut> kLeftOut = {
      "fence; PSXR measures none yet, so nothing would move the resolution"},
     {"Settings, Graphics: Custom Shader, Import Lossless.dll", "need Azahar's file browser in VR"},
     {"Settings, Graphics: Edge Fill's Overscan", "no PSXR value: the choice writes nothing"},
-    {"Games tab: Search, Add Folder, a tile's Options (Choose Another Cover, Favourite), "
-     "Settings' Download Thumbnails",
-     "no keyboard on the shared menu yet, no folder picker in VR; covers come with Download Game "
-     "Covers only (no Download Thumbnails? dialog, no tile Options or favourites yet)"},
+    {"Games tab: Search, Add Folder, a tile's Options' Use My Own Image",
+     "no keyboard on the shared menu yet, no file or folder picker in VR (Azahar shows Qt's in its "
+     "window)"},
 };
 
 bool HostRow(Id id, const Menu::CoreCaps& caps) {
+    if (id == Id::GameOptions) { // PSXR covers: a tile's three dots (menu_panel.cpp GamesAction)
+        return true;
+    }
+    if (id == Id::GameOption) { // its Use My Own Image: no file picker in VR (vr_shared 0009)
+        return false;
+    }
     return RowShown(caps, id);
 }
 

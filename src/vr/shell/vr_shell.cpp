@@ -19,6 +19,7 @@
 #include "frame_xr/input/geometry.h"
 #include "frame_xr/menu/md3.h"
 #include "vr/controls/controls_page.h"
+#include "vr/covers/cover_feed.h" // PSXR covers: a tile's Options
 #include "vr/diorama/core_layers_state.h"
 #include "vr/foveation/foveation_state.h"
 #include "vr/framegen/dll_files.h"
@@ -278,6 +279,11 @@ struct VrShell::State {
     std::mutex games_mutex;
     FrameXr::Menu::GamesList games;
     bool games_new = false;
+    /// PSXR covers: the question over the menu (Azahar's SetInGameMenuNotice) and its answer;
+    /// games_mutex.
+    FrameXr::Menu::ModsDialog notice;
+    std::function<void(bool)> notice_answer;
+    bool notice_new = false;
     /// Close Game: the menu opens on the Games tab once the core is gone (SetCore(null)).
     bool user_stop = false, playing_next = false, open_games = false;
     bool recentre = false; ///< Reset Position, sent with this frame's overlay
@@ -740,6 +746,37 @@ struct VrShell::State {
                     opt.switch_to_flat();
                 }
                 break;
+            case Action::FavouriteGame: // PSXR covers: Azahar's FrameGames, on the feed's thread
+                Covers::ToggleFavourite(e.path);
+                break;
+            case Action::GameCover:
+                Covers::ChooseCover(e.path, static_cast<Covers::CoverAction>(e.index));
+                break;
+            case Action::DownloadThumbnails: {
+                std::vector<std::string> paths;
+                std::size_t at = 0;
+                for (std::size_t nl; (nl = e.path.find('\n', at)) != std::string::npos; at = nl + 1) {
+                    if (nl > at) {
+                        paths.push_back(e.path.substr(at, nl - at));
+                    }
+                }
+                Covers::DownloadThumbnails(paths);
+                break;
+            }
+            case Action::NoticeAnswer: {
+                std::function<void(bool)> answer;
+                {
+                    std::scoped_lock lock{games_mutex};
+                    answer = std::exchange(notice_answer, {});
+                    notice = {};
+                    notice_new = true;
+                }
+                VR_LOG_INFO("shell: the question: %s", e.index ? "yes" : "no");
+                if (answer) {
+                    answer(e.index != 0);
+                }
+                break;
+            }
             case Action::SettingChanged:
                 VR_LOG_INFO("shell: setting %s changed", UI::GetSettingRow(e.setting).key.c_str());
                 if (e.setting == UI::SettingId::MenuPausesGame) {
@@ -942,9 +979,35 @@ struct VrShell::State {
     }
 };
 
-VrShell::VrShell(ShellOptions options) : s{std::make_unique<State>(this, std::move(options))} {}
+VrShell::VrShell(ShellOptions options) : s{std::make_unique<State>(this, std::move(options))} {
+    // PSXR covers: the feed's toasts and its Download Thumbnails? (Azahar's FrameGames hooks)
+    Covers::ShellHooks hooks;
+    hooks.toast = [this](const std::string& text) { ShowToast(text, FrameXr::ToastTime::Long); };
+    hooks.confirm = [this](const std::string& title, const std::string& body,
+                           const std::string& yes, const std::string& no,
+                           std::function<void(bool)> answer) {
+        std::function<void(bool)> earlier;
+        {
+            std::scoped_lock lock{s->games_mutex};
+            earlier = std::exchange(s->notice_answer, std::move(answer));
+            s->notice = {};
+            s->notice.kind = FrameXr::Menu::ModsDialogKind::Notice;
+            s->notice.mod = title; // Notice: `mod` the title, `other` the body
+            s->notice.other = body;
+            s->notice.confirm = yes;
+            s->notice.cancel = no;
+            s->notice_new = true;
+        }
+        if (earlier) {
+            earlier(false); // as Azahar's: a new question answers the open one with no
+        }
+    };
+    Covers::SetShellHooks(std::move(hooks));
+}
 
-VrShell::~VrShell() = default;
+VrShell::~VrShell() {
+    Covers::SetShellHooks({});
+}
 
 ShellGame GameFor(const std::string& path, const std::string& states_dir) {
     ShellGame g;
@@ -1207,6 +1270,10 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
         if (st.games_new) {
             st.games_new = false;
             st.host.games = st.games;
+        }
+        if (st.notice_new) { // PSXR covers
+            st.notice_new = false;
+            st.host.notice = st.notice;
         }
     }
     {

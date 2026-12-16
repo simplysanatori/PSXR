@@ -329,6 +329,7 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     }
     m.games.list = host.games;
     m.games.running = host.running;
+    m.notice = host.notice; // PSXR covers: Download Thumbnails? (cover_feed.h ShellHooks)
     m.stats = host.stats;
     m.games.download_covers = s.IsOn(SettingId::DownloadGameCovers); // PSXR covers
     m.refresh_rates = host.refresh_rates;
@@ -362,6 +363,8 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     ShowTab(m.core, Menu::Tab::Stats, true);
     // PSXR covers: Azahar's Games header over Download Game Covers
     ShowRow(m.core, Id::GamesHeader, RowShown(m.core, Id::DownloadGameCovers));
+    // and Download Thumbnails under it (Azahar's; the covers feed asks, then downloads)
+    ShowRow(m.core, Id::DownloadThumbnails, RowShown(m.core, Id::DownloadGameCovers));
 }
 
 int CurrentValue(const SettingsStore& store, const HostState& host, int scope, Menu::Id id) {
