@@ -208,7 +208,7 @@ static float s_pointer_inertia = 0.0f;
 using PointerMoveCallback = std::function<void(InputBindingKey key, float value)>;
 using KeyboardEventCallback = std::function<void(InputBindingKey key, float value)>;
 static std::vector<KeyboardEventCallback> s_keyboard_event_callbacks;
-static std::function<void(GenericInputBinding, float)> s_generic_pad_callback; // PSXR desktop
+static std::function<bool(GenericInputBinding, float)> s_generic_pad_callback; // PSXR desktop
 static std::vector<std::pair<u32, PointerMoveCallback>> s_pointer_move_callbacks;
 
 // ------------------------------------------------------------------------
@@ -1426,8 +1426,8 @@ bool InputManager::PreprocessEvent(InputBindingKey key, float value, GenericInpu
 			const InputLayout layout = s_input_sources[static_cast<u32>(key.source_type)]->GetControllerLayout(key.source_index);
 			if (ImGuiManager::ProcessGenericInputEvent(resolved, layout, value, controller_id) && value != 0.0f)
 				return true;
-			if (s_generic_pad_callback)
-				s_generic_pad_callback(resolved, value);
+			if (s_generic_pad_callback && s_generic_pad_callback(resolved, value) && value != 0.0f)
+				return true; // PSXR next-visuals: taken (a release still reaches the bindings)
 		}
 	}
 	else if (key.source_subtype == InputSubclass::ControllerAxis)
@@ -1783,7 +1783,7 @@ void InputManager::UpdateContinuedVibration()
 // Hooks/Event Intercepting
 // ------------------------------------------------------------------------
 
-void InputManager::SetGenericPadCallback(std::function<void(GenericInputBinding, float)> callback)
+void InputManager::SetGenericPadCallback(std::function<bool(GenericInputBinding, float)> callback)
 {
 	s_generic_pad_callback = std::move(callback);
 }

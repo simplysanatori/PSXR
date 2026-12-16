@@ -12,6 +12,9 @@
 #include "QtHost.h"
 
 #include "pcsx2/Config.h"
+#include "pcsx2/Host.h"
+#include "pcsx2/SIO/Pad/Pad.h"
+#include "pcsx2/SIO/Pad/PadDualshock2.h"
 #include "pcsx2/VMManager.h"
 
 #include "frame_xr/input/flat_vr_hold.h"
@@ -45,6 +48,48 @@ bool s_answered_yes = false;
 constexpr uint32_t Bit(GenericInputBinding b)
 {
 	return 1u << static_cast<uint32_t>(b);
+}
+
+// Azahar's mapper (input/mapper.h menu_tap_max_ns, start_pulse_ns): a Menu press under 0.3 s is
+// Start, sent as it is let go, for 0.1 s; the game sees nothing of a longer one, let go early or
+// not, nor of one with a bumper or View pressed meanwhile (the VR / flat chord being formed).
+constexpr int64_t kMenuTapMaxNs = 300'000'000;
+constexpr int kStartPulseMs = 100;
+std::atomic<bool> s_menu_down{false};
+std::atomic<bool> s_menu_cancelled{false};
+std::atomic<int64_t> s_menu_since{0};
+std::atomic<bool> s_pulsing{false};
+std::atomic<unsigned> s_pulse_seq{0};
+
+int64_t NowNs()
+{
+	return std::chrono::duration_cast<std::chrono::nanoseconds>(
+		std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// The game's Start on controller 1, as PCSX2's bindings set it (PsxrVrHost::TestPress): the PS1
+// or PSP slot reads it there too. The Qt thread.
+void SetStart(bool down)
+{
+	const float value = down ? 1.0f : 0.0f;
+	if (PsxrCoreHost::Running())
+		Pad::SetControllerState(0, PadDualshock2::PAD_START, value);
+	else if (VMManager::HasValidVM())
+		Host::RunOnCPUThread([value] { Pad::SetControllerState(0, PadDualshock2::PAD_START, value); });
+}
+
+void StartPulse()
+{
+	if (!PsxrCoreHost::Running() && !VMManager::HasValidVM())
+		return;
+	const unsigned seq = ++s_pulse_seq;
+	s_pulsing = true;
+	LOG_INFO(Frontend, "xr: flat: Menu tapped: Start");
+	SetStart(true);
+	QTimer::singleShot(kStartPulseMs, qApp, [seq] {
+		if (s_pulse_seq.load() == seq && s_pulsing.exchange(false))
+			SetStart(false);
+	});
 }
 
 // Azahar asks only in Flat (not with VR on or asked for), and PSXR's Flat only with a headset at
@@ -206,6 +251,9 @@ namespace PsxrFlatVr
 	{
 		// A or B pressed while the question shows (one held when it opened is let go first).
 		const uint32_t pressed = down & ~s_down.exchange(down);
+		if (s_menu_down.load() && (pressed & (Bit(GenericInputBinding::L1) | Bit(GenericInputBinding::R1) |
+											  Bit(GenericInputBinding::Select))))
+			s_menu_cancelled = true;
 		const uint32_t answering = s_answering.fetch_and(down); // the answer let go: no longer taken
 		const bool taken = s_asking.load() || answering != 0;
 		if (!s_asking.load())
@@ -218,6 +266,31 @@ namespace PsxrFlatVr
 			QMetaObject::invokeMethod(qApp, [yes] { Answer(yes); }, Qt::QueuedConnection);
 		}
 		return taken;
+	}
+
+	bool MenuButton(bool pressed)
+	{
+		if (!Active())
+		{
+			s_menu_down = false;
+			return false;
+		}
+		if (pressed)
+		{
+			s_menu_down = true;
+			s_menu_cancelled = false;
+			s_menu_since = NowNs();
+			if (s_pulsing.exchange(false)) // Menu again ends the pulse
+			{
+				++s_pulse_seq;
+				QMetaObject::invokeMethod(qApp, [] { SetStart(false); }, Qt::QueuedConnection);
+			}
+			return true;
+		}
+		if (s_menu_down.exchange(false) && !s_menu_cancelled.load() && !s_asking.load() &&
+			NowNs() - s_menu_since.load() < kMenuTapMaxNs)
+			QMetaObject::invokeMethod(qApp, [] { StartPulse(); }, Qt::QueuedConnection);
+		return true;
 	}
 
 	bool TakesPad()
