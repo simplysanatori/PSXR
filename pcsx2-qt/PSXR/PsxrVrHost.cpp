@@ -424,7 +424,7 @@ public:
 		// and plays as Normal Pitch. Off again: PCSX2's own values back.
 		VR::SettingsStore* store = PsxrDesktop::Store();
 		const std::string global = store->GetString(VR::Keys::kFastForwardAudio, VR::Keys::kFastForwardAudioDefault);
-		const std::string game = PsxrCoreHost::GameKey();
+		const std::string game = s_game; // the running PS2 game's serial, its per-game key
 		const std::string audio =
 			game.empty() ? global : store->GetString(VR::PerGameKey(VR::Keys::kFastForwardAudio, game), global);
 		Host::RunOnCPUThread([this, on, speed, audio] {
@@ -452,7 +452,7 @@ public:
 			}
 			SPU2::CheckForConfigChanges(old);
 			VMManager::SetLimiterMode(on ? LimiterModeType::Turbo : LimiterModeType::Nominal);
-			::Console.WriteLn("PSXR: fast forward %s at %.0f%%, sound %s (volume %u, time stretch %s), frame %llu", on ? "on" : "off",
+			PSXR::Libretro::Log("PSXR: fast forward %s at %.0f%%, sound %s (volume %u, time stretch %s), frame %llu", on ? "on" : "off",
 				EmuConfig.EmulationSpeed.TurboScalar * 100.0f, on ? audio.c_str() : "as set", EmuConfig.SPU2.FastForwardVolume,
 				EmuConfig.SPU2.IsTimeStretchEnabled() ? "on" : "off", static_cast<unsigned long long>(s_frames));
 		});

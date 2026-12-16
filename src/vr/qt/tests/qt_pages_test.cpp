@@ -10,15 +10,19 @@
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QButtonGroup>
 #include <QtWidgets/QCheckBox>
+#include <QtWidgets/QComboBox>
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QPushButton>
 #include <QtWidgets/QSlider>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <string>
 
 #include "vr/controls/controls_page.h"
 #include "vr/shared_menu/menu_host.h"
+#include "vr/shared_menu/menu_rows.h"
 #include "vr/qt/edit_controls_page.h"
 #include "vr/qt/games_folders_page.h"
 #include "vr/qt/settings_page.h"
@@ -250,6 +254,121 @@ int main(int argc, char** argv)
     folders.RemoveFolder("/games/ps1");
     Pump();
     CHECK(folders.Count() == 0);
+  }
+
+  // ---- PSXR next-rows: every shared-menu row with a Qt control, both ways ----
+  // VR to Qt: the menu sets another value (SetSetting, as a beam's click does); the Qt control
+  // follows. Qt to VR: the Qt control moved as a hand would; the VR menu's value follows
+  // (CurrentValue, what BuildModel hands the model).
+  {
+    SharedMenu::HostState host;
+    host.console = Console::PS2;
+    host.refresh_rates = (1u << 0) | (1u << 1) | (1u << 2); // 72, 90 and 120 Hz offered
+    std::vector<SettingsPage*> pages;
+    for (const PageInfo& info : GetPages())
+    {
+      pages.push_back(new SettingsPage(&bridge, info.sections));
+      pages.back()->show();
+    }
+    Pump();
+    const auto shown = [](QWidget* w) -> std::string {
+      if (auto* b = qobject_cast<QCheckBox*>(w))
+        return b->isChecked() ? "on" : "off";
+      if (auto* c = qobject_cast<QComboBox*>(w))
+        return std::to_string(c->currentIndex());
+      if (auto* sl = w ? w->findChild<QSlider*>() : nullptr)
+        return std::to_string(sl->value());
+      if (auto* sl = qobject_cast<QSlider*>(w))
+        return std::to_string(sl->value());
+      return {};
+    };
+    int both = 0;
+    for (const SharedMenu::RowEntry& r : SharedMenu::Rows())
+    {
+      if (r.setting == SettingId::None || r.kind == SharedMenu::Kind::Action)
+        continue;
+      const SettingId id = SharedMenu::SettingOf(r, host.console);
+      SettingsPage* page = nullptr;
+      for (SettingsPage* p : pages)
+        if (p->FindControl(id))
+          page = p;
+      if (!page)
+      {
+        std::printf("no Qt control: %s\n", GetSettingRow(id).label.c_str());
+        CHECK(false);
+        continue;
+      }
+      QWidget* control = page->FindControl(id);
+      QButtonGroup* group = page->FindChoices(id);
+      const auto qt_value = [&] { return group ? std::to_string(group->checkedId()) : shown(control); };
+      // VR to Qt
+      const int vr_before = SharedMenu::CurrentValue(store, host, 0, r.id);
+      const std::string qt_before = qt_value();
+      const int pick = r.kind == SharedMenu::Kind::Slider ? -1 : (vr_before == 0 ? 1 : 0);
+      std::vector<SharedMenu::Event> events;
+      if (r.kind == SharedMenu::Kind::Slider)
+      {
+        // A slider's value as the menu stores it: the far end from where it is.
+        const auto& row = GetSettingRow(id);
+        const double to = std::abs(vr_before - row.minimum) < std::abs(vr_before - row.maximum) ? row.maximum : row.minimum;
+        WriteSetting(store, id, to, Scope::Global, {});
+      }
+      else
+        SharedMenu::SetSetting(store, host, 0, r.id, pick, &events);
+      Pump();
+      const std::string qt_after = qt_value();
+      const bool vr_to_qt = qt_after != qt_before;
+      // Qt to VR (a control the page greys out can't be moved: the VR menu shows that row locked).
+      // The page may have made its controls again on the change: look them up again.
+      control = page->FindControl(id);
+      group = page->FindChoices(id);
+      if (!control)
+      {
+        CHECK(false);
+        continue;
+      }
+      const int vr_mid = SharedMenu::CurrentValue(store, host, 0, r.id);
+      const QList<QAbstractButton*> buttons = group ? group->buttons() : QList<QAbstractButton*>{};
+      const bool greyed = group ? std::none_of(buttons.begin(), buttons.end(),
+                                               [](QAbstractButton* b) { return b->isEnabled(); })
+                                : !control->isEnabled();
+      if (greyed)
+      {
+        CHECK(vr_to_qt);
+        both++;
+        continue;
+      }
+      if (group)
+      {
+        for (QAbstractButton* b : group->buttons())
+          if (!b->isChecked() && b->isVisibleTo(page) && b->isEnabled())
+          {
+            b->click();
+            break;
+          }
+      }
+      else if (auto* b = qobject_cast<QCheckBox*>(control))
+        b->click();
+      else if (auto* c = qobject_cast<QComboBox*>(control))
+      {
+        const int i = c->currentIndex() == 0 ? 1 : 0;
+        c->setCurrentIndex(i);
+        Q_EMIT c->activated(i); // as a hand picks it
+      }
+      else if (auto* sl = control->findChild<QSlider*>() ? control->findChild<QSlider*>() : qobject_cast<QSlider*>(control))
+        sl->setValue(sl->value() == sl->minimum() ? sl->maximum() : sl->minimum());
+      Pump();
+      const int vr_after = SharedMenu::CurrentValue(store, host, 0, r.id);
+      const bool qt_to_vr = vr_after != vr_mid;
+      if (!vr_to_qt || !qt_to_vr)
+        std::printf("both ways: %s: VR to Qt %s (%s -> %s), Qt to VR %s (%d -> %d)\n", GetSettingRow(id).label.c_str(),
+          vr_to_qt ? "ok" : "NO", qt_before.c_str(), qt_after.c_str(), qt_to_vr ? "ok" : "NO", vr_mid, vr_after);
+      CHECK(vr_to_qt && qt_to_vr);
+      both++;
+    }
+    std::printf("%d shared-menu rows checked both ways\n", both);
+    for (SettingsPage* p : pages)
+      delete p;
   }
 
   std::printf("%d checks, %d failed\n", g_checks, g_failed);

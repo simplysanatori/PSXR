@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // PSXR next: the rows PSXR shows in Azahar VR's shared menu (src/vr_shared), one entry each: the
-// setting behind it, what reads it at run time and how it is proven. A row with nothing behind
-// it is not in the table, so it doesn't show; LeftOutRows() is the list for PLAN-2 step 3.
+// setting behind it, what reads it at run time and how it is proven (builds/next-rows-scratch/
+// gates.py: `gates.py all ps1 ps2 psp` runs every row shown on each console by the beam and
+// fails a shown row it has no run for). A row with nothing behind it is not in the table, so it
+// doesn't show; a row the game or mode can't use shows locked with its reason (menu_host.cpp
+// MenuLock). LeftOutRows() lists what isn't in yet and why.
 // The shared menu asks through core_rows.h's host rules, which read Capabilities::host_rows and
 // host_tabs (PSXR's own common/alt_core_types.h): menu_host.cpp sets them for each frame's model.
 

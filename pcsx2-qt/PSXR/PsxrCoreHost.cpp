@@ -237,7 +237,7 @@ private:
 		stream->SetOutputVolume(Volume());
 		resample_at = 0.0;
 		static constexpr const char* kNames[] = {"sped up", "normal pitch", "normal speed", "muted"};
-		::Console.WriteLn("PSXR: fast forward sound %s (%d%%): time stretch %s, tempo %.2f, volume %u",
+		PSXR::Libretro::Log("PSXR: fast forward sound %s (%d%%): time stretch %s, tempo %.2f, volume %u",
 			mode < 0 ? "off" : kNames[std::clamp(mode, 0, 3)], ff_speed.load(), stretch ? "on" : "off",
 			stream->GetNominalTempo(), Volume());
 	}
