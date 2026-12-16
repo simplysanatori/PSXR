@@ -101,3 +101,10 @@ Cheats segment's Install Cheat File uses it, so a host with cheat files of its o
 in the same place; the cheat window beside it stays Azahar's. Without host rules `HostShows` is
 false, so nothing changes for Azahar VR. PSXR: pnach, GameShark and CWCheat files
 (src/vr/mods/cheat_codes.h).
+
+## 0040-product-name-in-memory-texts.patch (frame_xr/mem_watch.h, tests/frame_xr/mem_watch.cpp)
+
+The memory watch's dialog ("Azahar Is Almost Out of Memory", "...so Azahar isn't closed...") takes
+the name from `common/frame_product.h` (`kShortName`), as 0004 does for the menu's texts; its test
+builds the expected texts the same way. Azahar VR needs `kShortName` (0004's
+`patches/azahar-side/frame_product.h.diff`); its texts stay as they were.

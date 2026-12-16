@@ -1,0 +1,48 @@
+--- a/frame_xr/mem_watch.h
++++ b/frame_xr/mem_watch.h
+@@ -37,6 +37,7 @@
+ #include <algorithm>
+ #include <cstdint>
+ #include <string>
++#include "common/frame_product.h" // the product's name in the dialog (kShortName)
+ #include "video_core/custom_textures/preload_budget.h"
+ 
+ namespace FrameXr::MemWatch {
+@@ -240,9 +241,10 @@
+ /// `custom_textures`: they are on and hold enough to matter (TexturesMatter).
+ inline PauseText MakePauseText(std::uint64_t used, std::uint64_t max, bool custom_textures) {
+     PauseText t;
+-    t.title = "Azahar Is Almost Out of Memory";
++    const std::string name = Common::FrameProduct::kShortName; // "Azahar"
++    t.title = name + " Is Almost Out of Memory";
+     t.body = "Using " + UsedOf(used, max) +
+-             ". The game is paused so Azahar isn't closed and your progress stays safe. " +
++             ". The game is paused so " + name + " isn't closed and your progress stays safe. " +
+              (custom_textures ? "Turn off custom textures, then save in the game."
+                               : "Save in the game, then stop it.");
+     if (custom_textures) {
+--- a/tests/frame_xr/mem_watch.cpp
++++ b/tests/frame_xr/mem_watch.cpp
+@@ -187,8 +187,9 @@
+     CHECK(WarnText(used, kMax) == "Running Low on Memory: 7.1 of 8.2 GB");
+     const std::uint64_t used2 = static_cast<std::uint64_t>(7.6 * 1024) * kMiB + kMiB;
+     const PauseText t = MakePauseText(used2, kMax, true);
+-    CHECK(t.title == "Azahar Is Almost Out of Memory");
+-    CHECK(t.body == "Using 7.6 of 8.2 GB. The game is paused so Azahar isn't closed and your "
++    const std::string name = Common::FrameProduct::kShortName; // "Azahar"
++    CHECK(t.title == name + " Is Almost Out of Memory");
++    CHECK(t.body == "Using 7.6 of 8.2 GB. The game is paused so " + name + " isn't closed and your "
+                     "progress stays safe. Turn off custom textures, then save in the game.");
+     CHECK(t.textures == "Turn Off Custom Textures");
+     CHECK(t.resume == "Resume");
+@@ -255,7 +256,8 @@
+     CHECK(TexturesMatter(128 * kMiB, 600 * kMiB));
+     // The dialog's advice follows (MakePauseText's flag is TexturesMatter's answer)
+     CHECK(MakePauseText(4000 * kMiB, kSmall, false).body ==
+-          "Using 3.9 of 4.3 GB. The game is paused so Azahar isn't closed and your progress "
+-          "stays safe. Save in the game, then stop it.");
++          "Using 3.9 of 4.3 GB. The game is paused so " +
++              std::string(Common::FrameProduct::kShortName) +
++              " isn't closed and your progress stays safe. Save in the game, then stop it.");
+     CHECK(MakePauseText(4000 * kMiB, kSmall, false).textures.empty());
+ }

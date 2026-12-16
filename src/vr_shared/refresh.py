@@ -63,7 +63,11 @@ EXTRA_SOURCES = ["frame_xr/menu/gba_drawing.cpp", "frame_xr/menu/cover_art.cpp",
                  # PSXR next-picture: Black Frame Insertion's scheduler (session.cpp; std only).
                  "frame_xr/motion_clarity.h",
                  # PSXR next-files: the cheat keyboard and Add Cheat's boxes.
-                 "frame_xr/menu/swkbd_view.cpp", "frame_xr/menu/cheat_entry.cpp"]
+                 "frame_xr/menu/swkbd_view.cpp", "frame_xr/menu/cheat_entry.cpp",
+                 # PSXR next-memory: the memory watch's rules and texts (pcsx2-qt/PSXR/frame_memwarn's
+                 # thread reads the launcher's scope with them), its test (Catch2's macros from
+                 # src/vr/tests/catch2), and the save states' memory held for a moment (std only).
+                 "frame_xr/mem_watch.h", "tests/frame_xr/mem_watch.cpp", "common/transient_memory.h"]
 # The host's own versions (they name a host's consoles, product and settings; Azahar's log, its
 # Windows strings and its art folder). Not copied, and their own includes not followed.
 HOST_HEADERS = {
@@ -81,6 +85,9 @@ HOST_HEADERS = {
     "common/settings.h",
     # PSXR next-picture: what cpu_affinity.cpp reads of Azahar's test switches (the environment).
     "common/frame_test_switches.h",
+    # PSXR next-memory: what mem_watch.h reads (the cgroup files, the GB texts): PSXR's port of
+    # Azahar's preload budget (src/vr/mods/preload_budget.h) under Azahar's namespace.
+    "video_core/custom_textures/preload_budget.h",
 }
 # What this tool writes besides the copies.
 OWN_FILES = {"MANIFEST", "PATCHES.md", "README.md", "refresh.py", "check_manifest.cmake",
