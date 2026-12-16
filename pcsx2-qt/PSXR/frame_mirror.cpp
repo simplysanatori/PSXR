@@ -1195,12 +1195,13 @@ void FrameMirror::ListInput(const FrameXr::HomePanelEvent& e) {
     if (!tree->hasFocus()) {
         tree->setFocus(Qt::OtherFocusReason);
     }
-    // PSXR: a row's name from PCSX2's Title column (the table's cells are its columns).
-    const auto title = [tree](const QModelIndex& index) {
-        const QModelIndex t = qobject_cast<QTableView*>(tree) ? index.siblingAtColumn(kTitleColumn)
-                                                              : index;
-        return t.data().toString().simplified();
+    // PSXR: a row's name from PCSX2's Title column (the table's cells are its columns, the
+    // grid shows the Cover column of the same model).
+    const auto title = [](const QModelIndex& index) {
+        return index.siblingAtColumn(kTitleColumn).data().toString().simplified();
     };
+    auto* grid = qobject_cast<QListView*>(tree);
+    const int column = grid ? grid->modelColumn() : kTitleColumn;
     // PSXR: PCSX2 starts the selected game, and its list can have a current row that is not
     // selected (nothing highlighted): that is Azahar's nothing highlighted yet too.
     const QModelIndex current = tree->currentIndex();
@@ -1212,7 +1213,6 @@ void FrameMirror::ListInput(const FrameXr::HomePanelEvent& e) {
         // PSXR: PCSX2's list is flat (Azahar's tree has folders).
         const QAbstractItemModel* model = tree->model();
         if (model && model->rowCount() > 0) {
-            const int column = qobject_cast<QTableView*>(tree) ? kTitleColumn : 0;
             const QModelIndex first = model->index(current.isValid() ? current.row() : 0, column);
             tree->setCurrentIndex(first);
             tree->selectionModel()->select(
@@ -1221,6 +1221,21 @@ void FrameMirror::ListInput(const FrameXr::HomePanelEvent& e) {
         }
         LOG_INFO(Frontend, "xr: game list: highlight on \"{}\"",
                  title(tree->currentIndex()).toStdString());
+        MarkDirty();
+        return;
+    }
+    if (grid && !start) {
+        // PSXR: in PCSX2's grid of covers a step is the game before or after (Up and Down there
+        // move by a row of covers).
+        const QAbstractItemModel* model = tree->model();
+        const int row = std::clamp(current.row() + e.step, 0, model->rowCount() - 1);
+        const QModelIndex next = model->index(row, column);
+        tree->setCurrentIndex(next);
+        tree->selectionModel()->select(
+            next, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        tree->scrollTo(next);
+        LOG_INFO(Frontend, "xr: game list: {} to \"{}\"", e.step < 0 ? "up" : "down",
+                 title(next).toStdString());
         MarkDirty();
         return;
     }
@@ -1283,12 +1298,13 @@ void FrameMirror::LogLayout(const QRect& canvas) {
     // PSXR: PCSX2's list, its rows by their Title cell (Azahar's tree had folders).
     if (QAbstractItemView* tree = GameListTree(); tree && tree->isVisible() && tree->model()) {
         const auto* model = tree->model();
-        const int column = qobject_cast<QTableView*>(tree) ? kTitleColumn : 0;
+        auto* grid = qobject_cast<QListView*>(tree);
+        const int column = grid ? grid->modelColumn() : kTitleColumn;
         for (int r = 0; r < model->rowCount(); r++) {
             const QModelIndex index = model->index(r, column);
             const QRect v = tree->visualRect(index);
             if (!v.isEmpty()) {
-                add("game list", index.data().toString().simplified(),
+                add("game list", index.siblingAtColumn(kTitleColumn).data().toString().simplified(),
                     QRect(tree->viewport()->mapToGlobal(v.topLeft()), v.size()), true);
             }
         }
