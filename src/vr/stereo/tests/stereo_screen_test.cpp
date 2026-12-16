@@ -14,6 +14,7 @@
 #include "vr/menu/menu_settings.h"
 #include "vr/menu/menu_settings_3d.h"
 #include "vr/settings_keys.h"
+#include "vr/stereo/immersive_resolution.h"
 #include "vr/stereo/stereo_screen.h"
 
 namespace {
@@ -464,6 +465,96 @@ void Separation() {
 
 } // namespace
 
+// PSXR picture: Internal Resolution per console, two steps more in Immersive (Azahar VR's
+// AdjustResolution: capped at 8x, never under the setting; none on Android), back when it stops,
+// Dynamic Resolution's drop never under the setting.
+void InternalResolution() {
+    g_name = "Internal Resolution and Immersive";
+    CHECK(ImmersiveResolution(1, false, false) == 1);
+    CHECK(ImmersiveResolution(1, true, false) == 3);
+    CHECK(ImmersiveResolution(4, true, false) == 6);
+    CHECK(ImmersiveResolution(7, true, false) == 8);  // capped at 8x
+    CHECK(ImmersiveResolution(8, true, false) == 8);
+    CHECK(ImmersiveResolution(12, true, false) == 12); // never under the setting
+    CHECK(ImmersiveResolution(3, true, true) == 3);    // Azahar's Quest build: no steps
+    CHECK(InternalResolutionOption("PSP", 3).second == "1440x816");
+    CHECK(InternalResolutionOption("PS2", 2).second == "2x");
+    CHECK(InternalResolutionOption("PS1", 4).first == "psxr_ps1_resolution_scale");
+
+    // PSP: the default 3x, 5x in Immersive, the game's own value over the global one.
+    {
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        const std::string ff3 = "NPUH10125";
+        StereoScreen s(store, ff3, "PSP");
+        FakeCore core = FakeCore::Psp();
+        core.options["ppsspp_internal_resolution"] = {"480x272", "960x544", "1440x816",
+                                                      "1920x1088", "2400x1360", "2880x1632"};
+        std::map<std::string, std::string> start;
+        s.AddStartOptions(&start);
+        CHECK(start["ppsspp_internal_resolution"] == "1440x816");
+        s.Attach(core.Access());
+        CHECK(core.values["ppsspp_internal_resolution"] == "1440x816");
+        store.Set(UI::PerGameKey(Keys::kImmersiveMode, ff3), true);
+        // Immersive Mode on but the core hasn't said the game has it: as it was.
+        CHECK(core.values["ppsspp_internal_resolution"] == "1440x816");
+        core.read_back["psxr_psp_immersive_ok"] = "true";
+        s.Poll();
+        CHECK(core.values["psxr_psp_vr"] == "immersive");
+        CHECK(core.values["ppsspp_internal_resolution"] == "2400x1360");
+        store.Set(UI::PerGameKey(Keys::kInternalResolutionPsp, ff3), static_cast<int64_t>(1));
+        CHECK(core.values["ppsspp_internal_resolution"] == "1440x816"); // 1x + 2
+        store.Set(UI::PerGameKey(Keys::kImmersiveMode, ff3), false);
+        CHECK(core.values["psxr_psp_vr"] != "immersive");
+        CHECK(core.values["ppsspp_internal_resolution"] == "480x272"); // back to the setting
+        s.Attach(StereoScreen::CoreAccess{});
+    }
+    // PS1: the global value, Dynamic Resolution's drop only takes Immersive's steps off.
+    {
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        StereoScreen s(store, kCrash, "PS1");
+        FakeCore core = FakeCore::Ps1();
+        core.options["psxr_ps1_resolution_scale"] = Steps(1, 1); // listed: the option exists
+        core.read_back["psxr_ps1_immersive_ok"] = "true";
+        int drop = 0;
+        std::vector<int> took;
+        s.SetResolutionDrop([&drop] { return drop; }, [&took](int scale) { took.push_back(scale); });
+        s.Attach(core.Access());
+        CHECK(core.values["psxr_ps1_resolution_scale"] == "4");
+        store.Set(Keys::kInternalResolutionPs1, static_cast<int64_t>(2));
+        CHECK(core.values["psxr_ps1_resolution_scale"] == "2");
+        CHECK(s.Toggle() == StereoScreen::Result::On);
+        CHECK(core.values["psxr_ps1_resolution_scale"] == "4");
+        drop = 1;
+        s.ResolutionDropChanged();
+        CHECK(core.values["psxr_ps1_resolution_scale"] == "3");
+        drop = 5;
+        s.ResolutionDropChanged();
+        CHECK(core.values["psxr_ps1_resolution_scale"] == "2"); // the floor is the setting
+        CHECK(s.ResolutionScale(true) == 2);
+        CHECK(took.size() >= 4 && took.back() == 2);
+        s.Attach(StereoScreen::CoreAccess{});
+    }
+    // PS2 (pcsx2-qt's native GS takes armsx2_upscale): 2x, 4x in Immersive.
+    {
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        StereoScreen s(store, kDq8, "PS2");
+        FakeCore core = FakeCore::Ps2Depth();
+        core.options["armsx2_immersive"] = {"disabled", "enabled"};
+        core.options["armsx2_upscale"] = {"1x", "2x", "3x", "4x", "5x", "6x", "7x", "8x"};
+        core.read_back["armsx2_immersive_ok"] = "true";
+        s.Attach(core.Access());
+        CHECK(core.values["armsx2_upscale"] == "2x");
+        CHECK(s.Toggle() == StereoScreen::Result::On);
+        CHECK(core.values["armsx2_upscale"] == "4x");
+        CHECK(s.Toggle() == StereoScreen::Result::Off);
+        CHECK(core.values["armsx2_upscale"] == "2x");
+        s.Attach(StereoScreen::CoreAccess{});
+    }
+}
+
 int main() {
     DefaultOn();
     OldSwitchRead();
@@ -473,6 +564,7 @@ int main() {
     CapsAndRows();
     ZBufferSink();
     Separation();
+    InternalResolution();
     std::printf("%s\n", g_failed ? "FAILED" : "all passed");
     return g_failed ? 1 : 0;
 }

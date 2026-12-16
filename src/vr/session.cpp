@@ -74,6 +74,7 @@ const char* StateName(XrSessionState s) {
 struct Quad {
     XrSwapchain swapchain = XR_NULL_HANDLE;
     XrRect2Di image_rect{};
+    uint32_t array_index = 0;
     XrPosef pose{};
     XrExtent2Df size{};
     XrEyeVisibility eye = XR_EYE_VISIBILITY_BOTH;
@@ -87,7 +88,7 @@ XrCompositionLayerQuad MakeQuad(XrSpace space, const Quad& q) {
     layer.eyeVisibility = q.eye;
     layer.subImage.swapchain = q.swapchain;
     layer.subImage.imageRect = q.image_rect;
-    layer.subImage.imageArrayIndex = 0;
+    layer.subImage.imageArrayIndex = q.array_index;
     layer.pose = q.pose;
     layer.size = q.size;
     return layer;
@@ -115,7 +116,7 @@ XrCompositionLayerCylinderKHR MakeCylinder(XrSpace space, const Quad& q, float r
     layer.eyeVisibility = q.eye;
     layer.subImage.swapchain = q.swapchain;
     layer.subImage.imageRect = q.image_rect;
-    layer.subImage.imageArrayIndex = 0;
+    layer.subImage.imageArrayIndex = q.array_index;
     layer.pose = c.pose;
     layer.radius = c.radius;
     layer.centralAngle = c.central_angle;
@@ -566,8 +567,11 @@ bool Runtime::WantsFrames() const {
 
 // The core's thread. Never two swapchains changed at once: the old one waits for its held image,
 // and goes only once the new one has a picture on view (Azahar's flash3 rule).
-bool Runtime::EnsureSwapchain(uint32_t width, uint32_t height) {
-    if (chain.handle && chain.width >= width && chain.height >= height) {
+bool Runtime::EnsureSwapchain(uint32_t width, uint32_t height, uint32_t layers) {
+    // PSXR picture-fix: a stereo picture an eye a layer (Immersive's eyes at up to the largest
+    // image the runtime makes, not half of it); a change of layers makes a new swapchain.
+    const bool same_layers = chain.layers == layers;
+    if (chain.handle && same_layers && chain.width >= width && chain.height >= height) {
         return true;
     }
     // Frame lesson: no swapchain changes unless the session is FOCUSED (SteamVR on the Frame
@@ -577,8 +581,8 @@ bool Runtime::EnsureSwapchain(uint32_t width, uint32_t height) {
         return true; // the picture is scaled into the one there is
     }
     // Grow only, rounded: PS2 games change their resolution often.
-    width = std::min(RoundUp(std::max(width, chain.width), 64), max_width);
-    height = std::min(RoundUp(std::max(height, chain.height), 64), max_height);
+    width = std::min(RoundUp(std::max(width, same_layers ? chain.width : 0u), 64), max_width);
+    height = std::min(RoundUp(std::max(height, same_layers ? chain.height : 0u), 64), max_height);
     auto& xr = Xr();
     XrSwapchain made = XR_NULL_HANDLE;
     XrSwapchainCreateInfo ci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
@@ -589,11 +593,11 @@ bool Runtime::EnsureSwapchain(uint32_t width, uint32_t height) {
     ci.width = width;
     ci.height = height;
     ci.faceCount = 1;
-    ci.arraySize = 1;
+    ci.arraySize = layers;
     ci.mipCount = 1; // SteamVR on the Frame allocates level 0 only
     const XrResult r = queue_lock.With([&] { return xr.xrCreateSwapchain(session, &ci, &made); });
     if (XR_FAILED(r)) {
-        VR_LOG_ERROR("xr: xrCreateSwapchain %ux%u: %s", width, height, ResultName(r));
+        VR_LOG_ERROR("xr: xrCreateSwapchain %ux%u, %u layer(s): %s", width, height, layers, ResultName(r));
         return chain.handle != XR_NULL_HANDLE;
     }
     uint32_t count = 0;
@@ -605,10 +609,11 @@ bool Runtime::EnsureSwapchain(uint32_t width, uint32_t height) {
     fresh.handle = made;
     fresh.width = width;
     fresh.height = height;
+    fresh.layers = layers;
     for (const auto& image : images) {
         fresh.images.push_back(image.image);
     }
-    presenter.AddTargets(fresh.images, swapchain_format, width, height);
+    presenter.AddTargets(fresh.images, swapchain_format, width, height, layers);
     {
         std::scoped_lock lock{screens_mutex};
         if (old_chain.handle) {
@@ -624,7 +629,8 @@ bool Runtime::EnsureSwapchain(uint32_t width, uint32_t height) {
         }
         chain = std::move(fresh);
     }
-    VR_LOG_INFO("xr: screen swapchain %ux%u, %u images%s", width, height, count,
+    VR_LOG_INFO("xr: screen swapchain %ux%u%s, %u images%s", width, height,
+                layers == 2 ? " an eye, 2 layers" : "", count,
                 old_chain.handle ? " (the one before stays on view until it has a picture)" : "");
     return true;
 }
@@ -708,7 +714,7 @@ bool Runtime::PresentFrame(const CoreFrame& frame) {
     const bool stereo = frame.stereo && !right.Empty();
     const uint32_t eye_w = std::max(left.width, stereo ? right.width : 0u);
     const uint32_t eye_h = std::max(left.height, stereo ? right.height : 0u);
-    if (!EnsureSwapchain(eye_w, stereo ? eye_h * 2 : eye_h)) {
+    if (!EnsureSwapchain(eye_w, eye_h, stereo ? 2u : 1u)) {
         s_dropped++;
         return false;
     }
@@ -740,9 +746,10 @@ bool Runtime::PresentFrame(const CoreFrame& frame) {
     chain.acquired = false;
     chain.waited = true;
 
-    // Mono: the whole image. Stereo: the left eye on top, the right eye below.
+    // Mono: the whole image (layer 0). Stereo: an eye a layer, or in a swapchain of one layer (made
+    // before, kept while the session isn't FOCUSED) the left eye on top, the right eye below.
     ScreenPresenter::Region regions[2];
-    if (stereo) {
+    if (stereo && chain.layers == 1) {
         regions[0] = {0.0f, 0.0f, 1.0f, 0.5f};
         regions[1] = {0.0f, 0.5f, 1.0f, 0.5f};
     }
@@ -1053,8 +1060,10 @@ void Runtime::FrameLoop() {
                 for (int e = 0; e < eyes; e++) {
                     Quad q;
                     q.swapchain = c->handle;
-                    const int32_t h = static_cast<int32_t>(c->stereo ? c->height / 2 : c->height);
-                    q.image_rect = {{0, e * h}, {static_cast<int32_t>(c->width), h}};
+                    const bool stacked = c->stereo && c->layers == 1;
+                    const int32_t h = static_cast<int32_t>(stacked ? c->height / 2 : c->height);
+                    q.image_rect = {{0, stacked ? e * h : 0}, {static_cast<int32_t>(c->width), h}};
+                    q.array_index = c->stereo && c->layers == 2 ? static_cast<uint32_t>(e) : 0u;
                     q.pose = place.pose;
                     q.size = place.size;
                     q.eye = !c->stereo ? XR_EYE_VISIBILITY_BOTH
@@ -1169,12 +1178,13 @@ void Runtime::FrameLoop() {
 
 void Runtime::LogSummary(double seconds) {
     uint32_t w = 0, h = 0;
-    bool stereo = false;
+    bool stereo = false, layered = false;
     {
         std::scoped_lock lock{screens_mutex};
         w = chain.width;
         h = chain.height;
         stereo = chain.stereo;
+        layered = chain.layers == 2;
     }
     const int64_t p = period_ns.load();
     VR_LOG_INFO("xr: %.1fs %s at %.0f Hz: %u frames (%u with the screen, %u layers), %u drawn, "
@@ -1183,7 +1193,7 @@ void Runtime::LogSummary(double seconds) {
                 seconds, StateName(state.load()), p > 0 ? 1e9 / p : 0.0, s_frames.exchange(0),
                 s_shown.exchange(0), s_layers.exchange(0), s_draws.exchange(0),
                 s_releases.exchange(0), s_timeouts.exchange(0), s_dropped.exchange(0),
-                s_unfinished.exchange(0), w, h, stereo ? "stereo" : "mono",
+                s_unfinished.exchange(0), w, h, stereo ? (layered ? "stereo, an eye a layer" : "stereo") : "mono",
                 queue_lock.TakeMaxWaitUs() / 1000.0);
     VR_LOG_INFO("xr: XR thread %.1fs: %s", seconds, frame_times.TakeLine().c_str());
     if (const std::string line = pose_lead.TakeLine(p); !line.empty()) {
@@ -1299,7 +1309,9 @@ void Runtime::MakeProjection(const Chain& c) {
     for (int i = 0; i < 4; i++) {
         mean[i] = 0.5f * (c.view[0].fov_tan[i] + c.view[1].fov_tan[i]);
     }
-    const int32_t h = static_cast<int32_t>(c.stereo ? c.height / 2 : c.height);
+    // An eye a layer (a stereo picture), or stacked in one; a mono picture both eyes see whole.
+    const bool stacked = c.stereo && c.layers == 1;
+    const int32_t h = static_cast<int32_t>(stacked ? c.height / 2 : c.height);
     for (int e = 0; e < 2; e++) {
         const CoreFrame::EyeView& v = c.view[e];
         const float* t = c.one_picture ? mean : v.fov_tan;
@@ -1313,8 +1325,8 @@ void Runtime::MakeProjection(const Chain& c) {
         pv.fov.angleUp = std::atan(t[2]);
         pv.fov.angleDown = -std::atan(t[3]);
         pv.subImage.swapchain = c.handle;
-        pv.subImage.imageRect = {{0, c.stereo ? e * h : 0}, {static_cast<int32_t>(c.width), h}};
-        pv.subImage.imageArrayIndex = 0;
+        pv.subImage.imageRect = {{0, stacked ? e * h : 0}, {static_cast<int32_t>(c.width), h}};
+        pv.subImage.imageArrayIndex = c.stereo && c.layers == 2 ? static_cast<uint32_t>(e) : 0u;
     }
     projection = {XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     projection.space = local_space;

@@ -9,6 +9,9 @@
 //   PSP (PPSSPP):      psxr_psp_vr = disabled | stereo | immersive
 //   every core:        psxr_depth = enabled while Z-Buffer 3D is chosen (the host makes the eyes:
 //                      vr/stereo/depth_shift_pass.h, settings through ZBufferSink)
+//   Internal Resolution (PSXR picture): psxr_ps1_resolution_scale, ppsspp_internal_resolution,
+//   armsx2_upscale, from the console's VR/internal_resolution_* key, two steps more in Immersive
+//   (vr/stereo/immersive_resolution.h), less Dynamic Resolution's drop (never under the setting).
 //   Geometry 3D's tuning, where the core has the option: <prefix>_stereo_separation (0..200 % of
 //   the core's default, 3D Depth x 2, held by IPD / screen width), _stereo_convergence
 //   (-100..100), _hud_depth (-50..50), _3d_fov (100..160), _dominant_eye (both | left | right).
@@ -85,6 +88,15 @@ public:
     void SetZBufferSink(std::function<void(const ZBufferSettings&)> sink);
     /// IPD / screen width (Runtime::MaxShift): Geometry 3D's separation is held by it.
     void SetMaxShift(std::function<float()> max_shift);
+    /// Dynamic Resolution (the display lane's): `drop` is how many steps under the ceiling (the
+    /// setting, two more in Immersive) to draw at, never under the setting; `took_effect` hears the
+    /// multiplier each time a new one went to the core. Call ResolutionDropChanged when `drop`'s
+    /// answer changes.
+    void SetResolutionDrop(std::function<int()> drop, std::function<void(int scale)> took_effect);
+    void ResolutionDropChanged();
+    /// The Internal Resolution multiplier the core is told to draw at now (setting, Immersive's
+    /// steps, the drop).
+    int ResolutionScale(bool immersive) const;
     /// The core's thread, once a frame: a read-back or the screen's limit changed, the options
     /// follow.
     void Poll();
@@ -102,6 +114,7 @@ public:
 private:
     void Apply();
     void MigrateOldSwitch();
+    int ScaleFor(bool immersive) const; ///< ResolutionScale, `mutex` held
     int Number(const char* key, int fallback) const;
     std::string Snap(const std::string& key, int value) const;
     bool CoreHas(const std::string& key, const std::string& value) const;
@@ -117,6 +130,8 @@ private:
     CoreAccess core;
     std::function<void(const ZBufferSettings&)> zbuffer_sink;
     std::function<float()> max_shift_fn;
+    std::function<int()> drop_fn;
+    std::function<void(int)> took_effect_fn;
     std::map<std::string, std::string> sent;
     std::string last_read_back;
     float last_max_shift = -1.0f;

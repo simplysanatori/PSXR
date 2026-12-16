@@ -194,6 +194,8 @@ const std::map<std::string, std::vector<std::string>>& OptionValues()
 		v["armsx2_dominant_eye"] = {"both", "left", "right"};
 		v["armsx2_immersive"] = {"disabled", "enabled"}; // PSXR Immersive (pcsx2/VR/PSXRImmersive.h)
 		v["psxr_depth"] = {"disabled", "enabled"};       // Z-Buffer 3D: the GS keeps the shown frame's depth
+		for (int i = 1; i <= 8; i++)                     // PSXR picture: Internal Resolution in the headset
+			v["armsx2_upscale"].push_back(std::to_string(i) + "x");
 		return v;
 	}();
 	return values;
@@ -235,6 +237,13 @@ void AdjustConfig(Pcsx2Config& config)
 	else if (three_d && flat && flat_3d == Keys::kFlat3DHalfSideBySide)
 		mode = GSStereoMode::HalfSideBySide;
 	gs.StereoMode = mode;
+	// PSXR picture: in the headset the GS draws at the VR menu's Internal Resolution (two steps more in
+	// Immersive: StereoScreen sends armsx2_upscale); Flat keeps PCSX2's own.
+	if (gs_mode == Mode::Vr)
+	{
+		if (const std::string u = Option("armsx2_upscale"); !u.empty())
+			gs.UpscaleMultiplier = static_cast<float>(std::clamp(std::atoi(u.c_str()), 1, 8));
+	}
 	// The headset's and the presenter's eyes are taken in order (VKLibretro's frame says which is
 	// which, the presenter swaps them itself); Swap Eyes is the GS's only without a presenter.
 	gs.StereoSwapEyes = flat && swap && s_gs_mode.load() == Mode::FlatDirect;

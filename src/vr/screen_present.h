@@ -39,14 +39,17 @@ public:
     void Shutdown();
 
     /// The images of a target swapchain (views and framebuffers are made for them); `format` is the
-    /// swapchain's. Forget drops what was made for them (the swapchain is going).
+    /// swapchain's, `layers` its array size (1, or 2: an eye a layer). Forget drops what was made for
+    /// them (the swapchain is going).
     bool AddTargets(const std::vector<VkImage>& images, VkFormat format, uint32_t width,
-                    uint32_t height);
+                    uint32_t height, uint32_t layers = 1);
     void ForgetTargets(const std::vector<VkImage>& images);
 
     /// Draws `frame` into `target` (an image given to AddTargets, in COLOR_ATTACHMENT_OPTIMAL as
     /// OpenXR hands them out, and left so): the left (or only) eye into `regions[0]`, the right
-    /// eye into `regions[1]` when `stereo`. Submits; Wait() before the image is released.
+    /// eye into `regions[1]` when `stereo`. A target of two layers takes each eye whole into its own
+    /// layer instead (the regions are not used; a mono picture: layer 0). Submits; Wait() before the
+    /// image is released.
     bool Draw(const CoreFrame& frame, VkImage target, const Region regions[2], bool stereo);
     /// Waits for the last Draw's GPU work (the release thread). True when it finished.
     bool Wait(uint64_t timeout_ns = 2'000'000'000ull);
@@ -55,11 +58,13 @@ public:
 
 private:
     struct Target {
-        VkImageView view = VK_NULL_HANDLE;
-        VkFramebuffer framebuffer = VK_NULL_HANDLE;
+        VkImageView view[2] = {};               ///< one a layer
+        VkFramebuffer framebuffer[2] = {};
         VkFormat format = VK_FORMAT_UNDEFINED;
         uint32_t width = 0, height = 0;
+        uint32_t layers = 1;
     };
+    void DestroyTarget(Target& t);
     struct Fns;
 
     VkRenderPass RenderPassFor(VkFormat format);
