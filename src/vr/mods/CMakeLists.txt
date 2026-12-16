@@ -21,3 +21,34 @@ target_link_libraries(psxr-disc-patch PRIVATE psxr_vr_disc_patch)
 add_executable(disc_patch_test "${CMAKE_CURRENT_SOURCE_DIR}/../tests/disc_patch_test.cpp")
 target_link_libraries(disc_patch_test PRIVATE psxr_vr_disc_patch ZLIB::ZLIB)
 add_test(NAME disc_patch COMMAND disc_patch_test)
+
+# The service's backend: HTTPS (libcurl on the desktop and the Frame, HttpsURLConnection through
+# JNI on Android), archives (libarchive: zip, 7z, rar), the catalogue, the cheat index and cheat
+# files, texture packs.
+if(ANDROID)
+	set(PSXR_MODS_HTTP http_android.cpp)
+else()
+	find_package(CURL REQUIRED)
+	set(PSXR_MODS_HTTP http_curl.cpp)
+endif()
+find_package(LibArchive REQUIRED)
+add_library(psxr_vr_mods_backend STATIC
+	mods_util.cpp
+	${PSXR_MODS_HTTP}
+	archive.cpp
+	catalog.cpp
+	cheat_db.cpp
+	textures.cpp)
+target_include_directories(psxr_vr_mods_backend PUBLIC "${PSXR_ROOT}/src")
+target_include_directories(psxr_vr_mods_backend PRIVATE "${PSXR_ROOT}/3rdparty/rapidjson/include")
+target_compile_features(psxr_vr_mods_backend PUBLIC cxx_std_20)
+target_link_libraries(psxr_vr_mods_backend PUBLIC psxr_vr_disc_patch psxr_vr_log Threads::Threads
+	PRIVATE LibArchive::LibArchive ZLIB::ZLIB)
+if(ANDROID)
+	target_link_libraries(psxr_vr_mods_backend PRIVATE log)
+else()
+	target_link_libraries(psxr_vr_mods_backend PRIVATE CURL::libcurl)
+endif()
+if(NOT MSVC)
+	target_compile_options(psxr_vr_mods_backend PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+endif()
