@@ -190,6 +190,12 @@ public:
   void SetFastForwardSpeed(int percent) override; // PSXR next-rows
   int FastForwardSpeed() const { return ff_speed; }
   VR::GameSecond LastSecond() const override { return game_meter.Last(); } // PSXR next-rows
+  bool PadModeLocked() const override { return ReadBack("psxr_ps1_pad_mode").ends_with("_locked"); }
+  int PadAnalog() const override
+  {
+    const std::string mode = ReadBack("psxr_ps1_pad_mode");
+    return mode.empty() ? -1 : mode.starts_with("analog") ? 1 : 0;
+  }
   /// Frames left of the Analog press (CoreCommand::Analog), for input_state.
   unsigned AnalogFrames() const { return analog_frames; }
   /// PSXR qt-cores: the frontend's, inside audio_sample(_batch) (RunHooks::audio).

@@ -420,7 +420,7 @@ int main() {
         CHECK(one({Id::Slot, 3}, SM::Action::LoadSlot, 3));
         panel.ClickForTest(host, {Id::TabButton, static_cast<int>(Menu::Tab::Games)});
         CHECK(panel.View().tab == Menu::Tab::Games);
-        // Settings, Console: PS2's Analog (PSXR's Window took its Main tile), nothing on PS1/PSP.
+        // Settings, Console: PS1's and PS2's Analog (PSXR's Window took its Main tile), nothing on PSP.
         CHECK(one({Id::HostConsoleButton}, SM::Action::ConsoleButton));
         SM::HostState held = host; // the game holds the pad's mode: locked, a click does nothing
         held.pad_mode_locked = true;
@@ -435,7 +435,7 @@ int main() {
         };
         CHECK(console_rows(UI::Console::PS2) == std::vector<Id>{Id::HostConsoleButton});
         CHECK(Menu::LabelFor(Id::HostConsoleButton) == "Analog");
-        CHECK(console_rows(UI::Console::PS1).empty());
+        CHECK(console_rows(UI::Console::PS1) == std::vector<Id>{Id::HostConsoleButton});
         CHECK(console_rows(UI::Console::PSP).empty());
         CHECK(Menu::LabelFor(Id::HostConsoleButton).empty());
     }

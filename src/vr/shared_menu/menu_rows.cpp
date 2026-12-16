@@ -64,9 +64,10 @@ const std::vector<RowEntry> kRows = {
     {Id::ControllersInFront, SettingId::ControllersInFront, Kind::Choice,
      "VR/controllers_in_front (the window lane draws the controllers)", kWindowLane},
     // Settings, Console: the console's own button (PLAN-2: PSXR's Window took its Main tile).
-    // PS2 only: PCSX2 takes PAD_ANALOG; PS1's core reads no Analog id, the PSP has no Home here.
+    // PS1 and PS2; the PSP has no Home here.
     {Id::HostConsoleButton, SettingId::None, Kind::Action,
-     "vr_shell.cpp Analog (CoreCommand::Analog -> PsxrVrHost Pad::SetControllerState PAD_ANALOG)",
+     "vr_shell.cpp Analog (CoreCommand::Analog -> PsxrVrHost Pad::SetControllerState PAD_ANALOG; PS1: "
+     "input id PSXR_DEVICE_ID_JOYPAD_ANALOG)",
      "gate rows-ps2: beam, PCSX2's OSD 'Analog light is now on/off'"},
     // Stats tab: the 17 stats under these rows are stats_source.cpp's (vr_shell.cpp FillStats).
     {Id::ShowStats, SettingId::ShowStats, Kind::Switch,
@@ -140,9 +141,7 @@ const std::vector<LeftOut> kLeftOut = {
      "the 3DS's buttons); PSXR has one page. The picture is in (controls_page GetPadPicture)"},
     {"Controls tab: Face Buttons", "PSXR's is Quest and XR Elite only (the Frame's four are one "
      "diamond): Azahar's PcFaceButtons, not run here (xrmock is the Frame's controllers)"},
-    {"Settings, Console: Analog on PS1, Home on PSP",
-     "PS1's core reads no Analog id (psxr-libretro button_map), the PSP core has no Home input; "
-     "PS2's Analog is in"},
+    {"Settings, Console: Home on PSP", "the PSP core has no Home input"},
     {"Position tab: Distance, Window Scale",
      "Distance has no Azahar row; Window Scale is the window lane's (not landed)"},
     {"Stats tab: GPU (Azahar's own GPU time)",

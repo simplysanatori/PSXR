@@ -341,8 +341,8 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     for (const RowEntry& r : Rows()) {
         bool shown = false;
         const auto i = static_cast<std::size_t>(r.id);
-        if (r.id == Id::HostConsoleButton) { // PS2's Analog: PCSX2 takes PAD_ANALOG
-            shown = playing && host.console == UI::Console::PS2;
+        if (r.id == Id::HostConsoleButton) { // the DualShock's Analog
+            shown = playing && host.console != UI::Console::PSP;
             m.locked[i] = host.pad_mode_locked ? MenuLock(UI::Lock::PadModeLocked) : Menu::Lock::None;
         } else if (r.setting == SettingId::None) {
             shown = r.id == Id::ResetPosition ||
@@ -363,7 +363,7 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     ShowTab(m.core, Menu::Tab::Main, playing);
     ShowTab(m.core, Menu::Tab::Settings, true);
     ShowTab(m.core, Menu::Tab::Position, true);
-    SetConsoleButton(playing && host.console == UI::Console::PS2 ? kAnalogButton : "");
+    SetConsoleButton(playing && host.console != UI::Console::PSP ? kAnalogButton : "");
     ShowTab(m.core, Menu::Tab::Controls, true);
     // The Controls tab's picture: the running game's controller (menu_panel.cpp SetPadDiagram).
     m.controls_page = 0;

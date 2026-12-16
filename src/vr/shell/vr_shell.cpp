@@ -261,6 +261,7 @@ struct VrShell::State {
     ScreenShown screen_seen;
     std::string console;
     bool had_input = false;
+    int analog_from = -1; ///< the pad's mode when Analog was pressed, until it changes
 
     bool paused_by_menu = false;
     bool fresh = false; ///< the next picture shown is the first since the menu opened
@@ -422,7 +423,7 @@ struct VrShell::State {
             VR_LOG_WARNING("shell: analog: no PS1 or PS2 game runs");
             return;
         }
-        // libretro_frontend.h: PSXR_DEVICE_ID_JOYPAD_ANALOG, which no core reads yet.
+        analog_from = core ? core->PadAnalog() : -1; // the toast comes once the mode has changed
         Request(CoreCommand::Analog);
     }
 
@@ -1217,6 +1218,17 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
         st.profile = ProfileOf(in.profile);
         st.filter.SetConfig(st.PadConfigFor());
         st.FillHost(st.IsOpen());
+    }
+    // The Analog button was pressed: a toast once the pad's mode has changed (a paused game takes it later).
+    if (!st.core) {
+        st.analog_from = -1;
+    } else if (st.analog_from >= 0) {
+        const int now = st.core->PadAnalog();
+        if (now >= 0 && now != st.analog_from) {
+            st.ShowToastText(now ? "Analog On" : "Analog Off"); // draft
+            VR_LOG_INFO("shell: the controller is in %s mode", now ? "analog" : "digital");
+            st.analog_from = -1;
+        }
     }
     static const Fx::InputFrame kNone{};
     // PSXR next-visuals: Azahar VR's order (Visuals::TakeInput before the mapper): a grip with the
