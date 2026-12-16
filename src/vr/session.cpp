@@ -997,11 +997,17 @@ void Runtime::FrameLoop() {
             in.passthrough_ok = fb_passthrough_supported || htc_passthrough_supported; // PSXR android
             in.display_period_ns = fs.predictedDisplayPeriod; // PSXR display
             in.screen = screen_shown;
+            in.eyes_valid = eyes_shown_ok; // PSXR display: the toast's corner (hud.cpp InView)
+            in.eyes[0] = eyes_shown[0];
+            in.eyes[1] = eyes_shown[1];
             const auto hooks_start = Clock::now();
             options.hooks->OnFrame(in, &overlay);
             overlays.Poll(); // copies that finished are released, queued ones start
             if (overlay.recentre_screen) {
                 recentre = true;
+            }
+            if (overlay.screen_move.clear) { // PSXR display: a game with none saved
+                screen_moved = false;
             }
             if (overlay.screen_move.active) { // PSXR display: a grip holds the screen
                 screen_moved = true;
@@ -1050,6 +1056,11 @@ void Runtime::FrameLoop() {
                 return XR_SUCCEEDED(lr) && n == 2 && (vs.viewStateFlags & kValid) == kValid;
             };
             located_ok = locate(fs.predictedDisplayTime, located);
+            eyes_shown_ok = located_ok; // PSXR display: for the next frame's hooks
+            if (located_ok) {
+                eyes_shown[0] = located[0];
+                eyes_shown[1] = located[1];
+            }
             const int64_t lead = pose_lead.LeadRefreshes(fs.predictedDisplayPeriod);
             const XrTime target = fs.predictedDisplayTime + lead * fs.predictedDisplayPeriod;
             XrView ahead[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};

@@ -535,6 +535,7 @@ bool StartXr()
 	VR::ShellOptions so;
 	so.settings = s_store;
 	so.screenshots_dir = EmuFolders::Snapshots;
+	so.placement_dir = EmuFolders::DataRoot; // PSXR display: Azahar's screen-placement.txt
 	so.switch_to_flat = [] { OnQtThread([] { PsxrDesktop::SetFlat(true); }); };
 	// PSXR qt-cores: Play on the Games tab starts the game as the list does (any console).
 	so.play = [](const std::string& path, const std::string& console) {

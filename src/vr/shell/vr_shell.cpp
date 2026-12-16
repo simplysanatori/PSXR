@@ -23,6 +23,8 @@
 #include "vr/log.h"
 #include "vr/menu/menu_settings.h"
 #include "vr/menu/toast_fit.h"
+#include "vr/ui/hud_toast.h"
+#include "vr/shell/screen_grab.h"
 #include "vr/pointer/beam.h"
 #include "vr/pointer/panel_grab.h"
 #include "vr/qt_mirror/window_panel.h" // PSXR display
@@ -50,7 +52,6 @@ constexpr float kPanelWidth = kMenuWidthPerMetre * kMenuDistance;
 constexpr int64_t kMenuHoldNs = 1'000'000'000;
 constexpr int64_t kStopHoldNs = 1'500'000'000;
 constexpr const char* kStoppingText = "Stopping...";
-constexpr float kToastMetresPerDp = 0.00125f; // PSXR's toast, as before
 constexpr float kBeamWidth = 0.008f;  // Azahar VR's visuals.cpp
 constexpr float kBeamLength = 2.0f;   // a ray that misses the panel
 
@@ -192,79 +193,16 @@ struct Hold {
 struct VrShell::State {
     VrShell* owner;
     ShellOptions opt;
-    // PSXR desktop: the toast (ShowToast), drawn on this thread when it changes.
-    std::mutex toast_mutex;
-    std::string toast_text; ///< toast_mutex
-    bool toast_new = false; ///< toast_mutex
-    bool toast_hide = false; ///< toast_mutex: HideToastText
+    // PSXR display: Azahar VR's toast (ShowToast), drawn on this thread when it changes.
+    UI::HudToast hud;
     std::atomic<bool> close_menu{false}; ///< CloseMenu
-    int64_t toast_until_ns = 0;
-    bool toast_placed = false;
-    XrPosef toast_pose{{0, 0, 0, 1}, {0, 0, 0}};
-    float toast_width_m = 0.0f, toast_height_m = 0.0f;
-    FrameXr::Menu::Canvas toast_canvas;
-    std::unique_ptr<FrameXr::Menu::Kit> toast_kit;
+    /// PSXR display: Azahar VR's grip on the game's screen and its place per game.
+    ScreenGrab screen_grab;
 
-    /// The toast's quad (the last of the overlay's), and its picture when it is new.
-    void Toast(const FrameInput& in, const Fx::InputFrame& input, FrameOverlay* out) {
-        std::string text;
-        {
-            std::scoped_lock lock{toast_mutex};
-            if (toast_new) {
-                toast_new = false;
-                text = toast_text;
-            }
-            if (std::exchange(toast_hide, false)) {
-                toast_until_ns = 0;
-            }
-        }
-        if (!text.empty()) {
-            // The kit's text at the menu's density; the box as wide as the text (toast_fit.h).
-            constexpr float kDp = 2.0f;
-            if (!toast_kit) {
-                toast_kit = std::make_unique<FrameXr::Menu::Kit>(kDp);
-            }
-            const float text_dp = toast_kit->TextWidth(FrameXr::Menu::Type::Title, text);
-            const float pad_dp = 24.0f;
-            const float w_dp = std::max(160.0f, text_dp + 2.0f * pad_dp);
-            const float h_dp = 48.0f;
-            toast_canvas.Init(static_cast<int>(std::lround(w_dp * kDp)), static_cast<int>(std::lround(h_dp * kDp)));
-            toast_canvas.Clear({0.0f, 0.0f, 0.0f, 0.0f});
-            toast_kit->Begin(toast_canvas);
-            toast_kit->Fill({0.0f, 0.0f, w_dp, h_dp}, h_dp * 0.5f, 0x2B2930, 0.94f);
-            toast_kit->TextMid(w_dp * 0.5f, h_dp * 0.5f, FrameXr::Menu::Type::Title, 0xE6E0E9, text, 1);
-            out->upload[static_cast<int>(OverlayImage::Toast)] = {
-                toast_canvas.px.data(), static_cast<uint32_t>(toast_canvas.w),
-                static_cast<uint32_t>(toast_canvas.h), true};
-            toast_width_m = w_dp * kToastMetresPerDp;
-            toast_height_m = h_dp * kToastMetresPerDp;
-            toast_until_ns = in.now_ns + FrameXr::ToastFit::kShortNs;
-            toast_placed = false;
-        }
-        if (toast_until_ns == 0 || in.now_ns > toast_until_ns) {
-            return;
-        }
-        if (!toast_placed) {
-            // In front of the head and a little below where it looks, facing it.
-            Fx::Vec3f head{0.0f, 0.0f, 0.0f};
-            Fx::Vec3f ahead{0.0f, 0.0f, -1.0f};
-            if (in.have_input && input.head_active) {
-                head = input.head.position;
-                const Fx::Vec3f f = Fx::Rotate(input.head.orientation, {0.0f, 0.0f, -1.0f});
-                if (std::hypot(f.x, f.z) > 0.1f) {
-                    ahead = Fx::Normalized(Fx::Vec3f{f.x, 0.0f, f.z});
-                }
-            }
-            const Fx::Vec3f at = head + ahead * 1.0f + Fx::Vec3f{0.0f, -0.25f, 0.0f};
-            toast_pose = ToXr({Fx::FaceViewer(at, head, {0.0f, 1.0f, 0.0f}), at});
-            toast_placed = true;
-        }
-        OverlayQuad& q = out->quads[kQuadToast];
-        q.visible = true;
-        q.image = OverlayImage::Toast;
-        q.pose = toast_pose;
-        q.width_m = toast_width_m;
-        q.height_m = toast_height_m;
+    /// The toast's quad (the last of the overlay's), and its picture when it is new: Azahar VR's
+    /// hud.cpp (vr/ui/hud_toast.h).
+    void Toast(const FrameInput& in, FrameOverlay* out) {
+        hud.Frame(in, out);
     }
     In::PadFilter filter;
     // PSXR next: Azahar VR's in-game menu (vr_shared), its panel and input (shared_menu).
@@ -314,6 +252,7 @@ struct VrShell::State {
     State(VrShell* owner_, ShellOptions o)
         : owner{owner_}, opt{std::move(o)}, menu{*opt.settings, opt.px_per_dp} {
         SharedMenu::InstallHostRules();
+        screen_grab.SetDirectory(opt.placement_dir); // PSXR display: screen-placement.txt
         // A change from the Qt pages (or the menu itself) is read on the next XR frame.
         store_subscription = opt.settings->Subscribe(
             {}, [this](const std::string&, const SettingValue&) { store_changed = true; });
@@ -346,11 +285,28 @@ struct VrShell::State {
         owner->ShowToast(text);
     }
     void HideToastText(const std::string& text) {
-        std::scoped_lock lock{toast_mutex};
-        if (toast_text == text) {
-            toast_hide = true;
-            toast_new = false;
+        hud.Hide(text);
+    }
+
+    /// Azahar VR's StepScreenCurve: grip + D-pad up or down while a grip holds the screen. The
+    /// game's own curve when it has one, else the global one. Returns the toast.
+    std::string StepScreenCurve(int dir) {
+        if (!opt.settings) {
+            return {};
         }
+        const std::string game_key = core ? game.key : std::string();
+        const std::string own = game_key.empty() ? std::string() : PerGameKey(Keys::kScreenCurve, game_key);
+        SettingValue v;
+        const bool per_game = !own.empty() && opt.settings->Get(own, &v);
+        const std::string key = per_game ? own : Keys::kScreenCurve;
+        const uint32_t before = static_cast<uint32_t>(std::max<int64_t>(
+            0, opt.settings->GetInt(key, opt.settings->GetInt(Keys::kScreenCurve, Keys::kScreenCurveDefault))));
+        const uint32_t after = FrameXr::Input::ScreenRig::StepCurve(before, dir);
+        if (after != before) {
+            opt.settings->Set(key, static_cast<int64_t>(after));
+            VR_LOG_INFO("xr: screen curve %u degrees (%s)", after, per_game ? "this game's" : "global");
+        }
+        return FrameXr::Input::ScreenRig::CurveToast(after); // also at the ends, so the press shows
     }
 
     /// No core has Immersive yet: a Display of Immersive (global or this game's) goes back to
@@ -1029,6 +985,7 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
         } else if (!st.IsOpen() && o.events.reset_view) {
             VR_LOG_INFO("shell: reset the screen (pad)");
             st.recentre = true;
+            st.screen_grab.Reset(); // Azahar VR's ResetPlacement: the game's saved place goes
             st.ShowToastText("Position Reset"); // Azahar VR's reset_placement
         } else if (!st.IsOpen() && o.events.stereo_or_immersive) {
             st.StereoToggle();
@@ -1043,6 +1000,12 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     if (st.display_check.exchange(false)) {
         st.RefuseImmersive();
     }
+    // PSXR display: Azahar VR's grip on the game's screen (the Frame's grips; the menu shut).
+    st.screen_grab.SetGame(st.core ? st.game.key : std::string());
+    st.screen_grab.Update(
+        in, st.core && !st.IsOpen() && st.profile == UI::Profile::Frame, out,
+        [&st](const std::string& t, FrameXr::ToastTime time) { st.owner->ShowToast(t, time); },
+        [&st](int dir) { return st.StepScreenCurve(dir); });
     out->recentre_screen = std::exchange(st.recentre, false);
     if (st.open_games && st.IsOpen()) {
         // The game went while the menu shows (a PS2 game's Close Game ends a moment later): the
@@ -1094,7 +1057,7 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
             WindowPanel::Hide();
         }
     }
-    st.Toast(in, input, out);
+    st.Toast(in, out);
 }
 
 void VrShell::GameEnded(const std::string& reason) {
@@ -1105,7 +1068,7 @@ void VrShell::GameEnded(const std::string& reason) {
         s->open_games = true;
     }
     if (!reason.empty()) {
-        ShowToast(reason);
+        ShowToast(reason, FrameXr::ToastTime::Long); // Azahar VR's one-shot messages: Long
     }
 }
 
@@ -1113,11 +1076,9 @@ void VrShell::CloseMenu() {
     s->close_menu = true;
 }
 
-void VrShell::ShowToast(const std::string& text) {
+void VrShell::ShowToast(const std::string& text, FrameXr::ToastTime time) {
     VR_LOG_INFO("shell: toast \"%s\"", text.c_str());
-    std::scoped_lock lock{s->toast_mutex};
-    s->toast_text = text;
-    s->toast_new = true;
+    s->hud.Show(text, time);
 }
 
 } // namespace PSXR::VR
