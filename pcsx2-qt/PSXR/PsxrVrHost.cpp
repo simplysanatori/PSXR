@@ -27,6 +27,7 @@
 #include "pcsx2/GS/Renderers/Vulkan/GSFoveationVK.h"
 
 #include "common/Console.h"
+#include "common/Error.h"
 #include "common/FileSystem.h"
 #include "common/Path.h"
 
@@ -62,10 +63,12 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -370,6 +373,70 @@ void VSync()
 
 // ---- What the VR menu asks of PCSX2 (vr/core_control.h) ----
 
+// A save's answer comes late (PCSX2 writes the file on its own thread): the answers of the commands
+// after it wait, so the shell gets them in the order it asked.
+class SaveAnswers
+{
+public:
+	static void Begin()
+	{
+		std::lock_guard lock(s_mutex);
+		s_saving = true;
+	}
+	static void Send(std::function<void()> answer)
+	{
+		{
+			std::lock_guard lock(s_mutex);
+			if (s_saving)
+			{
+				s_held.push_back(std::move(answer));
+				return;
+			}
+		}
+		answer();
+	}
+	static void End(const std::function<void()>& answer)
+	{
+		answer();
+		for (;;)
+		{
+			std::vector<std::function<void()>> held;
+			{
+				std::lock_guard lock(s_mutex);
+				held.swap(s_held);
+				if (held.empty())
+				{
+					s_saving = false;
+					return;
+				}
+			}
+			for (const auto& h : held)
+				h();
+		}
+	}
+
+private:
+	static inline std::mutex s_mutex;
+	static inline bool s_saving = false;
+	static inline std::vector<std::function<void()>> s_held;
+};
+
+struct SaveAnswer
+{
+	VR::CoreCommandResult result;
+	VR::CoreControl::Done done;
+	SaveAnswer(VR::CoreCommandResult r, VR::CoreControl::Done d) : result(std::move(r)), done(std::move(d)) {}
+	SaveAnswer(const SaveAnswer&) = delete;
+	SaveAnswer& operator=(const SaveAnswer&) = delete;
+	~SaveAnswer()
+	{
+		SaveAnswers::End([this] {
+			if (done)
+				done(result);
+		});
+	}
+};
+
 class PcsxCore final : public VR::CoreControl
 {
 public:
@@ -395,12 +462,30 @@ public:
 					VMManager::Reset();
 					break;
 				case VR::CoreCommand::SaveState:
-					VMManager::SaveState(path.c_str(), false, false, [](const std::string&) {});
-					break;
+				{
+					// The state is taken here, then zipped and written on PCSX2's own thread (it took the
+					// game 0.3 s). The answer goes out when PCSX2 lets go of the callback: the file is
+					// there then, or the callback was told why not.
+					VMManager::WaitForSaveStateFlush(); // one at a time: two could write the same file
+					SaveAnswers::Begin();
+					auto answer = std::make_shared<SaveAnswer>(r, done);
+					VMManager::SaveState(path.c_str(), true, false, [answer](const std::string& error) {
+						answer->result.ok = false;
+						answer->result.detail = error;
+					});
+					return;
+				}
 				case VR::CoreCommand::LoadState:
-					r.ok = VMManager::LoadState(path.c_str());
+				{
+					VMManager::WaitForSaveStateFlush();
+					Error error;
+					r.ok = VMManager::LoadState(path.c_str(), &error);
+					if (!r.ok)
+						r.detail = error.GetDescription();
 					break;
+				}
 				case VR::CoreCommand::Unload:
+					VMManager::WaitForSaveStateFlush();
 					OnQtThread([] { g_emu_thread->shutdownVM(false); });
 					break;
 				case VR::CoreCommand::Screenshot:
@@ -434,7 +519,7 @@ public:
 					break;
 			}
 			if (done)
-				done(r);
+				SaveAnswers::Send([done, r] { done(r); });
 		});
 	}
 	bool Running() const override { return VMManager::HasValidVM(); }

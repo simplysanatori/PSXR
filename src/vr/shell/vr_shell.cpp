@@ -797,7 +797,6 @@ struct VrShell::State {
             const PendingAutosave p = autosaves_asked.front();
             autosaves_asked.pop_front();
             const char* name = Autosave::ReasonName(p.reason);
-            // PCSX2 answers before it knows; the file tells.
             if (!r.ok || !std::filesystem::exists(p.path)) {
                 VR_LOG_WARNING("autosave: %s: failed (%s)", name, r.detail.c_str());
                 const std::string toast = autosave_failures.Show(SteadyMs());
@@ -1583,6 +1582,10 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
                 st.ShowToastText("Quick Saved");
             } else if (d.quick && r.ok && r.command == CoreCommand::LoadState) {
                 st.ShowToastText("Quick Loaded");
+            } else if (!r.ok && r.command == CoreCommand::SaveState && d.tag == kTagNone) {
+                st.ShowToastText("Couldn't Save State"); // Azahar VR's, for a slot or a quick save
+            } else if (!r.ok && r.command == CoreCommand::LoadState) {
+                st.ShowToastText("This Save State Couldn't Be Loaded");
             }
             if (r.command == CoreCommand::SaveState) {
                 st.FillHost(false);
