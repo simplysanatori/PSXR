@@ -850,6 +850,7 @@ struct VrShell::State {
             v.obstacles.push_back({FromXr(fin.screen.pose), fin.screen.width_m, fin.screen.height_m,
                                    true, fin.screen.curve_radius_m});
         }
+        v.screen_shown = fin.screen.visible; // PSXR next-visuals
         for (const int slot : {kQuadWindow, kQuadKbKeys, kQuadPanel}) {
             const OverlayQuad& q = out->quads[static_cast<size_t>(slot)];
             if (q.visible) {

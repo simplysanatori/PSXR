@@ -146,6 +146,7 @@ void StatsOverlay::TakeInput(Where where, Fx::InputFrame& in, bool have_input, b
                 grab_hand = h;
                 grab_last_ns = in.time_ns;
                 grab.Begin(eye, front_pose, hit.point_world);
+                front_before_screen = false; // where the player puts them stays
                 front_wanted = Fx::Length(front_pose.position - eye);
                 VR_LOG_INFO("xr: stats held (%s hand)", h == 0 ? "left" : "right");
                 hand.grip = 0.0f;
@@ -204,7 +205,14 @@ void StatsOverlay::Frame(const StatsView& v, FrameOverlay* out) {
         beside_logged = beside;
         VR_LOG_INFO("xr: stats %s", beside ? "beside the in-game menu" : "back in place");
     }
+    // PSXR next-visuals: Azahar's screens show from the start; a PS1, PS2 or PSP game's shows once
+    // its picture comes, so stats placed before it are placed again then (not if moved meanwhile).
+    if (front && !beside && !front_pending && front_before_screen && v.screen_shown) {
+        front_pending = true;
+        VR_LOG_INFO("xr: stats placed again: the game's screen shows");
+    }
     if (front && !beside && front_pending) {
+        front_before_screen = !v.screen_shown;
         const Vec3f dir = StatsFrontDirection(head);
         front_scale = 1.0f;
         front_wanted = StatsClearDistance(head.position, dir, kStatsFrontDistance,
