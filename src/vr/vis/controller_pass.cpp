@@ -158,7 +158,9 @@ void AddOccluder(std::vector<Occluder>& out, const XrPosef& pose, XrExtent2Df si
 }
 
 struct ControllerPass::Gpu {
-    int state = 0; ///< 1 the textures on their way, 2 ready, 3 failed
+    /// 4 the pipelines and targets made (the swapchain next refresh), 5 the swapchain made (the
+    /// textures next refresh), 1 the textures on their way, 2 ready, 3 failed
+    int state = 0;
     VkCommandPool command_pool = VK_NULL_HANDLE;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;        ///< the image in flight's
@@ -823,18 +825,8 @@ bool ControllerPass::Setup(XrSession session, XrSystemId system, XrInstance inst
                               &g.msaa_view)) {
         return false;
     }
-    if (const XrResult r = MakeChain(session, format, 0); XR_FAILED(r)) {
-        VR_LOG_ERROR("xr: controller models: xrCreateSwapchain %ux%u: %d", g.eye_w * 2, g.eye_h,
-                     static_cast<int>(r));
-        return false;
-    }
-    VR_LOG_INFO("xr: controller models: their pass %ux%u (%zu images, %ux MSAA)", g.eye_w * 2,
-                g.eye_h, g.first.views.size(), static_cast<unsigned>(samples));
-    if (!Upload()) {
-        VR_LOG_ERROR("xr: controller models: could not be put on the GPU");
-        return false;
-    }
-    g.state = 1;
+    // PSXR: the swapchain and the textures' upload come on the next two refreshes (Frame).
+    g.state = 4;
     return true;
 }
 
@@ -1039,12 +1031,37 @@ void ControllerPass::Frame(XrSession session, XrSystemId system, XrInstance inst
         if (!Setup(session, system, instance, format)) {
             gpu->state = 3;
         }
+        return;
     }
     Gpu& g = *gpu;
     if (g.state == 3) {
         return;
     }
     g.space = space;
+    // PSXR: Azahar's Setup is one refresh's work; here it takes three (the pipelines and
+    // targets, then the swapchain, then the textures' upload), as in one refresh it cost a
+    // missed refresh at first use (xrmock with MOCK_XR_SKIP=1).
+    if (g.state == 4) {
+        if (const XrResult r = MakeChain(session, format, 0); XR_FAILED(r)) {
+            VR_LOG_ERROR("xr: controller models: xrCreateSwapchain %ux%u: %d", g.eye_w * 2,
+                         g.eye_h, static_cast<int>(r));
+            g.state = 3;
+            return;
+        }
+        VR_LOG_INFO("xr: controller models: their pass %ux%u (%zu images, %ux MSAA)",
+                    g.eye_w * 2, g.eye_h, g.first.views.size(), static_cast<unsigned>(samples));
+        g.state = 5;
+        return;
+    }
+    if (g.state == 5) {
+        if (!Upload()) {
+            VR_LOG_ERROR("xr: controller models: could not be put on the GPU");
+            g.state = 3;
+            return;
+        }
+        g.state = 1;
+        return;
+    }
     if (g.state == 1) {
         if (vk.vkGetFenceStatus(vk.device, g.upload_fence) != VK_SUCCESS) {
             return;
