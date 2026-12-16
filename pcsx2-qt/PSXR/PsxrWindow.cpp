@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "PsxrWindow.h"
+#include "PsxrDesktop.h"
 #include "PsxrVrHost.h"
 #include "frame_mirror.h"
 #include "frame_log.h"
@@ -10,6 +11,9 @@
 
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
+#include <QtWidgets/QMainWindow>
+#include <QtWidgets/QPushButton>
+#include <QtWidgets/QStatusBar>
 #include <QtWidgets/QWidget>
 
 namespace
@@ -18,6 +22,70 @@ QPointer<FrameMirror> s_mirror;
 QPointer<QTimer> s_follow;
 bool s_vr = false;
 bool s_game = false;
+// Azahar's status bar buttons: "VR" in Flat with a headset at hand, "FLAT" in VR (on the window
+// in the headset); one press switches, as the chord does.
+QPointer<QPushButton> s_vr_button;
+QPointer<QPushButton> s_flat_button;
+
+QPushButton* SwitchButton(QStatusBar* bar, const QString& text, bool flat)
+{
+	auto* button = new QPushButton(text, bar);
+	button->setObjectName(QStringLiteral("PsxrSwitchStatusBarButton"));
+	button->setFocusPolicy(Qt::NoFocus);
+	button->setFlat(true);
+	button->setStyleSheet(QStringLiteral("QPushButton { font-weight: bold; color: #1a9fff; }"));
+	button->setVisible(false);
+	QObject::connect(button, &QPushButton::clicked, [flat] {
+		LOG_INFO(Frontend, "xr: the status bar's {} button", flat ? "FLAT" : "VR");
+		PsxrDesktop::SetFlat(flat);
+	});
+	bar->addPermanentWidget(button);
+	return button;
+}
+
+void AddSwitchButtons(QWidget* main)
+{
+	auto* window = qobject_cast<QMainWindow*>(main);
+	QStatusBar* bar = window ? window->statusBar() : nullptr;
+	if (!bar)
+		return;
+	s_vr_button = SwitchButton(bar, QStringLiteral("VR"), false);
+	s_flat_button = SwitchButton(bar, QStringLiteral("FLAT"), true);
+}
+
+// Right of Volume, as Azahar has it: PCSX2 takes its game's widgets off the status bar and puts
+// them back at its end as a game starts and stops, so the shown button goes back to the end.
+void KeepAtEnd(QPushButton* button)
+{
+	auto* bar = qobject_cast<QStatusBar*>(button->parentWidget());
+	if (!bar || !button->isVisible())
+		return;
+	for (QWidget* w : bar->findChildren<QWidget*>(Qt::FindDirectChildrenOnly))
+	{
+		if (w != button && w->isVisible() && !w->inherits("QSizeGrip") && w->x() > button->x())
+		{
+			bar->removeWidget(button);
+			bar->addPermanentWidget(button);
+			button->show();
+			return;
+		}
+	}
+}
+
+void ShowSwitchButtons()
+{
+	const bool flat = PsxrDesktop::IsFlat();
+	if (s_vr_button)
+	{
+		s_vr_button->setVisible(flat && PsxrDesktop::VrAvailable());
+		KeepAtEnd(s_vr_button);
+	}
+	if (s_flat_button)
+	{
+		s_flat_button->setVisible(!flat);
+		KeepAtEnd(s_flat_button);
+	}
+}
 
 // What the mirror follows, as Azahar's GMainWindow tells it (citra_qt.cpp: SetVrShowing on each
 // switch, SetGameRunning as a game starts and stops). Checked often rather than at each of
@@ -25,6 +93,7 @@ bool s_game = false;
 // has one (its window is not shown then).
 void Follow()
 {
+	ShowSwitchButtons();
 	if (!s_mirror)
 		return;
 	const bool vr = PsxrVrHost::Active();
@@ -61,6 +130,7 @@ namespace PsxrWindow
 		QTimer::singleShot(0, main_window, [main] {
 			if (!main || s_mirror)
 				return;
+			AddSwitchButtons(main);
 			s_mirror = new FrameMirror(main);
 			// B with nothing open in the in-game menu (Azahar's SetCloseMenuHandler).
 			s_mirror->SetCloseMenuHandler([] {

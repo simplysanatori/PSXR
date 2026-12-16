@@ -204,6 +204,24 @@ void OnPad(GenericInputBinding binding, float value)
 		s_down |= bit;
 	else
 		s_down &= ~bit;
+	// PSXR display: both bumpers, then View and Menu: VR (Azahar's chord from Flat; in VR the
+	// shell's pad filter has it). Once per chord.
+	static std::atomic<bool> s_chord{false};
+	constexpr uint32_t chord = (1u << static_cast<uint32_t>(GenericInputBinding::L1)) |
+							   (1u << static_cast<uint32_t>(GenericInputBinding::R1)) |
+							   (1u << static_cast<uint32_t>(GenericInputBinding::Select)) |
+							   (1u << static_cast<uint32_t>(GenericInputBinding::Start));
+	const bool all = (s_down.load() & chord) == chord;
+	if (all != s_chord.exchange(all) && all)
+	{
+		QMetaObject::invokeMethod(qApp, [] {
+			if (!PsxrDesktop::IsFlat() || !PsxrDesktop::VrAvailable())
+				return;
+			Console.WriteLn("PSXR: both bumpers + View + Menu (Flat): switching to VR");
+			PsxrDesktop::SetFlat(false);
+		}, Qt::QueuedConnection);
+		return;
+	}
 	std::optional<NavAction> action;
 	switch (binding)
 	{
@@ -287,6 +305,38 @@ void RunScript(const QString& path)
 			else if (action == QLatin1String("pad"))
 				Console.WriteLn("PSXR script: pad %s %s", arg.toUtf8().constData(),
 					PsxrVrHost::TestPress(arg.toStdString()) ? "pressed" : "not pressed");
+			else if (action == QLatin1String("button"))
+			{
+				// PSXR display: a shown button of the main window by its text, clicked ("button VR").
+				bool clicked = false;
+				for (QWidget* w : QApplication::topLevelWidgets())
+				{
+					if (!w->inherits("MainWindow"))
+						continue;
+					for (QAbstractButton* b : w->findChildren<QAbstractButton*>())
+					{
+						if (!clicked && b->isVisible() && b->text() == arg)
+						{
+							b->click();
+							clicked = true;
+						}
+					}
+				}
+				Console.WriteLn("PSXR script: button %s %s", arg.toUtf8().constData(), clicked ? "clicked" : "not shown");
+			}
+			else if (action == QLatin1String("flatpad"))
+			{
+				// PSXR display: PCSX2's generic pad events held or let go ("flatpad l1+r1 1"), as
+				// InputManager hands them over (the Flat chord).
+				static const std::map<QString, GenericInputBinding> names = {{QStringLiteral("l1"), GenericInputBinding::L1},
+					{QStringLiteral("r1"), GenericInputBinding::R1}, {QStringLiteral("select"), GenericInputBinding::Select},
+					{QStringLiteral("start"), GenericInputBinding::Start}, {QStringLiteral("cross"), GenericInputBinding::Cross},
+					{QStringLiteral("l3"), GenericInputBinding::L3}, {QStringLiteral("r3"), GenericInputBinding::R3}};
+				const float value = arg.section(QLatin1Char(' '), 1, 1).toFloat();
+				for (const QString& name : arg.section(QLatin1Char(' '), 0, 0).split(QLatin1Char('+')))
+					if (const auto it = names.find(name); it != names.end())
+						OnPad(it->second, value);
+			}
 			else if (action == QLatin1String("navpad"))
 			{
 				// PCSX2's generic pad events as InputManager hands them over (press, then let go).
