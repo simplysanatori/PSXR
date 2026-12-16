@@ -41,6 +41,8 @@
 #include "vr/shell/disc_id.h"
 #include "vr/shell/game_scan.h"
 #include "vr/vis/stats_overlay.h" // PSXR next-visuals
+#include "frame_xr/vis/model_file.h" // PSXR next-visuals: ModelInputs' order
+#include "vr/layer_plan.h"
 
 namespace PSXR::VR {
 
@@ -863,6 +865,69 @@ struct VrShell::State {
         stats.Frame(v, out);
     }
 
+    /// PSXR next-visuals: Azahar VR's Visuals::Frame, the controllers part (visuals.cpp, its
+    /// ModelInputsFor): Show Controllers and Controllers in Front of Screen read every frame (per
+    /// game), none while the Background shows the room (layer_plan.h); each hand shown while it is
+    /// tracked and its model has not faded out (HandActivity::Model), at PoseAhead. The session
+    /// draws them (vr/vis/controller_pass.h). Quest and XR Elite have no models (Azahar VR's
+    /// g_frame_controller_models is false there): nothing is asked for.
+    void ControllersFrame(const FrameInput& fin, const Fx::InputFrame& in, FrameOverlay* out) {
+        ControllerFrame& cf = out->controllers;
+        cf = {};
+#if !defined(__ANDROID__)
+        const UI::SettingValues v = UI::ReadSettings(*opt.settings, core ? game.key : std::string());
+        const auto value = [&](UI::SettingId id) {
+            return static_cast<int>(std::lround(v.game[static_cast<size_t>(id)]));
+        };
+        const bool passthrough_shown =
+            opt.settings->GetInt(Keys::kBackground, Keys::kBackgroundBlack) ==
+                Keys::kBackgroundPassthrough &&
+            fin.passthrough_ok;
+        // Azahar VR's g_frame_controller_models: no Steam Frame controllers in other
+        // controllers' place (its controls' scheme; here the bound interaction profile).
+        cf.wanted = profile == UI::Profile::Frame &&
+                    Vis::ControllerModelsWanted(value(UI::SettingId::ShowControllers) != 0,
+                                                passthrough_shown);
+        cf.choice = static_cast<uint32_t>(std::clamp(value(UI::SettingId::ControllersInFront), 0, 3));
+        if (!cf.wanted) {
+            return;
+        }
+        const auto f = [](bool b) { return b ? 1.0f : 0.0f; };
+        for (int h = 0; h < 2; h++) {
+            const auto i = static_cast<size_t>(h);
+            ControllerHand& out_hand = cf.hands[i];
+            out_hand.shown = fin.have_input && activity[i].Tracked() &&
+                             activity[i].Model() > 0.02f && !in.hand[i].mouse;
+            out_hand.aim = ToXr(activity[i].PoseAhead());
+            out_hand.fade = activity[i].Model();
+            const Fx::HandInput& hand = in.hand[i];
+            auto& m = out_hand.input;
+            m[FrameXr::Vis::kInTrigger] = hand.trigger;
+            m[FrameXr::Vis::kInGrip] = hand.grip;
+            m[FrameXr::Vis::kInStickX] = hand.stick.x;
+            m[FrameXr::Vis::kInStickY] = hand.stick.y;
+            m[FrameXr::Vis::kInStickClick] = f(hand.stick_click);
+            m[FrameXr::Vis::kInBumper] = f(hand.bumper);
+            if (h == 1) {
+                m[FrameXr::Vis::kInA] = f(in.a);
+                m[FrameXr::Vis::kInB] = f(in.b);
+                m[FrameXr::Vis::kInX] = f(in.x);
+                m[FrameXr::Vis::kInY] = f(in.y);
+                m[FrameXr::Vis::kInMenu] = f(in.menu);
+            } else {
+                m[FrameXr::Vis::kInView] = f(in.view);
+                m[FrameXr::Vis::kInDpadUp] = f(in.dpad_up);
+                m[FrameXr::Vis::kInDpadDown] = f(in.dpad_down);
+                m[FrameXr::Vis::kInDpadLeft] = f(in.dpad_left);
+                m[FrameXr::Vis::kInDpadRight] = f(in.dpad_right);
+            }
+        }
+#else
+        static_cast<void>(fin);
+        static_cast<void>(in);
+#endif
+    }
+
     /// The beams (PSXR display: for the menu and PSXR's window): each active hand's, ending
     /// where it meets a panel (`ends`) or kBeamLength out; `strong`'s at full strength.
     void Beams(const Fx::InputFrame& in, const std::array<std::optional<Fx::Vec3f>, 2>& ends,
@@ -1261,6 +1326,7 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
         }
     }
     st.StatsFrame(in, input, head_valid, head, out);
+    st.ControllersFrame(in, input, out); // PSXR next-visuals
     st.Toast(in, out);
 }
 

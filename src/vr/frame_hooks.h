@@ -74,6 +74,20 @@ struct ScreenMove {
     bool clear = false; ///< back to the settings' place (a game with no place of its own saved)
 };
 
+/// PSXR next-visuals: Show Controllers (Azahar VR's Visuals::Frame hands for ControllerModels):
+/// the Steam Frame controllers' models the session draws this frame (vis/controller_pass.h).
+struct ControllerHand {
+    bool shown = false;
+    XrPosef aim{{0, 0, 0, 1}, {0, 0, 0}}; ///< LOCAL, at the frame's display time
+    float fade = 1.0f;                     ///< HandActivity::Model
+    std::array<float, 32> input{};         ///< model_file.h ModelInputs (trigger, stick, buttons)
+};
+struct ControllerFrame {
+    bool wanted = false; ///< Show Controllers on and the Background not the room (layer_plan.h)
+    uint32_t choice = 3; ///< Controllers in Front of Screen (model_plane.h ControllersInFront)
+    std::array<ControllerHand, 2> hands{};
+};
+
 struct FrameOverlay {
     std::array<OverlayPixels, kOverlayImages> upload{};
     std::array<OverlayQuad, kOverlayQuads> quads{}; ///< drawn in this order, after the screen
@@ -81,6 +95,7 @@ struct FrameOverlay {
     bool recentre_screen = false;
     /// PSXR display: the screen's new place and size this frame (it stays there).
     ScreenMove screen_move;
+    ControllerFrame controllers; ///< PSXR next-visuals
 };
 
 /// PSXR display: the game's screen as the session showed it on the frame before (LOCAL), for the

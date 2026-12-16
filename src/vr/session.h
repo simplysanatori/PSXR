@@ -52,6 +52,9 @@ namespace PSXR::VR {
 namespace Diorama {
 class DioramaHost; // PSXR diorama (vr/diorama/diorama_host.h)
 }
+namespace Vis {
+class ControllerPass; // PSXR next-visuals (vr/vis/controller_pass.h)
+}
 
 struct RuntimeOptions {
     std::string app_name = "PSXR";
@@ -68,6 +71,10 @@ struct RuntimeOptions {
     /// the application context (a plain context leaves the session in IDLE).
     void* android_vm = nullptr;
     void* android_activity = nullptr;
+    /// PSXR next-visuals: where Show Controllers keeps the Steam Frame controllers' models,
+    /// converted from the player's own SteamVR on first use (vr/vis/controller_files.h). Empty:
+    /// PSXR_MODELS, else none are drawn.
+    std::string models_dir;
 };
 
 /// PSXR: the layers a frame can really carry. Meta's runtime reports 32 and drops the whole frame
@@ -251,6 +258,11 @@ private:
     XrCompositionLayerProjectionView projection_views[2] = {
         {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}, {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW}};
     std::unique_ptr<Diorama::DioramaHost> diorama; ///< PSXR diorama: 2D games' layers
+    /// PSXR next-visuals: Show Controllers' models; a tracked frame was the projection layer the
+    /// refresh before.
+    std::unique_ptr<Vis::ControllerPass> controllers;
+    bool tracked_last = false;
+    bool models_room_logged = false;
     bool projection_clash_logged = false; ///< the XR thread: tracked frame and Diorama at once
     FrameGen::FrameGen frame_gen; ///< PSXR frame gen: Stage on the core's thread, Refresh on the XR one
     ScreenPresenter fg_presenter;  ///< PSXR frame gen: the XR thread's draws into fg_chain

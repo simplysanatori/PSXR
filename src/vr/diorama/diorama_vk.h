@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 PSXR contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 // PSXR diorama: the Vulkan functions the Diorama uses, loaded from the shared device (PSXR has no
-// vulkan.hpp; Azahar's renderer used vk:: types, here the C calls through this table).
+// vulkan.hpp; Azahar's renderer used vk:: types, here the C calls through this table). PSXR
+// next-visuals: the controller models' pass (vr/vis/controller_pass.cpp) uses it too.
 
 #pragma once
 
@@ -26,7 +27,8 @@ namespace PSXR::VR::Diorama {
     X(vkCmdBeginRenderPass) X(vkCmdEndRenderPass) X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets)  \
     X(vkCmdPushConstants) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdDraw)                      \
     X(vkCmdBindVertexBuffers) X(vkCmdDispatch) X(vkCmdFillBuffer) X(vkCreateQueryPool)             \
-    X(vkDestroyQueryPool) X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults)
+    X(vkDestroyQueryPool) X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults) \
+    X(vkCmdBindIndexBuffer) X(vkCmdDrawIndexed) X(vkCmdCopyBufferToImage) X(vkCmdBlitImage)
 
 struct Vk {
 #define PSXR_DIORAMA_DECLARE(name) PFN_##name name = nullptr;

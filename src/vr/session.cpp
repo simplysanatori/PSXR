@@ -14,6 +14,7 @@
 #include <cstring>
 
 #include "vr/diorama/diorama_host.h"
+#include "vr/vis/controller_pass.h" // PSXR next-visuals
 #include "vr/foveation/foveation_xr.h" // PSXR foveation
 #include "vr/layer_plan.h"
 #include "vr/log.h"
@@ -337,6 +338,13 @@ bool Runtime::Start(VkQueue queue_) {
                        vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock,
                        options.settings)) {
         diorama.reset();
+    }
+    // PSXR next-visuals: Show Controllers' models (Azahar VR's ControllerModels).
+    controllers = std::make_unique<Vis::ControllerPass>();
+    if (!controllers->Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(),
+                           vulkan->PhysicalDevice(), vulkan->Device(), vulkan->QueueFamily(), queue,
+                           &queue_lock, options.models_dir)) {
+        controllers.reset();
     }
     // PSXR frame gen: the same (without it Frame Generation stays off).
     frame_gen.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
@@ -1131,6 +1139,9 @@ void Runtime::FrameLoop() {
         // shape), drawn at the screen's place and size; outside screens_mutex (it waits for its
         // GPU work, and the core's thread takes that lock for each frame).
         diorama_layer = nullptr;
+        Screen::Placement diorama_place{}; // PSXR next-visuals: for the controllers' occluder
+        float diorama_radius = 0.0f;
+        bool diorama_place_ok = false;
         if (diorama && fs.shouldRender && screen_live.load()) {
             float shape = 4.0f / 3.0f;
             if (diorama->Active(game, &shape)) {
@@ -1142,7 +1153,30 @@ void Runtime::FrameLoop() {
                                                fs.predictedDisplayTime, swapchain_format,
                                                {place.pose, place.size, radius}, game,
                                                state.load() == XR_SESSION_STATE_FOCUSED);
+                diorama_place = place;
+                diorama_radius = radius;
+                diorama_place_ok = true;
             }
+        }
+        // PSXR next-visuals: the controllers' next picture and the one released last (Azahar
+        // VR's Visuals::Frame, ControllerModels::Frame), outside screens_mutex as the Diorama.
+        const ControllerFrame& want_models = overlay.controllers;
+        if (controllers && fs.shouldRender) {
+            Vis::ControllerPass::Views cv;
+            cv.valid = located_ok;
+            if (located_ok) {
+                for (int e = 0; e < 2; e++) {
+                    cv.eye[static_cast<std::size_t>(e)] = located[e].pose;
+                    cv.fov[static_cast<std::size_t>(e)] = located[e].fov;
+                }
+                const XrVector3f& l = located[0].pose.position;
+                const XrVector3f& r = located[1].pose.position;
+                cv.head = {located[0].pose.orientation,
+                           {0.5f * (l.x + r.x), 0.5f * (l.y + r.y), 0.5f * (l.z + r.z)}};
+            }
+            controllers->Frame(session, system, instance, local_space, swapchain_format, cv,
+                               want_models, diorama_layer != nullptr || tracked_last,
+                               state.load() == XR_SESSION_STATE_FOCUSED);
         }
         // PSXR frame gen: Azahar's runner, each refresh (its swapchain shows instead of the screen's).
         const bool fg_shown = FrameGenRefresh(game, fs.predictedDisplayPeriod, fs.shouldRender);
@@ -1218,8 +1252,19 @@ void Runtime::FrameLoop() {
                 shown_serial = fg_shown ? chain.serial : c->serial; // PSXR frame gen: the gate's
                 shown = true;
             }
+            // PSXR next-visuals: the controllers' eye quads go after the panels and under the
+            // beams (Azahar VR's TopLayers), or under the panels (Off over another projection).
+            Vis::ControllerPass::EyeQuadSet model_quads;
+            const bool model_quads_ready =
+                controllers && fs.shouldRender && controllers->EyeQuads(model_quads);
+            const bool models_under_panels = controllers && controllers->QuadsUnderPanels();
+            std::size_t models_at = screen_layers.size();
             // The menu and the beams, over the screen.
-            for (const OverlayQuad& o : overlay.quads) {
+            for (std::size_t slot = 0; slot < overlay.quads.size(); slot++) {
+                const OverlayQuad& o = overlay.quads[slot];
+                if (slot == static_cast<std::size_t>(kQuadBeam) && !models_under_panels) {
+                    models_at = screen_layers.size();
+                }
                 const XrSwapchain sc =
                     o.visible && fs.shouldRender ? overlays.Swapchain(o.image) : XR_NULL_HANDLE;
                 if (!sc) {
@@ -1247,9 +1292,66 @@ void Runtime::FrameLoop() {
                 projection_clash_logged = true;
                 VR_LOG_WARNING("xr: a tracked frame and the Diorama at once: the tracked frame shows");
             }
+            // PSXR next-visuals: the controllers' projection layer (Off) only where neither is.
+            const XrCompositionLayerBaseHeader* models_layer =
+                controllers && fs.shouldRender && !tracked_shown && !diorama_layer
+                    ? controllers->Layer()
+                    : nullptr;
             const XrCompositionLayerBaseHeader* projection_layer =
                 tracked_shown ? reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection)
-                              : diorama_layer;
+                : diorama_layer ? diorama_layer
+                                : models_layer;
+            tracked_last = tracked_shown;
+            // Azahar VR's TopLayers: both canvases' four quads, or, short of room, the pair on
+            // view alone (one canvas for a while), or none.
+            if (model_quads_ready) {
+                const std::size_t used = screen_layers.size() + (projection_layer ? 1 : 0);
+                const std::size_t room = max_layers > used ? max_layers - used : 0;
+                std::size_t from = 0, n = 0;
+                if (room >= model_quads.count) {
+                    n = model_quads.count;
+                } else if (model_quads.count > 2 && room >= 2) {
+                    from = model_quads.keep;
+                    n = 2;
+                }
+                controllers->NoteNoRoom(n > 0 && n < model_quads.count);
+                if (n < model_quads.count && !models_room_logged) {
+                    models_room_logged = true;
+                    VR_LOG_WARNING("xr: %u layers allowed, %zu used: the controllers' quads %zu of %zu",
+                                   max_layers, used, n, model_quads.count);
+                }
+                screen_layers.insert(screen_layers.begin() + static_cast<std::ptrdiff_t>(models_at),
+                                     model_quads.quad.begin() + static_cast<std::ptrdiff_t>(from),
+                                     model_quads.quad.begin() + static_cast<std::ptrdiff_t>(from + n));
+            }
+            // Azahar VR's ctrlfront occluders, for the controllers' next picture: the screen (by
+            // depth when the choice takes the Primary, PSXR's one screen; else in front of them
+            // wherever they are) and every panel but the see-through ring.
+            if (controllers && want_models.wanted && located_ok) {
+                const XrVector3f& l = located[0].pose.position;
+                const XrVector3f& r = located[1].pose.position;
+                const XrPosef head{located[0].pose.orientation,
+                                   {0.5f * (l.x + r.x), 0.5f * (l.y + r.y), 0.5f * (l.z + r.z)}};
+                const auto choice = FrameXr::Vis::ControllersInFrontFrom(want_models.choice);
+                const bool always = !FrameXr::Vis::InFrontOfScreen(choice, true);
+                std::vector<FrameXr::Vis::Occluder> occ;
+                if (screen_shown.visible) {
+                    Vis::AddOccluder(occ, screen_shown.pose,
+                                     {screen_shown.width_m, screen_shown.height_m},
+                                     screen_shown.curve_radius_m, XR_EYE_VISIBILITY_BOTH, always, head);
+                } else if (diorama_layer && diorama_place_ok) {
+                    Vis::AddOccluder(occ, diorama_place.pose, diorama_place.size, diorama_radius,
+                                     XR_EYE_VISIBILITY_BOTH, always, head);
+                }
+                for (const int slot : {kQuadWindow, kQuadKbKeys, kQuadKbBar, kQuadPanel, kQuadStats}) {
+                    const OverlayQuad& o = overlay.quads[static_cast<std::size_t>(slot)];
+                    if (o.visible && overlays.Swapchain(o.image)) {
+                        Vis::AddOccluder(occ, o.pose, {o.width_m, o.height_m}, 0.0f,
+                                         XR_EYE_VISIBILITY_BOTH, false, head);
+                    }
+                }
+                controllers->SetOccluders(std::move(occ));
+            }
             Vis::AssembleLayers<const XrCompositionLayerBaseHeader*>(
                 layers, nullptr, projection_layer, 0, screen_layers.size(),
                 [&](std::size_t i) { return screen_layers[i].Header(); });
@@ -1345,6 +1447,9 @@ void Runtime::LogSummary(double seconds) {
     pacing.Second(seconds);
     if (diorama) {
         diorama->LogSecond(seconds); // PSXR diorama
+    }
+    if (controllers) {
+        controllers->LogSecond(seconds); // PSXR next-visuals
     }
 }
 
@@ -1515,6 +1620,9 @@ void Runtime::DestroySession() {
     if (diorama) {
         diorama->DestroySwapchain(); // PSXR diorama
     }
+    if (controllers) {
+        controllers->DestroySwapchain(); // PSXR next-visuals
+    }
     actions.DetachSession();
     DestroyPassthrough(); // PSXR android
     Foveation::XrSessionEnding(); // PSXR foveation
@@ -1650,6 +1758,7 @@ void Runtime::Shutdown() {
     fg_presenter.Shutdown();
     presenter.Shutdown();
     diorama.reset(); // PSXR diorama
+    controllers.reset(); // PSXR next-visuals
     overlays.Shutdown();
     if (vulkan) {
         vulkan->Destroy(); // after the session, before the XR instance

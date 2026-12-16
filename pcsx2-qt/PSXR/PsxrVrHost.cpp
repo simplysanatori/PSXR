@@ -627,6 +627,8 @@ bool StartXr()
 	xo.app_name = "PSXR";
 	xo.settings = s_store;
 	xo.hooks = s_shell.get();
+	// PSXR next-visuals: Show Controllers' models, made from the player's SteamVR on first use.
+	xo.models_dir = Path::Combine(EmuFolders::DataRoot, "frame-models");
 	s_xr = std::make_unique<VR::Runtime>(xo);
 	PSXR::Libretro::FrontendOptions fo;
 	PsxrVrHost::FillFrontendOptions(&fo);
