@@ -59,6 +59,10 @@ inline constexpr bool kShareButtonsDefault = false;
 inline constexpr const char* kMenuPausesGame = "VR/menu_pauses_game";
 inline constexpr bool kMenuPausesGameDefault = true;
 
+/// PSXR covers: Download Game Covers (global, off: Azahar's), Settings, General, Games.
+inline constexpr const char* kDownloadGameCovers = "VR/download_game_covers";
+inline constexpr bool kDownloadGameCoversDefault = false;
+
 /// PSXR audio (vr/audio): Volume 0..100, Mute, Fast Forward Audio (sped_up, normal_pitch, muted;
 /// Azahar VR's choices and default). No menu rows yet: --vr-set or the INI.
 inline constexpr const char* kAudioVolume = "VR/audio_volume";

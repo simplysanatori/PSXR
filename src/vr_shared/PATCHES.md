@@ -40,7 +40,17 @@ Items drawn outside the settings rows ask `HostLeavesOut` too: the Main tab's ti
 stays empty), the Controls tab's pages, Edit Controls and its rows, the Games tab's Search,
 Add Folder and a tile's Options. Without host rules `HostLeavesOut` is false everywhere.
 
-## 0006-host-locks-texts-choices.patch (core_rows.h/.cpp, tab_menu.cpp)
+## 0006-mods-tab-for-host-cores.patch (mods_tab.cpp, mods_segments.cpp, cheats_tab.cpp)
+
+The Mods tab for a host's own cores. A core that is not the 3DS with `has_mods` and
+`has_texture_packs` gets the Textures segment after Cheats and Mods (Azahar VR's other cores
+have `has_texture_packs` false, so their tab keeps Cheats and Mods). Preload, Add Cheat and
+Install from Zip ask `HostLeavesOut`, as the drawn items of 0005 do: PSXR has no keyboard on the
+menu yet, no zip browser and no preload behind them. Install from Zip's button is drawn without
+the model, so it asks with an empty `CoreCaps` (the host's rule decides alone). Without host
+rules `HostLeavesOut` is false everywhere, so nothing changes for Azahar VR.
+
+## 0007-host-locks-texts-choices.patch (core_rows.h/.cpp, tab_menu.cpp)
 
 The host rules can also word what Azahar's tables word for the 3DS:
 
@@ -54,7 +64,7 @@ The host rules can also word what Azahar's tables word for the 3DS:
 
 Without host rules all of these are empty or false and nothing changes.
 
-## 0007-dominant-eye-for-stereo-cores.patch (tab_menu.cpp)
+## 0008-dominant-eye-for-stereo-cores.patch (tab_menu.cpp)
 
 The 3D block draws Dominant Eye after 3D Field of View for a core that isn't the 3DS. Azahar
 VR's other cores don't draw the 3D block, so nothing changes there.

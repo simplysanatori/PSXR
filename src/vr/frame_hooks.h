@@ -70,6 +70,7 @@ struct ScreenMove {
     bool active = false;
     XrPosef pose{{0, 0, 0, 1}, {0, 0, 0}}; ///< the screen's middle, facing the viewer
     float height_m = 0.0f;                 ///< its height (its width follows the game's shape)
+    bool clear = false; ///< back to the settings' place (a game with no place of its own saved)
 };
 
 struct FrameOverlay {
@@ -110,6 +111,13 @@ struct FrameInput {
     /// yet) and Late Frames (pacing's late pictures last second).
     double display_hz = -1.0;
     uint32_t late_frames = 0;
+    /// PSXR display: where Reset Position left the screens' frame (LOCAL; yaw only): Azahar VR's
+    /// LOCAL after its recenter, which its screen grab works in.
+    XrPosef anchor{{0, 0, 0, 1}, {0, 0, 0}};
+    /// PSXR display: the eyes (LOCAL space) and their fields of view on the frame before (Azahar
+    /// VR's hud.cpp InView: a toast goes in the screen's corner only when both eyes see it).
+    bool eyes_valid = false;
+    XrView eyes[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
 };
 
 class FrameHooks {

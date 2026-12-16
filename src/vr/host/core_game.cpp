@@ -4,6 +4,7 @@
 #include "core_game.h"
 
 #include "vr/diorama/diorama_settings.h"
+#include "vr/mods/mods_service.h"
 #include "vr/session.h"
 
 #include <cstring>
@@ -56,6 +57,7 @@ CoreGame::CoreGame(CoreGameOptions options_, Libretro::RunHooks hooks) : options
   wired.before_frame = [before = hooks.before_frame, pad_fn = options.pad, shell](LibretroCore& core, unsigned frame) {
     if (before)
       before(core, frame);
+    VR::Mods::LibretroBeforeFrame(core); // PSXR mods: the cheats and settings switched on (mods_service.h)
     if (!pad_fn && !shell)
       return;
     Libretro::PadState pad{};
@@ -139,6 +141,7 @@ void CoreGame::Start()
   if (options.shell)
     options.shell->SetCore(core.get(), game);
   attached = true;
+  VR::Mods::SetGame({console, game.key, game.title, options.run.game, {}}); // PSXR mods: before the core opens it
   core->Start();
 }
 
@@ -159,6 +162,8 @@ void CoreGame::Detach()
   VR::Runtime* xr = options.xr;
   if (attached && shell)
     shell->SetCore(nullptr, {});
+  if (attached)
+    VR::Mods::SetGame({}); // PSXR mods
   if (shell)
   {
     shell->SetStereoToggle({});

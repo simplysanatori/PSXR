@@ -35,6 +35,7 @@ enum class Action {
     CloseGame,
     SwitchToFlat,
     ResetPosition, ///< the Position tab's Reset Position: the screen back in front of the head
+    Window,       ///< PSXR display: PSXR's Window (Azahar's window in the in-game menu)
     PlayGame,     ///< path
     SettingChanged, ///< setting: already in the store
 };
@@ -53,6 +54,7 @@ struct HostState {
     UI::Console console = UI::Console::None;
     UI::Profile profile = UI::Profile::Frame;
     bool can_flat = false;       ///< Switch to Flat has a host (the desktop)
+    bool can_window = false;     ///< PSXR display: PSXR's Window has a Qt window (the desktop)
     bool passthrough_ok = false;
     ThreeDCaps three_d;          ///< the running core's 3D
     bool quick_save = false;     ///< the game's quick save is there

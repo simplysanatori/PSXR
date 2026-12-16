@@ -5,6 +5,7 @@
 #include "PsxrCoreHost.h"
 #include "PsxrGameList.h"
 #include "PsxrVrHost.h"
+#include "PsxrWindow.h"
 
 #include "QtHost.h"
 
@@ -24,6 +25,8 @@
 #include "vr/pcsx2/ini_settings_store.h"
 #include "vr/qt/pad_nav.h"
 #include "vr/qt/pad_sweep.h"
+#include "vr/qt/menu_sweep.h"
+#include "vr/shell/vr_shell.h"
 #include "vr/qt/store_bridge.h"
 #include "vr/qt/vr_page.h"
 #include "vr/settings_keys.h"
@@ -32,6 +35,7 @@
 #include <QtCore/QMetaObject>
 #include <QtCore/QFile>
 #include <QtCore/QSignalBlocker>
+#include <QtCore/QPointer>
 #include <QtCore/QTimer>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QImage>
@@ -42,11 +46,13 @@
 #include <QtCore/QThread>
 #include <QtGui/QAction>
 #include <QtWidgets/QAbstractButton>
+#include <QtWidgets/QMainWindow>
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QTableView>
 #include <QtWidgets/QToolButton>
 
 #include <atomic>
+#include <chrono>
 #include <optional>
 #include <cstdlib>
 #include <map>
@@ -190,6 +196,31 @@ bool QtWindowHasPad()
 	return true;
 }
 
+// A direction held: Azahar's repeat (0.4 s, then every 0.11 s), the Qt thread.
+void PadRepeat(PSXR::VR::QtUi::NavAction action, bool held)
+{
+	static QPointer<QTimer> s_timer;
+	static PSXR::VR::QtUi::NavAction s_action = PSXR::VR::QtUi::NavAction::Up;
+	if (!s_timer)
+	{
+		s_timer = new QTimer(qApp);
+		QObject::connect(s_timer, &QTimer::timeout, [] {
+			s_timer->setInterval(110);
+			if (s_pad_nav && QtWindowHasPad())
+				s_pad_nav->Apply(s_action);
+		});
+	}
+	if (held)
+	{
+		s_action = action;
+		s_timer->start(400);
+	}
+	else if (s_action == action)
+	{
+		s_timer->stop();
+	}
+}
+
 void OnPad(GenericInputBinding binding, float value)
 {
 	using PSXR::VR::QtUi::NavAction;
@@ -203,31 +234,94 @@ void OnPad(GenericInputBinding binding, float value)
 		s_down |= bit;
 	else
 		s_down &= ~bit;
+	// PSXR display: the Flat game list reads what is held (Qt thread).
+	QMetaObject::invokeMethod(qApp, [down = s_down.load()] { PsxrWindow::SetFlatPad(down); }, Qt::QueuedConnection);
+	// PSXR display: both bumpers, then View and Menu: VR (Azahar's chord from Flat; in VR the
+	// shell's pad filter has it). Once per chord.
+	static std::atomic<bool> s_chord{false};
+	constexpr uint32_t chord = (1u << static_cast<uint32_t>(GenericInputBinding::L1)) |
+							   (1u << static_cast<uint32_t>(GenericInputBinding::R1)) |
+							   (1u << static_cast<uint32_t>(GenericInputBinding::Select)) |
+							   (1u << static_cast<uint32_t>(GenericInputBinding::Start));
+	const bool all = (s_down.load() & chord) == chord;
+	if (all != s_chord.exchange(all) && all)
+	{
+		QMetaObject::invokeMethod(qApp, [] {
+			if (!PsxrDesktop::IsFlat() || !PsxrDesktop::VrAvailable())
+				return;
+			Console.WriteLn("PSXR: both bumpers + View + Menu (Flat): switching to VR");
+			PsxrDesktop::SetFlat(false);
+		}, Qt::QueuedConnection);
+		return;
+	}
+	// Azahar VR's timing (frame_xr/input/qt_pad_nav.h, c00087c07): A acts when let go, and not
+	// when anything else was pressed while it was held (B closing the window, say); View tapped
+	// (let go within half a second, nothing else pressed meanwhile) opens the menu bar, held or
+	// in a chord it is Flat's; a direction held steps again after 0.4 s, then every 0.11 s.
+	constexpr uint32_t select_bit = 1u << static_cast<uint32_t>(GenericInputBinding::Select);
+	constexpr uint32_t cross_bit = 1u << static_cast<uint32_t>(GenericInputBinding::Cross);
+	static std::atomic<int64_t> s_select_ns{0};
+	static std::atomic<bool> s_select_swallowed{false};
+	static std::atomic<bool> s_accept_swallowed{false};
+	const int64_t now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+		std::chrono::steady_clock::now().time_since_epoch()).count();
+	if (pressed && binding != GenericInputBinding::Select && (s_down.load() & select_bit))
+		s_select_swallowed = true;
+	if (pressed && binding != GenericInputBinding::Cross && (s_down.load() & cross_bit))
+		s_accept_swallowed = true;
 	std::optional<NavAction> action;
+	bool direction = false;
 	switch (binding)
 	{
 		case GenericInputBinding::DPadUp:
-		case GenericInputBinding::LeftStickUp: if (pressed) action = NavAction::Up; break;
+		case GenericInputBinding::LeftStickUp: action = NavAction::Up; direction = true; break;
 		case GenericInputBinding::DPadDown:
-		case GenericInputBinding::LeftStickDown: if (pressed) action = NavAction::Down; break;
+		case GenericInputBinding::LeftStickDown: action = NavAction::Down; direction = true; break;
 		case GenericInputBinding::DPadLeft:
-		case GenericInputBinding::LeftStickLeft: if (pressed) action = NavAction::Left; break;
+		case GenericInputBinding::LeftStickLeft: action = NavAction::Left; direction = true; break;
 		case GenericInputBinding::DPadRight:
-		case GenericInputBinding::LeftStickRight: if (pressed) action = NavAction::Right; break;
-		case GenericInputBinding::Cross: if (!pressed) action = NavAction::Accept; break; // A acts on release
+		case GenericInputBinding::LeftStickRight: action = NavAction::Right; direction = true; break;
+		case GenericInputBinding::Cross:
+			if (pressed)
+				s_accept_swallowed = false;
+			else if (!s_accept_swallowed.exchange(false))
+				action = NavAction::Accept;
+			break;
 		case GenericInputBinding::Circle: if (pressed) action = NavAction::Back; break;
 		case GenericInputBinding::Square: if (pressed) action = NavAction::Options; break;
 		case GenericInputBinding::L1: if (pressed) action = NavAction::PrevTab; break;
 		case GenericInputBinding::R1: if (pressed) action = NavAction::NextTab; break;
 		case GenericInputBinding::L2: if (pressed) action = NavAction::PageUp; break;
 		case GenericInputBinding::R2: if (pressed) action = NavAction::PageDown; break;
-		case GenericInputBinding::Select: if (pressed) action = NavAction::MenuBar; break;
+		case GenericInputBinding::Select:
+			if (pressed)
+			{
+				s_select_ns = now_ns;
+				s_select_swallowed = false;
+			}
+			else if (!s_select_swallowed.exchange(false) && now_ns - s_select_ns.load() < 500'000'000)
+			{
+				action = NavAction::MenuBar;
+			}
+			break;
 		default: break;
 	}
 	if (!action)
 		return;
-	QMetaObject::invokeMethod(qApp, [a = *action]() {
-		if (s_pad_nav && QtWindowHasPad())
+	// Azahar's Flat game list takes the D-pad, the left stick and A (the Qt thread decides).
+	const auto list_takes = [](NavAction a) {
+		return (a == NavAction::Up || a == NavAction::Down || a == NavAction::Accept) &&
+			   PsxrWindow::FlatTakesList(a == NavAction::Up);
+	};
+	if (direction)
+	{
+		// Held: the repeat (Qt thread); let go: it stops.
+		QMetaObject::invokeMethod(qApp, [a = *action, pressed, list_takes]() { PadRepeat(a, pressed && !list_takes(a)); }, Qt::QueuedConnection);
+		if (!pressed)
+			return;
+	}
+	QMetaObject::invokeMethod(qApp, [a = *action, list_takes]() {
+		if (s_pad_nav && QtWindowHasPad() && !list_takes(a))
 			s_pad_nav->Apply(a);
 	}, Qt::QueuedConnection);
 }
@@ -252,7 +346,8 @@ void RunScript(const QString& path)
 		const int ms = static_cast<int>(parts.value(0).toDouble() * 1000.0);
 		const QString action = parts.value(1);
 		const QString arg = parts.mid(2).join(QLatin1Char(' '));
-		QTimer::singleShot(ms, qApp, [action, arg]() {
+		// Precise: Qt's coarse timers (any wait over 2 s) let lines a few tenths apart run together.
+		QTimer::singleShot(ms, Qt::PreciseTimer, qApp, [action, arg]() {
 			Console.WriteLn("PSXR script: %s %s", action.toUtf8().constData(), arg.toUtf8().constData());
 			if (action == QLatin1String("flat"))
 				PsxrDesktop::SetFlat(arg.toInt() != 0);
@@ -286,6 +381,63 @@ void RunScript(const QString& path)
 			else if (action == QLatin1String("pad"))
 				Console.WriteLn("PSXR script: pad %s %s", arg.toUtf8().constData(),
 					PsxrVrHost::TestPress(arg.toStdString()) ? "pressed" : "not pressed");
+			else if (action == QLatin1String("toast"))
+			{
+				// PSXR display: a toast of any text in the headset, Long (the toast tests).
+				if (PSXR::VR::VrShell* shell = PsxrVrHost::Shell())
+					shell->ShowToast(arg.toStdString(), FrameXr::ToastTime::Long);
+			}
+			else if (action == QLatin1String("menusweep"))
+			{
+				// PSXR display: Azahar's menu sweep over PCSX2's menu bar (vr/qt/menu_sweep.h),
+				// pictures in `arg`.
+				for (QWidget* w : QApplication::topLevelWidgets())
+					if (auto* main = qobject_cast<QMainWindow*>(w); main && w->inherits("MainWindow"))
+					{
+						// B as the mode has it: the headset window's in VR (the mirror's Escape), else
+						// the pad's.
+						const bool vr = PsxrVrHost::Active();
+						std::function<void()> back = vr ? std::function<void()>([] { PsxrWindow::Back(); }) :
+						                                  std::function<void()>([] {
+							                                  if (s_pad_nav)
+								                                  s_pad_nav->Apply(PSXR::VR::QtUi::NavAction::Back);
+						                                  });
+						PSXR::VR::QtUi::MenuSweep(main, arg, back, vr);
+					}
+			}
+			else if (action == QLatin1String("button"))
+			{
+				// PSXR display: a shown button of the main window by its text, clicked ("button VR").
+				bool clicked = false;
+				for (QWidget* w : QApplication::topLevelWidgets())
+				{
+					if (!w->inherits("MainWindow"))
+						continue;
+					for (QAbstractButton* b : w->findChildren<QAbstractButton*>())
+					{
+						if (!clicked && b->isVisible() && b->text() == arg)
+						{
+							b->click();
+							clicked = true;
+						}
+					}
+				}
+				Console.WriteLn("PSXR script: button %s %s", arg.toUtf8().constData(), clicked ? "clicked" : "not shown");
+			}
+			else if (action == QLatin1String("flatpad"))
+			{
+				// PSXR display: PCSX2's generic pad events held or let go ("flatpad l1+r1 1"), as
+				// InputManager hands them over (the Flat chord).
+				static const std::map<QString, GenericInputBinding> names = {{QStringLiteral("l1"), GenericInputBinding::L1},
+					{QStringLiteral("r1"), GenericInputBinding::R1}, {QStringLiteral("select"), GenericInputBinding::Select},
+					{QStringLiteral("start"), GenericInputBinding::Start}, {QStringLiteral("cross"), GenericInputBinding::Cross},
+					{QStringLiteral("l3"), GenericInputBinding::L3}, {QStringLiteral("r3"), GenericInputBinding::R3},
+					{QStringLiteral("up"), GenericInputBinding::DPadUp}, {QStringLiteral("down"), GenericInputBinding::DPadDown}};
+				const float value = arg.section(QLatin1Char(' '), 1, 1).toFloat();
+				for (const QString& name : arg.section(QLatin1Char(' '), 0, 0).split(QLatin1Char('+')))
+					if (const auto it = names.find(name); it != names.end())
+						OnPad(it->second, value);
+			}
 			else if (action == QLatin1String("navpad"))
 			{
 				// PCSX2's generic pad events as InputManager hands them over (press, then let go).
@@ -439,6 +591,17 @@ void RunScript(const QString& path)
 					PSXR::VR::UI::Scope::PerGame, key);
 				Console.WriteLn("PSXR script: 3D Depth %s for %s", arg.toUtf8().constData(), key.c_str());
 			}
+			else if (action == QLatin1String("activate"))
+			{
+				// The window that opened last gets the keyboard, as a window manager gives it (the
+				// test X server has none).
+				for (QWidget* w : QApplication::topLevelWidgets())
+					if (w->isVisible() && w->isWindow() && !w->inherits("MainWindow") && w->inherits(arg.toUtf8().constData()))
+					{
+						w->activateWindow();
+						w->raise();
+					}
+			}
 			else if (action == QLatin1String("closewindows"))
 			{
 				for (QWidget* w : QApplication::topLevelWidgets())
@@ -578,6 +741,7 @@ namespace PsxrDesktop
 	{
 		PsxrCoreHost::Shutdown(); // PSXR qt-cores: a PS1 or PSP game stops before the headset goes
 		InputManager::SetGenericPadCallback({});
+		PsxrWindow::Stop(); // PSXR display
 		delete s_pad_nav;
 		s_pad_nav = nullptr;
 		PsxrVrHost::Shutdown();
@@ -628,6 +792,8 @@ namespace PsxrDesktop
 		{
 			s_pad_nav = new PSXR::VR::QtUi::PadNav(view_menu->parentWidget() ? view_menu->parentWidget()->window() : nullptr, qApp);
 			InputManager::SetGenericPadCallback(OnPad);
+			// PSXR display: the main window in the headset (Azahar's FrameMirror).
+			PsxrWindow::Start(view_menu->parentWidget() ? view_menu->parentWidget()->window() : nullptr);
 		}
 		view_menu->addSeparator();
 		QAction* flat = view_menu->addAction(QCoreApplication::translate("PsxrDesktop", "Flat"));

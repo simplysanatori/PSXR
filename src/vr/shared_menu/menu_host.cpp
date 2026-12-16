@@ -330,6 +330,7 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     m.games.list = host.games;
     m.games.running = host.running;
     m.stats = host.stats;
+    m.games.download_covers = s.IsOn(SettingId::DownloadGameCovers); // PSXR covers
     m.refresh_rates = host.refresh_rates;
     // Which rows show and their locks: the table's, each by PSXR's own rules (a row the game or
     // mode can't use shows locked with its reason); the tiles while a game runs.
@@ -339,7 +340,9 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
         bool shown = false;
         const auto i = static_cast<std::size_t>(r.id);
         if (r.setting == SettingId::None) {
-            shown = r.id == Id::ResetPosition || (playing && (r.id != Id::SwitchToFlat || host.can_flat));
+            shown = r.id == Id::ResetPosition ||
+                    (playing && (r.id != Id::SwitchToFlat || host.can_flat) &&
+                     (r.id != Id::AzaharWindow || host.can_window));
         } else {
             const RowNow now = Evaluate(r, s, host);
             shown = now.shown;
@@ -357,6 +360,8 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     ShowTab(m.core, Menu::Tab::Position, true);
     ShowTab(m.core, Menu::Tab::Controls, true);
     ShowTab(m.core, Menu::Tab::Stats, true);
+    // PSXR covers: Azahar's Games header over Download Game Covers
+    ShowRow(m.core, Id::GamesHeader, RowShown(m.core, Id::DownloadGameCovers));
 }
 
 int CurrentValue(const SettingsStore& store, const HostState& host, int scope, Menu::Id id) {

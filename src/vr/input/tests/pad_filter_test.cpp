@@ -581,27 +581,39 @@ TEST(frame_grip_moves_the_screen)
   rig.Hand(R).stick_x = 1.0f;
   rig.Hand(R).stick_y = 1.0f;
   rig.Hand(R).buttons |= Bit(kDpadUp);  // (a D-pad press on the other hand's frame)
+  // A grip with nothing in its hand (the beam off the screen) keeps nothing from the game.
   rig.Step(30);
-  CHECK(rig.last.events.move_screen[R] && !rig.last.events.move_screen[L]);
-  CHECK(rig.last.joypad == 0);
-  CHECK(rig.last.right_x == 0 && rig.last.right_y == 0);
-  rig.Hand(R).grip = 0.0f;
-  rig.Step(30);
+  CHECK(!rig.last.events.move_screen[R] && rig.last.right_x > 26000);
+  Rig held(Profile::Frame, Console::PS2);
+  held.filter.SetScreenHeld(R);  // the shell's screen grab: the right grip holds the screen
+  held.Hand(R).grip = 1.0f;
+  held.Hand(R).stick_x = 1.0f;
+  held.Hand(R).stick_y = 1.0f;
+  held.Hand(R).buttons |= Bit(kDpadUp);
+  held.Step(30);
+  CHECK(held.last.events.move_screen[R] && !held.last.events.move_screen[L]);
+  CHECK(held.last.joypad == 0);
+  CHECK(held.last.right_x == 0 && held.last.right_y == 0);
+  held.Hand(R).grip = 0.0f;
+  held.filter.SetScreenHeld(-1);
+  held.Step(30);
   // The stick stays away until it comes back to the middle, the D-pad until it is let go.
-  CHECK(rig.last.right_x == 0 && rig.last.joypad == 0);
-  rig.Hand(R).stick_x = 0.0f;
-  rig.Hand(R).stick_y = 0.0f;
-  rig.Step(30);
-  rig.Hand(R).stick_x = 0.8f;
-  rig.Step(30);
-  CHECK(rig.last.right_x > 26000);
+  CHECK(held.last.right_x == 0 && held.last.joypad == 0);
+  held.Hand(R).stick_x = 0.0f;
+  held.Hand(R).stick_y = 0.0f;
+  held.Step(30);
+  held.Hand(R).stick_x = 0.8f;
+  held.Step(30);
+  CHECK(held.last.right_x > 26000);
   // The left D-pad too.
   Rig d(Profile::Frame, Console::PS2);
+  d.filter.SetScreenHeld(L);
   d.Hand(L).grip = 1.0f;
   d.Down(L, kDpadLeft);
   d.Step(30);
   CHECK(d.last.joypad == 0);
   d.Hand(L).grip = 0.0f;
+  d.filter.SetScreenHeld(-1);
   d.Step(30);
   CHECK(d.last.joypad == 0);  // still held: still away
   d.Up(L, kDpadLeft);

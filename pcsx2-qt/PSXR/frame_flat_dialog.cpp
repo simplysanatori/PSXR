@@ -22,9 +22,9 @@
 #include <QVariant>
 #include <QWidget>
 
-#include "citra_qt/frame_flat_dialog.h"
-#include "common/logging/log.h"
-#include "frame_xr/flat_fit.h"
+#include "frame_flat_dialog.h"
+#include "frame_log.h" // PSXR: Azahar's LOG_INFO on PCSX2's console
+#include "flat_fit.h"
 
 namespace FrameFlatDialog {
 
@@ -42,7 +42,7 @@ QSize MinimumOf(const QWidget* window) {
 
 } // namespace
 
-bool AddScrollArea(QDialog* dialog) {
+bool AddScrollArea(QWidget* dialog) { // PSXR: PCSX2's windows too (Azahar's: a QDialog)
     if (!dialog || dialog->property(kScrolled).toBool()) {
         return false;
     }
@@ -104,7 +104,7 @@ void Fit(QWidget* window, const QWidget* main, bool first) {
         ToSize(room), ToSize(asked), ToSize(asked_min), ToSize(window->maximumSize()));
     bool scrolled = false;
     if (fit.too_small && first) {
-        scrolled = AddScrollArea(qobject_cast<QDialog*>(window));
+        scrolled = AddScrollArea(window); // PSXR: any window (Azahar's: a QDialog)
         if (scrolled) {
             fit = FrameXr::FitFlatDialog(ToSize(room), ToSize(asked), ToSize(MinimumOf(window)),
                                          ToSize(window->maximumSize()));

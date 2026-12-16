@@ -22,6 +22,11 @@ namespace PSXR::VR::WindowPanel {
 
 /// A Qt side gave the panel its handler (FrameXr::SetHomePanel). Any thread.
 bool Enabled();
+/// Azahar's menu_window: the in-game menu shows PSXR's window, not the tab menu (the Qt side's
+/// FrameXr::SetInGameMenuWindow: the menu's tile, or a dialog over the game). Any thread.
+bool MenuWindow();
+/// Azahar's SetInGameMenu(false): the next in-game menu opens on the tab menu. Any thread.
+void ClearMenuWindow();
 
 /// What the panel showed this frame, for the beams and the dots.
 struct Shown {
@@ -48,5 +53,17 @@ void PlaceForMenu(const FrameXr::Input::InputFrame& input, float d);
 void Restore();
 /// The XR thread, before the session ends: the swapchains go with it.
 void Destroy();
+
+/// PSXR display: Azahar's Flat game list (controls.cpp FlatFrame, no game): the D-pad or the left
+/// stick step the window's game list, A twice quickly starts the game (no beam: one A does
+/// nothing). Any thread that reads the Flat pad, once a frame; false when the list does not take
+/// the pad now (the window's other controls have it).
+/// `allowed`: PSXR's own condition on top of Azahar's (the window's focus is on the list).
+bool FlatListFrame(bool dpad_up, bool dpad_down, float stick_y, bool a, int64_t now_ns,
+                   bool allowed = true);
+
+/// PSXR display: Azahar VR's cursor dot (AddCursor, the mapper's Cursor) at `pose`, `size_m`
+/// wide, in the right hand's dot slot (a grip holding the game's screen).
+void CursorDot(const XrPosef& pose, float size_m, FrameOverlay* out);
 
 } // namespace PSXR::VR::WindowPanel

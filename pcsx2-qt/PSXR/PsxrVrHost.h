@@ -36,6 +36,9 @@ namespace PsxrVrHost
 	bool Available();
 	/// VR is on now (the GS draws for the headset, or will when a game starts).
 	bool Active();
+	/// PSXR display: a game the VR shell works for runs (a PS2 game with its serial, or the PS1/PSP
+	/// slot's): PSXR's window is not shown in the headset then (the Qt thread).
+	bool GameRunning();
 	/// The Qt pages' context: the running game's console and 3D, the controllers.
 	PSXR::VR::UI::SettingState MenuContext();
 	void ToggleImmersiveMode();

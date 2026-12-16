@@ -4,6 +4,8 @@
 #include "PsxrVrHost.h"
 #include "PsxrDesktop.h"
 #include "PsxrCoreHost.h"
+#include "PsxrModsSink.h"
+#include "PsxrWindow.h"
 
 #include "QtHost.h"
 
@@ -321,6 +323,7 @@ void VSync()
 {
 	s_frames++;
 	s_env_frame++;
+	PsxrMods::VSync(); // PSXR mods: test peeks
 	// As the libretro core's retro_run: the read-back of the frame before, then the head for the
 	// EE's next vsync, then this frame's foveation rings.
 	PSXRImmersive::AfterFrame(NativeEnvironment);
@@ -604,17 +607,21 @@ bool StartXr()
 	VR::ShellOptions so;
 	so.settings = s_store;
 	so.screenshots_dir = EmuFolders::Snapshots;
+	so.placement_dir = EmuFolders::DataRoot; // PSXR display: Azahar's screen-placement.txt
 	so.switch_to_flat = [] { OnQtThread([] { PsxrDesktop::SetFlat(true); }); };
 	// PSXR qt-cores: Play on the Games tab starts the game as the list does (any console).
 	so.play = [](const std::string& path, const std::string& console) {
 		OnQtThread([path, console] { PsxrCoreHost::PlayFromMenu(path, console); });
 	};
+	// PSXR display: PSXR's window in the in-game menu (Azahar's SetInGameMenu, the window's tile).
+	so.menu_open_changed = [](bool open) { OnQtThread([open] { PsxrWindow::SetMenuOpen(open); }); };
+	so.show_window = [] { OnQtThread([] { PsxrWindow::ShowInMenu(); }); };
 	s_shell = std::make_unique<VR::VrShell>(so);
 	// The Games tab's list from the same folders (psxr-vrhost's GameLibrary).
-	s_library = std::make_unique<VR::Games::GameLibrary>(*s_store, [](FrameXr::Menu::GamesList list) {
+	s_library = std::make_unique<VR::Games::GameLibrary>(*s_store, PsxrMods::Covers(*s_store, [](FrameXr::Menu::GamesList list) {
 		if (VR::VrShell* shell = s_shell.get())
 			shell->SetGames(std::move(list));
-	});
+	}));
 	s_library->Start();
 	VR::RuntimeOptions xo;
 	xo.app_name = "PSXR";
@@ -630,6 +637,7 @@ bool StartXr()
 		if (instance)
 			PSXR::Libretro::StopVulkan(s_xr); // the bridge made what there is
 		s_library.reset();
+		PsxrMods::StopCovers();
 		s_xr.reset();
 		s_shell.reset();
 		s_available = false;
@@ -650,6 +658,7 @@ void StopXr()
 	if (!s_xr)
 		return;
 	s_library.reset(); // its scan thread publishes to the shell
+	PsxrMods::StopCovers(); // and the covers' thread
 	s_shell->SetCore(nullptr, {});
 	s_xr->RequestExit();
 	s_xr->WaitEnded(5000);
@@ -777,6 +786,7 @@ void AttachGame()
 		g.states_dir = EmuFolders::Savestates;
 		s_shell->SetCore(s_game.empty() ? nullptr : &s_core, g);
 	}
+	PsxrMods::GameChanged(s_game); // PSXR mods: the PS2 game's Mods tab
 	if (s_xr)
 		s_xr->SetGame(s_game);
 	if (s_flat)
@@ -983,6 +993,11 @@ namespace PsxrVrHost
 		return s_vr;
 	}
 
+	bool GameRunning()
+	{
+		return !s_game.empty() || PsxrCoreHost::Running();
+	}
+
 	PSXR::VR::UI::SettingState MenuContext()
 	{
 		PSXR::VR::UI::SettingState state;
@@ -1067,6 +1082,7 @@ namespace PsxrVrHost
 		// psxr-vrhost's layout (steam-frame/psxr.sh: system/, saves/) in PCSX2's data folder: the
 		// PS1 and PSP cores' BIOS and resources apart from PCSX2's bios/ (DuckStation takes a PS2
 		// BIOS for a PS1 one when it finds it), their memory cards and saves in saves/.
+		PsxrMods::Init(); // PSXR mods: before a PS1 or PSP game's first start
 		fo->system_dir = Path::Combine(EmuFolders::DataRoot, "system");
 		fo->save_dir = Path::Combine(EmuFolders::DataRoot, "saves");
 		FileSystem::EnsureDirectoryExists(fo->system_dir.c_str(), false);

@@ -43,6 +43,9 @@ const std::vector<RowEntry> kRows = {
      "gate main-<console> (tile, then Play on the Games tab)"},
     {Id::SwitchToFlat, SettingId::None, Kind::Action, "PsxrVrHost switch_to_flat (desktop only)",
      "gate main-<console> (tile)"},
+    {Id::AzaharWindow, SettingId::None, Kind::Action,
+     "vr_shell.cpp Action::Window (pcsx2-qt/PSXR FrameMirror::SetMenuWindow, desktop only)",
+     "the window lane's gate window (tile, the window by beam, B back to the menu)"},
     // Position: Azahar's Reset Position button, its size and curve rows.
     {Id::ResetPosition, SettingId::None, Kind::Action,
      "vr_shell.cpp recentre -> session.cpp Recentre (screen back in front of the head)", kGate},
@@ -65,6 +68,9 @@ const std::vector<RowEntry> kRows = {
     // Settings, General
     {Id::MenuPausesGame, SettingId::MenuPausesGame, Kind::Switch,
      "vr_shell.cpp ApplyPause (VR/menu_pauses_game)", kGate},
+    {Id::DownloadGameCovers, SettingId::DownloadGameCovers, Kind::Switch,
+     "covers/cover_feed.cpp (VR/download_game_covers)",
+     "the mods lane's covers run (switch on: covers come)"},
     {Id::FastForwardSpeed, SettingId::FastForwardSpeed, Kind::Choice,
      "CoreControl::SetFastForwardSpeed (libretro pacing; PCSX2 TurboScalar)",
      "gate rows-<console>: the write, then View + Right Trigger: the game's frames over the time"},
@@ -116,7 +122,6 @@ const std::vector<RowEntry> kRows = {
 };
 
 const std::vector<LeftOut> kLeftOut = {
-    {"Main: PSXR's Window (Azahar's Window tile)", "the window lane's (src/vr/qt_mirror)"},
     {"Controls tab: the picture, its pages, Face Buttons, Edit Controls; Settings, Console: "
      "Analog, Home",
      "not done in this lane yet: PSXR's mapping (notes/PLAN.md Controls) and its bindings "
@@ -134,8 +139,10 @@ const std::vector<LeftOut> kLeftOut = {
      "fence; PSXR measures none yet, so nothing would move the resolution"},
     {"Settings, Graphics: Custom Shader, Import Lossless.dll", "need Azahar's file browser in VR"},
     {"Settings, Graphics: Edge Fill's Overscan", "no PSXR value: the choice writes nothing"},
-    {"Games tab: Search, Add Folder, a tile's Options (covers, Favourite)",
-     "no keyboard on the shared menu yet, no folder picker in VR, no covers or favourites"},
+    {"Games tab: Search, Add Folder, a tile's Options (Choose Another Cover, Favourite), "
+     "Settings' Download Thumbnails",
+     "no keyboard on the shared menu yet, no folder picker in VR; covers come with Download Game "
+     "Covers only (no Download Thumbnails? dialog, no tile Options or favourites yet)"},
 };
 
 bool HostRow(Id id, const Menu::CoreCaps& caps) {

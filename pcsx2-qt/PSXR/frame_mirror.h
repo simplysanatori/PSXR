@@ -2,6 +2,9 @@
 // Licensed under GPLv3 or any later version
 // Refer to the license.txt file included.
 // PSXR display: copied from Azahar VR src/citra_qt/frame_mirror.h (release/v1.6.0-rc3 c00087c07).
+// PSXR's changes: PCSX2's game list (a table or a grid of covers in GameListWidget) for Azahar's
+// tree, Window Scale from PSXR's store (VR/window_scale), PCSX2's game window (a
+// QWindowContainer) for Azahar's GRenderWindow, PCSX2's console for the log. "PSXR:" marks them.
 
 // AzaharFrame: Azahar's own Qt window as the VR home panel. While no game runs, the
 // main window (with its open menus, popups, tooltips and dialogs composited where
@@ -30,17 +33,20 @@
 #include <vector>
 
 #include <QElapsedTimer>
+#include <QPointF> // PSXR: not pulled in by the Frame sysroot's Qt 6.10
+#include <QRect>
+#include <QSize>
 #include <QObject>
 #include <QPointer>
 #include <QTimer>
 
-#include "frame_xr/frame_xr.h"
-#include "frame_xr/input/list_nav.h"   // AzaharFrame gamelist
-#include "frame_xr/keyboard/keyboard.h" // AzaharFrame keyboard
+#include "vr/keyboard/keyboard.h"     // AzaharFrame keyboard
+#include "vr/pointer/list_nav.h"      // AzaharFrame gamelist
+#include "vr/qt_mirror/frame_xr_shim.h" // PSXR: Azahar's frame_xr.h
 
+class QAbstractItemView;
 class QPushButton;
 class QToolBar;
-class QTreeView;
 class QWidget;
 class QWindow;
 struct FrameMirrorInbox;
@@ -89,6 +95,8 @@ public:
     void Back();
     /// AzaharFrame qtfit: the game list takes the controller's steps now (ListNavAllowed).
     bool ListTakesPad() const;
+    /// PSXR: PCSX2's game list or grid, the one shown (nullptr: none).
+    QAbstractItemView* ListView() const { return GameListTree(); }
 
 protected:
     bool eventFilter(QObject* object, QEvent* event) override;
@@ -204,7 +212,7 @@ private:
     // rule is checked every kListNavMs and sent to frame_xr, which sends ListStep and ListStart
     // only while it holds; ListInput checks it again and turns them into Up, Down and Return
     // for the list.
-    QTreeView* GameListTree() const;
+    QAbstractItemView* GameListTree() const; // PSXR: PCSX2's list or grid, the one shown
     FrameXr::Input::ListNavState ListState() const;
     void UpdateListNav();
     void ListInput(const FrameXr::HomePanelEvent& e);

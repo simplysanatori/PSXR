@@ -26,6 +26,7 @@
 
 #include "libretro.h"
 #include "vr/audio/audio_output.h"
+#include "vr/mods/http.h"
 
 int PsxrVrHostMain(int argc, char* argv[]);
 bool PsxrVrHostSessionStopped();
@@ -275,6 +276,7 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_simplysanatori_psxr_PsxrActivit
     jstring j_data_dir, jboolean probe_only) {
     LogcatPipe();
     env->GetJavaVM(&s_vm);
+    PSXR::VR::Mods::Http::SetJavaVm(s_vm); // PSXR mods and covers: HTTPS through the app's Java
     if (!s_activity) {
         s_activity = env->NewGlobalRef(activity);
     }

@@ -16,6 +16,7 @@
 
 #include "vr/core_control.h"
 #include "vr/frame_hooks.h"
+#include "vr/menu/toast_fit.h"
 #include "frame_xr/menu/games_snapshot.h"
 #include "vr/settings_store.h"
 #include "vr/stereo/three_d_caps.h"
@@ -27,6 +28,8 @@ struct ShellOptions {
     float px_per_dp = 1.75f; ///< the menu's texture: Azahar VR's kPxPerDp
     /// Screenshot: <screenshots_dir>/<game key>-<YYYYMMDD-HHMMSS>.png.
     std::string screenshots_dir;
+    /// PSXR display: Azahar VR's screen-placement.txt (the screen's place per game) goes here.
+    std::string placement_dir;
     /// Play on the Games tab: start this game (its path as the list has it; its console "PS1",
     /// "PS2", "PSP"). Called on the XR thread: post it on. The shell has already asked the running
     /// core to unload.
@@ -34,6 +37,12 @@ struct ShellOptions {
     /// PSXR desktop: Switch to Flat (the Main tab's bar, and the VR or Flat chord): the host's
     /// window takes the game. Called on the XR thread: post it on. Empty: the bar is locked.
     std::function<void()> switch_to_flat;
+    /// PSXR display: the in-game menu opened or closed (Azahar's SetInGameMenu, for the Qt side's
+    /// FrameMirror::SetMenuOpen). Called on the XR thread: post it on. Empty: no Qt window.
+    std::function<void(bool open)> menu_open_changed;
+    /// PSXR display: the menu's PSXR's Window tile (Azahar's window for the in-game menu,
+    /// FrameMirror::SetMenuWindow(true)). Called on the XR thread: post it on.
+    std::function<void()> show_window;
 };
 
 /// The game the shell works for.
@@ -71,9 +80,10 @@ public:
     void SetThreeDCaps(std::function<ThreeDCaps()> caps);
     /// The Games tab's list (Games::GameLibrary), any thread.
     void SetGames(FrameXr::Menu::GamesList games);
-    /// PSXR desktop: a toast in front of the head for a short while ("Immersive Mode: On"); a
-    /// newer one replaces it. Any thread.
-    void ShowToast(const std::string& text);
+    /// PSXR desktop: a toast for a short while ("Immersive Mode: On"); a newer one replaces it.
+    /// Azahar VR's places (vr/ui/hud_toast.h): its own toasts ("Quick Saved") in the screen's
+    /// corner for 1.5 s, the others ahead for `time` (Short 2 s, Long 5 s). Any thread.
+    void ShowToast(const std::string& text, FrameXr::ToastTime time = FrameXr::ToastTime::Short);
     /// The game stopped on its own (it could not start, or its core asked to shut down): back to
     /// the Games tab, with `reason` as a toast when there is one. Any thread; after SetCore(null).
     void GameEnded(const std::string& reason);

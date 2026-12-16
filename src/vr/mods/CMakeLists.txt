@@ -1,0 +1,78 @@
+# SPDX-FileCopyrightText: 2026 PSXR contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# PSXR mods: the Mods tab's service (Azahar VR's Cheats, Mods and Textures, drawn by the shared
+# menu in src/vr_shared): the catalogue, downloads, cheats, packs and disc patches.
+
+# The disc patch appliers on their own (disc_patch.h): no network or menu, so the tests and the
+# command-line tool build without the rest of the service.
+add_library(psxr_vr_disc_patch STATIC disc_patch.cpp)
+target_include_directories(psxr_vr_disc_patch PUBLIC "${PSXR_ROOT}/src")
+target_compile_features(psxr_vr_disc_patch PUBLIC cxx_std_20)
+target_link_libraries(psxr_vr_disc_patch PRIVATE ZLIB::ZLIB)
+if(NOT MSVC)
+	target_compile_options(psxr_vr_disc_patch PRIVATE -Wall -Wextra)
+endif()
+
+# psxr-disc-patch: apply, remove, detect and the sector check from the command line.
+add_executable(psxr-disc-patch disc_patch_tool.cpp)
+target_link_libraries(psxr-disc-patch PRIVATE psxr_vr_disc_patch)
+
+add_executable(disc_patch_test "${CMAKE_CURRENT_SOURCE_DIR}/../tests/disc_patch_test.cpp")
+target_link_libraries(disc_patch_test PRIVATE psxr_vr_disc_patch ZLIB::ZLIB)
+add_test(NAME disc_patch COMMAND disc_patch_test)
+
+# The service's backend: HTTPS (libcurl on the desktop and the Frame, HttpsURLConnection through
+# JNI on Android), archives (libarchive: zip, 7z, rar), the catalogue, the cheat index and cheat
+# files, texture packs.
+if(ANDROID)
+	set(PSXR_MODS_HTTP http_android.cpp)
+else()
+	find_package(CURL REQUIRED)
+	set(PSXR_MODS_HTTP http_curl.cpp)
+endif()
+# Android: build-native.sh's deps have no libarchive yet, so archives aren't opened there
+# (archive.cpp says "Not Supported"); the desktop and the Frame need it.
+if(ANDROID)
+	find_package(LibArchive)
+else()
+	find_package(LibArchive REQUIRED)
+endif()
+add_library(psxr_vr_mods_backend STATIC
+	mods_util.cpp
+	${PSXR_MODS_HTTP}
+	archive.cpp
+	catalog.cpp
+	cheat_db.cpp
+	textures.cpp)
+target_include_directories(psxr_vr_mods_backend PUBLIC "${PSXR_ROOT}/src")
+target_include_directories(psxr_vr_mods_backend PRIVATE "${PSXR_ROOT}/3rdparty/rapidjson/include")
+target_compile_features(psxr_vr_mods_backend PUBLIC cxx_std_20)
+target_link_libraries(psxr_vr_mods_backend PUBLIC psxr_vr_disc_patch psxr_vr_log Threads::Threads
+	PRIVATE ZLIB::ZLIB)
+if(LibArchive_FOUND)
+	target_link_libraries(psxr_vr_mods_backend PRIVATE LibArchive::LibArchive)
+	target_compile_definitions(psxr_vr_mods_backend PRIVATE PSXR_HAVE_LIBARCHIVE=1)
+endif()
+if(ANDROID)
+	target_link_libraries(psxr_vr_mods_backend PRIVATE log)
+else()
+	target_link_libraries(psxr_vr_mods_backend PRIVATE CURL::libcurl)
+endif()
+if(NOT MSVC)
+	target_compile_options(psxr_vr_mods_backend PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+endif()
+
+# Between the VR menu's Mods tab and the service (mods_bus.h): the shared menu's model types only.
+add_library(psxr_vr_mods_bus STATIC mods_bus.cpp mods_bus.h)
+target_include_directories(psxr_vr_mods_bus PUBLIC "${PSXR_ROOT}/src")
+target_link_libraries(psxr_vr_mods_bus PUBLIC vr_shared_menu psxr_vr_log)
+
+# The service (mods_service.h): the running game's Mods tab, and what reaches its core.
+add_library(psxr_vr_mods STATIC mods_service.cpp mods_service.h)
+target_include_directories(psxr_vr_mods PRIVATE "${PSXR_ROOT}/3rdparty/rapidjson/include")
+target_link_libraries(psxr_vr_mods PUBLIC psxr_vr_mods_backend psxr_vr_mods_bus PRIVATE psxr_libretro)
+if(NOT MSVC)
+	target_compile_options(psxr_vr_mods_bus PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+	target_compile_options(psxr_vr_mods PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
+endif()
