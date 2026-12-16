@@ -811,6 +811,8 @@ std::string ExplainLock(Lock lock) {
         return "This game has no Immersive yet.";
     case Lock::SlowResolutionChange: // PSXR next-rows, draft
         return "On PS1 each resolution change pauses the game for about 2 seconds.";
+    case Lock::PadModeLocked: // PSXR next-rows, draft
+        return "This game keeps the controller in its mode.";
     case Lock::No3D:
     case Lock::Not3DMode:
         return ExplainThreeDLock(lock);

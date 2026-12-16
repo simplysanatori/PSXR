@@ -525,6 +525,7 @@ struct VrShell::State {
         host.lossless_dll = FrameGen::LosslessDllFound();
         host.refresh_rates = RefreshRate::g_offered.load(std::memory_order_relaxed);
         host.android = Platform::kAndroid;
+        host.pad_mode_locked = playing && core->PadModeLocked(); // PSXR next-rows: Analog
     }
 
     /// PSXR next-rows: Azahar's 17 stats (stats_source.h) from the core, the session and the

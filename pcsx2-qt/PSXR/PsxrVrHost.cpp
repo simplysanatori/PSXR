@@ -308,6 +308,7 @@ constexpr u32 kPadFromRetro[16] = {
 
 std::atomic<u64> s_frames{0};
 std::atomic<unsigned> s_analog_frames{0};
+std::atomic<bool> s_pad_mode_locked{false}; // PSXR next-rows: the game locked pad 1's mode (each vsync)
 std::atomic<bool> s_fast_forward{false};
 u32 s_sent_buttons = 0;
 float s_sent_axes[8] = {};
@@ -337,6 +338,8 @@ void VSync()
 		PsxrFrameCalls::NoteHas3d(NativeEnvironment);
 	if (s_analog_frames > 0 && --s_analog_frames == 0)
 		Pad::SetControllerState(0, PadDualshock2::PAD_ANALOG, 0.0f);
+	if (const PadBase* const pad = Pad::GetPad(0))
+		s_pad_mode_locked.store(pad->IsAnalogLocked(), std::memory_order_relaxed);
 	if (!s_shell || !s_vr)
 		return;
 	if (const auto stereo = Stereo())
@@ -403,9 +406,23 @@ public:
 					r.ok = GSQueueSnapshot(path);
 					break;
 				case VR::CoreCommand::Analog:
+				{
+					// PSXR next-rows: a game can lock the pad's mode (config command 0x44): the
+					// press then changes nothing, so say so.
+					const PadBase* const pad = Pad::GetPad(0);
+					if (pad && pad->IsAnalogLocked())
+					{
+						r.ok = false;
+						r.detail = std::string("the game holds the controller in ") +
+						           (pad->IsAnalogLightEnabled() ? "analog" : "digital") + " mode";
+						break;
+					}
+					r.detail = std::string("analog light was ") +
+					           (pad && pad->IsAnalogLightEnabled() ? "on" : "off");
 					Pad::SetControllerState(0, PadDualshock2::PAD_ANALOG, 1.0f);
 					s_analog_frames = 6;
 					break;
+				}
 				case VR::CoreCommand::ChangeDisc:
 				case VR::CoreCommand::FrameAdvance:
 					r.ok = false; // PCSX2's own menu and hotkey
@@ -473,6 +490,8 @@ public:
 	// game's pictures, percent of full speed, the time from one vsync to the next as Azahar's is
 	// from one vblank to the next); Slow Frames are the game's pictures later than 125% of its own
 	// picture time (OnGsFrame).
+	bool PadModeLocked() const override { return s_pad_mode_locked.load(std::memory_order_relaxed); }
+
 	VR::GameSecond LastSecond() const override
 	{
 		VR::GameSecond g = meter.Last();

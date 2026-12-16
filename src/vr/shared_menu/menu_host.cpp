@@ -342,6 +342,7 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
         const auto i = static_cast<std::size_t>(r.id);
         if (r.id == Id::HostConsoleButton) { // PS2's Analog: PCSX2 takes PAD_ANALOG
             shown = playing && host.console == UI::Console::PS2;
+            m.locked[i] = host.pad_mode_locked ? MenuLock(UI::Lock::PadModeLocked) : Menu::Lock::None;
         } else if (r.setting == SettingId::None) {
             shown = r.id == Id::ResetPosition ||
                     (playing && (r.id != Id::SwitchToFlat || host.can_flat) &&
