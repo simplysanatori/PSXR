@@ -1160,7 +1160,15 @@ void Runtime::FrameLoop() {
         }
         // PSXR next-visuals: the controllers' next picture and the one released last (Azahar
         // VR's Visuals::Frame, ControllerModels::Frame), outside screens_mutex as the Diorama.
-        const ControllerFrame& want_models = overlay.controllers;
+        // Azahar VR's rule for its immersive top screen (app.cpp, projb): it hides nothing when
+        // the choice takes the Primary, else it covers the controllers wherever they are. A
+        // tracked frame fills the view, so with Off and Secondary none show.
+        ControllerFrame models_frame = overlay.controllers;
+        if (tracked_last && !FrameXr::Vis::InFrontOfScreen(
+                                FrameXr::Vis::ControllersInFrontFrom(models_frame.choice), true)) {
+            models_frame.wanted = false;
+        }
+        const ControllerFrame& want_models = models_frame;
         if (controllers && fs.shouldRender) {
             Vis::ControllerPass::Views cv;
             cv.valid = located_ok;
