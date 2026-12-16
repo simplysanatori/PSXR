@@ -99,6 +99,9 @@ inline constexpr int kThreeDZBuffer = 1;
 inline constexpr int kThreeDGeometry = 2;
 /// Geometry 3D: what 3D Depth turns on where the core has both kinds.
 inline constexpr int kThreeDConversionDefault = kThreeDGeometry;
+/// Per game only: the core has drawn this game in 3D once. Its 3D rows then stay on the menu in
+/// 2D scenes too (videos, title screens).
+inline constexpr const char* kSeen3D = "VR/seen_3d";
 /// 3D Depth, 0..100 (Azahar's factor_3d: 100 = 2.2% of the picture's width per eye); 0 is Off,
 /// plain 2D. 50 by default, Azahar's: 3D on (owner, 2026-12-09).
 inline constexpr const char* kThreeDDepth = "VR/3d_depth";

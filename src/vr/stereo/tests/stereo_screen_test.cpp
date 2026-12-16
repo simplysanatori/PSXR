@@ -57,6 +57,7 @@ struct FakeCore {
         c.options["psxr_ps1_hud_depth"] = Steps(-50, 50);
         c.options["psxr_ps1_3d_fov"] = Steps(100, 160);
         c.options["psxr_depth"] = {"disabled", "enabled"};
+        c.options["psxr_layers"] = {"disabled", "enabled"};
         return c;
     }
     static FakeCore Ps2() {
@@ -364,7 +365,29 @@ void CapsAndRows() {
     core.read_back["psxr_ps1_has_3d"] = "true";
     CHECK(s.Chosen() != StereoScreen::Mode::Off);
     s.Poll();
+    // A video or a title screen: nothing is drawn in 3D, the menu keeps the game's 3D rows, now
+    // and the next time it is played. Another game's aren't touched.
     core.read_back["psxr_ps1_has_3d"] = "false";
+    CHECK(s.Chosen() == StereoScreen::Mode::Off);
+    CHECK(s.Caps().has_3d);
+    {
+        StereoScreen again(store, kCrash, "PS1");
+        again.Attach(core.Access());
+        CHECK(again.Caps().has_3d);
+        again.Attach(StereoScreen::CoreAccess{});
+        StereoScreen other(store, "SLUS-00067", "PS1");
+        other.Attach(core.Access());
+        CHECK(!other.Caps().has_3d);
+        other.Attach(StereoScreen::CoreAccess{});
+        // PS2 has no layers for a Diorama: its rows stay from the start.
+        FakeCore ps2 = FakeCore::Ps2Depth();
+        ps2.read_back["armsx2_has_3d"] = "false";
+        StereoScreen dq8(store, kDq8, "PS2");
+        dq8.Attach(ps2.Access());
+        CHECK(dq8.Caps().has_3d);
+        CHECK(dq8.Chosen() == StereoScreen::Mode::Off);
+        dq8.Attach(StereoScreen::CoreAccess{});
+    }
 
     UI::SettingState st;
     st.has_game = true;

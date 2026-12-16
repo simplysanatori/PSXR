@@ -13,8 +13,8 @@ struct ThreeDCaps {
     /// 3D Conversion's choices the core has (Geometry 3D: its stereo option; Z-Buffer 3D: psxr_depth).
     bool zbuffer = true;
     bool geometry = true;
-    /// The core's <prefix>_has_3d read-back (true until it says otherwise). False: only Off is
-    /// offered. Diorama for 2D games (psxr/diorama) is offered here when that lane lands.
+    /// The game has 3D: its core's <prefix>_has_3d read-back was true once (now or in an earlier
+    /// run), hasn't said false, or has no layers for a Diorama. False: only Off is offered.
     bool has_3d = true;
     /// The core has an Immersive mode at all (psxr_ps1_immersive, psxr_psp_vr immersive).
     bool immersive = false;

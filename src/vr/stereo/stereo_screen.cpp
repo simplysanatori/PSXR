@@ -58,6 +58,7 @@ StereoScreen::StereoScreen(SettingsStore& settings_, std::string game_, std::str
       prefix(PrefixOf(console)) {
     settings.SetDefault(Keys::kGeometry3D, Keys::kGeometry3DDefault);
     MigrateOldSwitch();
+    seen_3d = !game.empty() && settings.GetBool(UI::PerGameKey(Keys::kSeen3D, game), false);
     // The menu writes the global value or the game's own one: either can change what the game uses.
     auto changed = [this](const std::string&, const SettingValue&) { Apply(); };
     for (const char* key : kWatched) {
@@ -364,17 +365,29 @@ void StereoScreen::Apply() {
 
 void StereoScreen::Poll() {
     bool changed = false;
+    bool first_3d = false;
     {
         std::scoped_lock lock{mutex};
         std::string rb;
         if (core.read_back) {
-            rb = core.read_back(prefix + "_has_3d") + "/" + core.read_back(prefix + "_immersive_ok");
+            const std::string has_3d = core.read_back(prefix + "_has_3d");
+            if (has_3d == "true" && !seen_3d) {
+                seen_3d = true;
+                first_3d = true;
+            }
+            rb = has_3d + "/" + core.read_back(prefix + "_immersive_ok");
         }
         const float ms = max_shift_fn ? max_shift_fn() : 1.0f;
         if (rb != last_read_back || std::abs(ms - last_max_shift) > 1e-4f) {
             last_read_back = rb;
             last_max_shift = ms;
             changed = true;
+        }
+    }
+    if (first_3d && !game.empty()) {
+        const std::string key = UI::PerGameKey(Keys::kSeen3D, game);
+        if (!settings.GetBool(key, false)) {
+            settings.Set(key, true);
         }
     }
     if (changed) {
@@ -400,7 +413,10 @@ ThreeDCaps StereoScreen::Caps() const {
                   : console == "PSP" ? CoreHas(kPspOption, "immersive")
                                      : CoreHas(kPs2Immersive, kOn);
     if (core.read_back) {
-        c.has_3d = core.read_back(prefix + "_has_3d") != "false";
+        // What the game can do, not the scene on screen: a 3D game's videos and title screens are 2D
+        // too. A core without layers (PS2) has no Diorama to offer instead, so it keeps the rows.
+        c.has_3d = seen_3d || !CoreHas("psxr_layers", {}) ||
+                   core.read_back(prefix + "_has_3d") != "false";
         c.immersive_ok = core.read_back(prefix + "_immersive_ok") == "true";
     }
     c.geometry_depth = CoreHas(prefix + "_stereo_separation", {});

@@ -134,6 +134,7 @@ private:
     std::function<void(int)> took_effect_fn;
     std::map<std::string, std::string> sent;
     std::string last_read_back;
+    bool seen_3d = false; ///< this game was drawn in 3D once (Keys::kSeen3D), `mutex` held
     float last_max_shift = -1.0f;
     std::vector<int> subs;
 };
