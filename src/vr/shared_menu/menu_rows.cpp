@@ -40,6 +40,8 @@ const std::vector<RowEntry> kRows = {
     // Settings, General
     {Id::MenuPausesGame, SettingId::MenuPausesGame, "vr_shell.cpp ApplyPause (VR/menu_pauses_game)",
      "gate rows (switch off resumes, on pauses)"},
+    {Id::DownloadGameCovers, SettingId::DownloadGameCovers,
+     "covers/cover_feed.cpp (VR/download_game_covers)", "mods-lane covers run (switch on: covers come)"},
     // Settings, Graphics: the 3D rows the running core has (PSXR's own locks hide the rest)
     {Id::Depth3d, SettingId::ThreeDDepth, "stereo_screen.cpp (VR/3d_depth)", kSliderRun},
     {Id::Synthetic3d, SettingId::ThreeDConversion, "stereo_screen.cpp (VR/3d_conversion)",
@@ -81,8 +83,10 @@ const std::vector<LeftOut> kLeftOut = {
      "Dominant Eye is in Azahar's Layer Depth block only; the other two have no Azahar row"},
     {"Settings, Immersive: Immersive Mode",
      "Azahar's choices name Ocarina of Time and Kid Icarus; PSXR's is On or Off"},
-    {"Games tab: Search, Add Folder, a tile's Options (covers, Favourite)",
-     "no keyboard on the shared menu yet, no folder picker in VR, no covers or favourites"},
+    {"Games tab: Search, Add Folder, a tile's Options (Choose Another Cover, Favourite), "
+     "Settings' Download Thumbnails",
+     "no keyboard on the shared menu yet, no folder picker in VR; covers come with Download Game "
+     "Covers only (no Download Thumbnails? dialog, no tile Options or favourites yet)"},
 };
 
 bool HostRow(Id id, const Menu::CoreCaps& caps) {

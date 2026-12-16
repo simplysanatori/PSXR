@@ -39,3 +39,13 @@ Azahar VR needs `kShortName` in its `src/common/frame_product.h`:
 Items drawn outside the settings rows ask `HostLeavesOut` too: the Main tab's tiles (the place
 stays empty), the Controls tab's pages, Edit Controls and its rows, the Games tab's Search,
 Add Folder and a tile's Options. Without host rules `HostLeavesOut` is false everywhere.
+
+## 0006-mods-tab-for-host-cores.patch (mods_tab.cpp, mods_segments.cpp, cheats_tab.cpp)
+
+The Mods tab for a host's own cores. A core that is not the 3DS with `has_mods` and
+`has_texture_packs` gets the Textures segment after Cheats and Mods (Azahar VR's other cores
+have `has_texture_packs` false, so their tab keeps Cheats and Mods). Preload, Add Cheat and
+Install from Zip ask `HostLeavesOut`, as the drawn items of 0005 do: PSXR has no keyboard on the
+menu yet, no zip browser and no preload behind them. Install from Zip's button is drawn without
+the model, so it asks with an empty `CoreCaps` (the host's rule decides alone). Without host
+rules `HostLeavesOut` is false everywhere, so nothing changes for Azahar VR.

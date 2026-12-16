@@ -1873,8 +1873,10 @@ void TabMenu::DrawTextures(Kit& kit, const MenuModel& model, const MenuView& vie
             items.push_back({Item::Kind::Layer, Id::TextureLayer, i, two ? kRow2 : kRow1});
         }
     }
-    items.push_back({Item::Kind::Divider, Id::None, -1, kDividerH});
-    items.push_back({Item::Kind::Switch, Id::TexturePreload});
+    if (!HostLeavesOut(Id::TexturePreload, model.core)) {
+        items.push_back({Item::Kind::Divider, Id::None, -1, kDividerH});
+        items.push_back({Item::Kind::Switch, Id::TexturePreload});
+    }
 
     const float top = c.y0 + kBarH + 8.0f;
     const Rect list{area.x0, top, area.x1, bottom};
@@ -2158,6 +2160,9 @@ void TabMenu::DrawPackDownloads(Kit& kit, const TexturesModel& m, const MenuView
 // Packs), in the same place with the same words on both.
 void TabMenu::DrawZipButton(Kit& kit, const MenuView& view, const Rect& area, ZipTarget target,
                             bool enabled) {
+    if (HostLeavesOut(Id::InstallFromZip, {})) { // drawn without the model: the host's own rule
+        return;
+    }
     const Rect c{area.x0 + kPad, area.y0 + kTop, area.x1 - kPad, area.y1 - kPad};
     const std::string zip = LabelFor(Id::InstallFromZip);
     const Target zt{Id::InstallFromZip, static_cast<int>(target)};

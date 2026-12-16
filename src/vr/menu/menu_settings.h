@@ -40,6 +40,7 @@ enum class SettingId : int {
     LeftStick,
     // Settings: General
     MenuPausesGame,
+    DownloadGameCovers, ///< PSXR covers (vr/covers)
     // Settings: Graphics
     ImmersiveMode, ///< PSXR host3d (was Display: Stereo Screen / Immersive): Settings, Immersive
     Background,
