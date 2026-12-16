@@ -110,6 +110,8 @@ enum class SettingId : int {
     AutosaveKeep,
     // PSXR next-picture: Azahar VR's Use All CPU Cores (Settings, General; global)
     UseAllCpuCores,
+    // PSXR next-picture: Azahar VR's Black Frame Insertion (Settings, Graphics, last; per game)
+    MotionClarityNormal,
     Count,
 };
 

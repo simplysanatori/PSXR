@@ -29,6 +29,9 @@ enum class OverlayImage : int {
     /// square (a projection layer under the alpha blend mode), or the Key Colour for Chroma Key's
     /// quad. The session uploads it itself.
     Backdrop,
+    /// PSXR next-picture: Black Frame Insertion's backing (Azahar VR's Hud::BackingImage): 16 x 16
+    /// opaque black, under each eye's screen while it is in effect. The session uploads it.
+    Backing,
     Count,
 };
 constexpr int kOverlayImages = static_cast<int>(OverlayImage::Count);

@@ -92,6 +92,12 @@ const std::vector<RowEntry> kRows = {
     {Id::KeyColor, SettingId::KeyColor, Kind::Choice,
      "session.cpp: the Backdrop image's colour under Chroma Key (VR/chroma_key_color)",
      "gate bg-<console>: the key quad's picture (xrmock's dump of what it shows)"},
+    // PSXR next-picture: Azahar's Black Frame Insertion, the Graphics section's (the screen layers)
+    {Id::MotionClarityNormal, SettingId::MotionClarityNormal, Kind::Switch,
+     "session.cpp: MotionClarity's scheduler, the black backing under the screen, the screen "
+     "collapsed on dark refreshes (VR/motion_clarity_normal)",
+     "gate bfi-<console>: the backing and collapsed screen in xrmock's trace, the log's "
+     "Motion Clarity line"},
     // PSXR next-picture: Azahar's Use All CPU Cores (only where the session narrowed the CPUs)
     {Id::UseAllCpuCores, SettingId::UseAllCpuCores, Kind::Switch,
      "PsxrDesktop.cpp ApplyCpuCores: Common::CpuAffinity::Apply, then PCSX2's own thread placement "
@@ -244,9 +250,11 @@ const std::vector<LeftOut> kLeftOut = {
     {{Id::ExperimentalHeader}, "Settings, Graphics and Immersive: the Experimental subheader",
      "PSXR's Graphics layout (owner 2026-12-09) puts the layers' rows under the 3D rows, with no "
      "subheader; nothing of Immersive's Experimental rows is in"},
-    {{Id::MotionClarityNormal, Id::MotionClarity, Id::MatchBottom, Id::MatchBottomNormal},
-     "Settings, Graphics and Immersive: Black Frame Insertion, Match Bottom Screen Brightness",
-     "not in PSXR yet"},
+    {{Id::MotionClarity}, "Settings, Immersive: Black Frame Insertion (the Full modes')",
+     "PSXR's Immersive picture is a projection layer drawn for the eyes; Azahar never flashes one "
+     "(app.cpp: not with proj_mode)"},
+    {{Id::MatchBottom, Id::MatchBottomNormal}, "Settings, Graphics and Immersive: Match Bottom "
+     "Screen Brightness", kOneScreen},
     // Settings, Immersive
     {{Id::WorldScale}, "Settings, Immersive: World Scale", "not in PSXR yet"},
     {{Id::FillView, Id::ScaleMode, Id::ScaleX, Id::ScaleY, Id::MarginX, Id::MarginY,
@@ -432,6 +440,8 @@ std::string HostExplain(Id id, const Menu::CoreCaps&) {
         return UI::GetSettingRow(SettingId::InternalResolutionPs2).tooltip;
     case Id::FastForwardSpeed: // Azahar's picks "Menu + Right Trigger" off its own controls; PSXR's
         return UI::GetSettingRow(SettingId::FastForwardSpeed).tooltip; // chord is View + Right Trigger
+    case Id::MotionClarityNormal: // PSXR next-picture, draft: Azahar's names its Off and Wide modes
+        return UI::GetSettingRow(SettingId::MotionClarityNormal).tooltip; // and the Primary screen
     default:
         return {};
     }

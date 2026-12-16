@@ -55,6 +55,12 @@ inline constexpr int kLeftStickDPad = 2;
 inline constexpr const char* kShareButtons = "VR/share_buttons";
 inline constexpr bool kShareButtonsDefault = false;
 
+/// PSXR next-picture: Black Frame Insertion (per game, off: Azahar's vr_motion_clarity_normal, its
+/// Graphics row): each game picture on one display refresh, a black backing on the others, at 120 Hz
+/// (vr_shared frame_xr/motion_clarity.h). Not with Immersive or the Diorama (a projection layer).
+inline constexpr const char* kMotionClarityNormal = "VR/motion_clarity_normal";
+inline constexpr bool kMotionClarityNormalDefault = false;
+
 /// PSXR next-picture: Use All CPU Cores (global, on: Azahar's vr_use_all_cpu_cores). Shown only
 /// where the session gave fewer CPUs than are online (the Frame's SteamOS: 0-4); every thread
 /// then runs on all of them, or on the session's (vr_shared common/cpu_affinity.h).

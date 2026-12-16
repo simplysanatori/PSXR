@@ -18,6 +18,8 @@
 
 #include "common/cpu_affinity.h" // PSXR next-picture: Use All CPU Cores (vr_shared)
 #include "frame_xr/input/geometry.h"
+#include "frame_xr/immersive_names.h" // PSXR next-picture: Black Frame Insertion's toast
+#include "frame_xr/motion_clarity.h" // PSXR next-picture: Black Frame Insertion's note (UnevenHz)
 #include "frame_xr/menu/md3.h"
 #include "vr/controls/controls_page.h"
 #include "vr/covers/cover_feed.h" // PSXR covers: a tile's Options
@@ -283,6 +285,7 @@ struct VrShell::State {
     UI::Profile profile = UI::Profile::Frame;
     std::string profile_path;
     bool passthrough_ok = false; // PSXR android: the session's FrameInput
+    int64_t display_period_ns = 0; // PSXR next-picture: Black Frame Insertion's note
     bool can_curve = true;       // PSXR next-rows: the session's FrameInput
     // PSXR next-rows: the Stats tab's rows, once a second while the menu is open.
     SharedMenu::StatsSource stats_source;
@@ -874,6 +877,7 @@ struct VrShell::State {
         host.can_window = static_cast<bool>(opt.show_window) && WindowPanel::Enabled(); // PSXR display
         host.passthrough_ok = passthrough_ok;                   // PSXR android
         host.cpu_narrowed = Common::CpuAffinity::Narrowed();    // PSXR next-picture
+        host.bfi_uneven_hz = FrameXr::MotionClarity::UnevenHz(display_period_ns);
         if (ask_caps) {
             host.three_d = owner->three_d_caps ? owner->three_d_caps() : ThreeDCaps{};
         }
@@ -1144,6 +1148,12 @@ struct VrShell::State {
                 VR_LOG_INFO("shell: setting %s changed", UI::GetSettingRow(e.setting).key.c_str());
                 if (e.setting == UI::SettingId::MenuPausesGame) {
                     ApplyPause();
+                }
+                // PSXR next-picture: Azahar's toast when Black Frame Insertion is turned on
+                if (e.setting == UI::SettingId::MotionClarityNormal &&
+                    UI::ReadSettings(*opt.settings, core ? game.key : std::string())
+                            .game[static_cast<size_t>(UI::SettingId::MotionClarityNormal)] != 0) {
+                    ShowToastText(FrameXr::Immersive::Names::kMotionClarityImmersiveToast);
                 }
                 // PSXR next-controls: Azahar's Saves rows. In Per-Game the switch is this game's
                 // only: say so. Keep lowered: this game's oldest go at once.
@@ -1543,6 +1553,7 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     std::scoped_lock lock{core_mutex};
     State& st = *s;
     st.passthrough_ok = in.passthrough_ok; // PSXR android
+    st.display_period_ns = in.display_period_ns; // PSXR next-picture
     st.can_curve = in.can_curve;           // PSXR next-rows
     st.display_hz = in.display_hz;
     st.late_frames = in.late_frames;

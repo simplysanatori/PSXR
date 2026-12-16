@@ -133,6 +133,9 @@ void Fill(Menu::MenuModel& m, Id id, double stored, const HostState& host) {
     case Id::KeyColor:
         m.key_color = std::clamp(static_cast<int>(std::lround(v)), 0, 2);
         break;
+    case Id::MotionClarityNormal: // PSXR next-picture
+        m.motion_clarity_normal = v != 0;
+        break;
     case Id::FastForwardSpeed:
         m.fast_forward_speed = NearestIndex(kFastForwardSpeeds, stored);
         break;
@@ -350,6 +353,7 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     }
     m.passthrough_ok = host.passthrough_ok;
     m.cpu_narrowed = host.cpu_narrowed; // PSXR next-picture: Use All CPU Cores shows
+    m.bfi_uneven_hz = host.bfi_uneven_hz; // PSXR next-picture: Black Frame Insertion's note
     m.quick_load_available = host.quick_save;
     m.save_slots.clear();
     for (int i = 0; i < kSlots; i++) {

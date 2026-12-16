@@ -496,6 +496,15 @@ std::vector<SettingRow> MakeRows() {
         rows.push_back(std::move(swap));
     }
 
+    // PSXR next-picture: Azahar VR's Black Frame Insertion (tab_menu.cpp: the Graphics section's
+    // last row, never locked; the tooltip is a draft: PSXR has no Off and Wide modes nor a Primary
+    // screen, and its Immersive is a projection layer, which Azahar's never flashes).
+    rows.push_back(Row(MotionClarityNormal, Keys::kMotionClarityNormal, MenuSection::Display,
+                       RowKind::Switch, "Black Frame Insertion",
+                       "Experimental. Adds a black frame after each picture on the screen for "
+                       "clearer motion. Not in Immersive Mode. May flicker. Needs a 120 Hz display.",
+                       Stored::Bool, Keys::kMotionClarityNormalDefault ? 1.0 : 0.0, Scope::PerGame));
+
     return rows;
 }
 

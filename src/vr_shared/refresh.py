@@ -56,7 +56,9 @@ EXTRA_SOURCES = ["frame_xr/menu/gba_drawing.cpp", "frame_xr/menu/cover_art.cpp",
                  "frame_xr/vis/model_plane.h", "frame_xr/vis/model_shaders.h",
                  # PSXR next-picture: Use All CPU Cores (the host widens at start, applies the
                  # setting on change; menu_settings.cpp's row, pcsx2-qt QtHost.cpp and PsxrDesktop).
-                 "common/cpu_affinity.cpp", "common/cpu_affinity.h"]
+                 "common/cpu_affinity.cpp", "common/cpu_affinity.h",
+                 # PSXR next-picture: Black Frame Insertion's scheduler (session.cpp; std only).
+                 "frame_xr/motion_clarity.h"]
 # The host's own versions (they name a host's consoles, product and settings; Azahar's log, its
 # Windows strings and its art folder). Not copied, and their own includes not followed.
 HOST_HEADERS = {

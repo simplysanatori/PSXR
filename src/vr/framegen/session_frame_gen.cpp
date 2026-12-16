@@ -213,7 +213,7 @@ void Runtime::FollowRefreshRate(uint32_t mode) {
         fg_asked_hz = 0.0f;
         chosen_hz = 0;
         VR_LOG_INFO("lsfg: refresh rate back to Refresh Rate's");
-        FollowRefreshRate(false, 0.0);
+        FollowRefreshRate(false, false, 0.0); // next-picture: no game yet, no Black Frame Insertion
         return;
     }
     uint32_t n = 0;
