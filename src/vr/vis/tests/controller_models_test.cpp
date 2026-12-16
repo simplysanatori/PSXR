@@ -5,6 +5,8 @@
 // frame_controller_models and frame_xr/vis/model_file, Azahar VR's) on a controller made up here:
 // a SteamVR-style render model folder per hand (its .json, a body and a trigger as .obj, a
 // colour image) written to a temporary folder. No file of Valve's, Oculus' or HTC's is read.
+// Then the app's side (vr/vis/controller_files.h): lodepng reading a real PNG written here, and
+// the first use's conversion from a made-up SteamVR folder (PSXR_STEAMVR) into a data folder.
 
 #include <algorithm>
 #include <cmath>
@@ -14,15 +16,32 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
+#include <array>
+
+#include <lodepng.h>
 
 #include "core/frame_controller_models.h"
 #include "frame_xr/vis/model_file.h"
+#include "vr/vis/controller_files.h"
 
 namespace fs = std::filesystem;
 
 namespace {
 
 int failures = 0;
+
+void SetEnv(const char* name, const std::string& value) {
+#ifdef _WIN32
+    _putenv_s(name, value.c_str());
+#else
+    if (value.empty()) {
+        unsetenv(name);
+    } else {
+        setenv(name, value.c_str(), 1);
+    }
+#endif
+}
 
 void Check(bool ok, const char* what) {
     std::printf("%s  %s\n", ok ? "ok  " : "FAIL", what);
@@ -144,8 +163,63 @@ int main() {
     Check(!FrameControllerModels::Convert("left", (root / "nowhere").string(), 0, load, &model, &error),
           "no SteamVR folder refused");
 
-    std::error_code ec;
-    fs::remove_all(root, ec);
+    // The app's loader: lodepng on a real PNG (RGBA written, RGB read, rows from the top).
+    {
+        const fs::path png = root / "check.png";
+        std::vector<unsigned char> rgba(4 * 3 * 2);
+        for (int i = 0; i < 6; i++) {
+            rgba[i * 4] = static_cast<unsigned char>(i * 40);
+            rgba[i * 4 + 1] = static_cast<unsigned char>(255 - i * 40);
+            rgba[i * 4 + 2] = 7;
+            rgba[i * 4 + 3] = 128;
+        }
+        Check(lodepng::encode(png.string(), rgba, 3, 2) == 0, "a 3 x 2 PNG written");
+        FrameControllerModels::Image img;
+        const bool ok = PSXR::VR::Vis::LoadPngRgb(png.string(), &img);
+        Check(ok && img.width == 3 && img.height == 2 && img.rgb.size() == 18 && img.rgb[3] == 40 &&
+                  img.rgb[4] == 215 && img.rgb[5] == 7 && img.rgb[15] == 200,
+              "lodepng reads it as tight RGB rows from the top");
+        Check(!PSXR::VR::Vis::LoadPngRgb((root / "nothing.png").string(), &img), "no file: false");
+    }
+
+    // First use: a made-up SteamVR install (PSXR_STEAMVR) with both hands, real PNGs this time.
+    {
+        std::error_code ec;
+        const fs::path steamvr = root / "steamvr";
+        const fs::path rm = steamvr / "drivers" / "frame_controller" / "resources" / "rendermodels";
+        WriteHand(rm, "left");
+        WriteHand(rm, "right");
+        std::vector<unsigned char> grey(16 * 16 * 4, 90);
+        for (const char* hand : {"left", "right"}) {
+            const std::string name = std::string{"frame_controller_"} + hand;
+            lodepng::encode((rm / name / (name + "_color.png")).string(), grey, 16, 16);
+        }
+        SetEnv("PSXR_STEAMVR", steamvr.string());
+        const auto sources = PSXR::VR::Vis::FrameControllerSources();
+        Check(!sources.empty() && sources.front() == rm.string(), "PSXR_STEAMVR's models found first");
+        const std::string data = (root / "data" / "frame-models").string();
+        std::string why;
+        Check(PSXR::VR::Vis::EnsureControllerModels(data, &why), ("converted on first use " + why).c_str());
+        std::array<FrameXr::Vis::ModelFile, 2> files;
+        Check(PSXR::VR::Vis::ReadControllerModels(data, files, why) && files[0].tex_width == 1024 &&
+                  files[0].colour.size() == 1024u * 1024u * 4u && files[1].components.size() == 2,
+              ("both hands read back (the textures at the converter's 1024) " + why).c_str());
+        const auto stamp = fs::last_write_time(fs::path(data) / "frame_controller_left.model", ec);
+        Check(PSXR::VR::Vis::EnsureControllerModels(data, &why) &&
+                  fs::last_write_time(fs::path(data) / "frame_controller_left.model", ec) == stamp,
+              "already there: not made again");
+        // No SteamVR with the models: false with the reason, nothing written.
+        SetEnv("PSXR_STEAMVR", (root / "nowhere").string());
+        const std::string empty = (root / "data2").string();
+        Check(PSXR::VR::Vis::FrameControllerSources().empty() &&
+                  !PSXR::VR::Vis::EnsureControllerModels(empty, &why) && !why.empty() &&
+                  !fs::exists(fs::path(empty) / "frame_controller_left.model"),
+              "no SteamVR with the models: refused with the reason, nothing written");
+        SetEnv("PSXR_STEAMVR", "");
+    }
+
+    std::error_code ec2;
+    fs::remove_all(root, ec2);
     std::printf("%s\n", failures == 0 ? "controller models: all passed" : "controller models: FAILED");
     return failures == 0 ? 0 : 1;
 }
