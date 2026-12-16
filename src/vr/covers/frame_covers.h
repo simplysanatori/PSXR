@@ -24,6 +24,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <ctime>
@@ -108,7 +109,8 @@ Image ImageOf(std::string_view bytes);
 /// One HTTPS GET of `host` `path`, the reply capped at `max_bytes`.
 using Get = std::function<RawReply(const std::string& host, const std::string& path,
                                                    std::size_t max_bytes)>;
-RawReply HttpsGet(const std::string& host, const std::string& path, std::size_t max_bytes);
+RawReply HttpsGet(const std::string& host, const std::string& path, std::size_t max_bytes,
+                  const std::atomic_bool* cancel = nullptr);
 
 struct Fetched {
     enum class Result { Got, NotThere, Failed } result = Result::Failed;

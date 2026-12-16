@@ -20,6 +20,8 @@ enum class Kind { Unknown, Zip, SevenZip, Rar };
 /// From the file's first bytes.
 Kind Detect(const std::string& path);
 const char* KindName(Kind kind); ///< "zip", "7z", "rar"
+/// Whether this build opens archives (libarchive; Android's build has none yet).
+bool Available();
 
 /// Unpacks `archive` into `out_dir` (made; its files replaced). "" on success, else why not, in
 /// Azahar's words ("The download is not a zip, 7z or rar archive", "Not enough free space to

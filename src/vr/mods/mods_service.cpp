@@ -22,6 +22,7 @@
 #include "frame_xr/menu/mods_tab.h"
 #include "vr/libretro/libretro_frontend.h"
 #include "vr/log.h"
+#include "vr/mods/archive.h"
 #include "vr/mods/cheat_db.h"
 #include "vr/mods/disc_patch.h"
 #include "vr/mods/http.h"
@@ -1047,7 +1048,9 @@ private:
             caps.cheats_download = CheatsDownloadable();
             caps.mods = true;
             // Only with something behind it: a pack for the game in the catalogue, or one installed
-            caps.textures = PlaceOf().has_value() && (!packs.empty() || HasPackOffers());
+            // Packs come as archives: no Textures where this build opens none (Android for now)
+            caps.textures = Archive::Available() && PlaceOf().has_value() &&
+                            (!packs.empty() || HasPackOffers());
             for (const auto& [id, i] : state.mods) {
                 caps.reload |= !i.pending.empty(); // a disc patch: the game starts again from its file
             }

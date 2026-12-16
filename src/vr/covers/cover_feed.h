@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -56,6 +57,8 @@ private:
     Publish publish;
     int subscription = 0;
     std::mutex mutex;
+    std::mutex publishing; ///< one list out at a time, the newest
+    std::atomic_bool cancel{false}; ///< quitting: the request in flight stops
     std::condition_variable cv;
     FrameXr::Menu::GamesList last; ///< as the library gave it
     bool wanted = false, quit = false, stopped = false;

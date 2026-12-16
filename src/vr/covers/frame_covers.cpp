@@ -281,10 +281,12 @@ Image ImageOf(std::string_view bytes) {
     return Image::None;
 }
 
-RawReply HttpsGet(const std::string& host, const std::string& path, std::size_t max_bytes) {
+RawReply HttpsGet(const std::string& host, const std::string& path, std::size_t max_bytes,
+                  const std::atomic_bool* cancel) {
     Mods::Http::Request request;
     request.url = host + path;
     request.max_bytes = max_bytes;
+    request.cancel = cancel;
     const Mods::Http::Reply reply = Mods::Http::Get(request);
     RawReply out;
     out.status = reply.status;

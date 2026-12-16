@@ -36,7 +36,8 @@ Game GameOf(const GameEntry& e) {
 
 /// HTTPS, or a folder for the names lists (PSXR_COVERS_NAMES=<dir>: <repository>.json, the
 /// tests' stand-in for api.github.com's tree, so a test fetches covers only).
-RawReply GetCover(const std::string& host, const std::string& path, std::size_t max_bytes) {
+RawReply GetCover(const std::string& host, const std::string& path, std::size_t max_bytes,
+                  const std::atomic_bool* cancel) {
     const char* names = std::getenv("PSXR_COVERS_NAMES");
     if (names && *names && host == "https://api.github.com") {
         const std::string prefix = "/repos/libretro-thumbnails/";
@@ -53,7 +54,7 @@ RawReply GetCover(const std::string& host, const std::string& path, std::size_t 
         }
         return out;
     }
-    RawReply reply = HttpsGet(host, path, max_bytes);
+    RawReply reply = HttpsGet(host, path, max_bytes, cancel);
     if (reply.error == "Reply too large") {
         reply.error = "Download too large"; // Azahar's word for it (Fetch's stop rule)
     }
@@ -91,12 +92,14 @@ CoverFeed::~CoverFeed() {
         quit = true;
         cv.notify_all();
     }
+    cancel = true;
     if (thread.joinable()) {
         thread.join();
     }
 }
 
 void CoverFeed::Listed(GamesList list) {
+    std::scoped_lock out{publishing};
     {
         std::scoped_lock lock{mutex};
         last = list;
@@ -183,7 +186,11 @@ void CoverFeed::Worker() {
             if (!library.Wanted(game, now)) {
                 continue;
             }
-            const Outcome outcome = Download(GetCover, library, game, Art::Box, now,
+            const Get get = [this](const std::string& host, const std::string& path,
+                                   std::size_t max_bytes) {
+                return GetCover(host, path, max_bytes, &cancel);
+            };
+            const Outcome outcome = Download(get, library, game, Art::Box, now,
                                              [](const std::string& bytes) {
                                                  return DecodePng(bytes).has_value();
                                              });
@@ -194,7 +201,14 @@ void CoverFeed::Worker() {
                                                        : "failed");
             if (outcome == Outcome::Got) {
                 got = true;
-                publish(Dress(list)); // each as it comes
+                // each as it comes, on the newest list (Listed may have sent one since)
+                std::scoped_lock out{publishing};
+                GamesList newest;
+                {
+                    std::scoped_lock lock{mutex};
+                    newest = last;
+                }
+                publish(Dress(newest));
             } else if (outcome == Outcome::Stop) {
                 std::scoped_lock lock{mutex};
                 stopped = true;

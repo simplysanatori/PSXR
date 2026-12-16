@@ -37,6 +37,14 @@ Kind Detect(const std::string& path) {
     return Kind::Unknown;
 }
 
+bool Available() {
+#if PSXR_HAVE_LIBARCHIVE
+    return true;
+#else
+    return false;
+#endif
+}
+
 const char* KindName(Kind kind) {
     switch (kind) {
     case Kind::Zip:
