@@ -106,6 +106,10 @@ struct FrameInput {
     ScreenShown screen;
     /// PSXR next-rows: the runtime has cylinder layers (Screen Curve can bend the screen).
     bool can_curve = true;
+    /// PSXR next-rows: the Stats tab's Display (frames the runtime gave last second, < 0: none
+    /// yet) and Late Frames (pacing's late pictures last second).
+    double display_hz = -1.0;
+    uint32_t late_frames = 0;
 };
 
 class FrameHooks {

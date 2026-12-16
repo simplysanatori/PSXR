@@ -34,6 +34,8 @@
 #include "vr/settings_keys.h"
 #include "vr/shared_menu/menu_panel.h"
 #include "vr/shared_menu/menu_rows.h"
+#include "vr/shared_menu/stats_source.h"
+#include "vr/stereo/immersive_resolution.h"
 #include "vr/shell/disc_id.h"
 #include "vr/shell/game_scan.h"
 
@@ -287,6 +289,11 @@ struct VrShell::State {
     std::string profile_path;
     bool passthrough_ok = false; // PSXR android: the session's FrameInput
     bool can_curve = true;       // PSXR next-rows: the session's FrameInput
+    // PSXR next-rows: the Stats tab's rows, once a second while the menu is open.
+    SharedMenu::StatsSource stats_source;
+    int64_t stats_at_ns = 0;
+    double display_hz = -1.0;
+    uint32_t late_frames = 0;
     bool screen_logged = false;  // PSXR next-rows: the screen as last logged
     ScreenShown screen_seen;
     std::string console;
@@ -551,6 +558,33 @@ struct VrShell::State {
         host.lossless_dll = FrameGen::LosslessDllFound();
         host.refresh_rates = RefreshRate::g_offered.load(std::memory_order_relaxed);
         host.android = Platform::kAndroid;
+    }
+
+    /// PSXR next-rows: Azahar's 17 stats (stats_source.h) from the core, the session and the
+    /// settings the game runs with.
+    void FillStats() {
+        SharedMenu::StatsNumbers n;
+        const bool playing = core != nullptr && !game.key.empty();
+        if (playing) {
+            n.game = core->LastSecond();
+            n.factor = g_drawn_scale.load(std::memory_order_relaxed);
+            const UI::SettingValues v = UI::ReadSettings(*opt.settings, game.key);
+            n.super_res = static_cast<uint32_t>(
+                std::lround(v.game[static_cast<size_t>(UI::SettingId::SuperResolution)]));
+            n.frame_gen_mode = static_cast<uint32_t>(
+                std::lround(v.game[static_cast<size_t>(UI::SettingId::FrameGen)]));
+            n.frame_gen_state = static_cast<uint8_t>(FrameGen::GetFrameGenState());
+            const FrameGen::FrameGenLiveStats fg = FrameGen::GetFrameGenLiveStats();
+            n.frame_gen_generated_fps = fg.generated_fps;
+            n.frame_gen_total_fps = fg.total_fps;
+        }
+        n.display_hz = display_hz;
+        n.late_frames = late_frames;
+        host.stats = playing ? stats_source.Rows(n) : SharedMenu::StatsGroups{};
+        static const bool log = std::getenv("PSXR_MENU_PLACES") != nullptr;
+        if (log && playing) {
+            VR_LOG_INFO("shell: stats: %s", SharedMenu::StatsLine(host.stats).c_str());
+        }
     }
 
     /// Azahar VR's quick save (citra_qt's g_frame_xr_quick_save): "Quick Saved" once it is
@@ -900,6 +934,12 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     State& st = *s;
     st.passthrough_ok = in.passthrough_ok; // PSXR android
     st.can_curve = in.can_curve;           // PSXR next-rows
+    st.display_hz = in.display_hz;
+    st.late_frames = in.late_frames;
+    if (st.IsOpen() && in.now_ns - st.stats_at_ns >= 1'000'000'000) {
+        st.stats_at_ns = in.now_ns;
+        st.FillStats();
+    }
     // PSXR next-rows: the screen as shown, each time its size, curve or place changes (Primary
     // Screen Size, Screen Curve and Reset Position's effect).
     if (in.screen.visible) {

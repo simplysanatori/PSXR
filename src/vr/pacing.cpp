@@ -289,6 +289,17 @@ void Pacing::Second(double seconds) {
         phases.swap(to_latch_ms);
         gate.TakeRuns(runs);
         gate.TakePictureRuns(picture_runs);
+        { // PSXR next-rows: Late Frames, the pictures on view longer than the usual run
+            int usual = 0;
+            for (int i = 1; i < 6; i++) {
+                usual = picture_runs[i] > picture_runs[usual] ? i : usual;
+            }
+            uint32_t late = 0;
+            for (int i = usual + 1; i < 6; i++) {
+                late += picture_runs[i];
+            }
+            late_pictures.store(late, std::memory_order_relaxed);
+        }
         news = std::exchange(new_pictures, 0);
         again = std::exchange(repeats, 0);
         cadence_avg = news + again ? static_cast<double>(std::exchange(cadence_sum, 0)) /

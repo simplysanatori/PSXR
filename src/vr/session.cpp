@@ -999,6 +999,8 @@ void Runtime::FrameLoop() {
             in.screen = screen_shown;
             // PSXR next-rows: Screen Curve's lock (a cylinder layer).
             in.can_curve = HasExtension(XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
+            in.display_hz = display_hz.load();      // PSXR next-rows: the Stats tab
+            in.late_frames = pacing.LatePictures();
             const auto hooks_start = Clock::now();
             options.hooks->OnFrame(in, &overlay);
             overlays.Poll(); // copies that finished are released, queued ones start
@@ -1313,10 +1315,13 @@ void Runtime::LogSummary(double seconds) {
         layered = chain.layers == 2;
     }
     const int64_t p = period_ns.load();
+    const uint32_t frames = s_frames.exchange(0);
+    // PSXR next-rows: the Stats tab's Display, the frames the runtime gave last second.
+    display_hz.store(seconds > 0.0 ? frames / seconds : -1.0);
     VR_LOG_INFO("xr: %.1fs %s at %.0f Hz: %u frames (%u with the screen, %u layers), %u drawn, "
                 "%u released, %u wait timeouts, %u dropped, %u unfinished; screen %ux%u %s; "
                 "queue lock max wait %.2f ms (XR thread)",
-                seconds, StateName(state.load()), p > 0 ? 1e9 / p : 0.0, s_frames.exchange(0),
+                seconds, StateName(state.load()), p > 0 ? 1e9 / p : 0.0, frames,
                 s_shown.exchange(0), s_layers.exchange(0), s_draws.exchange(0),
                 s_releases.exchange(0), s_timeouts.exchange(0), s_dropped.exchange(0),
                 s_unfinished.exchange(0), w, h, stereo ? (layered ? "stereo, an eye a layer" : "stereo") : "mono",

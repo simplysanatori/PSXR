@@ -55,7 +55,7 @@ const std::vector<RowEntry> kRows = {
      "VR/show_controllers (the window lane draws the controllers)", kWindowLane},
     {Id::ControllersInFront, SettingId::ControllersInFront, Kind::Choice,
      "VR/controllers_in_front (the window lane draws the controllers)", kWindowLane},
-    // Stats tab: the rows are the stats themselves (menu_host.cpp FillStats).
+    // Stats tab: the 17 stats under these rows are stats_source.cpp's (vr_shell.cpp FillStats).
     {Id::ShowStats, SettingId::ShowStats, Kind::Switch,
      "VR/show_stats (the window lane draws the panel)", kWindowLane},
     {Id::StatsPosition, SettingId::StatsPosition, Kind::Choice,
@@ -123,9 +123,9 @@ const std::vector<LeftOut> kLeftOut = {
      "(controls_page) still need their page in the shared menu"},
     {"Position tab: Distance, Window Scale",
      "Distance has no Azahar row; Window Scale is the window lane's (not landed)"},
-    {"Stats tab: Azahar RC3's 17 stats",
-     "stats_rows, frame_gen_logic.h and thermal_stats.h aren't in vr_shared yet, and PSXR measures "
-     "no GPU time for them"},
+    {"Stats tab: GPU (Azahar's own GPU time)",
+     "PSXR measures no GPU time: GPU is the sysfs reading (Adreno's on the Frame and Quest), '-' "
+     "where there is none; the other 16 stats are in (stats_source.h, gates.py Stats tab)"},
     {"Settings, General: Background, Key Colour", "no reader in PSXR (Passthrough is Android only)"},
     {"Settings, General: Autosave, Menu Sounds", "not in PSXR yet"},
     {"Settings, General: Report a Problem, About", "Report a Problem is hidden (PLAN-2); no About page in VR"},
@@ -170,6 +170,8 @@ std::string HostExplain(Id id, const Menu::CoreCaps&) {
         return UI::GetSettingRow(SettingId::Size).tooltip;
     case Id::InternalResolution: // Azahar's for the 3DS (its GBA one says "Higher is sharper.")
         return UI::GetSettingRow(SettingId::InternalResolutionPs2).tooltip;
+    case Id::FastForwardSpeed: // Azahar's picks "Menu + Right Trigger" off its own controls; PSXR's
+        return UI::GetSettingRow(SettingId::FastForwardSpeed).tooltip; // chord is View + Right Trigger
     default:
         return {};
     }

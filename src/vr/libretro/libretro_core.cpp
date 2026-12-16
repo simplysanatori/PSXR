@@ -1330,7 +1330,9 @@ void LibretroCore::RunFrames(unsigned n)
   {
     if (hooks.before_frame)
       hooks.before_frame(*this, s.frame);
+    const unsigned presented_before = s.frames_presented;
     s.core.retro_run();
+    game_meter.Frame(s.frames_presented != presented_before, s.fps); // PSXR next-rows: Stats
     s.frame++;
     frames = s.frame;
     if (analog_frames > 0)
@@ -1562,6 +1564,7 @@ bool LibretroCore::Run()
       if (paused)
       {
         // No retro_run: the headset keeps showing the last picture. Requests still run (load, unload, resume).
+        game_meter.Pause();
         std::unique_lock lock(queue_mutex);
         queue_cv.wait_for(lock, std::chrono::milliseconds(20), [&] { return !queue.empty(); });
         continue;
@@ -1681,6 +1684,7 @@ bool LibretroCore::Run()
 
     image_ok = (hooks.finished ? hooks.finished(*this) : true) && state_ok;
     running = false;
+    game_meter.Clear();
   }
 
   ContextDestroy();

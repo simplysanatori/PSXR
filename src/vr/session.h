@@ -160,6 +160,7 @@ public:
     void CoreStopped() override;
 
 private:
+    std::atomic<double> display_hz{-1.0}; ///< PSXR next-rows: frames last second (Stats' Display)
     struct Chain {
         XrSwapchain handle = XR_NULL_HANDLE;
         std::vector<VkImage> images;

@@ -10,6 +10,8 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
+#include <cstdint>
 #include <string>
 #include <utility>
 
@@ -28,6 +30,10 @@ constexpr int ImmersiveResolution(int base, bool immersive, bool android = Platf
     }
     return std::min(base + steps, std::max(base, kMaxScale));
 }
+
+/// PSXR next-rows: the Internal Resolution the core was last told (the Stats tab's Resolution,
+/// Azahar's DynamicResolution::g_drawn); 0 before a game.
+inline std::atomic<uint32_t> g_drawn_scale{0};
 
 /// A console's Internal Resolution key, default and largest value.
 struct InternalResolutionKey {

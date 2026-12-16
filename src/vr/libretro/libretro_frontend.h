@@ -189,6 +189,7 @@ public:
   bool FastForward() const override;
   void SetFastForwardSpeed(int percent) override; // PSXR next-rows
   int FastForwardSpeed() const { return ff_speed; }
+  VR::GameSecond LastSecond() const override { return game_meter.Last(); } // PSXR next-rows
   /// Frames left of the Analog press (CoreCommand::Analog), for input_state.
   unsigned AnalogFrames() const { return analog_frames; }
   /// PSXR qt-cores: the frontend's, inside audio_sample(_batch) (RunHooks::audio).
@@ -276,6 +277,7 @@ private:
   std::atomic<bool> resumed{false}; ///< the pacing starts again from now
   std::atomic<bool> fast_forward{false};
   std::atomic<int> ff_speed{200}; ///< PSXR next-rows: Fast Forward Speed, percent
+  VR::GameSecondMeter game_meter;  ///< PSXR next-rows: the Stats tab's game numbers (core thread)
   std::chrono::steady_clock::time_point ff_since; ///< SetFastForward's caller
   uint64_t ff_frames = 0;
   uint64_t ff_pictures = 0; ///< pictures made for the headset when Fast Forward went on

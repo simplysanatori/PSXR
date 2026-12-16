@@ -212,6 +212,10 @@ std::vector<std::string> Written(SettingsStore& store, F&& f) {
 int main() {
     SM::InstallHostRules();
 
+    // ---- Fast Forward Speed's tooltip names PSXR's chord (View + Right Trigger) ----
+    CHECK(Menu::ExplainFor(Menu::Id::FastForwardSpeed, Menu::CoreCaps{}) ==
+          "How fast View + Right Trigger runs the game.");
+
     // ---- Every tab, section and page: words and rows ----
     for (const UI::Console console : {UI::Console::PS1, UI::Console::PS2, UI::Console::PSP}) {
         for (const bool playing : {true, false}) {

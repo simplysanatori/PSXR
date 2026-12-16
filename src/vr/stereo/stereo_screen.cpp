@@ -242,8 +242,10 @@ std::map<std::string, std::string> StereoScreen::OptionsFor(Mode mode, bool imme
     // Internal Resolution: the setting, two steps more while Immersive runs (Azahar's
     // AdjustResolution); back to the setting when it stops.
     {
-        auto [key, value] = InternalResolutionOption(console, ScaleFor(immersive));
+        const int scale = ScaleFor(immersive);
+        auto [key, value] = InternalResolutionOption(console, scale);
         o[key] = value;
+        g_drawn_scale.store(static_cast<uint32_t>(scale), std::memory_order_relaxed); // Stats
     }
     const int dominant = Number(Keys::kDominantEye, Keys::kDominantBoth);
     o[prefix + "_dominant_eye"] = dominant == Keys::kDominantLeft    ? "left"

@@ -15,6 +15,7 @@
 #include "pcsx2/SIO/Pad/Pad.h"
 #include "pcsx2/SIO/Pad/PadDualshock2.h"
 #include "pcsx2/SPU2/spu2.h"
+#include "pcsx2/PerformanceMetrics.h"
 #include "pcsx2/VMManager.h"
 #include "pcsx2/VR/PsxrHooks.h"
 #include "pcsx2/VR/PsxrFrameCalls.h" // before any other libretro header (its include order)
@@ -463,6 +464,19 @@ public:
 	float m_ff_turbo = 2.0f;
 	bool FastForward() const override { return s_fast_forward; }
 	void SetFastForwardSpeed(int percent) override { s_ff_speed = std::clamp(percent, 100, 1000); }
+	// PSXR next-rows: the Stats tab. Frame Time, its peak and Slow Frames from the GS's frames
+	// (OnGsFrame); App FPS and Speed are PCSX2's own (the game's pictures, percent of full speed).
+	VR::GameSecond LastSecond() const override
+	{
+		VR::GameSecond g = meter.Last();
+		if (g.valid)
+		{
+			g.fps = PerformanceMetrics::GetInternalFPS();
+			g.speed = PerformanceMetrics::GetSpeed() / 100.0;
+		}
+		return g;
+	}
+	VR::GameSecondMeter meter; // the GS thread
 	std::atomic<int> s_ff_speed{200};
 };
 PcsxCore s_core;
@@ -489,6 +503,7 @@ void OnGsFrame(const VKLibretro::Frame& f, void*)
 			if (flat)
 				flat->CoreStopped();
 			s_stopped = true;
+			s_core.meter.Clear();
 		}
 		return;
 	}
@@ -511,6 +526,7 @@ void OnGsFrame(const VKLibretro::Frame& f, void*)
 	c.color.height = f.height;
 	c.aspect = f.height ? static_cast<float>(f.width) / static_cast<float>(f.height) : 4.0f / 3.0f; // the canvas, 1:1
 	c.picture = ++s_picture;
+	s_core.meter.Frame(true, VMManager::GetFrameRate()); // PSXR next-rows: Stats
 	{
 		std::lock_guard lock(s_env_mutex);
 		PSXR::Libretro::BuildVrFrame(s_side, f.width, f.height, c.aspect, xr, &c);
