@@ -325,9 +325,10 @@ void TabMenu::DrawCheats(Kit& kit, const MenuModel& model, const MenuView& view,
             y += 24.0f;
             const std::string label = failed ? "Try Again" : LabelFor(Id::DownloadCheats);
             const std::string add = LabelFor(Id::AddCheat);
+            const bool add_shown = !HostLeavesOut(Id::AddCheat, model.core);
             const float w = can_download ? ButtonWidth(kit, label, true) : 0.0f;
-            const float gap = can_download ? 8.0f : 0.0f;
-            const float aw = ButtonWidth(kit, add, true);
+            const float gap = can_download && add_shown ? 8.0f : 0.0f;
+            const float aw = add_shown ? ButtonWidth(kit, add, true) : 0.0f;
             const float x0 = mid.Cx() - (w + gap + aw) * 0.5f;
             if (can_download) {
                 const Rect b{x0, y, x0 + w, y + button_h};
@@ -335,9 +336,11 @@ void TabMenu::DrawCheats(Kit& kit, const MenuModel& model, const MenuView& view,
                            label, StateOf(view, {Id::DownloadCheats}));
                 AddHit(b, {Id::DownloadCheats}, area);
             }
-            const Rect ab{x0 + w + gap, y, x0 + w + gap + aw, y + button_h};
-            kit.Button(ab, ButtonStyle::Tonal, Sym::kAdd, add, StateOf(view, {Id::AddCheat}));
-            AddHit(ab, {Id::AddCheat}, area);
+            if (add_shown) {
+                const Rect ab{x0 + w + gap, y, x0 + w + gap + aw, y + button_h};
+                kit.Button(ab, ButtonStyle::Tonal, Sym::kAdd, add, StateOf(view, {Id::AddCheat}));
+                AddHit(ab, {Id::AddCheat}, area);
+            }
         }
         layout.max_scroll = 0.0f;
         return;
@@ -355,10 +358,12 @@ void TabMenu::DrawCheats(Kit& kit, const MenuModel& model, const MenuView& view,
             x = dl.x1 + 8.0f;
         }
         // AzaharFrame ui2: Add Cheat after Download
-        const std::string add = LabelFor(Id::AddCheat);
-        const Rect ab{x, c.y0, x + ButtonWidth(kit, add, true, kBarSide), c.y0 + kBarH};
-        kit.Button(ab, ButtonStyle::Tonal, Sym::kAdd, add, StateOf(view, {Id::AddCheat}));
-        AddHit(ab, {Id::AddCheat}, area);
+        if (!HostLeavesOut(Id::AddCheat, model.core)) {
+            const std::string add = LabelFor(Id::AddCheat);
+            const Rect ab{x, c.y0, x + ButtonWidth(kit, add, true, kBarSide), c.y0 + kBarH};
+            kit.Button(ab, ButtonStyle::Tonal, Sym::kAdd, add, StateOf(view, {Id::AddCheat}));
+            AddHit(ab, {Id::AddCheat}, area);
+        }
     }
     float top = c.y0 + kBarH + 8.0f;
     if (downloading || !m.status.empty()) {

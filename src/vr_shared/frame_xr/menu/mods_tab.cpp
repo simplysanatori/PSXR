@@ -57,6 +57,9 @@ void TabMenu::DrawMods(Kit& kit, const MenuModel& model, const MenuView& view, c
     }
     if (other_console) { // Cheats and Mods, as they come first, and PokeDaisy
         segments.resize(model.core.has_mods ? 2 : 1);
+        if (model.core.has_mods && model.core.has_texture_packs) { // a host's cores with packs
+            segments.push_back(ModsSegment::Textures);
+        }
         opts.resize(segments.size());
         if (other_pokedaisy) {
             segments.push_back(ModsSegment::PokeDaisy);

@@ -1,0 +1,84 @@
+--- a/frame_xr/menu/cheats_tab.cpp
++++ b/frame_xr/menu/cheats_tab.cpp
+@@ -325,9 +325,10 @@
+             y += 24.0f;
+             const std::string label = failed ? "Try Again" : LabelFor(Id::DownloadCheats);
+             const std::string add = LabelFor(Id::AddCheat);
++            const bool add_shown = !HostLeavesOut(Id::AddCheat, model.core);
+             const float w = can_download ? ButtonWidth(kit, label, true) : 0.0f;
+-            const float gap = can_download ? 8.0f : 0.0f;
+-            const float aw = ButtonWidth(kit, add, true);
++            const float gap = can_download && add_shown ? 8.0f : 0.0f;
++            const float aw = add_shown ? ButtonWidth(kit, add, true) : 0.0f;
+             const float x0 = mid.Cx() - (w + gap + aw) * 0.5f;
+             if (can_download) {
+                 const Rect b{x0, y, x0 + w, y + button_h};
+@@ -335,9 +336,11 @@
+                            label, StateOf(view, {Id::DownloadCheats}));
+                 AddHit(b, {Id::DownloadCheats}, area);
+             }
+-            const Rect ab{x0 + w + gap, y, x0 + w + gap + aw, y + button_h};
+-            kit.Button(ab, ButtonStyle::Tonal, Sym::kAdd, add, StateOf(view, {Id::AddCheat}));
+-            AddHit(ab, {Id::AddCheat}, area);
++            if (add_shown) {
++                const Rect ab{x0 + w + gap, y, x0 + w + gap + aw, y + button_h};
++                kit.Button(ab, ButtonStyle::Tonal, Sym::kAdd, add, StateOf(view, {Id::AddCheat}));
++                AddHit(ab, {Id::AddCheat}, area);
++            }
+         }
+         layout.max_scroll = 0.0f;
+         return;
+@@ -355,10 +358,12 @@
+             x = dl.x1 + 8.0f;
+         }
+         // AzaharFrame ui2: Add Cheat after Download
+-        const std::string add = LabelFor(Id::AddCheat);
+-        const Rect ab{x, c.y0, x + ButtonWidth(kit, add, true, kBarSide), c.y0 + kBarH};
+-        kit.Button(ab, ButtonStyle::Tonal, Sym::kAdd, add, StateOf(view, {Id::AddCheat}));
+-        AddHit(ab, {Id::AddCheat}, area);
++        if (!HostLeavesOut(Id::AddCheat, model.core)) {
++            const std::string add = LabelFor(Id::AddCheat);
++            const Rect ab{x, c.y0, x + ButtonWidth(kit, add, true, kBarSide), c.y0 + kBarH};
++            kit.Button(ab, ButtonStyle::Tonal, Sym::kAdd, add, StateOf(view, {Id::AddCheat}));
++            AddHit(ab, {Id::AddCheat}, area);
++        }
+     }
+     float top = c.y0 + kBarH + 8.0f;
+     if (downloading || !m.status.empty()) {
+--- a/frame_xr/menu/mods_segments.cpp
++++ b/frame_xr/menu/mods_segments.cpp
+@@ -1873,8 +1873,10 @@
+             items.push_back({Item::Kind::Layer, Id::TextureLayer, i, two ? kRow2 : kRow1});
+         }
+     }
+-    items.push_back({Item::Kind::Divider, Id::None, -1, kDividerH});
+-    items.push_back({Item::Kind::Switch, Id::TexturePreload});
++    if (!HostLeavesOut(Id::TexturePreload, model.core)) {
++        items.push_back({Item::Kind::Divider, Id::None, -1, kDividerH});
++        items.push_back({Item::Kind::Switch, Id::TexturePreload});
++    }
+ 
+     const float top = c.y0 + kBarH + 8.0f;
+     const Rect list{area.x0, top, area.x1, bottom};
+@@ -2158,6 +2160,9 @@
+ // Packs), in the same place with the same words on both.
+ void TabMenu::DrawZipButton(Kit& kit, const MenuView& view, const Rect& area, ZipTarget target,
+                             bool enabled) {
++    if (HostLeavesOut(Id::InstallFromZip, {})) { // drawn without the model: the host's own rule
++        return;
++    }
+     const Rect c{area.x0 + kPad, area.y0 + kTop, area.x1 - kPad, area.y1 - kPad};
+     const std::string zip = LabelFor(Id::InstallFromZip);
+     const Target zt{Id::InstallFromZip, static_cast<int>(target)};
+--- a/frame_xr/menu/mods_tab.cpp
++++ b/frame_xr/menu/mods_tab.cpp
+@@ -57,6 +57,9 @@
+     }
+     if (other_console) { // Cheats and Mods, as they come first, and PokeDaisy
+         segments.resize(model.core.has_mods ? 2 : 1);
++        if (model.core.has_mods && model.core.has_texture_packs) { // a host's cores with packs
++            segments.push_back(ModsSegment::Textures);
++        }
+         opts.resize(segments.size());
+         if (other_pokedaisy) {
+             segments.push_back(ModsSegment::PokeDaisy);
