@@ -748,7 +748,9 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
         }
     }
     out->shown = uploaded >= open_seq;
-    if (out->pixels && out->shown) {
+    // Only a drawing of the newest model and view: an older one (the section before a click)
+    // would be logged under the new page (gate p3 lost PS1's Internal Resolution that way).
+    if (out->pixels && out->shown && uploaded == posted) {
         LogPlaces();
     }
     return events;
