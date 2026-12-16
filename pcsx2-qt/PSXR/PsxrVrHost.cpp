@@ -406,6 +406,10 @@ public:
 				case VR::CoreCommand::Screenshot:
 					r.ok = GSQueueSnapshot(path);
 					break;
+				case VR::CoreCommand::Thumbnail: // PSXR next-controls: the GS writes it later, both eyes in 3D
+					r.ok = GSQueueSnapshot(path);
+					r.views = EmuConfig.GS.StereoMode != GSStereoMode::Off ? 2 : 1;
+					break;
 				case VR::CoreCommand::Analog:
 				{
 					// PSXR next-rows: a game can lock the pad's mode (config command 0x44): the

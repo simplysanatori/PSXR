@@ -154,6 +154,20 @@ std::vector<SettingRow> MakeRows() {
         audio.names = {"sped_up", "normal_pitch", "normal_speed", "muted"};
         rows.push_back(std::move(audio));
     }
+    // PSXR next-controls: Azahar VR's Saves rows (tab_menu.cpp: labels, tooltips, Every's stops)
+    rows.push_back(Row(Autosave, Keys::kAutosave, MenuSection::General, RowKind::Switch,
+                       "Autosave",
+                       "Saves on its own as you play, when this menu opens and when the game "
+                       "closes.",
+                       Stored::Bool, Keys::kAutosaveDefault ? 1.0 : 0.0, Scope::PerGame));
+    rows.push_back(Choice(AutosaveEvery, Keys::kAutosaveEvery, MenuSection::General,
+                          RowKind::Segmented, "Every", "Minutes of play between autosaves.",
+                          Keys::kAutosaveEveryDefault, Scope::PerGame,
+                          {{"1 Min", 1, {}}, {"2 Min", 2, {}}, {"5 Min", 5, {}}, {"10 Min", 10, {}},
+                           {"15 Min", 15, {}}}));
+    rows.push_back(Slider(AutosaveKeep, Keys::kAutosaveKeep, MenuSection::General, "Keep",
+                          "How many autosaves the game keeps. The oldest go.",
+                          Keys::kAutosaveKeepDefault, Scope::PerGame, 1, 10, 1, "", 0));
     // PSXR covers: Azahar's row and words (common/cover_strings.h)
     rows.push_back(Row(DownloadGameCovers, Keys::kDownloadGameCovers, MenuSection::General,
                        RowKind::Switch, "Download Game Covers",

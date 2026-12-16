@@ -13,3 +13,4 @@ target_include_directories(psxr_libretro PUBLIC
 	"${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(psxr_libretro PUBLIC psxr_vr psxr_vr_audio Threads::Threads ${CMAKE_DL_LIBS})
 target_link_libraries(psxr_libretro PRIVATE psxr_vr_png) # screenshots
+target_link_libraries(psxr_libretro PRIVATE psxr_vr_autosave) # PSXR next-controls: autosaves' pictures

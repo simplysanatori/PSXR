@@ -32,6 +32,7 @@
 #include "vr/shell/vr_shell.h"
 #include "vr/qt/store_bridge.h"
 #include "vr/qt/vr_page.h"
+#include "vr/qt/edit_controls_page.h"
 #include "vr/settings_keys.h"
 
 #include <QtCore/QCoreApplication>
@@ -52,6 +53,7 @@
 #include <QtWidgets/QCheckBox>
 #include <QtWidgets/QMainWindow>
 #include <QtWidgets/QMenu>
+#include <QtWidgets/QPushButton>
 #include <QtWidgets/QTableView>
 #include <QtWidgets/QToolButton>
 
@@ -470,6 +472,37 @@ void RunScript(const QString& path)
 				}
 				if (!found)
 					Console.Warning("PSXR script: VR page \"%s\" not found", arg.toUtf8().constData());
+			}
+			else if (action == QLatin1String("qtcontrols") || action == QLatin1String("qtbind"))
+			{
+				// PSXR next-controls: the settings window's Edit Controls page on the Frame's table of a
+				// pad ("qtcontrols psp" says each control's buttons, "qtbind psp Triangle X" gives X to
+				// Triangle as its menu does).
+				namespace In = PSXR::VR::Input;
+				const QStringList a = arg.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+				const In::PadFamily family = a.value(0) == QLatin1String("psp") ? In::PadFamily::Psp : In::PadFamily::DualShock;
+				bool found = false;
+				for (QWidget* w : QApplication::topLevelWidgets())
+				{
+					if (!w->inherits("SettingsWindow"))
+						continue;
+					for (auto* page : w->findChildren<PSXR::VR::QtUi::EditControlsPage*>())
+					{
+						found = true;
+						page->SetTable(In::Profile::Frame, family);
+						if (action == QLatin1String("qtbind"))
+							for (const In::PadTarget t : In::GetTargets(family))
+								if (a.value(1).toStdString() == In::GetTargetName(family, t))
+									page->Choose(t, a.mid(2).join(QLatin1Char(' ')).toStdString());
+						std::string all;
+						for (const In::PadTarget t : In::GetTargets(family))
+							if (QPushButton* b = page->FindButton(t))
+								all += std::string(all.empty() ? "" : "|") + In::GetTargetName(family, t) + "=" + b->text().toStdString();
+						Console.WriteLn("PSXR script: Qt Edit Controls (%s): %s", page->IsPerGame() ? "this game" : "global", all.c_str());
+					}
+				}
+				if (!found)
+					Console.Warning("PSXR script: no Edit Controls page");
 			}
 			else if (action == QLatin1String("sdlpad"))
 			{

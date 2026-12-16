@@ -104,6 +104,8 @@ private:
     struct DoneResult {
         CoreCommandResult result;
         bool quick = false;
+        int tag = 0; ///< PSXR next-controls: what a state request was for (vr_shell.cpp StateTag)
+        std::string path; ///< PSXR next-controls: the path asked for
     };
     std::mutex done_mutex;
     std::deque<DoneResult> done;

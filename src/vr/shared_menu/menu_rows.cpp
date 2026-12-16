@@ -88,6 +88,18 @@ const std::vector<RowEntry> kRows = {
     {Id::FastForwardAudio, SettingId::FastForwardAudio, Kind::Menu,
      "PsxrCoreHost CoreAudio, PCSX2 SPU2 stretch (desktop); vr/audio Mixer (Android)",
      "gate rows-<console>: the write, then View + Right Trigger: the sound's line"},
+    // PSXR next-controls: Azahar's Saves rows (vr_shell.cpp's autosaves, vr/shell/autosave.h)
+    {Id::Autosave, SettingId::Autosave, Kind::Switch,
+     "vr_shell.cpp AutosaveTick, menu open, quit (VR/autosave)",
+     "cgates.py autosave-<console>: the switch, then the timer's autosave in the log and its file"},
+    // Azahar draws it as a slider of five stops (the panel writes the stop when it is let go);
+    // PSXR's value is one of the five minutes, a choice (the Qt page's buttons).
+    {Id::AutosaveEvery, SettingId::AutosaveEvery, Kind::Choice,
+     "vr_shell.cpp AutosaveTick (VR/autosave_every, minutes)",
+     "cgates.py autosave-<console>: the write, then the timer's autosave after that many minutes"},
+    {Id::AutosaveKeep, SettingId::AutosaveKeep, Kind::Slider,
+     "autosave.cpp Prune after each autosave (VR/autosave_keep)",
+     "cgates.py autosave-<console>: the write, then the card's list as long as Keep"},
     // Settings, Graphics: the 3D rows the running core has
     {Id::Depth3d, SettingId::ThreeDDepth, Kind::Slider, "stereo_screen.cpp (VR/3d_depth)", kGate},
     {Id::Synthetic3d, SettingId::ThreeDConversion, Kind::Choice,
@@ -136,11 +148,13 @@ const std::vector<RowEntry> kRows = {
 };
 
 const std::vector<LeftOut> kLeftOut = {
-    {"Controls tab: Edit Controls, the pages (In Game / Azahar's Window)",
-     "Edit Controls needs Azahar's page to draw PSXR's controllers and targets (its RemapTable is "
-     "the 3DS's buttons); PSXR has one page. The picture is in (controls_page GetPadPicture)"},
-    {"Controls tab: Face Buttons", "PSXR's is Quest and XR Elite only (the Frame's four are one "
-     "diamond): Azahar's PcFaceButtons, not run here (xrmock is the Frame's controllers)"},
+    {"Controls tab: the pages (In Game / Azahar's Window)",
+     "PSXR has one table for the game; the window has no pad of its own. Edit Controls is in "
+     "(menu_edit.cpp, vr_shared 0011), the picture too (controls_page GetPadPicture)"},
+    {"Controls tab: Face Buttons", "the Frame's choices are Nintendo's and Xbox's labels (the "
+     "Frame's four are the PlayStation diamond already); Quest's PcFaceButtons has By Label, which "
+     "writes nothing in PSXR (its row is By Position and Alternate), and xrmock runs the Frame's "
+     "controllers only"},
     {"Settings, Console: Home on PSP", "the PSP core has no Home input"},
     {"Position tab: Distance, Window Scale",
      "Distance has no Azahar row; Window Scale is the window lane's (not landed)"},
@@ -149,7 +163,7 @@ const std::vector<LeftOut> kLeftOut = {
      "game's GPU time (vr/dynamic_res_timer) is timed only while Dynamic Resolution is on; the "
      "other 16 stats are in (stats_source.h, gates.py Stats tab)"},
     {"Settings, General: Background, Key Colour", "no reader in PSXR (Passthrough is Android only)"},
-    {"Settings, General: Autosave, Menu Sounds", "not in PSXR yet"},
+    {"Settings, General: Menu Sounds", "where its sounds come from is the owner's call"},
     {"Settings, General: Report a Problem, About", "Report a Problem is hidden (PLAN-2); no About page in VR"},
     {"Settings, Graphics: Custom Shader, Import Lossless.dll", "need Azahar's file browser in VR"},
     {"Settings, Graphics: Edge Fill's Overscan", "no PSXR value: the choice writes nothing"},

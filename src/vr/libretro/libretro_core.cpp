@@ -14,6 +14,7 @@
 #include "vr/core_frame.h"
 #include "vr/dynamic_res.h" // PSXR next-rows: Dynamic Resolution
 #include "vr/post/post_shaders.h"
+#include "vr/shell/autosave.h" // PSXR next-controls: an autosave's picture
 #include "vr/ui/png_write.h"
 
 #include <algorithm>
@@ -382,14 +383,20 @@ bool ReadbackLastImage(std::vector<uint8_t>* rgba, unsigned* out_w, unsigned* ou
   VkPhysicalDeviceMemoryProperties mp;
   vk.GetPhysicalDeviceMemoryProperties(vk.gpu, &mp);
   uint32_t type = UINT32_MAX;
-  for (uint32_t i = 0; i < mp.memoryTypeCount; i++)
+  // PSXR next-controls: cached memory first (the CPU reads it back: uncached, a 4K picture's
+  // copy held the core's thread some 60 ms), then any the CPU sees.
+  for (const VkMemoryPropertyFlags want :
+       {VkMemoryPropertyFlags{VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+                              VK_MEMORY_PROPERTY_HOST_CACHED_BIT},
+        VkMemoryPropertyFlags{VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT}})
   {
-    const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    if ((req.memoryTypeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & want) == want)
+    for (uint32_t i = 0; i < mp.memoryTypeCount && type == UINT32_MAX; i++)
     {
-      type = i;
-      break;
+      if ((req.memoryTypeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & want) == want)
+        type = i;
     }
+    if (type != UINT32_MAX)
+      break;
   }
   VkMemoryAllocateInfo mai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, req.size, type};
   VkDeviceMemory memory;
@@ -1003,6 +1010,8 @@ const char* CommandName(VR::CoreCommand command)
       return "change disc";
     case VR::CoreCommand::FrameAdvance:
       return "frame advance";
+    case VR::CoreCommand::Thumbnail:
+      return "thumbnail";
   }
   return "?";
 }
@@ -1175,6 +1184,43 @@ bool LibretroCore::RunCommands()
         unsigned w = 0, h = 0;
         r.ok = !c.path.empty() && ReadLastImage(&rgba, &w, &h) && VR::Png::Write(c.path, rgba, w, h);
         r.detail = r.ok ? c.path + ", " + std::to_string(w) + "x" + std::to_string(h) : c.path;
+        break;
+      }
+      case VR::CoreCommand::Thumbnail:
+      {
+        // PSXR next-controls: an autosave's picture: the left eye (3D draws both side by side),
+        // made card-sized here, so the PNG is a few KB (a whole one held the game 0.1 to 0.2 s).
+        std::vector<uint8_t> rgba;
+        unsigned w = 0, h = 0;
+        const auto t0 = std::chrono::steady_clock::now();
+        r.ok = !c.path.empty() && ReadLastImage(&rgba, &w, &h);
+        const auto t1 = std::chrono::steady_clock::now();
+        if (r.ok)
+        {
+          unsigned x0 = 0, y0 = 0, ew = w, eh = h;
+          for (const retro_video_view& v : s.vr.views)
+            if (v.screen == 0 && v.eye == RETRO_VIDEO_VIEW_EYE_LEFT && v.width && v.height && v.x + v.width <= w &&
+                v.y + v.height <= h)
+            {
+              x0 = v.x, y0 = v.y, ew = v.width, eh = v.height;
+              break;
+            }
+          std::vector<uint8_t> eye(static_cast<size_t>(ew) * eh * 4);
+          for (unsigned y = 0; y < eh; y++)
+            std::memcpy(eye.data() + static_cast<size_t>(y) * ew * 4,
+                        rgba.data() + (static_cast<size_t>(y0 + y) * w + x0) * 4, static_cast<size_t>(ew) * 4);
+          // The eye's shape as the screen shows it (the core's aspect is the whole picture's).
+          const float aspect = s.aspect > 0.0f ? s.aspect * (static_cast<float>(ew) / w) * (static_cast<float>(h) / eh) : 0.0f;
+          const std::vector<uint8_t> small = VR::Autosave::Fit(eye, static_cast<int>(ew), static_cast<int>(eh),
+                                                               VR::Autosave::kThumbW, VR::Autosave::kThumbH, aspect);
+          r.ok = !small.empty() && VR::Png::Write(c.path, small, VR::Autosave::kThumbW, VR::Autosave::kThumbH);
+        }
+        const auto ms = [](auto d) {
+          return std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(d).count());
+        };
+        r.detail = r.ok ? c.path + ", from " + std::to_string(w) + "x" + std::to_string(h) + " (read " +
+                            ms(t1 - t0) + " ms, all " + ms(std::chrono::steady_clock::now() - t0) + " ms)" :
+                          c.path;
         break;
       }
       case VR::CoreCommand::ChangeDisc:

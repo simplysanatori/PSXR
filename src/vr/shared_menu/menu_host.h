@@ -38,13 +38,16 @@ enum class Action {
     ConsoleButton, ///< Settings, Console: the console's own button (PS2: Analog)
     Window,       ///< PSXR display: PSXR's Window (Azahar's window in the in-game menu)
     PlayGame,     ///< path
-    SettingChanged, ///< setting: already in the store
+    SettingChanged, ///< setting: already in the store; index 1: the game's own value
     // PSXR covers: a tile's Options and Settings' Download Thumbnails (Azahar's FavouriteGame,
     // GameCover and DownloadThumbnails requests)
     FavouriteGame,      ///< path
     GameCover,          ///< path; index: Covers::CoverAction (Box, Title, Snap, None, Own, Reset)
     DownloadThumbnails, ///< path: the games the Games tab shows, one per line
     NoticeAnswer,       ///< the question over the menu (HostState::notice): index 1 yes, 0 no
+    // PSXR next-controls: Azahar's autosave requests (MenuCommand::LoadAutosave, UndoLoad)
+    LoadAutosave, ///< path: the card's AutosaveCard::id (Autosave::EntryId)
+    UndoLoad,
 };
 
 struct Event {
@@ -66,6 +69,10 @@ struct HostState {
     ThreeDCaps three_d;          ///< the running core's 3D
     bool quick_save = false;     ///< the game's quick save is there
     std::array<std::string, kSlots> slots; ///< each slot's time ("" empty)
+    /// PSXR next-controls: Load State's Autosave card, newest first (vr_shell.cpp Autosaves), and
+    /// Undo Load's snackbar text ("" none): Azahar's SetInGameMenuAutosaves.
+    std::vector<Menu::AutosaveCard> autosaves;
+    std::string undo_load;
     Menu::GamesList games;
     std::string running;         ///< the running game's path in `games`
     Menu::ModsDialog notice;     ///< PSXR covers: a question over the menu (Azahar's SetInGameMenuNotice)

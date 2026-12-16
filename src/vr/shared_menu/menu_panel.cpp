@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // PSXR next: Azahar VR's MenuPanel (src/frame_xr/menu_panel.cpp, c00087c07), the parts PSXR's
-// rows use, function by function. Left out with the rows they serve: the Mods, Homebrew and
-// Angel's Aim tabs, Edit Controls (remap), the Controls tab's drawings, Optimize, the keyboard,
-// the menu sounds (PLAN-2: later).
+// rows use, function by function. Left out with the rows they serve: the Homebrew and Angel's
+// Aim tabs, Optimize, the keyboard, the menu sounds (PLAN-2: later). Edit Controls (remap) is
+// menu_edit.cpp's, the Mods tab menu_mods.cpp's.
 
 #include "vr/shared_menu/menu_panel.h"
 
@@ -163,6 +163,7 @@ void Panel::Close() {
         return;
     }
     open = false;
+    edit_controls.Done(); // MenuPanel::Close's remap.Done
     view.open_menu = view.dragging = Id::None;
     press_hand = -1;
     bar_press.End();
@@ -177,6 +178,13 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
     if (view.open_menu != Id::None) {
         const Id menu = view.open_menu;
         view.open_menu = Id::None;
+        // PSXR next-controls: the Autosave card's list (Azahar's MenuCommand::LoadAutosave, the
+        // entry as drawn). Its items are Id::AutosaveEntry, which Azahar's own check below
+        // (t.id == menu) never matches at c00087c07.
+        if (menu == Id::AutosaveCard && t.id == Id::AutosaveEntry && t.index >= 0) {
+            LoadAutosave(t.index, events);
+            return;
+        }
         if (t.id == menu && t.index >= 0) {
             if (menu == Id::ScopeMore && t.index == 0) {
                 for (const Id id : Menu::GameValueRows(model, view.tab, view.section,
@@ -214,6 +222,9 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
         GamesDownload(events);
         return;
     }
+    if (edit_controls.Click(t, store, host, scope)) { // Edit Controls (menu_edit.cpp)
+        return;
+    }
     if (GamesClick(t, host, events) || ModsClick(t, model, view, events)) { // menu_mods.cpp
         return;
     }
@@ -242,6 +253,28 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
         break;
     case Id::Slot:
         ask(view.page == Menu::Page::SaveSlots ? Action::SaveSlot : Action::LoadSlot, t.index);
+        view.page = Menu::Page::Tabs;
+        break;
+    // PSXR next-controls: Load State's Autosave card (Azahar's): Keep 1 (or the only one so far)
+    // loads it, more open the list
+    case Id::AutosaveCard:
+        if (model.autosaves.size() == 1) {
+            LoadAutosave(0, events);
+        } else if (model.autosaves.size() > 1) {
+            view.open_menu = Id::AutosaveCard;
+        }
+        break;
+    case Id::AutosaveSettings: // "Autosave: Off": the Saves rows
+        view.tab = Menu::Tab::Settings;
+        view.page = Menu::Page::Tabs;
+        view.section = Menu::SettingsSection::General;
+        view.scroll[static_cast<std::size_t>(Menu::Tab::Settings)] =
+            static_cast<float>(Menu::RowsBefore(Id::SavesHeader, Menu::SettingsSection::General,
+                                                model)) *
+            Menu::kRowH;
+        break;
+    case Id::UndoLoad:
+        ask(Action::UndoLoad);
         view.page = Menu::Page::Tabs;
         break;
     case Id::UseGlobal:
@@ -313,6 +346,16 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
         }
         break;
     }
+}
+
+// PSXR next-controls: Azahar's LoadAutosave: the card's entry `i` as drawn (its id: the file and
+// its time), so one replaced since is not loaded in its place.
+void Panel::LoadAutosave(int i, std::vector<Event>* events) {
+    const std::size_t at = static_cast<std::size_t>(i);
+    VR_LOG_INFO("menu: Load Autosave %d", i + 1);
+    events->push_back({Action::LoadAutosave, i,
+                       at < model.autosaves.size() ? model.autosaves[at].id : std::string{}, {}});
+    view.page = Menu::Page::Tabs;
 }
 
 // MenuPanel::GamesClick: the Games tab's part of Click; whether it was its own.
@@ -589,8 +632,15 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
     bool a_edge = a && !a_down;
     a_down = a;
     const bool b = have_input && in.b;
-    const bool b_edge = b && !b_down;
+    bool b_edge = b && !b_down;
     b_down = b;
+    // PSXR next-controls: a chip that listens has the controllers' presses (Azahar's EditInput;
+    // A is then a button to give, and so are B and the triggers here): none works the menu.
+    if (edit_controls.Listening()) {
+        edit_controls.Frame(store, host, in, have_input, dt, hover == Target{Id::RemapCancel});
+        a_edge = b_edge = false;
+        edge = {};
+    }
 
     // ---- The Games tab's focus ----
     if (GamesInput(in, have_input && press_hand < 0, p >= 0 && hit[p].in_bounds, x, y, a_edge,
@@ -687,7 +737,9 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
     view.hover = hover;
 
     // ---- B: back ----
-    if (b_edge) {
+    if (b_edge && edit_controls.Editing()) {
+        edit_controls.Back(); // Azahar: B stops listening (here a chip has B then), then leaves
+    } else if (b_edge) {
         if (view.open_menu != Id::None) {
             view.open_menu = Id::None;
         } else if (model.notice.kind != Menu::ModsDialogKind::None) {
@@ -746,6 +798,7 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
         scroll_seen = s;
     }
 
+    edit_controls.Fill(store, host, model, view); // Edit Controls' chips and MenuView::remap
     Tooltip(hover, dt);
     GamesTitleScroll(dt);
 
@@ -844,6 +897,10 @@ void Panel::LogPlaces() {
                       static_cast<int>(view.mods_page), static_cast<int>(view.textures_page),
                       layout.hits.size());
     }
+    if (view.tab == Menu::Tab::Controls) { // Edit Controls: editing, the chip listening
+        const std::size_t n = std::strlen(page);
+        std::snprintf(page + n, sizeof page - n, "%s", edit_controls.PageKey().c_str());
+    }
     if (places_logged == page) {
         return;
     }
@@ -852,7 +909,9 @@ void Panel::LogPlaces() {
         // Its name: the tab's, the row's label, and a choice's word ("3D Conversion: Off").
         std::string name = h.t.id == Id::TabButton ? kTabNames[std::clamp(h.t.index, 0, 7)]
                                                    : Menu::LabelFor(h.t.id);
-        if (h.t.id == Id::Slot) {
+        if (const std::string own = edit_controls.PlaceName(h.t, model); !own.empty()) {
+            name = own; // "Chip Cross", "Device Frame Controllers"
+        } else if (h.t.id == Id::Slot) {
             name = "Slot " + std::to_string(h.t.index);
         } else if (h.t.id == Id::GameTile && layout.games && h.t.index >= 0 &&
                    h.t.index < static_cast<int>(layout.games->games.size())) {
@@ -895,6 +954,7 @@ std::vector<uint32_t> Panel::DrawNow(Menu::MenuLayout* layout_out) const {
     Menu::TabMenu menu;
     frame_xr::ui::Canvas canvas;
     SetPadDiagram(menu, canvas, pad);
+    SetEditPadArt(menu, canvas, pad); // Edit Controls' drawing (menu_edit.cpp)
     canvas.Init(tex_w, tex_h);
     kit.Begin(canvas);
     menu.Draw(kit, model, view);
@@ -911,6 +971,7 @@ void Panel::Worker() {
     frame_xr::ui::Canvas canvas;
     Controls::PadPicture p;
     SetPadDiagram(menu, canvas, p);
+    SetEditPadArt(menu, canvas, p);
     bool logged = false;
     while (true) {
         Menu::MenuModel m;

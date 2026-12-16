@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "frame_xr/menu/md3.h"
@@ -99,11 +100,21 @@ struct PadLink
   float arm_x = 0, arm_y = 0;
   // In the accent colour, else in the outline colour.
   bool lit = false;
+  // PSXR next-controls: straight to its point, past the control's bend (Edit Controls' row under
+  // the drawing).
+  bool straight = false;
 };
 
 // The drawing alone fitted in `area`, no labels, then the links (Boto VR's DrawPadArt).
 void DrawPadLinks(FrameXr::Menu::Kit* kit, FrameXr::Menu::Canvas* canvas,
                   const FrameXr::Menu::Rect& area, PadKind kind, const std::vector<PadLink>& links);
+
+// PSXR next-controls: Edit Controls (vr/shared_menu/menu_edit.cpp). Where DrawPadLinks puts the
+// drawing in `area`, and where a control's line starts in that box (dp; the D-Pad's arm as PadLink
+// has it).
+FrameXr::Menu::Rect PadDrawingBox(const FrameXr::Menu::Rect& area, PadKind kind);
+std::pair<float, float> PadControlPoint(const FrameXr::Menu::Rect& box, PadKind kind,
+                                        PadControl control, float arm_x = 0, float arm_y = 0);
 
 // pads.py --check for DrawPad's layout in `area` on a picture `canvas` (both dp): lines that
 // cross, labels that overlap, leave the picture, touch the body or are shortened, lines that run

@@ -66,6 +66,20 @@ bool Navigation(Id id) {
     // GamesAction, GamesDownload; cover_feed.h)
     case Id::GameOptions:
     case Id::DownloadThumbnails:
+    // PSXR next-controls: Edit Controls and its page work the bindings (menu_edit.cpp)
+    case Id::EditControls:
+    case Id::RemapChip:
+    case Id::RemapCancel:
+    case Id::RemapReset:
+    case Id::RemapDone:
+    case Id::ShareButtons:
+    case Id::EditDevice:
+    // PSXR next-controls: Load State's Autosave card (Panel::Click, vr_shell.cpp LoadAutosave)
+    case Id::SavesHeader:
+    case Id::AutosaveCard:
+    case Id::AutosaveEntry:
+    case Id::AutosaveSettings:
+    case Id::UndoLoad:
         return true;
     default:
         return false;
@@ -114,11 +128,15 @@ struct Seen {
     int tooltips = 0;
 };
 
-void Look(const Menu::MenuModel& m, Menu::MenuView v, Seen* seen) {
+void Look(const Menu::MenuModel& m, Menu::MenuView v, Seen* seen,
+          const Controls::PadPicture* pad = nullptr) {
     Menu::Kit kit(1.0f);
     frame_xr::ui::Canvas canvas;
     canvas.Init(static_cast<int>(Menu::kPanelW), static_cast<int>(Menu::kPanelH));
     Menu::TabMenu menu;
+    if (pad) { // Edit Controls' drawing (menu_edit.cpp)
+        SM::SetEditPadArt(menu, canvas, *pad);
+    }
     // Down the list, a screen at a time, so every row is drawn.
     for (float scroll = 0.0f;; scroll += 200.0f) {
         v.scroll[static_cast<std::size_t>(v.tab)] = scroll;
@@ -153,6 +171,9 @@ void Look(const Menu::MenuModel& m, Menu::MenuView v, Seen* seen) {
             kit.RecordText(&tip_drawn);
             kit.Begin(canvas);
             Menu::TabMenu tip_menu;
+            if (pad) {
+                SM::SetEditPadArt(tip_menu, canvas, *pad);
+            }
             tip_menu.Draw(kit, m, tip);
             kit.RecordText(nullptr);
             seen->tooltips++;
@@ -221,6 +242,152 @@ int main() {
     CHECK(Menu::ExplainFor(Menu::Id::FastForwardSpeed, Menu::CoreCaps{}) ==
           "How fast View + Right Trigger runs the game.");
 
+    // ---- PSXR next-controls: Edit Controls (menu_edit.cpp): a chip listens and takes the next
+    // press, swapped; the game's own table in Per-Game, the global one in Global; Reset; Cancel;
+    // B and the triggers can be given ----
+    {
+        namespace In = PSXR::VR::Input;
+        using In::PadTarget;
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        const SM::HostState host = HostFor(UI::Console::PS2, true);
+        const auto table = [&store, &host](bool own) {
+            return In::ReadBindings(store, In::Profile::Frame, In::PadFamily::DualShock,
+                                    own ? host.game : std::string());
+        };
+        const auto name = [](const In::StoredBindings& b, PadTarget t) {
+            return In::DescribeBinding(In::Profile::Frame, In::PadFamily::DualShock, t, b.bindings[t]);
+        };
+        const auto chip = [](PadTarget t) { return Menu::Target{Id::RemapChip, static_cast<int>(t)}; };
+        SM::EditControls edit;
+        Menu::MenuModel m;
+        Menu::MenuView v;
+        SM::BuildModel(store, host, 1, &m);
+        CHECK(!edit.Editing());
+        CHECK(edit.Click({Id::EditControls}, store, host, 1)); // Per-Game
+        edit.Fill(store, host, m, v);
+        CHECK(v.remap.editing && v.remap.listening == -1);
+        CHECK(m.edit_pad.text[static_cast<std::size_t>(PadTarget::Cross)] == "A");
+        CHECK(m.edit_pad.left.size() == 7 && m.edit_pad.right.size() == 7 && m.edit_pad.under.size() == 2);
+        CHECK(m.devices.list.size() == 1 && m.devices.list[0].name == "Frame Controllers");
+        // Cross listens; the first frame only notes what is held; Y is the answer.
+        edit.Click(chip(PadTarget::Cross), store, host, 1);
+        CHECK(edit.Listening());
+        FrameXr::Input::InputFrame in{};
+        edit.Frame(store, host, in, true, 0.016f, false);
+        in.y = true;
+        edit.Frame(store, host, in, true, 0.016f, false);
+        CHECK(!edit.Listening());
+        CHECK(table(true).own && name(table(true), PadTarget::Cross) == "Y");
+        CHECK(name(table(true), PadTarget::Triangle) == "A"); // swapped
+        CHECK(!table(false).own && name(table(false), PadTarget::Cross) == "A"); // global as it was
+        edit.Fill(store, host, m, v);
+        CHECK(m.edit_pad.text[static_cast<std::size_t>(PadTarget::Cross)] == "Y");
+        // Reset to Default: the game's table back to the defaults.
+        edit.Click({Id::RemapReset}, store, host, 1);
+        CHECK(table(true).bindings ==
+              In::DefaultBindings(In::Profile::Frame, In::PadFamily::DualShock));
+        // B and the right trigger can be given (Circle's and R2's by default); a trigger on
+        // Cancel cancels.
+        in = {};
+        edit.Click(chip(PadTarget::Start), store, host, 1);
+        edit.Frame(store, host, in, true, 0.016f, false);
+        in.b = true;
+        edit.Frame(store, host, in, true, 0.016f, false);
+        CHECK(name(table(true), PadTarget::Start) == "B" && name(table(true), PadTarget::Circle) == "Menu");
+        in = {};
+        edit.Click(chip(PadTarget::Select), store, host, 1);
+        edit.Frame(store, host, in, true, 0.016f, false);
+        in.hand[1].trigger = 1.0f;
+        edit.Frame(store, host, in, true, 0.016f, true); // on Cancel
+        CHECK(!edit.Listening() && name(table(true), PadTarget::Select) == "View");
+        in = {};
+        edit.Click(chip(PadTarget::Select), store, host, 1);
+        edit.Frame(store, host, in, true, 0.016f, false);
+        in.hand[1].trigger = 1.0f;
+        edit.Frame(store, host, in, true, 0.016f, false);
+        CHECK(name(table(true), PadTarget::Select) == "Right Trigger" &&
+              name(table(true), PadTarget::R2) == "View");
+        // A chip pressed again stops listening; the time runs out after 6 s with nothing changed.
+        in = {};
+        edit.Click(chip(PadTarget::L1), store, host, 1);
+        edit.Click(chip(PadTarget::L1), store, host, 1);
+        CHECK(!edit.Listening());
+        edit.Click(chip(PadTarget::L1), store, host, 1);
+        for (int i = 0; i < 400 && edit.Listening(); i++) {
+            edit.Frame(store, host, in, true, 0.016f, false);
+        }
+        CHECK(!edit.Listening() && name(table(true), PadTarget::L1) == "Left Bumper");
+        // Global: the global table; the game keeps its own.
+        edit.Done();
+        CHECK(!edit.Editing());
+        edit.Click({Id::EditControls}, store, host, 0);
+        edit.Click(chip(PadTarget::Cross), store, host, 0);
+        in = {};
+        edit.Frame(store, host, in, true, 0.016f, false);
+        in.x = true;
+        edit.Frame(store, host, in, true, 0.016f, false);
+        CHECK(name(table(false), PadTarget::Cross) == "X" && name(table(true), PadTarget::Cross) == "A");
+        edit.Click({Id::RemapReset}, store, host, 0);
+        CHECK(name(table(false), PadTarget::Cross) == "A" && !table(false).own);
+        // Share Buttons: global, on the Qt page's key.
+        edit.Click({Id::ShareButtons}, store, host, 0);
+        CHECK(store.GetBool(Keys::kShareButtons, false));
+        edit.Fill(store, host, m, v);
+        CHECK(m.share_buttons);
+        // A tab ends it, and so does another game.
+        CHECK(!edit.Click({Id::TabButton, 0}, store, host, 0) && !edit.Editing());
+        edit.Click({Id::EditControls}, store, host, 1);
+        SM::HostState other = host;
+        other.game = "GAME-00002";
+        edit.Fill(store, other, m, v);
+        CHECK(!edit.Editing() && !v.remap.editing);
+        // No game: no Edit Controls.
+        CHECK(!edit.Click({Id::EditControls}, store, HostFor(UI::Console::PS2, false), 1) ||
+              !edit.Editing());
+    }
+
+    // ---- PSXR next-controls: Azahar's Saves rows (per game; Every's stops are minutes) and
+    // Load State's card from the host ----
+    {
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        SM::HostState host = HostFor(UI::Console::PSP, true);
+        Menu::MenuModel m;
+        SM::BuildModel(store, host, 1, &m);
+        CHECK(!m.autosave && m.autosave_every == 2 && m.autosave_keep == 3); // off, 5 Min, 3
+        CHECK(SM::RowShown(m.core, Id::Autosave) && SM::RowShown(m.core, Id::SavesHeader) &&
+              SM::RowShown(m.core, Id::AutosaveCard));
+        std::vector<SM::Event> events;
+        SM::SetSetting(store, host, 1, Id::Autosave, 1, &events); // Per-Game: the game's own
+        CHECK(events.size() == 1 && events[0].setting == UI::SettingId::Autosave &&
+              events[0].index == 1);
+        CHECK(store.GetBool(PerGameKey(Keys::kAutosave, host.game), false));
+        CHECK(!store.GetBool(Keys::kAutosave, false));
+        SM::SetSetting(store, host, 1, Id::AutosaveEvery, 0, &events); // the first stop
+        CHECK(store.GetInt(PerGameKey(Keys::kAutosaveEvery, host.game), 0) == 1);
+        SM::SetSetting(store, host, 1, Id::AutosaveKeep, 7, &events);
+        CHECK(store.GetDouble(PerGameKey(Keys::kAutosaveKeep, host.game), 0) == 7.0);
+        host.autosaves.resize(2);
+        host.autosaves[0].id = "GAME-00001.menu.state@5";
+        host.undo_load = "Autosave Loaded: 10:22";
+        SM::BuildModel(store, host, 1, &m);
+        CHECK(m.autosave && m.autosave_every == 0 && m.autosave_keep == 7);
+        CHECK(m.autosaves.size() == 2 && m.autosaves[0].id == "GAME-00001.menu.state@5");
+        CHECK(m.undo_load == "Autosave Loaded: 10:22");
+        // Global: the global values (Autosave off there); another game doesn't have this one's
+        SM::BuildModel(store, host, 0, &m);
+        CHECK(!m.autosave || m.locked[static_cast<std::size_t>(Id::Autosave)] ==
+                                 Menu::Lock::GameValue);
+        SM::HostState other = host;
+        other.game = "GAME-00002";
+        SM::BuildModel(store, other, 1, &m);
+        CHECK(!m.autosave && m.autosave_keep == 3);
+        // No game: no card
+        SM::BuildModel(store, HostFor(UI::Console::PSP, false), 0, &m);
+        CHECK(m.autosaves.empty() && !SM::RowShown(m.core, Id::AutosaveCard));
+    }
+
     // ---- Every tab, section and page: words and rows ----
     for (const UI::Console console : {UI::Console::PS1, UI::Console::PS2, UI::Console::PSP}) {
         for (const bool playing : {true, false}) {
@@ -266,6 +433,30 @@ int main() {
                 CHECK(drawn("Per-Game Value"));
                 CHECK(drawn(Menu::ExplainLock(Menu::Lock::GameValue)));
                 store.Erase(PerGameKey(Keys::kThreeDDepth, host.game));
+            }
+            if (playing) {
+                // PSXR next-controls: Edit Controls' page, idle and with a chip listening: its
+                // words and targets too (the game's controller, not the 3DS's).
+                SM::EditControls edit;
+                Menu::MenuModel e = m;
+                Menu::MenuView ev;
+                ev.tab = Menu::Tab::Controls;
+                const Controls::PadPicture pad = Controls::GetPadPicture(store, host.profile,
+                                                                         host.console, host.game);
+                CHECK(edit.Click({Id::EditControls}, store, host, 1));
+                edit.Fill(store, host, e, ev);
+                CHECK(ev.remap.editing && e.edit_pad.Shown());
+                const std::size_t before = seen.ids.size();
+                Look(e, ev, &seen, &pad);
+                CHECK(seen.ids.count(Id::RemapChip) && seen.ids.count(Id::RemapReset) &&
+                      seen.ids.count(Id::RemapDone) && seen.ids.count(Id::ShareButtons));
+                CHECK(seen.ids.size() > before);
+                edit.Click({Id::RemapChip, static_cast<int>(Input::PadTarget::Cross)}, store, host, 1);
+                edit.Fill(store, host, e, ev);
+                CHECK(ev.remap.listening == static_cast<int>(Input::PadTarget::Cross));
+                Look(e, ev, &seen, &pad);
+                CHECK(seen.ids.count(Id::RemapCancel));
+                CHECK(seen.texts.count("Press a Button\xE2\x80\xA6"));
             }
             if (playing) {
                 // The desktop's Switch to Flat button (PsxrVrHost always has the hook).

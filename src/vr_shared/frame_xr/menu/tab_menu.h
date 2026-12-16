@@ -589,6 +589,21 @@ constexpr bool AngelsIntroDue(int stored_before, int index_after, bool kiu_open,
     return kiu_open && !shown && stored_before == 0 && (index_after == 1 || index_after == 2);
 }
 
+/// Another emulator's own controller on Edit Controls in place of the 3DS (MenuModel::edit_pad;
+/// TabMenu::SetEditPad draws it): its chips by target, the numbers the host gives
+/// MenuView::remap.listening and Target{Id::RemapChip, target} (not kDsCirclePad or kDsCStick,
+/// which listen for a stick). None: the 3DS, as before.
+struct EditPad {
+    std::vector<int> left;  ///< the left column's chips, top to bottom
+    std::vector<int> right; ///< the right column's
+    std::vector<int> under; ///< the row under the drawing, left to right
+    std::vector<std::string> text; ///< by target: what drives it now ("" None)
+    bool Shown() const {
+        return !left.empty() || !right.empty() || !under.empty();
+    }
+    bool operator==(const EditPad&) const = default;
+};
+
 struct MenuModel {
     std::string game_title;
     bool quick_load_available = true;
@@ -636,6 +651,7 @@ struct MenuModel {
     bool reticle_stick = false;    ///< AzaharFrame fixes7: Right Stick Moves Touch
     bool reticle_edge_cstick = false; ///< AzaharFrame kiu: C-Stick at Edge
     EditDevices devices;    ///< AzaharFrame padsui: Edit Controls' devices
+    EditPad edit_pad;       ///< a host's own controller on Edit Controls (none: the 3DS)
     // Settings
     int scope = 0; ///< 0 Global, 1 Per-Game (AzaharFrame autosave: the menu opens on Per-Game)
     int background = 0; ///< vr_background's value (0 Black, 1 Passthrough, 2 Chroma Key)
@@ -1089,6 +1105,25 @@ public:
         diagram = std::move(draw);
     }
 
+    /// MenuModel::edit_pad's controller as its host draws it: `place` the drawing's box in
+    /// `room` (dp); `anchor` where a target's control is in that box; `draw` it in the box, `lit`
+    /// (a target, or -1) lit, with a leader from each target's control to its chip's `ends`;
+    /// `glyph` a target's glyph in a chip.
+    struct EditPadEnd {
+        int target;
+        float x, y;
+    };
+    struct EditPadDraw {
+        std::function<Rect(const Rect& room)> place;
+        std::function<std::pair<float, float>(const Rect& box, int target)> anchor;
+        std::function<void(Kit& kit, const Rect& box, int lit, const std::vector<EditPadEnd>& ends)>
+            draw;
+        std::function<void(Kit& kit, const Rect& r, int target, uint32_t fg, uint32_t bg)> glyph;
+    };
+    void SetEditPad(EditPadDraw draw) {
+        edit_pad = std::move(draw);
+    }
+
     /// The whole panel, kPanelW x kPanelH dp, from the canvas's top left.
     void Draw(Kit& kit, const MenuModel& model, const MenuView& view);
     const MenuLayout& Layout() const {
@@ -1203,6 +1238,7 @@ private:
     void AddHit(const Rect& r, Target t, const Rect& clip);
 
     DiagramDraw diagram;
+    EditPadDraw edit_pad;
     MenuLayout layout;
     Rect scope_more_; ///< AzaharFrame reticle: the ⋮ button as last drawn (its menu's anchor)
     /// Where each row's label is (the tooltip goes over it).
