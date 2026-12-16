@@ -54,19 +54,22 @@ const std::vector<LeftOut> kLeftOut = {
      "PSXR's Qt window in the headset (src/vr/qt_mirror) isn't built yet"},
     {"Controls tab (Face Buttons, Show Controllers, Controllers in Front, Edit Controls, pages)",
      "Face Buttons is the Quest's only in PSXR; Show Controllers and Controllers in Front have "
-     "no reader; Azahar's Edit Controls is the 3DS's remap: PSXR's chips (controls_page) need "
-     "their page in the shared menu"},
+     "no PSXR row or reader; Azahar's Edit Controls is the 3DS's remap: PSXR's chips "
+     "(controls_page) need their page in the shared menu"},
     {"Position tab", "Distance and Size have no Azahar row; Screen Curve needs Azahar's steps checked"},
-    {"Stats tab", "Show Stats, Stats Position and Wrist Side have no reader yet"},
+    {"Stats tab", "Show Stats, Stats Position and Wrist Side have no PSXR row or reader"},
     {"Settings, General: Background, Key Colour", "Chroma Key has no reader; Passthrough is Android only"},
     {"Settings, General: Fast Forward Speed, Fast Forward Audio, Window Scale",
-     "Fast Forward Audio is read by the libretro cores only, Speed and Window Scale by nothing yet"},
+     "no PSXR row (menu-fix declared their ids only); vr/audio reads Fast Forward Audio's key, "
+     "nothing reads the other two"},
     {"Settings, General: Autosave, Menu Sounds", "not in PSXR yet (PLAN-2: they come along later)"},
     {"Settings, General: Report a Problem, About", "Report a Problem is hidden (PLAN-2); no About page in VR"},
     {"Settings, Graphics: Internal Resolution",
-     "PS1 goes to 16x and PSP to 10x; Azahar's choices stop at 8x"},
-    {"Settings, Graphics: Refresh Rate", "PSXR stores Hz, Azahar a choice of the runtime's rates"},
-    {"Settings, Graphics: Dynamic Resolution", "no reader yet"},
+     "no PSXR row (ids only; the stereo screen reads the keys); PS1 goes to 16x and PSP to 10x, "
+     "Azahar's choices stop at 8x"},
+    {"Settings, Graphics: Refresh Rate",
+     "no PSXR row (id only); the session reads Hz, Azahar's row is a choice of the runtime's rates"},
+    {"Settings, Graphics: Dynamic Resolution", "no PSXR row or reader"},
     {"Settings, Graphics: Shader, Custom Shader, Shader Strength, CRT Curvature",
      "PSXR's shader list isn't Azahar's ShadersFor(core) list"},
     {"Settings, Graphics: Super Resolution, Sharpness, Frame Gen, Flow, Import Lossless.dll",
