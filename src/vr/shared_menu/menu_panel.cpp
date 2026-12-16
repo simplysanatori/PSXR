@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 #include "frame_xr/menu/games_tab.h"
 #include "frame_xr/menu/md3.h"
@@ -654,6 +655,12 @@ void Panel::LogPlaces() {
                   static_cast<int>(view.section), static_cast<int>(view.page),
                   static_cast<int>(view.open_menu),
                   view.scroll[static_cast<std::size_t>(view.tab)]);
+    if (view.tab == Menu::Tab::Mods) { // its segment, page and what is on it (menu_mods.cpp)
+        const std::size_t n = std::strlen(page);
+        std::snprintf(page + n, sizeof page - n, "/m%d.%d.%d.%zu", static_cast<int>(view.mods_segment),
+                      static_cast<int>(view.mods_page), static_cast<int>(view.textures_page),
+                      layout.hits.size());
+    }
     if (places_logged == page) {
         return;
     }

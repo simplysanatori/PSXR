@@ -243,6 +243,26 @@ IndexParse ParseIndex(std::string_view text) {
     return out;
 }
 
+namespace {
+/// The one file among these (several serials sharing one cht count once), or null.
+const IndexEntry* OneFile(const std::vector<const IndexEntry*>& entries) {
+    const IndexEntry* hit = nullptr;
+    for (const IndexEntry* e : entries) {
+        if (hit && e->sha256 != hit->sha256) {
+            return nullptr;
+        }
+        hit = hit ? hit : e;
+    }
+    return hit;
+}
+/// A game's region tag and how the cheat files write that region.
+const std::vector<std::pair<const char*, std::vector<const char*>>> kRegionTags = {
+    {"(usa", {"(usa", "[us]"}},
+    {"(europe", {"(europe", "[eu]"}},
+    {"(japan", {"(japan", "[jp]"}},
+};
+} // namespace
+
 Match FindMatch(const Index& index, System system, std::string_view serial, std::string_view title,
                 std::string_view stem) {
     if (!serial.empty()) {
@@ -267,22 +287,40 @@ Match FindMatch(const Index& index, System system, std::string_view serial, std:
         if (want.empty()) {
             continue;
         }
-        const IndexEntry* hit = nullptr;
-        std::string hit_file;
-        bool many = false;
+        std::vector<const IndexEntry*> named;
         for (const auto& e : index.entries) {
-            if (e.system != system || BareName(e.name) != want) {
-                continue;
+            if (e.system == system && BareName(e.name) == want) {
+                named.push_back(&e);
             }
-            // One file for several serials (the same cht) counts once
-            if (hit && e.sha256 != hit->sha256) {
-                many = true;
-                break;
-            }
-            hit = hit ? hit : &e;
         }
-        if (hit && !many) {
+        if (const IndexEntry* hit = OneFile(named)) {
             return {hit, true};
+        }
+        // PSXR: several files by that name: the one for the game's region ("(USA)" for "(USA..."
+        // or "[US]") and, for a PlayStation Store copy ("(PSN)"), the store's.
+        const std::string tags = Lower(std::string(name));
+        std::vector<const IndexEntry*> narrowed;
+        for (const IndexEntry* e : named) {
+            const std::string n = Lower(e->name);
+            bool fits = true;
+            for (const auto& [game_tag, file_tags] : kRegionTags) {
+                if (tags.find(game_tag) != std::string::npos) {
+                    fits = fits && std::any_of(file_tags.begin(), file_tags.end(), [&n](const char* t) {
+                               return n.find(t) != std::string::npos;
+                           });
+                }
+            }
+            if (tags.find("(psn)") != std::string::npos) {
+                fits = fits && n.find("playstation store") != std::string::npos;
+            }
+            if (fits) {
+                narrowed.push_back(e);
+            }
+        }
+        if (narrowed.size() < named.size()) {
+            if (const IndexEntry* hit = OneFile(narrowed)) {
+                return {hit, true};
+            }
         }
     }
     return {};

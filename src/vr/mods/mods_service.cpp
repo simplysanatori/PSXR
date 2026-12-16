@@ -838,6 +838,11 @@ private:
         return p;
     }
 
+    bool HasPackOffers() const {
+        const auto place = PlaceOf();
+        return place && !downloader.ListFor(cur_serial, *place).empty();
+    }
+
     void RefreshPacks() {
         packs.clear();
         if (const auto place = PlaceOf()) {
@@ -1030,7 +1035,8 @@ private:
             caps.game = true;
             caps.cheats_download = CheatsDownloadable();
             caps.mods = true;
-            caps.textures = PlaceOf().has_value();
+            // Only with something behind it: a pack for the game in the catalogue, or one installed
+            caps.textures = PlaceOf().has_value() && (!packs.empty() || HasPackOffers());
             for (const auto& [id, i] : state.mods) {
                 caps.reload |= !i.pending.empty(); // a disc patch: the game starts again from its file
             }
@@ -1360,7 +1366,9 @@ void LibretroBeforeFrame(Libretro::LibretroCore& core) {
         const Wanted w = The().GetWanted();
         if (w.console == "PS1" || w.console == "PSP") {
             if (g_libretro.codes > 0 || !w.codes.empty()) {
-                core.ResetCheats();
+                const bool reset = core.ResetCheats();
+                VR_LOG_INFO("mods: core cheats reset (%u before, %zu now): %s", g_libretro.codes,
+                            w.codes.size(), reset ? "done" : "the core has no cheats");
                 unsigned index = 0;
                 for (const Code& c : w.codes) {
                     const bool ok = core.SetCheat(index++, true, c.text);
