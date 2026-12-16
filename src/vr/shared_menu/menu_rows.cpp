@@ -132,8 +132,9 @@ const std::vector<LeftOut> kLeftOut = {
     {"Position tab: Distance, Window Scale",
      "Distance has no Azahar row; Window Scale is the window lane's (not landed)"},
     {"Stats tab: GPU (Azahar's own GPU time)",
-     "PSXR measures no GPU time: GPU is the sysfs reading (Adreno's on the Frame and Quest), '-' "
-     "where there is none; the other 16 stats are in (stats_source.h, gates.py Stats tab)"},
+     "GPU is the sysfs reading (Adreno's on the Frame and Quest), '-' where there is none: the "
+     "game's GPU time (vr/dynamic_res_timer) is timed only while Dynamic Resolution is on; the "
+     "other 16 stats are in (stats_source.h, gates.py Stats tab)"},
     {"Settings, General: Background, Key Colour", "no reader in PSXR (Passthrough is Android only)"},
     {"Settings, General: Autosave, Menu Sounds", "not in PSXR yet"},
     {"Settings, General: Report a Problem, About", "Report a Problem is hidden (PLAN-2); no About page in VR"},

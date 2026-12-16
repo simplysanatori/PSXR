@@ -87,6 +87,13 @@ namespace DR = FrameXr::DynamicResolution;
 void Start(const std::string& user_dir) {
     g_since_start = 0.0;
     FileUtil::g_user_dir = user_dir;
+    if (user_dir.empty()) { // no folder: nothing remembered (Azahar's path would be the cwd's)
+        DR::LevelStore none;
+        none.load = [] { return DR::LevelList{}; };
+        none.save = [](DR::LevelList) {};
+        none.title = [] { return FrameXr::GameTitleId(); };
+        DR::SetLevelStore(std::move(none));
+    }
     SharedLog::g_write = WriteLog;
     Settings::values.vr_dynamic_resolution.SetValue(g_on.load());
     DR::Install();
@@ -99,14 +106,28 @@ void Stop() {
 }
 
 void SetGame(const std::string& key) {
-    std::scoped_lock lock{g_game_mutex};
-    g_game = key;
+    {
+        std::scoped_lock lock{g_game_mutex};
+        if (g_game == key) {
+            return;
+        }
+        g_game = key;
+    }
+    DR::Reset(); // Azahar's SetGameRunning: each game starts from the factor, nothing learnt
+    Mirror();
 }
 
 void NoteFactor(bool on, int setting, int ceiling, int drawn) {
+    // A new ceiling or floor (Immersive on or off, another Internal Resolution): Azahar's Reset,
+    // as its menu does for a new Internal Resolution: from the factor itself, nothing learnt of
+    // the seconds before (they were judged against another ceiling).
+    const int was_setting = g_setting.exchange(setting, std::memory_order_relaxed);
+    const int was_ceiling = g_ceiling.exchange(ceiling, std::memory_order_relaxed);
+    if ((was_setting != setting || was_ceiling != ceiling) && was_ceiling != 0) {
+        DR::Reset();
+        Mirror();
+    }
     g_on.store(on, std::memory_order_relaxed);
-    g_setting.store(setting, std::memory_order_relaxed);
-    g_ceiling.store(ceiling, std::memory_order_relaxed);
     g_drawn.store(drawn, std::memory_order_relaxed);
     Settings::values.vr_dynamic_resolution.SetValue(on);
     Settings::RunningGraphics().resolution_factor.SetValue(static_cast<uint32_t>(std::max(setting, 1)));

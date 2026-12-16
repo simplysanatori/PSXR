@@ -329,16 +329,8 @@ bool Runtime::Start(VkQueue queue_) {
                         &queue_lock)) {
         return false;
     }
-    // PSXR next-rows: Dynamic Resolution's controller runs with the session (Azahar's Install);
-    // its remembered levels beside the settings file.
-    {
-        std::string dir;
-        if (const auto* ini = dynamic_cast<const IniFileSettingsStore*>(options.settings)) {
-            dir = ini->Path();
-            dir = dir.substr(0, dir.find_last_of('/') + 1);
-        }
-        DynamicRes::Start(dir);
-    }
+    // PSXR next-rows: Dynamic Resolution's controller runs with the session (Azahar's Install).
+    DynamicRes::Start(options.user_dir);
     // host3d's Z-Buffer 3D, PSXR's Super Resolution and Shader (vr/frame_passes.h).
     passes.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
                 vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock);
@@ -777,6 +769,17 @@ void Runtime::SubmitFrame(const CoreFrame& core_frame) {
         return;
     }
     std::scoped_lock produce{produce_mutex};
+    { // PSXR next-rows: the size the game draws at, each time it changes (Internal Resolution,
+      // Immersive's steps, Dynamic Resolution's).
+        static uint64_t s_size = 0;
+        const PixelRect l = core_frame.RectOf(Eye::Left);
+        const uint64_t size = (uint64_t{l.width} << 32) | l.height | (core_frame.stereo ? 1ull << 63 : 0);
+        if (size != s_size) {
+            s_size = size;
+            VR_LOG_INFO("xr: the game's picture is %ux%u%s", l.width, l.height,
+                        core_frame.stereo ? " an eye" : "");
+        }
+    }
     // One frame in flight: the last one is released (its fence waited, its pacing slot taken).
     WaitReleased();
     if (!WantsFrames()) {

@@ -429,6 +429,7 @@ int RunHost(int argc, char* argv[])
     PSXR::VR::RuntimeOptions xo;
     xo.app_name = "psxr-vrhost";
     xo.settings = &s_vr_settings;
+    xo.user_dir = s_opt.save_dir.empty() ? std::string() : s_opt.save_dir + "/"; // PSXR next-rows
     PSXR::VR::ShellOptions so;
     so.settings = &s_vr_settings;
     so.screenshots_dir = s_opt.save_dir + "/screenshots";

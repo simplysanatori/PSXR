@@ -643,6 +643,7 @@ bool StartXr()
 	xo.app_name = "PSXR";
 	xo.settings = s_store;
 	xo.hooks = s_shell.get();
+	xo.user_dir = EmuFolders::DataRoot + "/"; // PSXR next-rows: Dynamic Resolution's levels
 	s_xr = std::make_unique<VR::Runtime>(xo);
 	PSXR::Libretro::FrontendOptions fo;
 	PsxrVrHost::FillFrontendOptions(&fo);
