@@ -379,6 +379,12 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
             shown = now.shown;
             Fill(m, r.id, now.stored, host);
             m.locked[i] = now.lock;
+            // PSXR next-files: Azahar's Frame Generation has no lock without Lossless.dll: turned on,
+            // the row says "Missing Lossless.dll" and Import Lossless.dll shows under it (the Qt
+            // page, which has no import, keeps the lock)
+            if (r.id == Id::FrameGen && now.lock == MenuLock(UI::Lock::NoLosslessDll)) {
+                m.locked[i] = Menu::Lock::None;
+            }
             m.game_value[i] = now.own;
             if (now.own && m.scope == 0 && now.lock == Menu::Lock::None) {
                 m.locked[i] = Menu::Lock::GameValue;

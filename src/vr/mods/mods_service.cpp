@@ -339,15 +339,19 @@ bool IsDirPath(const std::string& p) {
     return !p.empty() && fs::is_directory(p, ec);
 }
 
-/// Downloads, Documents, Home where they are.
+/// Downloads, Documents, Home where they are (Qt's standard places in Azahar).
 std::vector<Menu::ZipChip> QuickFolders() {
     std::vector<Menu::ZipChip> chips;
+#if defined(__ANDROID__)
+    const std::string home;
+    const std::string downloads = "/sdcard/Download", documents = "/sdcard/Documents";
+#else
     const std::string home = HomeDir();
-    if (home.empty()) {
-        return chips;
-    }
-    for (const auto& [label, path] : {std::pair<const char*, std::string>{"Downloads", home + "/Downloads"},
-                                      {"Documents", home + "/Documents"},
+    const std::string downloads = home.empty() ? "" : home + "/Downloads";
+    const std::string documents = home.empty() ? "" : home + "/Documents";
+#endif
+    for (const auto& [label, path] : {std::pair<const char*, std::string>{"Downloads", downloads},
+                                      {"Documents", documents},
                                       {"Home", home}}) {
         if (IsDirPath(path)) {
             chips.push_back({label, path});
@@ -379,18 +383,13 @@ bool IsDllFileName(const std::string& name) {
     return EndsWithNoCase(name, ".dll");
 }
 
-/// Lossless Scaling's folder in a Steam library where there is one.
+/// Lossless Scaling's folder where there is one: of the places Frame Generation looks for the DLL
+/// (dll_files.h: Steam's libraries, PSXR_LSFG_DLL's), the first one named so.
 std::string LosslessScalingFolder() {
-    const std::string home = HomeDir();
-    if (home.empty()) {
-        return {};
-    }
-    for (const std::string& t : {home + "/.local/share/Steam/steamapps/common/Lossless Scaling",
-                                 home + "/.steam/steam/steamapps/common/Lossless Scaling",
-                                 home + "/.var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/"
-                                        "common/Lossless Scaling"}) {
-        if (IsDirPath(t)) {
-            return fs::path(t).lexically_normal().string();
+    for (const std::string& dll : FrameGen::CandidatePaths()) {
+        const fs::path folder = fs::path(dll).parent_path();
+        if (folder.filename() == "Lossless Scaling" && IsDirPath(folder.string())) {
+            return folder.lexically_normal().string();
         }
     }
     return {};
@@ -1203,7 +1202,7 @@ private:
             }
         }
         if (!IsDirPath(start)) {
-            start = zip.chips.empty() ? HomeDir() : zip.chips.front().path; // Downloads
+            start = zip.chips.empty() ? std::string("/") : zip.chips.front().path; // Downloads
         }
         VR_LOG_INFO("mods: zip: browser opened");
         zip.open = true;

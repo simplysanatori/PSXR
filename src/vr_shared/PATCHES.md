@@ -93,3 +93,11 @@ the chips (its columns, sizes and hits), draws them and keeps the title, Reset t
 the snackbar and the device row; the host's state machine fills `MenuView::remap` as Azahar's
 Remap does. PSXR: the DualShock and the PSP (src/vr/shared_menu/menu_edit.cpp). With
 `edit_pad` empty the page is the 3DS as before, so nothing changes for Azahar VR.
+
+## 0020-host-cheat-files.patch (core_rows.h, core_rows.cpp, cheats_tab.cpp)
+
+`HostShows(id, core)`: the host's rules show an item Azahar draws only for some of its cores. The
+Cheats segment's Install Cheat File uses it, so a host with cheat files of its own gets the button
+in the same place; the cheat window beside it stays Azahar's. Without host rules `HostShows` is
+false, so nothing changes for Azahar VR. PSXR: pnach, GameShark and CWCheat files
+(src/vr/mods/cheat_codes.h).

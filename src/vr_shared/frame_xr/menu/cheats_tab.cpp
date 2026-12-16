@@ -274,7 +274,7 @@ void TabMenu::DrawCheats(Kit& kit, const MenuModel& model, const MenuView& view,
     // ---- Top bar: Download and Add Cheat on the left (with a list), Azahar's Window and
     // Install from File on the right (AzaharFrame ui2: at the bar's end, as Install from Zip on
     // the Mods and Textures pages) ----
-    if (cheats_3ds) {
+    if (cheats_3ds || HostShows(Id::InstallCheatFile, model.core)) { // the host's cheat files
         const std::string file = LabelFor(Id::InstallCheatFile);
         const float fw = ButtonWidth(kit, file, true, kBarSide);
         const Rect fb{c.x1 - fw, c.y0, c.x1, c.y0 + kBarH};
@@ -283,12 +283,14 @@ void TabMenu::DrawCheats(Kit& kit, const MenuModel& model, const MenuView& view,
         if (!downloading) {
             AddHit(fb, {Id::InstallCheatFile}, area);
         }
-        const std::string label = LabelFor(Id::CheatsWindow);
-        const float w = ButtonWidth(kit, label, true, 16.0f);
-        const Rect win{fb.x0 - 8.0f - w, c.y0, fb.x0 - 8.0f, c.y0 + kBarH};
-        kit.Button(win, ButtonStyle::Text, Sym::kOpenInNew, label,
-                   StateOf(view, {Id::CheatsWindow}));
-        AddHit(win, {Id::CheatsWindow}, area);
+        if (cheats_3ds) {
+            const std::string label = LabelFor(Id::CheatsWindow);
+            const float w = ButtonWidth(kit, label, true, 16.0f);
+            const Rect win{fb.x0 - 8.0f - w, c.y0, fb.x0 - 8.0f, c.y0 + kBarH};
+            kit.Button(win, ButtonStyle::Text, Sym::kOpenInNew, label,
+                       StateOf(view, {Id::CheatsWindow}));
+            AddHit(win, {Id::CheatsWindow}, area);
+        }
     }
     if (m.cheats.empty()) {
         // ---- One centred state: No Cheats, Downloading or Download Failed ----

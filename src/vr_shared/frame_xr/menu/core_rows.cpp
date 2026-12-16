@@ -278,6 +278,10 @@ bool HostLeavesOut(Id id, const CoreCaps& core) {
     return g_host_rules.row && !g_host_rules.row(id, core);
 }
 
+bool HostShows(Id id, const CoreCaps& core) {
+    return g_host_rules.row && g_host_rules.row(id, core);
+}
+
 std::string HostLockText(uint8_t lock) {
     return g_host_rules.lock_text && lock >= kHostLock ? g_host_rules.lock_text(lock)
                                                        : std::string{};

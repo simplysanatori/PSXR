@@ -192,6 +192,11 @@ bool HostRow(Id id, const Menu::CoreCaps& caps) {
     if (id == Id::BrowseShader || id == Id::ImportLosslessDll) {
         return true;
     }
+    // PSXR next-files: Add Cheat (the game keyboard), Install Cheat File and Install from Zip (the
+    // mods service's browser) for every console's cheats and packs (vr_shared 0020)
+    if (id == Id::AddCheat || id == Id::InstallCheatFile || id == Id::InstallFromZip) {
+        return true;
+    }
     // PSXR next-files: Add Folder and a tile's Use My Own Image open Qt's dialog in PSXR's Window,
     // as Azahar's in its window; without one (Android) they're left out (vr_shared 0010)
     if (id == Id::GamesAddFolder || id == Id::GameOption) {

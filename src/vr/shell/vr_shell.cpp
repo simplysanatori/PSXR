@@ -1601,7 +1601,6 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     State& st = *s;
     // PSXR next-files: the mods service's toasts and Install from Zip's Custom Shader pick
     for (const Mods::Bus::ToastText& t : Mods::TheBus().TakeToasts()) {
-        VR_LOG_INFO("shell: toast \"%s\"", t.text.c_str());
         st.owner->ShowToast(t.text, t.long_time ? FrameXr::ToastTime::Long : FrameXr::ToastTime::Short);
     }
     for (const Mods::Bus::ShaderPick& p : Mods::TheBus().TakeShaderPicks()) {

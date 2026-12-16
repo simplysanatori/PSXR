@@ -951,7 +951,7 @@ void Panel::LogPlaces() {
     if (!wanted) {
         return;
     }
-    char page[96];
+    char page[256]; // PSXR next-files: and Install from Zip's folder
     std::snprintf(page, sizeof page, "%d/%d/%d/%d/%.0f", static_cast<int>(view.tab),
                   static_cast<int>(view.section), static_cast<int>(view.page),
                   static_cast<int>(view.open_menu),
@@ -994,6 +994,11 @@ void Panel::LogPlaces() {
         const std::size_t n = std::strlen(page);
         std::snprintf(page + n, sizeof page - n, "/n%d", static_cast<int>(model.notice.kind));
     }
+    if (const auto& zip = model.mods.zip; zip.open) { // PSXR next-files: Install from Zip's page
+        const std::size_t n = std::strlen(page);
+        std::snprintf(page + n, sizeof page - n, "/z%s.%zu.%d%s", zip.folder_text.c_str(),
+                      zip.entries.size(), static_cast<int>(zip.dialog.kind), zip.working ? ".w" : "");
+    }
     if (places_logged == page) {
         return;
     }
@@ -1009,6 +1014,18 @@ void Panel::LogPlaces() {
             name = h.t.id == Id::DialogConfirm ? model.notice.confirm : model.notice.cancel;
         } else if (h.t.id == Id::Slot) {
             name = "Slot " + std::to_string(h.t.index);
+        } else if (h.t.id == Id::ZipEntry && h.t.index >= 0 && // PSXR next-files: by their names
+                   h.t.index < static_cast<int>(model.mods.zip.entries.size())) {
+            name = model.mods.zip.entries[static_cast<std::size_t>(h.t.index)].name;
+        } else if (h.t.id == Id::ZipChip && h.t.index >= 0 &&
+                   h.t.index < static_cast<int>(model.mods.zip.chips.size())) {
+            name = model.mods.zip.chips[static_cast<std::size_t>(h.t.index)].label;
+        } else if (h.t.id == Id::Cheat && h.t.index >= 0 &&
+                   h.t.index < static_cast<int>(model.mods.cheats.cheats.size())) {
+            name = model.mods.cheats.cheats[static_cast<std::size_t>(h.t.index)].name;
+        } else if (h.t.id == Id::TexturePack && h.t.index >= 0 &&
+                   h.t.index < static_cast<int>(model.mods.textures.packs.size())) {
+            name = model.mods.textures.packs[static_cast<std::size_t>(h.t.index)].name;
         } else if (h.t.id == Id::GameTile && layout.games && h.t.index >= 0 &&
                    h.t.index < static_cast<int>(layout.games->games.size())) {
             name = "Game: " + layout.games->games[static_cast<std::size_t>(h.t.index)].title;

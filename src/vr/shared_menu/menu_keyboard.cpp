@@ -426,6 +426,10 @@ void SwkbdPanel::Frame(const Fx::InputFrame& in, bool have_input, int64_t now_ns
         if (!held) {
             if (pressed >= 0 && hover == pressed && kind_of(pressed) == Swkbd::KeyKind::Button) {
                 result = model->Press(pressed);
+                if (!result && !model->Error().empty()) { // the text isn't taken: why (the tests')
+                    VR_LOG_INFO("menu: game keyboard: \"%s\" not taken: %s",
+                                Swkbd::ToUtf8(model->Text()).c_str(), model->Error().c_str());
+                }
             }
             pressed = -1;
             press_hand = -1;

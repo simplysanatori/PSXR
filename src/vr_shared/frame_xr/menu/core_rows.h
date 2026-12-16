@@ -66,6 +66,9 @@ void SetHostRules(const HostRules& rules);
 /// The host's rules leave out an item drawn for every console (a Main tab tile, the Controls
 /// tab's own items, the Games tab's buttons). False without host rules.
 bool HostLeavesOut(Id id, const CoreCaps& core);
+/// The host's rules show an item Azahar draws for some cores only (Install Cheat File) for
+/// this one. False without host rules.
+bool HostShows(Id id, const CoreCaps& core);
 /// Locks from here up are the host's own (HostRules::lock_text says why).
 inline constexpr uint8_t kHostLock = 0x80;
 /// The host's texts and choices (empty without them: Azahar's own are used).
