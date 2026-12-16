@@ -447,16 +447,22 @@ struct VrShell::State {
                 }
             }
         }
-        if (!entry || !opt.play) {
+        // The running game again (Mods' Restart): it may have been opened as a file, outside the
+        // game folders.
+        const bool again = !entry && core && !path.empty() && path == game.path;
+        if ((!entry && !again) || !opt.play) {
             VR_LOG_WARNING("shell: play %s: %s", path.c_str(),
-                           entry ? "the host starts no games" : "not in the list");
+                           entry || again ? "the host starts no games" : "not in the list");
             return;
         }
         if (!std::filesystem::exists(path)) {
             VR_LOG_WARNING("shell: play %s: the file isn't there", path.c_str());
             return;
         }
-        const char* console = Common::GameSystemName(entry->system);
+        const char* console = entry ? Common::GameSystemName(entry->system)
+                              : GameConsole() == UI::Console::PS1 ? "PS1"
+                              : GameConsole() == UI::Console::PSP ? "PSP"
+                                                                  : "PS2";
         VR_LOG_INFO("shell: play %s (%s)", path.c_str(), console);
         playing_next = true;
         Close();
