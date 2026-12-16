@@ -44,6 +44,8 @@ namespace PsxrVrHost
 	void ToggleImmersiveMode();
 	/// VR or Flat as PsxrDesktop::IsFlat says now (posted to the Qt thread).
 	void FollowFlat();
+	/// The GS is between two shared devices and gets no window (the GS thread asks).
+	bool NoWindow();
 	void GameChanged(const std::string& serial);
 	/// The test driver: a DualShock button pressed for a few frames ("cross", "start", "up"...).
 	bool TestPress(const std::string& button);

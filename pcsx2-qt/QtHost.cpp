@@ -69,6 +69,7 @@
 #include "PSXR/PsxrCoreHost.h"
 #include "PSXR/PsxrDesktop.h"
 #include "PSXR/PsxrGameList.h"
+#include "PSXR/PsxrVrHost.h"
 #endif
 
 static constexpr u32 SETTINGS_SAVE_DELAY = 1000;
@@ -904,6 +905,8 @@ void EmuThread::releaseRenderWindow()
 
 std::optional<WindowInfo> Host::AcquireRenderWindow(bool recreate_window)
 {
+	if (PsxrVrHost::NoWindow()) // PSXR: the next device takes the window
+		return WindowInfo();
 	return g_emu_thread->acquireRenderWindow(recreate_window);
 }
 

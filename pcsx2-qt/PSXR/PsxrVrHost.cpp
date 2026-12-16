@@ -89,6 +89,7 @@ std::atomic<Mode> s_gs_mode{Mode::FlatDirect};     // AdjustConfig's view (any t
 std::unique_ptr<VR::Flat::FlatPresenter> s_flat;   // Flat presented: on the shared device
 std::atomic<VR::Flat::FlatPresenter*> s_flat_frames{nullptr}; // the GS thread's view of s_flat
 bool s_flat_failed = false; // no presenter device could be made: plain Flat (once a session)
+std::atomic<bool> s_no_window{false}; // the GS is between two shared devices: nothing of it on the window
 std::atomic<bool> s_switching{false};
 int s_flat_subscription = 0;
 std::vector<int> s_apply_subscriptions;
@@ -857,9 +858,12 @@ const char* ModeName(Mode m)
 void Follow();
 
 // The GS to `m` (a new device for the running game, its state kept), then `then` (the Qt thread).
-void SwitchGs(Mode m, std::function<void()> then)
+// `between`: only until the next device is there, so without the window: a swapchain made and
+// destroyed for it held the driver (NVIDIA, X11) for half a minute with the picture frozen.
+void SwitchGs(Mode m, std::function<void()> then, bool between = false)
 {
 	s_vr = m == Mode::Vr;
+	s_no_window = between && MTGS::IsOpen();
 	if (MTGS::IsOpen())
 	{
 		s_switching = true;
@@ -898,7 +902,7 @@ void Follow()
 	if (s_switching)
 		return;
 	const Mode want = WantedMode();
-	if (want == s_mode)
+	if (want == s_mode && !s_no_window)
 		return;
 	if (s_mode != Mode::FlatDirect)
 	{
@@ -913,7 +917,7 @@ void Follow()
 			else
 				StopFlatDevice();
 			AttachGame();
-		});
+		}, want != Mode::FlatDirect);
 		return;
 	}
 	if (want == Mode::Vr)
@@ -922,6 +926,8 @@ void Follow()
 		{
 			Host::AddKeyedOSDMessage("PSXRFlat", "VR needs an OpenXR runtime and a headset: Flat.", Host::OSD_INFO_DURATION); // draft
 			PsxrDesktop::FallBackToFlat(); // this session only: the next start tries VR again
+			if (s_no_window)
+				OnQtThread(Follow); // the window again
 			return;
 		}
 		// The other mode's dialogs: the window's modal questions (the settings window stays: its
@@ -939,6 +945,8 @@ void Follow()
 		Console.Error("PSXR: no Flat presenter: Flat 3D and the passes use the GS's own present");
 		s_flat_failed = true;
 		PostApplySettings();
+		if (s_no_window)
+			OnQtThread(Follow); // the window again
 		return;
 	}
 	Console.WriteLn("PSXR: %s", ModeName(want));
@@ -991,6 +999,11 @@ namespace PsxrVrHost
 		Follow(); // before any game starts: the GS opens the right way the first time
 		if (!s_vr)
 			AttachGame(); // Flat from the start: the 3D for Flat 3D (Follow attached it for VR)
+	}
+
+	bool NoWindow()
+	{
+		return s_no_window;
 	}
 
 	void Shutdown()
