@@ -31,6 +31,10 @@ void Follow()
 	if (vr != s_vr)
 	{
 		s_vr = vr;
+		// The shell went with VR (Switch to Flat, the bumpers) and the menu with it: the mirror's
+		// in-game menu shuts too (Azahar's DestroyXr: the menu's placement and window go).
+		if (!vr && s_mirror->MenuOpen())
+			s_mirror->SetMenuOpen(false);
 		LOG_INFO(Frontend, "xr: PSXR's window: {}", vr ? "VR" : "Flat");
 		s_mirror->SetVrShowing(vr);
 	}
@@ -39,6 +43,9 @@ void Follow()
 	{
 		s_game = game;
 		LOG_INFO(Frontend, "xr: PSXR's window: {}", game ? "a game runs" : "no game");
+		// Azahar's game stop: an open in-game menu shuts with the game.
+		if (!game && s_mirror->MenuOpen())
+			s_mirror->SetMenuOpen(false);
 		s_mirror->SetGameRunning(game);
 	}
 }
@@ -80,7 +87,7 @@ namespace PsxrWindow
 	void SetMenuOpen(bool open)
 	{
 		Follow(); // the game as the shell has it, before the menu
-		if (s_mirror && s_mirror->MenuOpen() != open)
+		if (s_mirror)
 			s_mirror->SetMenuOpen(open);
 	}
 

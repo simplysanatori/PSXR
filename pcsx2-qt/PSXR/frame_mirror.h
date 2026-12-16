@@ -33,6 +33,9 @@
 #include <vector>
 
 #include <QElapsedTimer>
+#include <QPointF> // PSXR: not pulled in by the Frame sysroot's Qt 6.10
+#include <QRect>
+#include <QSize>
 #include <QObject>
 #include <QPointer>
 #include <QTimer>

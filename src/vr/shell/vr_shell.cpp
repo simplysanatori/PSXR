@@ -1044,7 +1044,11 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
         st.RefuseImmersive();
     }
     out->recentre_screen = std::exchange(st.recentre, false);
-    if (st.open_games && !st.IsOpen() && in.have_input) {
+    if (st.open_games && st.IsOpen()) {
+        // The game went while the menu shows (a PS2 game's Close Game ends a moment later): the
+        // menu already has no Main tab; it must not open again once it is shut.
+        st.open_games = false;
+    } else if (st.open_games && in.have_input) {
         st.open_games = false;
         st.Open(input, true, Menu::Tab::Games);
     }

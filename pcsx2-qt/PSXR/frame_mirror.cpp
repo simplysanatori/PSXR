@@ -421,8 +421,8 @@ bool FrameMirror::ApplyWindowSize() {
 }
 
 // In VR the game list has no horizontal scroll bar. Flat keeps PCSX2's own behaviour. PSXR:
-// PCSX2's table already gives the Title column the width the other columns leave
-// (GameListWidget::resizeTableViewColumnsToFit), which Azahar's tree did here.
+// PCSX2's table already stretches its Title and File Title columns over the width the others
+// leave (GameListWidget, QHeaderView::Stretch), which Azahar's tree did here.
 void FrameMirror::FitGameList() {
     QWidget* list = main ? GameListWidgetOf(main) : nullptr;
     auto* tree = list ? list->findChild<QTableView*>() : nullptr;
@@ -1201,14 +1201,22 @@ void FrameMirror::ListInput(const FrameXr::HomePanelEvent& e) {
                                                               : index;
         return t.data().toString().simplified();
     };
-    if (!tree->currentIndex().isValid()) {
-        // Nothing highlighted yet: the first game. PSXR: PCSX2's list is flat (Azahar's tree
-        // has folders).
+    // PSXR: PCSX2 starts the selected game, and its list can have a current row that is not
+    // selected (nothing highlighted): that is Azahar's nothing highlighted yet too.
+    const QModelIndex current = tree->currentIndex();
+    const bool highlighted =
+        current.isValid() && tree->selectionModel() &&
+        tree->selectionModel()->isRowSelected(current.row(), current.parent());
+    if (!highlighted) {
+        // Nothing highlighted yet: the first game (PSXR: the current row if there is one).
+        // PSXR: PCSX2's list is flat (Azahar's tree has folders).
         const QAbstractItemModel* model = tree->model();
         if (model && model->rowCount() > 0) {
-            const QModelIndex first =
-                model->index(0, qobject_cast<QTableView*>(tree) ? kTitleColumn : 0);
+            const int column = qobject_cast<QTableView*>(tree) ? kTitleColumn : 0;
+            const QModelIndex first = model->index(current.isValid() ? current.row() : 0, column);
             tree->setCurrentIndex(first);
+            tree->selectionModel()->select(
+                first, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
             tree->scrollTo(first);
         }
         LOG_INFO(Frontend, "xr: game list: highlight on \"{}\"",
