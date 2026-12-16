@@ -563,9 +563,12 @@ private:
                 seen_serial = serial;
                 StartGame(g);
             }
-            if (restarted.exchange(false) && tex_needs_restart) {
-                VR_LOG_INFO("mods: the game started again: the texture change is in");
-                tex_needs_restart = false; // Azahar's snackbar goes with the next start
+            if (restarted.exchange(false)) {
+                verdict_key.clear(); // Preload: the room is looked at again for the new start
+                if (tex_needs_restart) {
+                    VR_LOG_INFO("mods: the game started again: the texture change is in");
+                    tex_needs_restart = false; // Azahar's snackbar goes with the next start
+                }
             }
             for (Request& r : TheBus().Take()) {
                 Handle(r);
@@ -599,6 +602,7 @@ private:
         tex_dialog = {};
         pending_pack.clear();
         pending_preload = false;
+        verdict_key.clear();
         tex_shown = false;
         tex_needs_restart = false;
         if (zip.target != Menu::ZipTarget::Shaders && zip.target != Menu::ZipTarget::LosslessDll) {
@@ -1837,9 +1841,14 @@ private:
             preload_refused.clear();
             return std::nullopt; // no pack: nothing to hold
         }
+        if (verdict_key == estimate_key) {
+            return verdict;
+        }
+        verdict_key = estimate_key;
         const PB::Room room = PB::ReadRoom();
         const uint64_t reserve = PB::ReserveFromEnv();
-        if (PB::ShouldPreload(*need, room, reserve)) {
+        verdict = PB::ShouldPreload(*need, room, reserve);
+        if (verdict) {
             preload_refused.clear();
             return true;
         }
@@ -1877,6 +1886,7 @@ private:
 
     void SetPreload(bool on) {
         state.preload = on ? 1 : 0;
+        verdict_key.clear();
         SaveState(state_path, state);
         VR_LOG_INFO("mods: Preload %s", on ? "on" : "off");
         PublishWanted();
@@ -1996,6 +2006,10 @@ private:
     std::string estimate_key;
     std::optional<uint64_t> estimate;
     std::string preload_refused;
+    // The verdict for a pack, once for each start of the game, pack and Preload turned on: Azahar
+    // decides when the preload starts, and a pack that preloaded is in use, not room, afterwards
+    std::string verdict_key;
+    bool verdict = true;
     std::atomic_bool restarted{false};
     uint64_t packs_changed = 0;
     std::string pack_failed, pack_error;
