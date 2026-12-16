@@ -247,8 +247,7 @@ struct SettingState {
 
 /// Why a row can't be changed.
 enum class Lock { None, GlobalOnly, NoGame, CannotCurve, NoImmersive, No3D, Not3DMode, NoLayers,
-                  Game3D, NoScreen, NoLosslessDll, CannotFoveate, AtLowest, SlowResolutionChange,
-                  PadModeLocked };
+                  Game3D, NoScreen, NoLosslessDll, CannotFoveate, AtLowest, PadModeLocked };
 
 /// Refresh Rate's choices (Azahar's RefreshRate::kHz).
 inline constexpr std::array<int, 3> kRefreshRates{72, 90, 120};

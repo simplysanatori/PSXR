@@ -339,23 +339,14 @@ void StereoScreen::ResolutionDropChanged() {
     Apply();
 }
 
-// PSXR next-rows: the PS1 core builds its pipelines again for each Internal Resolution, about 2 s
-// with the game stopped (gate dynres-ps1): Dynamic Resolution stays off there (the menu's row is
-// locked with that reason, menu_settings.cpp).
-static bool DynamicResolutionCan(const std::string& console) {
-    return console != "PS1";
-}
-
 void StereoScreen::AttachDynamicResolution() {
     {
         std::scoped_lock lock{mutex};
         dynamic_res = true;
-        last_drop = DynamicResolutionCan(console) ? DynamicResolution::Drop() : 0;
+        last_drop = DynamicResolution::Drop();
     }
-    if (DynamicResolutionCan(console)) {
-        SetResolutionDrop([] { return DynamicResolution::Drop(); },
-                          [](int scale) { DynamicResolution::Applied(scale); });
-    }
+    SetResolutionDrop([] { return DynamicResolution::Drop(); },
+                      [](int scale) { DynamicResolution::Applied(scale); });
 }
 
 void StereoScreen::SetMaxShift(std::function<float()> max_shift) {
@@ -438,8 +429,7 @@ void StereoScreen::Poll() {
         const bool immersive = ImmersiveActive();
         const InternalResolutionKey r = InternalResolutionFor(console);
         const int base = std::clamp(Number(r.key, r.fallback), 1, r.max);
-        DynamicRes::NoteFactor(DynamicResolutionCan(console) &&
-                                   settings.GetBool(Keys::kDynamicResolution, Keys::kDynamicResolutionDefault),
+        DynamicRes::NoteFactor(settings.GetBool(Keys::kDynamicResolution, Keys::kDynamicResolutionDefault),
                                base, ImmersiveResolution(base, immersive),
                                static_cast<int>(g_drawn_scale.load(std::memory_order_relaxed)));
     }

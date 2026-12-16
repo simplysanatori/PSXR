@@ -1258,14 +1258,24 @@ Arranged Arrange(Kit* kit, const Rect& area, const Plan& plan, const PadLabels& 
   PlaceColumn(&a.left, painter, area, Side::Left, left_edge);
   PlaceColumn(&a.right, painter, area, Side::Right, right_edge);
 
-  // Straight down, between the grips (one per pad).
+  // Straight down, between the grips (one per pad), and under the body wherever the text is: a
+  // small drawing leaves less than a row between the grips, so the text goes lower (pads.py's
+  // check: no point of the outline in its box).
   a.under = MakeCallouts(*kit, plan.anchors, Side::Under, labels, plan.kind);
+  const Contour outline = Whole(painter, plan.half)[0];
+  const float cap = kit->CapHeightSized(14.0f, true);  // Type::RailLabel
   for (Callout& callout : a.under)
   {
     const Point at = painter.Dp(callout.anchor.at);
     FitTo(*kit, &callout, (plan.bounds.W() - 60.0f) * a.scale);
-    callout.row = painter.Dp({0.0f, plan.bounds.y1}).y - ROW_H * 0.5f;
     callout.x0 = at.x - callout.width * 0.5f;
+    callout.row = painter.Dp({0.0f, plan.bounds.y1}).y - ROW_H * 0.5f;
+    for (const Point q : outline)
+    {
+      const float x = q.x / kit->Px();
+      if (x > callout.x0 - 5.0f && x < callout.x0 + callout.width + 5.0f)
+        callout.row = std::max(callout.row, q.y / kit->Px() + cap * 0.5f + 4.0f);
+    }
     callout.line = {at, {at.x, callout.row - ROW_H * 0.5f}};
   }
   return a;
@@ -1383,6 +1393,11 @@ PadLabels DefaultPadLabels(PadKind kind, PadProfile profile)
   labels[Select] = quest ? "Menu then A" : "View";
   labels[Centre] = "VR Menu";
   return labels;
+}
+
+float PadScale(Kit* kit, const Rect& area, PadKind kind, const PadLabels& labels)
+{
+  return Arrange(kit, area, GetPlan(kind), labels).scale;
 }
 
 void DrawPad(Kit* kit, Canvas* canvas, const Rect& area, PadKind kind, const PadLabels& labels,

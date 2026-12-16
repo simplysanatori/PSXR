@@ -85,6 +85,11 @@ void DrawPad(FrameXr::Menu::Kit* kit, FrameXr::Menu::Canvas* canvas,
              const FrameXr::Menu::Rect& area, PadKind kind, const PadLabels& labels,
              int highlight_control = -1);
 
+// The drawing's size in DrawPad's layout: dp a unit of its outline (the DualShock is 162 units
+// wide, the PSP 174).
+float PadScale(FrameXr::Menu::Kit* kit, const FrameXr::Menu::Rect& area, PadKind kind,
+               const PadLabels& labels);
+
 // A line from a control to a point (dp).
 struct PadLink
 {

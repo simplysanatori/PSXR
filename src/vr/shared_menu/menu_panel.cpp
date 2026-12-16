@@ -39,16 +39,34 @@ static_assert(std::size(kTabNames) == static_cast<std::size_t>(Menu::Tab::Count)
 
 namespace {
 
+/// The Controls picture's area. Azahar keeps Edit Controls' column free all the way down
+/// (tab_menu.cpp: the area ends 12 dp left of the button, which sits 24 to 72 dp under the
+/// picture's top at the pane's right): its 3DS pictures are about as tall as wide. PadArt's
+/// callouts need the pane's width (pads.py drew them for 672 dp), so the picture goes under the
+/// button and takes the column. Only with one Controls section (PSXR's: no Pointing or Motion);
+/// with more the button is beside the pages, over the picture, and the area is the pane's width.
+Menu::Rect PadPictureArea(const Menu::Kit& kit, const Menu::Rect& area, float panel_w) {
+    const float edit_w =
+        std::min(200.0f, kit.TextWidth(Menu::Type::Label, Menu::LabelFor(Id::EditControls)) + 82.0f);
+    const float right = area.x1 + 12.0f + edit_w; // the button's right end, the pane's text edge
+    if (right > panel_w) {
+        return area;
+    }
+    return {area.x0, area.y0 + 72.0f + 8.0f, right, area.y1};
+}
+
 /// Azahar's TabMenu::SetDiagram for PSXR: the Controls tab's picture is the game's controller
 /// with what presses each button (PadArt, as the Qt Edit Controls page draws it). `pad` and
 /// `canvas` are read when the menu draws, on the drawing's thread.
 void SetPadDiagram(Menu::TabMenu& menu, frame_xr::ui::Canvas& canvas,
                    const Controls::PadPicture& pad) {
     menu.SetDiagram([&canvas, &pad, drawn = Controls::PadPicture{}](
-                        Menu::Kit& kit, const Menu::Rect& area, int page) mutable {
+                        Menu::Kit& kit, const Menu::Rect& given, int page) mutable {
         if (page != 0 || !pad.shown) {
             return;
         }
+        const Menu::Rect area =
+            PadPictureArea(kit, given, static_cast<float>(canvas.w) / kit.Px());
         UI::DrawPad(&kit, &canvas, area, pad.kind, pad.labels);
         if (!(drawn == pad)) { // once a controller and its bindings: what the menu shows
             drawn = pad;
@@ -56,10 +74,20 @@ void SetPadDiagram(Menu::TabMenu& menu, frame_xr::ui::Canvas& canvas,
             for (const std::string& label : pad.labels.text) {
                 callouts += label.empty() ? 0 : 1;
             }
-            VR_LOG_INFO("menu: the Controls picture: %s, %d callouts (%s: %s)",
+            // pads.py's checks on the drawing as laid out here (gates.py fails any).
+            std::string problems;
+            for (const std::string& p : UI::CheckPadLayout(
+                     &kit, area, {area.x0 - 8.0f, area.y0 - 8.0f, area.x1 + 8.0f, area.y1 + 8.0f},
+                     pad.kind, pad.labels)) {
+                problems += (problems.empty() ? "" : "; ") + p;
+            }
+            VR_LOG_INFO("menu: the Controls picture: %s, %d callouts (%s: %s), %.0fx%.0f dp, "
+                        "the controller at %.2f dp a unit; layout: %s",
                         pad.kind == UI::PadKind::Psp ? "PSP" : "DualShock", callouts,
                         UI::PadActionOf(pad.kind, UI::PadControl::Cross),
-                        pad.labels[UI::PadControl::Cross].c_str());
+                        pad.labels[UI::PadControl::Cross].c_str(), area.W(), area.H(),
+                        UI::PadScale(&kit, area, pad.kind, pad.labels),
+                        problems.empty() ? "fine" : problems.c_str());
         }
     });
 }
@@ -748,7 +776,9 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
         }
     }
     out->shown = uploaded >= open_seq;
-    if (out->pixels && out->shown) {
+    // Only a drawing of the newest model and view: an older one (the section before a click)
+    // would be logged under the new page (gate p3 lost PS1's Internal Resolution that way).
+    if (out->pixels && out->shown && uploaded == posted) {
         LogPlaces();
     }
     return events;

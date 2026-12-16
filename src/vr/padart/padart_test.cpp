@@ -436,6 +436,42 @@ int main(int argc, char** argv)
     }
   }
 
+  // The VR menu's Controls picture (menu_panel.cpp PadPictureArea: the pane's width under Edit
+  // Controls' place, 692 x 292 dp as the mock runs log it): pads.py's checks, and the controller
+  // drawn at least 1.5 dp a unit (0.54 in Azahar's 502 dp left of Edit Controls' column, the
+  // Under label on the body).
+  {
+    Kit kit(MENU_PX_PER_DP);
+    const Rect area{112.0f, 180.0f, 804.0f, 472.0f};
+    const Rect picture{area.x0 - 8.0f, area.y0 - 8.0f, area.x1 + 8.0f, area.y1 + 8.0f};
+    for (const PadKind kind : {PadKind::DualShock, PadKind::DualShockHome, PadKind::Psp})
+    {
+      for (const PadProfile profile : {PadProfile::Frame, PadProfile::Quest})
+      {
+        const PadLabels labels = DefaultPadLabels(kind, profile);
+        const std::vector<std::string> problems = CheckPadLayout(&kit, area, picture, kind, labels);
+        for (const std::string& problem : problems)
+        {
+          std::printf("menu layout, kind %d, profile %d: %s\n", static_cast<int>(kind),
+                      static_cast<int>(profile), problem.c_str());
+        }
+        CHECK(problems.empty());
+        CHECK(PadScale(&kit, area, kind, labels) >= 1.5f);
+      }
+    }
+    // Left of Edit Controls' column (Azahar's area: 12 dp left of the button, from the picture's
+    // top, 502 dp wide): the Under label off the body.
+    const float edit_w = std::min(200.0f, kit.TextWidth(Type::Label, "Edit Controls") + 82.0f);
+    const Rect narrow{112.0f, 100.0f, 804.0f - edit_w - 12.0f, 472.0f};
+    const Rect narrow_picture{narrow.x0 - 8.0f, narrow.y0 - 8.0f, narrow.x1 + 8.0f, narrow.y1 + 8.0f};
+    for (const std::string& problem :
+         CheckPadLayout(&kit, narrow, narrow_picture, PadKind::DualShock,
+                        DefaultPadLabels(PadKind::DualShock, PadProfile::Frame)))
+    {
+      CHECK(problem != "label Analog touches the body");
+    }
+  }
+
   // DrawPadLinks: a lit and an unlit line out to the right of the drawing, and the D-Pad's dot on
   // its arm. The highlight: DrawPad with Cross lit only turns pixels bluer (kPrimary is the only
   // blue token: B - R 0x5D, the others 0x04 to 0x0C).
