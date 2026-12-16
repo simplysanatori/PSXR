@@ -27,4 +27,11 @@ void DumpVRAMWrite(u32 width, u32 height, const void* pixels);
 
 void Shutdown();
 
+/// PSXR next-memory: asked every 8 textures or 64 MiB a preload loads (Azahar VR's preload stop):
+/// true stops it, what it loaded goes and the rest loads as it's drawn. Set by the PSXR libretro
+/// core; null: a preload runs to its end.
+extern bool (*g_psxr_preload_should_stop)(u32 loaded, u32 total, u64 bytes);
+/// Then called once, after the drop (the player is told).
+extern void (*g_psxr_preload_stopped)(u32 loaded, u32 total, u64 bytes);
+
 } // namespace TextureReplacements
