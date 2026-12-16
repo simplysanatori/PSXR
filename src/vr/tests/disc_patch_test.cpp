@@ -145,6 +145,9 @@ void RoundTrip(const Case& c) {
     CHECK(ReadFile(game) == c.expect);
     CHECK(fs::exists(restore));
     CHECK(Monotone(r.progress) && r.progress.back() == 100);
+    if (r.result.status != S::Ok) {
+        return; // the rest needs the patched image
+    }
 
     r = DoApply(image, patch, c.format, restore);
     CHECK(r.result.status == S::AlreadyApplied);
@@ -188,6 +191,10 @@ void RoundTrip(const Case& c) {
     // Damaged restore file: Remove refuses, the image stays patched.
     CHECK(DoApply(image, patch, c.format, restore).result.status == S::Ok);
     Bytes rb = ReadFile(restore);
+    CHECK(!rb.empty());
+    if (rb.empty()) {
+        return;
+    }
     rb[rb.size() / 2] ^= 0x40;
     WriteFile(restore, rb);
     CHECK(DoRemove(image, restore).result.status == S::Failed);
@@ -688,7 +695,8 @@ void TestVcdiff() {
               {VOp::Copy, {}, 500, 3500, 2},       // near[0] (0) + 3500
               {VOp::Copy, {}, 100, 23050, 6},      // same: 23050 % 768 = 10, slot 0 byte 10
               {VOp::AddCopy, {0x11}, 0, 12345, 0},
-              {VOp::Copy, {}, 7000, 13000, 0}};
+              {VOp::Copy, {}, 7000, 13000, 0},
+              {VOp::Copy, {}, 50, 13000, 8}};      // same: 13000 % 768 = 712, slot 2 byte 200
     VWindow w2{2, 100, 4000, true, {{VOp::Copy, {}, 4000, 0, 0}, {VOp::Copy, {}, 3000, 2000, 1}}};
     VWindow w3{0, 0, 0, false, {{VOp::Add, Random(3000, 23), 0, 0, 0}, {VOp::Copy, {}, 1500, 1000, 0}}};
     Bytes target;
@@ -730,7 +738,9 @@ void TestVcdiff() {
     const Bytes added = Random(50, 22);
     const auto in_data = std::search(flip.begin(), flip.end(), added.begin(), added.end());
     CHECK(in_data != flip.end());
-    in_data[10] ^= 0x01; // an ADD's byte: Adler-32 doesn't match
+    if (in_data != flip.end()) {
+        in_data[10] ^= 0x01; // an ADD's byte: Adler-32 doesn't match
+    }
     Expect("vcdiff_flip", src, flip, Format::Xdelta, S::OtherVersion);
     Expect("vcdiff_header_only", src, Bytes(single.begin(), single.begin() + 5), Format::Xdelta, S::Damaged);
 }
@@ -910,6 +920,33 @@ void TestTkpb() {
     }
 }
 
+/// Something else changes the image between the write and the check: the check fails, the
+/// original bytes go back, no restore file.
+void TestCheckAfterWrite() {
+    g_name = "check_after_write";
+    const fs::path dir = g_dir / "check_after_write";
+    fs::create_directories(dir);
+    const Bytes src = Random(20000, 41);
+    const fs::path game = dir / "game.bin", p = dir / "p.ips", restore = dir / "r";
+    WriteFile(game, src);
+    WriteFile(p, MakeIps({{16, Random(40, 42), 0, 0}}));
+    std::atomic_bool cancel{false};
+    bool poked = false;
+    const Progress progress = [&](int pc) {
+        if (pc >= 61 && !poked) { // written, not checked yet
+            poked = true;
+            std::fstream f(game, std::ios::in | std::ios::out | std::ios::binary);
+            f.seekp(20);
+            f.put(0x55);
+        }
+    };
+    const Result r = Apply(Image{game.string(), {}}, p.string(), Format::Ips, restore.string(), progress, &cancel);
+    CHECK(poked);
+    CHECK(r.status == S::Failed);
+    CHECK(ReadFile(game) == src);
+    CHECK(!fs::exists(restore));
+}
+
 void TestRefused() {
     g_name = "refused";
     const fs::path dir = g_dir / "refused";
@@ -945,6 +982,7 @@ int main() {
     TestPpf();
     TestVcdiff();
     TestTkpb();
+    TestCheckAfterWrite();
     TestRefused();
     fs::remove_all(g_dir);
     if (g_failed) {
