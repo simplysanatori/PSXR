@@ -36,18 +36,18 @@ namespace
 	std::atomic<unsigned> s_frames{0};
 	uint64_t s_packs = 0; // Wanted::packs last seen (the service's thread)
 
-	/// The game's LoadTextureReplacements, in its own settings (as the Qt pages write them).
-	void SetTextureReplacements(const std::string& serial, u32 crc, bool on)
+	/// The game's LoadTextureReplacements or PrecacheTextureReplacements (PSXR next-files: Azahar's
+	/// Preload), in its own settings (as the Qt pages write them).
+	void SetGameGsBool(const std::string& serial, u32 crc, const char* key, bool on)
 	{
 		const std::string path = VMManager::GetGameSettingsPath(serial, crc);
 		INISettingsInterface ini(path);
 		ini.Load();
-		if (ini.ContainsValue("EmuCore/GS", "LoadTextureReplacements") &&
-			ini.GetBoolValue("EmuCore/GS", "LoadTextureReplacements", false) == on)
+		if (ini.ContainsValue("EmuCore/GS", key) && ini.GetBoolValue("EmuCore/GS", key, false) == on)
 			return;
-		ini.SetBoolValue("EmuCore/GS", "LoadTextureReplacements", on);
+		ini.SetBoolValue("EmuCore/GS", key, on);
 		ini.Save();
-		Console.WriteLnFmt("PSXR mods: {} LoadTextureReplacements = {}", path, on);
+		Console.WriteLnFmt("PSXR mods: {} {} = {}", path, key, on);
 		g_emu_thread->reloadGameSettings();
 	}
 
@@ -57,27 +57,33 @@ namespace
 		for (const Mods::Code& c : w.codes)
 			texts.push_back(c.text);
 		Host::RunOnCPUThread([texts = std::move(texts)] { Patch::SetFrontendCheats(texts); });
-		if (w.packs != s_packs)
-		{
-			// A pack switched or deleted: the folder read again, as the Reload Texture
-			// Replacements hotkey does
-			s_packs = w.packs;
-			MTGS::RunOnGSThread([]() {
-				if (!g_gs_renderer || !GSConfig.LoadTextureReplacements)
-					return;
-				GSTextureReplacements::ReloadReplacementMap();
-				g_gs_renderer->PurgeTextureCache(true, false, true);
+		// The game's settings first, then a switched pack read again (PSXR next-files): both queue on
+		// the CPU thread in this order, so a pack too large to preload is read with Precache off
+		// already (read first, the old Precache would load all of it)
+		const bool repack = w.packs != s_packs;
+		s_packs = w.packs;
+		const std::string key = w.key;
+		const int custom = w.custom_textures;
+		const int preload = w.preload;
+		QtHost::RunOnUIThread([key, custom, preload, repack] {
+			const bool ours = VMManager::HasValidVM() && VMManager::GetDiscSerial() == key;
+			if (ours && custom >= 0)
+				SetGameGsBool(key, VMManager::GetDiscCRC(), "LoadTextureReplacements", custom != 0);
+			if (ours && preload >= 0)
+				SetGameGsBool(key, VMManager::GetDiscCRC(), "PrecacheTextureReplacements", preload != 0);
+			if (!repack)
+				return;
+			// A pack switched or deleted: the folder read again, as the Reload Texture Replacements
+			// hotkey does
+			Host::RunOnCPUThread([] {
+				MTGS::RunOnGSThread([]() {
+					if (!g_gs_renderer || !GSConfig.LoadTextureReplacements)
+						return;
+					GSTextureReplacements::ReloadReplacementMap();
+					g_gs_renderer->PurgeTextureCache(true, false, true);
+				});
 			});
-		}
-		if (w.custom_textures >= 0)
-		{
-			const std::string key = w.key;
-			const bool on = w.custom_textures != 0;
-			QtHost::RunOnUIThread([key, on] {
-				if (VMManager::HasValidVM() && VMManager::GetDiscSerial() == key)
-					SetTextureReplacements(key, VMManager::GetDiscCRC(), on);
-			});
-		}
+		});
 	}
 } // namespace
 

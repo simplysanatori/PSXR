@@ -49,6 +49,9 @@ enum class Command : uint8_t {
     ZipChoose,      ///< value: zip.choices' index
     ZipDialog,      ///< value: 1 confirm
     ZipClose,
+    // PSXR next-files: Azahar's Preload, its memguard question first
+    AskPreload, ///< "Preload Textures?" with this moment's numbers (preload_budget.h)
+    Preload,    ///< value: 1 on (the question's Turn On), 0 off
 };
 
 /// InstallFromZip's value: the shader picked for the game (Azahar's MenuRequest per_game).

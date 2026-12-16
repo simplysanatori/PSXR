@@ -406,6 +406,9 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     // PSXR next-controls: Azahar's Saves header over Autosave, and Load State's Autosave card
     ShowRow(m.core, Id::SavesHeader, RowShown(m.core, Id::Autosave));
     ShowRow(m.core, Id::AutosaveCard, playing);
+    // PSXR next-files: Azahar's Preload, where the core preloads a pack (PCSX2's Precache, DuckStation's
+    // Preload Textures); PPSSPP has none
+    ShowRow(m.core, Id::TexturePreload, playing && host.console != UI::Console::PSP);
     // PSXR covers: Azahar's Games header over Download Game Covers
     ShowRow(m.core, Id::GamesHeader, RowShown(m.core, Id::DownloadGameCovers));
     // and Download Thumbnails under it (Azahar's; the covers feed asks, then downloads)

@@ -7,8 +7,8 @@
 // (Click, 3295-3710), and B on its pages and dialogs (Frame, 4514-4560). What it asks for goes to
 // the mods service through vr/mods/mods_bus.h, as Azahar's goes to its Qt side (frame_mods.cpp).
 // Azahar's parts PSXR has no service for (CTGP-7, Angel's Aim, PokeDaisy, a pack's Customize page,
-// Optimize for Frame, Preload) are left out with the rows. PSXR next-files: Add Cheat and Install
-// from Zip's page (the service's file browser) are in.
+// Optimize for Frame) are left out with the rows. PSXR next-files: Add Cheat, Install from Zip's
+// page (the service's file browser) and Preload (its question with the numbers) are in.
 
 #pragma once
 

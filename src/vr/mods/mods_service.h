@@ -74,6 +74,9 @@ struct Wanted {
     std::vector<Catalog::Setting> settings; ///< of the game's emulator
     int custom_textures = -1; ///< -1 leave it; 0 off, 1 on (the emulator's texture replacement)
     uint64_t packs = 0;       ///< raised when a pack is switched or deleted: read the folder again
+    /// PSXR next-files: Azahar's Preload. -1 leave it (also while no pack is in use); 0 off; 1 on
+    /// (on and the pack fits now: preload_budget.h ShouldPreload)
+    int preload = -1;
 };
 Wanted GetWanted();
 uint64_t WantedGeneration();

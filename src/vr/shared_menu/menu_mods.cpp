@@ -315,6 +315,13 @@ bool ModsClick(Target t, const Menu::MenuModel& model, Menu::MenuView& view,
     case Id::CustomTextures:
         Ask(Command::CustomTextures, {}, model.mods.textures.custom_textures ? 0 : 1);
         return true;
+    case Id::TexturePreload: // PSXR next-files: Azahar's; turning it on asks "Preload Textures?" first
+        if (model.mods.textures.preload) {
+            Ask(Command::Preload, {}, 0);
+        } else {
+            Ask(Command::AskPreload);
+        }
+        return true;
     case Id::TexturePack: // AzaharFrame texlayers: its checkbox, on or off
         if (t.index >= 0 && t.index < static_cast<int>(model.mods.textures.packs.size())) {
             const auto& p = model.mods.textures.packs[static_cast<std::size_t>(t.index)];

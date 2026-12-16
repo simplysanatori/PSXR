@@ -9,6 +9,7 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -33,6 +34,7 @@
 #include "vr/mods/http.h"
 #include "vr/mods/mods_bus.h"
 #include "vr/mods/mods_util.h"
+#include "vr/mods/preload_budget.h"
 #include "vr/mods/textures.h"
 
 namespace PSXR::VR::Mods {
@@ -131,6 +133,7 @@ struct GameState {
     std::set<std::string> cheats_on; ///< "c:<catalogue id>", "d:<name>"
     std::map<std::string, Installed> mods;
     int custom_textures = -1;
+    int preload = -1; ///< PSXR next-files: Azahar's Preload (-1 never set: off)
 };
 
 std::string StatePath(const std::string& data_dir, const std::string& key) {
@@ -191,6 +194,9 @@ GameState LoadState(const std::string& path) {
     if (d.HasMember("custom_textures") && d["custom_textures"].IsInt()) {
         s.custom_textures = d["custom_textures"].GetInt();
     }
+    if (d.HasMember("preload") && d["preload"].IsInt()) {
+        s.preload = d["preload"].GetInt();
+    }
     return s;
 }
 
@@ -243,6 +249,8 @@ bool SaveState(const std::string& path, const GameState& s) {
     w.EndObject();
     w.Key("custom_textures");
     w.Int(s.custom_textures);
+    w.Key("preload");
+    w.Int(s.preload);
     w.EndObject();
     std::error_code ec;
     fs::create_directories(fs::path(path).parent_path(), ec);
@@ -590,6 +598,7 @@ private:
         mods_dialog = {};
         tex_dialog = {};
         pending_pack.clear();
+        pending_preload = false;
         tex_shown = false;
         tex_needs_restart = false;
         if (zip.target != Menu::ZipTarget::Shaders && zip.target != Menu::ZipTarget::LosslessDll) {
@@ -1530,6 +1539,7 @@ private:
                 if (p.size > 1000000000ull) { // Azahar's: a big one asks first
                     pending_pack = p.id;
                     pending_delete.clear();
+                    pending_preload = false;
                     tex_dialog = {Menu::ModsDialogKind::BigDownload, p.name, Tex::SizeText(p.size)};
                 } else {
                     StartPack(p.id);
@@ -1544,6 +1554,7 @@ private:
                 if (p.id == r.text && p.managed) {
                     pending_delete = p.id;
                     pending_pack.clear();
+                    pending_preload = false;
                     tex_dialog = {Menu::ModsDialogKind::DeletePack, p.name,
                                   Menu::DeletePackBody({})};
                 }
@@ -1555,14 +1566,26 @@ private:
         case Command::TexturesDialog: {
             const std::string pack = std::exchange(pending_pack, {});
             const std::string del = std::exchange(pending_delete, {});
+            const bool preload = std::exchange(pending_preload, false);
             tex_dialog = {};
             if (r.value != 0 && !pack.empty()) {
                 StartPack(pack);
             } else if (r.value != 0 && !del.empty()) {
                 DeletePackNow(del);
+            } else if (preload) {
+                VR_LOG_INFO("mods: Preload Textures?: %s", r.value != 0 ? "Turn On" : "Cancel");
+                if (r.value != 0) {
+                    SetPreload(true);
+                }
             }
             break;
         }
+        case Command::AskPreload:
+            AskPreload();
+            break;
+        case Command::Preload:
+            SetPreload(r.value != 0);
+            break;
         case Command::CustomTextures:
             state.custom_textures = r.value != 0 ? 1 : 0;
             SaveState(state_path, state);
@@ -1694,6 +1717,7 @@ private:
             t.packs.push_back(std::move(item));
         }
         t.custom_textures = state.custom_textures == 1;
+        t.preload = state.preload == 1;
         t.needs_restart = tex_needs_restart;
         t.downloading = tex_downloading;
         t.dialog = tex_dialog;
@@ -1741,6 +1765,123 @@ private:
         }
     }
 
+    // ---- PSXR next-files: Azahar's Preload (its memguard, preload_budget.h) ----
+
+    /// The running game's pack as a preload holds it (Azahar's PreloadEstimate): each image's
+    /// FileCost, a PNG decoded to RGBA8 by its header, a compressed file as it is on disk. The
+    /// folder the core reads (Place::Load), the dump folders left out. nullopt: no pack there.
+    std::optional<uint64_t> PackEstimate() {
+        const auto place = PlaceOf();
+        if (!place) {
+            return std::nullopt;
+        }
+        const std::string key = place->Load() + "#" + std::to_string(packs_changed);
+        if (key == estimate_key) {
+            return estimate;
+        }
+        estimate_key = key;
+        estimate.reset();
+        std::error_code ec;
+        uint64_t total = 0;
+        size_t files = 0;
+        const auto opts = fs::directory_options::follow_directory_symlink |
+                          fs::directory_options::skip_permission_denied;
+        fs::recursive_directory_iterator it(place->Load(), opts, ec);
+        for (const fs::recursive_directory_iterator end; !ec && it != end; it.increment(ec)) {
+            const fs::path& p = it->path();
+            if (it->is_directory(ec)) {
+                const std::string name = Lower(p.filename().string());
+                if (name == "dumps" || name == "dump" || name == "new") {
+                    it.disable_recursion_pending();
+                }
+                continue;
+            }
+            const std::string ext = Lower(p.extension().string());
+            const bool decoded = ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" ||
+                                 ext == ".bmp" || ext == ".tga";
+            const bool packed = ext == ".dds" || ext == ".ktx" || ext == ".ktx2" || ext == ".astc" ||
+                                ext == ".zim";
+            if (!decoded && !packed) {
+                continue;
+            }
+            std::error_code size_ec;
+            const uint64_t size = it->file_size(size_ec);
+            if (size_ec) {
+                continue;
+            }
+            uint32_t width = 0, height = 0;
+            if (ext == ".png") {
+                std::ifstream f(p, std::ios::binary);
+                uint8_t head[24] = {};
+                if (f.read(reinterpret_cast<char*>(head), sizeof(head))) {
+                    PreloadBudget::ParsePngSize(head, width, height);
+                }
+            }
+            total += PreloadBudget::FileCost(decoded, size, width, height);
+            ++files;
+        }
+        if (files > 0) {
+            estimate = total;
+        }
+        VR_LOG_INFO("mods: preload estimate: %zu files, %s in %s", files,
+                    PreloadBudget::GbText(static_cast<int64_t>(total)).c_str(), place->Load().c_str());
+        return estimate;
+    }
+
+    /// Azahar's ShouldPreload with this moment's room (nullopt: no pack). No: "Texture Pack Too Large
+    /// to Preload", once for the pack (the core then loads as needed).
+    std::optional<bool> PreloadFits() {
+        namespace PB = PreloadBudget;
+        const auto need = PackEstimate();
+        if (!need) {
+            preload_refused.clear();
+            return std::nullopt; // no pack: nothing to hold
+        }
+        const PB::Room room = PB::ReadRoom();
+        const uint64_t reserve = PB::ReserveFromEnv();
+        if (PB::ShouldPreload(*need, room, reserve)) {
+            preload_refused.clear();
+            return true;
+        }
+        if (preload_refused != estimate_key) {
+            preload_refused = estimate_key;
+            VR_LOG_INFO("mods: preload refused: the pack %s, the budget %s",
+                        PB::GbText(static_cast<int64_t>(*need)).c_str(),
+                        PB::GbText(PB::Budget(room, reserve)).c_str());
+            TheBus().Toast(PB::kTooLargeToast);
+        }
+        return false;
+    }
+
+    /// Turning Preload on asks first, with the numbers (Azahar's AskPreload).
+    void AskPreload() {
+        if (tex_dialog.kind != Menu::ModsDialogKind::None) {
+            return; // another question is open
+        }
+        namespace PB = PreloadBudget;
+        const PB::ConfirmText t =
+            PB::MakeConfirmText(PB::Summarize(PackEstimate(), PB::ReadRoom(), PB::ReserveFromEnv()));
+        pending_pack.clear();
+        pending_delete.clear();
+        pending_preload = true;
+        tex_dialog = {Menu::ModsDialogKind::Preload, t.body, t.status_text};
+        tex_dialog.rows = t.rows;
+        tex_dialog.status = static_cast<int>(t.status);
+        tex_dialog.title = t.title;
+        std::string rows;
+        for (const auto& [label, value] : t.rows) {
+            rows += (rows.empty() ? "" : ", ") + label + " " + value;
+        }
+        VR_LOG_INFO("mods: %s %s; %s", t.title.c_str(), rows.c_str(), t.status_text.c_str());
+    }
+
+    void SetPreload(bool on) {
+        state.preload = on ? 1 : 0;
+        SaveState(state_path, state);
+        VR_LOG_INFO("mods: Preload %s", on ? "on" : "off");
+        PublishWanted();
+    }
+
     // ---- What reaches the game ----
     void PublishWanted() {
         Wanted w;
@@ -1770,6 +1911,14 @@ private:
             }
             w.custom_textures = state.custom_textures;
             w.packs = packs_changed;
+            // PSXR next-files: Azahar's Preload, only while the pack fits now (preload_budget.h)
+            // (no pack in use: left as it is, so a switch of packs doesn't turn it on in between)
+            if (state.preload == 1) {
+                const std::optional<bool> fits = PreloadFits();
+                w.preload = !fits ? -1 : *fits ? 1 : 0;
+            } else if (state.preload == 0) {
+                w.preload = 0;
+            }
         }
         std::function<void(const Wanted&)> sink;
         {
@@ -1777,7 +1926,7 @@ private:
             const uint64_t gen = wanted.generation;
             const bool same = w.console == wanted.console && w.key == wanted.key &&
                               w.codes == wanted.codes && w.custom_textures == wanted.custom_textures &&
-                              w.packs == wanted.packs &&
+                              w.packs == wanted.packs && w.preload == wanted.preload &&
                               w.settings.size() == wanted.settings.size() &&
                               std::equal(w.settings.begin(), w.settings.end(), wanted.settings.begin(),
                                          [](const Catalog::Setting& a, const Catalog::Setting& b) {
@@ -1841,6 +1990,12 @@ private:
     bool tex_downloading = false;
     bool tex_shown = false;
     bool tex_needs_restart = false;
+    // PSXR next-files: Azahar's Preload: its question is open; the pack's estimate (Place::Load and
+    // packs_changed it was worked out for); the estimate a toast refused last
+    bool pending_preload = false;
+    std::string estimate_key;
+    std::optional<uint64_t> estimate;
+    std::string preload_refused;
     std::atomic_bool restarted{false};
     uint64_t packs_changed = 0;
     std::string pack_failed, pack_error;
@@ -1982,6 +2137,12 @@ void LibretroBeforeFrame(Libretro::LibretroCore& core) {
                 }
                 if (w.custom_textures >= 0) {
                     ini = with_textures(w.custom_textures != 0);
+                }
+                // PSXR next-files: Azahar's Preload, DuckStation's Preload Textures (read with the
+                // replacements: at the start, and when they're switched)
+                if (w.preload >= 0) {
+                    ini += std::string(ini.empty() ? "" : ";") +
+                           "TextureReplacements/PreloadTextures=" + (w.preload != 0 ? "true" : "false");
                 }
                 g_libretro.reload_back_on = false;
                 if (repack) {

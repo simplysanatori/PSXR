@@ -31,6 +31,8 @@ const char* CommandName(Command c) {
     case Command::ZipChoose: return "ZipChoose";
     case Command::ZipDialog: return "ZipDialog";
     case Command::ZipClose: return "ZipClose";
+    case Command::AskPreload: return "AskPreload";
+    case Command::Preload: return "Preload";
     }
     return "?";
 }
