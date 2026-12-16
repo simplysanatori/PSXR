@@ -224,10 +224,6 @@ const std::vector<LeftOut> kLeftOut = {
      "PSXR has one table for the game; the window has no pad of its own. Edit Controls is in "
      "(menu_edit.cpp, vr_shared 0011), the picture too (controls_page GetPadPicture)"},
     {{}, "Settings, Console: Home on PSP", "the PSP core has no Home input"},
-    {{}, "Stats tab: GPU (Azahar's own GPU time)",
-     "GPU is the sysfs reading (Adreno's on the Frame and Quest), '-' where there is none: the "
-     "game's GPU time (vr/dynamic_res_timer) is timed only while Dynamic Resolution is on; the "
-     "other 16 stats are in (stats_source.h, gates.py Stats tab)"},
     {{Id::UseDevice}, "Controls tab: Use This Device",
      "PSXR's Edit Controls has the controllers only (menu_edit.cpp), no keyboard or mouse device"},
     // Settings, General
@@ -245,8 +241,8 @@ const std::vector<LeftOut> kLeftOut = {
      "(the owner's call which to offer)"},
     {{Id::OptimizePreset}, "Settings, Graphics: Optimize",
      "not in PSXR yet: it measures 10 s of the game's GPU time and the XR pass, then sets Internal "
-     "Resolution and Dynamic Resolution; PSXR has both, but its game GPU timer runs only while "
-     "Dynamic Resolution is on and there is no probe (notes/handoff/picture-rows.md)"},
+     "Resolution and Dynamic Resolution; PSXR has both and the timers (dynamic_res.h GpuBusyPct, "
+     "on with Dynamic Resolution or Show Stats), but no probe that turns them on for those 10 s"},
     {{Id::MetaSuperResolution}, "Settings, Graphics: Meta Super Resolution",
      "Quest's XR_FB_composition_layer_settings; PSXR's Android host doesn't ask for it"},
     // A choice or a stat, not a row (the row is in): no id.

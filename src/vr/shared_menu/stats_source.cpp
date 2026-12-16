@@ -158,7 +158,7 @@ StatsGroups StatsSource::Rows(const StatsNumbers& n) {
     in.frame_gen_fps = {n.frame_gen_generated_fps, n.frame_gen_total_fps};
     in.cpu_pct = impl->cpu.Sample();
     const SysStatsPoller::Snapshot sys = impl->sys.Sample();
-    in.gpu_pct = sys.gpu_busy_sysfs_pct; // PSXR measures no GPU time of its own yet
+    in.gpu_pct = n.gpu_busy_pct >= 0.0f ? n.gpu_busy_pct : sys.gpu_busy_sysfs_pct; // Azahar's visuals.cpp
     in.gpu_mhz = sys.gpu_clock_mhz;
     in.heat = sys.thermal;
     in.limit = Vis::ClassifyLimitingFactor(Vis::BottleneckInput{

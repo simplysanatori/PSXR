@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "frame_xr/vis/model_shaders.h"
+#include "vr/dynamic_res.h" // PSXR next-scale: the XR pass's GPU time for the GPU stat
 #include "vr/log.h"
 #include "vr/post/glsl_compile.h"
 #include "vr/vis/controller_files.h"
@@ -935,6 +936,7 @@ void ControllerPass::TryRelease() {
             g.gpu_max_ms = std::max(g.gpu_max_ms, ms);
             g.gpu_images++;
             g.occluder_sum += g.drawn_occluders;
+            DynamicRes::NotePassGpu(ms); // PSXR next-scale: Azahar's GPU stat (the XR pass's part)
         }
     }
     const int64_t now_ns = NowNs();

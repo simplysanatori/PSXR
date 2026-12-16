@@ -47,6 +47,7 @@
 #include "vr/shared_menu/stats_source.h"
 #include "vr/stereo/immersive_resolution.h"
 #include "vr/stereo/world_scale.h" // PSXR next-scale
+#include "vr/dynamic_res.h" // PSXR next-scale: the GPU timer while Show Stats is on, the GPU stat
 #include "vr/shell/autosave.h"        // PSXR next-controls
 #include "vr/shell/autosave_thumbs.h"
 #include "vr/shell/disc_id.h"
@@ -315,6 +316,7 @@ struct VrShell::State {
     /// Wrist), from the same rows.
     Vis::StatsOverlay stats{*opt.settings};
     int64_t stats_at_ns = 0;
+    int64_t stats_shown_ns = 0; // PSXR next-scale: Show Stats read for the GPU timer
     double display_hz = -1.0;
     uint32_t late_frames = 0;
     bool screen_logged = false;  // PSXR next-rows: the screen as last logged
@@ -1015,6 +1017,7 @@ struct VrShell::State {
         }
         n.display_hz = display_hz;
         n.late_frames = late_frames;
+        n.gpu_busy_pct = DynamicRes::GpuBusyPct(); // PSXR next-scale: Azahar's GPU stat
         host.stats = playing ? stats_source.Rows(n) : SharedMenu::StatsGroups{};
         static const bool log = std::getenv("PSXR_MENU_PLACES") != nullptr;
         if (log && playing) {
@@ -1734,6 +1737,11 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     st.can_curve = in.can_curve;           // PSXR next-rows
     st.display_hz = in.display_hz;
     st.late_frames = in.late_frames;
+    // PSXR next-scale: Show Stats times the game's GPU work too (Azahar's vk_gpu_busy.cpp gate).
+    if (in.now_ns - st.stats_shown_ns >= 250'000'000) {
+        st.stats_shown_ns = in.now_ns;
+        DynamicRes::NoteStatsShown(st.opt.settings && st.opt.settings->GetBool(Keys::kShowStats, Keys::kShowStatsDefault));
+    }
     // PSXR next-visuals: and while the stats panel shows (Show Stats), the same rows.
     const bool stats_rows = st.stats.WantsRows(st.WhereNow());
     if ((st.IsOpen() || stats_rows) && in.now_ns - st.stats_at_ns >= 1'000'000'000) {

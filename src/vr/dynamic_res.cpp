@@ -3,6 +3,7 @@
 
 #include "vr/dynamic_res.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -28,6 +29,10 @@ std::atomic<uint64_t> g_pictures{0};
 std::atomic<int64_t> g_last_frame_us{0}, g_max_gap_us{0};
 std::atomic<int> g_setting{0}, g_ceiling{0}, g_drawn{0};
 std::atomic<bool> g_on{false};
+std::atomic<bool> g_stats{false};                 // PSXR next-scale: Show Stats
+std::atomic<uint64_t> g_pass_us_sum{0};           // the XR pass's GPU time this second
+std::atomic<uint32_t> g_pass_images{0};
+std::atomic<float> g_busy_pct{-1.0f};             // Azahar's GPU stat, last second
 double g_since_start = 0.0; // XR thread
 
 // PSXR_DYNRES_TEST_LOAD=MS,FROM,TO (a test aid): from FROM to TO seconds after VR started, each
@@ -133,7 +138,26 @@ void NoteFactor(bool on, int setting, int ceiling, int drawn) {
 }
 
 bool Timing() {
-    return g_on.load(std::memory_order_relaxed);
+    return g_on.load(std::memory_order_relaxed) || g_stats.load(std::memory_order_relaxed);
+}
+
+void NoteStatsShown(bool on) {
+    if (g_stats.exchange(on, std::memory_order_relaxed) != on) {
+        VR_LOG_INFO("dynres: Show Stats %s: the game's GPU time is %s", on ? "on" : "off",
+                    on || g_on.load(std::memory_order_relaxed) ? "timed" : "not timed");
+    }
+}
+
+void NotePassGpu(double ms) {
+    if (!(ms >= 0.0) || ms > 1000.0) {
+        return;
+    }
+    g_pass_us_sum.fetch_add(static_cast<uint64_t>(std::llround(ms * 1000.0)), std::memory_order_relaxed);
+    g_pass_images.fetch_add(1, std::memory_order_relaxed);
+}
+
+float GpuBusyPct() {
+    return g_busy_pct.load(std::memory_order_relaxed);
 }
 
 void NoteGameFrame(bool new_picture) {
@@ -178,6 +202,19 @@ void NoteSecond(double seconds, uint32_t display_frames, double period_ms, bool 
     const uint64_t us = g_gpu_us_sum.exchange(0, std::memory_order_relaxed);
     s.gpu_ms = s.gpu_frames ? static_cast<double>(us) / 1000.0 / s.gpu_frames : 0.0;
     const double measured = s.gpu_ms;
+    {
+        // PSXR next-scale: Azahar's GPU stat (frame_xr/app.cpp, "GPU busy"): the game's timed GPU
+        // work and the XR pass's a refresh, against the refresh period.
+        const uint64_t pass_us = g_pass_us_sum.exchange(0, std::memory_order_relaxed);
+        const uint32_t pass_n = g_pass_images.exchange(0, std::memory_order_relaxed);
+        float pct = -1.0f;
+        if (display_frames > 0 && (s.gpu_frames > 0 || pass_n > 0) && period_ms > 0.0) {
+            const double per = 1000.0 * static_cast<double>(display_frames);
+            const double busy = 100.0 * (static_cast<double>(us) + static_cast<double>(pass_us)) / per / period_ms;
+            pct = static_cast<float>(std::clamp(busy, 0.0, 100.0));
+        }
+        g_busy_pct.store(pct, std::memory_order_relaxed);
+    }
     const double gap_ms = static_cast<double>(g_max_gap_us.exchange(0, std::memory_order_relaxed)) / 1000.0;
     const int ceiling = g_ceiling.load(), drawn = g_drawn.load();
     if (test.game >= 0.0 && s.gpu_frames > 0 && ceiling > 0 && drawn > 0) {
