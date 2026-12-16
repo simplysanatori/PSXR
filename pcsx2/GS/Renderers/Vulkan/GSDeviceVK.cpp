@@ -9846,9 +9846,12 @@ void GSDeviceVK::AddTFXTextureWrites(Vulkan::DescriptorSetUpdateBuilder& dsub, V
 {
 	if (flags & DIRTY_FLAG_TFX_TEXTURE_TEX)
 	{
-		dsub.AddCombinedImageSamplerDescriptorWrite(ds, TFX_TEXTURE_TEXTURE,
-			textures[TFX_TEXTURE_TEXTURE]->GetView(), sampler,
-			textures[TFX_TEXTURE_TEXTURE]->GetVkLayout());
+		// PSXR: an untextured draw keeps the last texture here, and a copy may have moved that one out of any layout a
+		// descriptor can name (an Internal Resolution change). Nothing samples it: the null texture then.
+		const GSTextureVK* tex = textures[TFX_TEXTURE_TEXTURE];
+		if (tex->GetLayout() == GSTextureVK::Layout::TransferSrc || tex->GetLayout() == GSTextureVK::Layout::TransferDst)
+			tex = m_null_texture.get();
+		dsub.AddCombinedImageSamplerDescriptorWrite(ds, TFX_TEXTURE_TEXTURE, tex->GetView(), sampler, tex->GetVkLayout());
 	}
 	if (flags & DIRTY_FLAG_TFX_TEXTURE_PALETTE)
 	{
