@@ -11,7 +11,8 @@
 //   nothing written ("This Patch Is for Another Version of the Game").
 // - What is overwritten is kept first in `restore` (the original bytes of the changed sectors or
 //   ranges, and enough to check them), so Remove puts the image back exactly. A patch that grows
-//   the image keeps the old size there too.
+//   the image keeps the old size there too. A patch whose restore file would pass 1 GiB is refused
+//   (Unsupported). An Apply cut off part-way (the app killed) is put back by Remove or the next Apply.
 // - Compressed images (.chd, .cso, .pbp, .7z) are not patched: Unsupported ("Needs the BIN/CUE").
 // - After writing, the result is checked where the format can (TKPB: the whole track's CRC32).
 // - Long work reports progress (0-100) and stops at `cancel`, leaving the image as it was.
@@ -73,5 +74,7 @@ bool Patchable(const std::string& game_path);
 
 /// For the tests: a raw 2352-byte Mode 2 Form 1 sector's EDC and ECC, from its subheader and data.
 void FixForm1Sector(uint8_t* sector);
+/// For the tests: the largest restore file Apply writes (0: the normal 1 GiB, what Remove reads).
+void SetRestoreLimitForTests(uint64_t bytes);
 
 } // namespace PSXR::VR::Mods::DiscPatch

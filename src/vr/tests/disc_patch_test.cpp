@@ -121,6 +121,33 @@ bool Monotone(const std::vector<int>& v) {
     return !v.empty() && v.front() == 0;
 }
 
+/// An Apply cut off part-way: the first half of the image as patched, the rest as it was (and the
+/// grown part, if any, written).
+Bytes Half(const Bytes& source, const Bytes& expect) {
+    Bytes h = expect;
+    const size_t common = std::min(source.size(), expect.size());
+    for (size_t i = common / 2; i < common; i++) {
+        h[i] = source[i];
+    }
+    if (expect.size() < source.size()) { // a shrink truncates last: not cut yet
+        h.insert(h.end(), source.begin() + static_cast<std::ptrdiff_t>(expect.size()), source.end());
+    }
+    return h;
+}
+
+/// A byte no change can reach (4 KiB on each side the same before and after), or SIZE_MAX.
+size_t Untouched(const Bytes& source, const Bytes& expect) {
+    const size_t common = std::min(source.size(), expect.size());
+    size_t same = 0;
+    for (size_t i = 0; i < common; i++) {
+        same = source[i] == expect[i] ? same + 1 : 0;
+        if (same > 8192) {
+            return i - 4096;
+        }
+    }
+    return SIZE_MAX;
+}
+
 /// A patch case: `source` patched with `patch` is `expect`.
 struct Case {
     std::string name;
@@ -166,6 +193,20 @@ void RoundTrip(const Case& c) {
     CHECK(!fs::exists(restore));
     CHECK(Monotone(r.progress) && r.progress.back() == 100);
 
+    // An Apply cut off part-way, then Remove; then cut off again, and Apply finishes it.
+    const Bytes half = Half(c.source, c.expect);
+    CHECK(DoApply(image, patch, c.format, restore).result.status == S::Ok);
+    WriteFile(game, half);
+    CHECK(DoRemove(image, restore).result.status == S::Ok);
+    CHECK(ReadFile(game) == c.source);
+    CHECK(!fs::exists(restore));
+    CHECK(DoApply(image, patch, c.format, restore).result.status == S::Ok);
+    WriteFile(game, half);
+    CHECK(DoApply(image, patch, c.format, restore).result.status == S::Ok);
+    CHECK(ReadFile(game) == c.expect);
+    CHECK(DoRemove(image, restore).result.status == S::Ok);
+    CHECK(ReadFile(game) == c.source);
+
     // Apply cancelled at each stage: as it was, no restore file. 65 is after writing, before the check.
     for (int at : {0, 5, 31, 59, 60, 65}) {
         r = DoApply(image, patch, c.format, restore, at);
@@ -202,13 +243,23 @@ void RoundTrip(const Case& c) {
     rb[rb.size() / 2] ^= 0x40;
     WriteFile(restore, rb);
 
-    // The image changed after patching: Remove and Apply refuse, nothing written.
-    Bytes changed = c.expect;
-    changed[changed.size() / 3] ^= 0x01;
-    WriteFile(game, changed);
-    CHECK(DoRemove(image, restore).result.status == S::OtherVersion);
-    CHECK(DoApply(image, patch, c.format, restore).result.status == S::OtherVersion);
-    CHECK(ReadFile(game) == changed);
+    // The image changed after patching, where no change reaches: Remove and Apply refuse, nothing
+    // written.
+    // (BPS and VCDIFF can move everything: then every byte is one the restore file has, and Remove
+    // rightly gives the original back.)
+    if (const size_t at = Untouched(c.source, c.expect); at != SIZE_MAX) {
+        Bytes changed = c.expect;
+        changed[at] ^= 0x01;
+        WriteFile(game, changed);
+        CHECK(DoRemove(image, restore).result.status == S::OtherVersion);
+        r = DoApply(image, patch, c.format, restore);
+        if (r.result.status != S::OtherVersion) {
+            std::printf("[%s] untouched byte %zu: Apply gave %d (%s)\n", c.name.c_str(), at,
+                        static_cast<int>(r.result.status), r.result.error.c_str());
+        }
+        CHECK(r.result.status == S::OtherVersion);
+        CHECK(ReadFile(game) == changed);
+    }
 
     // A restore file left over while the image is the original: Apply goes on.
     WriteFile(game, c.source);
@@ -947,6 +998,26 @@ void TestCheckAfterWrite() {
     CHECK(!fs::exists(restore));
 }
 
+/// A patch whose restore file would be past the limit: refused before any write.
+void TestRestoreLimit() {
+    g_name = "restore_limit";
+    const fs::path dir = g_dir / "restore_limit";
+    fs::create_directories(dir);
+    const Bytes src = Random(20000, 51);
+    const fs::path game = dir / "game.bin", p = dir / "p.ips", restore = dir / "r";
+    WriteFile(game, src);
+    WriteFile(p, MakeIps({{16, Random(40, 52), 0, 0}, {9000, Random(40, 53), 0, 0}}));
+    SetRestoreLimitForTests(6000); // two 4 KiB blocks don't fit
+    Run r = DoApply(Image{game.string(), {}}, p, Format::Ips, restore);
+    CHECK(r.result.status == S::Unsupported);
+    CHECK(ReadFile(game) == src);
+    CHECK(!fs::exists(restore));
+    SetRestoreLimitForTests(10000);
+    r = DoApply(Image{game.string(), {}}, p, Format::Ips, restore);
+    CHECK(r.result.status == S::Ok);
+    SetRestoreLimitForTests(0);
+}
+
 void TestRefused() {
     g_name = "refused";
     const fs::path dir = g_dir / "refused";
@@ -983,6 +1054,7 @@ int main() {
     TestVcdiff();
     TestTkpb();
     TestCheckAfterWrite();
+    TestRestoreLimit();
     TestRefused();
     fs::remove_all(g_dir);
     if (g_failed) {

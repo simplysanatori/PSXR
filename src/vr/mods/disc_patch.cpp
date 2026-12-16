@@ -48,8 +48,10 @@ constexpr const char* kRestoreDamaged = "The Restore File Is Damaged";
 constexpr const char* kImageChanged = "The Disc Image Changed After Patching";
 constexpr const char* kAlreadyApplied = "Already Applied";
 constexpr const char* kCancelled = "Cancelled";
+constexpr const char* kTooLarge = "Patch Too Large to Undo";
 
-constexpr uint64_t kMaxPatch = 1ull << 30;  // a patch file read into memory
+constexpr uint64_t kMaxPatch = 1ull << 30;  // a patch or restore file read into memory
+uint64_t g_restore_limit = kMaxPatch;        // the largest restore file Apply writes (Remove reads it)
 constexpr uint64_t kMaxWindow = 256ull << 20; // a VCDIFF window's source or target
 constexpr size_t kPiece = 4u << 20;          // whole-file reads
 constexpr size_t kBlock = 4096;              // the granularity of IPS, PPF, BPS and VCDIFF changes
@@ -524,6 +526,24 @@ Result Commit(std::vector<FilePlan>& plans, Format format, const std::string& re
     std::vector<OpenPlan> open(plans.size());
     Restore r;
     r.format = format;
+    if (!restore.empty()) {
+        // What the restore file will hold; past what Remove reads, there would be no way back.
+        uint64_t need = 24;
+        for (const FilePlan& p : plans) {
+            need += 34 + BaseName(p.path).size();
+            for (const Change& c : p.changes) {
+                if (c.offset < p.old_size) {
+                    need += 12 + std::min<uint64_t>(c.bytes.size(), p.old_size - c.offset);
+                }
+            }
+            if (p.new_size < p.old_size) {
+                need += 12 + (p.old_size - p.new_size);
+            }
+        }
+        if (need > g_restore_limit) {
+            return Make(Status::Unsupported, kTooLarge);
+        }
+    }
     uint64_t total = 0;
     for (size_t i = 0; i < plans.size(); i++) {
         OpenPlan& o = open[i];
@@ -1645,41 +1665,97 @@ Result PlanXdelta(const Bytes& p, const std::string& path, Job& job, FilePlan* p
     return Make(Status::Ok);
 }
 
-/// A restore file left by an earlier Apply: the image as it says after (AlreadyApplied), as it says
-/// before (an old restore file, Apply goes on), or neither (OtherVersion).
-std::optional<Result> CheckOldRestore(const std::string& restore, const std::vector<std::string>& files, Job& job) {
-    if (restore.empty() || !Exists(restore)) {
-        return std::nullopt;
-    }
-    const std::optional<Bytes> data = ReadAll(restore, kMaxPatch);
-    const std::optional<Restore> r = data ? DecodeRestore(*data) : std::nullopt;
-    if (!r) {
-        return Make(Status::Failed, kRestoreDamaged);
-    }
-    bool all_after = true, all_before = true;
-    for (const RestoreFile& rf : r->files) {
+struct Back {
+    size_t before = 0, after = 0, partial = 0;
+};
+
+/// Plans that put the image back as the restore file says it was. A file as it was is left out;
+/// one as Apply left it goes back, and so does one an Apply cut off part-way left (the restore
+/// file's bytes over it give the CRC32 before). Anything else: OtherVersion, nothing planned.
+Result PlanBack(const Restore& r, const std::vector<std::string>& files, Job& job, int lo, int hi,
+                std::vector<FilePlan>* plans, Back* back) {
+    for (size_t i = 0; i < r.files.size(); i++) {
+        const RestoreFile& rf = r.files[i];
         const auto it = std::find_if(files.begin(), files.end(), [&](const std::string& p) { return BaseName(p) == rf.name; });
         File f;
         if (it == files.end() || !f.Open(*it, false)) {
             return Make(Status::Failed, kNoImage);
         }
+        const int n = static_cast<int>(r.files.size());
+        const int a = lo + (hi - lo) * static_cast<int>(i) / n;
+        const int mid = lo + (hi - lo) * (2 * static_cast<int>(i) + 1) / (2 * n);
+        const int b = lo + (hi - lo) * static_cast<int>(i + 1) / n;
+        const uint64_t size = f.Size();
         uint32_t crc = 0;
-        if (const Pass pass = FileCrc(f, f.Size(), nullptr, job, 0, 0, &crc); pass != Pass::Ok) {
+        if (const Pass pass = FileCrc(f, size, nullptr, job, a, mid, &crc); pass != Pass::Ok) {
             return FromPass(pass);
         }
-        all_after &= f.Size() == rf.new_size && crc == rf.new_crc;
-        all_before &= f.Size() == rf.old_size && crc == rf.old_crc;
+        if (size == rf.old_size && crc == rf.old_crc) {
+            back->before++;
+            continue;
+        }
+        if (size == rf.new_size && crc == rf.new_crc) {
+            back->after++;
+        } else {
+            uint32_t fixed = 0;
+            if (const Pass pass = FileCrc(f, rf.old_size, &rf.ranges, job, mid, b, &fixed); pass != Pass::Ok) {
+                return FromPass(pass);
+            }
+            if (fixed != rf.old_crc) {
+                return Make(Status::OtherVersion, kImageChanged);
+            }
+            back->partial++;
+        }
+        FilePlan plan;
+        plan.path = *it;
+        plan.old_size = size;
+        plan.new_size = rf.old_size;
+        plan.old_crc = crc;
+        plan.new_crc = rf.old_crc;
+        plan.changes = rf.ranges;
+        plans->push_back(std::move(plan));
     }
-    if (all_after) {
-        return Make(Status::AlreadyApplied, kAlreadyApplied);
-    }
-    if (all_before) {
+    return Make(Status::Ok);
+}
+
+std::optional<Restore> ReadRestore(const std::string& path) {
+    const std::optional<Bytes> data = ReadAll(path, kMaxPatch);
+    return data ? DecodeRestore(*data) : std::nullopt;
+}
+
+/// A restore file left by an earlier Apply: the image as it says after (AlreadyApplied), as it says
+/// before (an old restore file: Apply goes on), cut off part-way (put back first, then Apply goes
+/// on), or something else (OtherVersion).
+std::optional<Result> CheckOldRestore(const std::string& restore, const std::vector<std::string>& files, Job& job) {
+    if (restore.empty() || !Exists(restore)) {
         return std::nullopt;
     }
-    return Make(Status::OtherVersion, kImageChanged);
+    const std::optional<Restore> r = ReadRestore(restore);
+    if (!r) {
+        return Make(Status::Failed, kRestoreDamaged);
+    }
+    std::vector<FilePlan> plans;
+    Back back;
+    if (const Result res = PlanBack(*r, files, job, 0, 0, &plans, &back); res.status != Status::Ok) {
+        return res;
+    }
+    if (back.after > 0) {
+        return back.after == r->files.size() ? Make(Status::AlreadyApplied, kAlreadyApplied)
+                                             : Make(Status::OtherVersion, kImageChanged);
+    }
+    if (!plans.empty()) {
+        if (const Result w = Commit(plans, r->format, std::string(), job, 0, 0); w.status != Status::Ok) {
+            return w;
+        }
+    }
+    return std::nullopt;
 }
 
 } // namespace
+
+void SetRestoreLimitForTests(uint64_t bytes) {
+    g_restore_limit = bytes ? bytes : kMaxPatch;
+}
 
 void FixForm1Sector(uint8_t* sector) {
     FixForm1(sector);
@@ -1800,43 +1876,14 @@ Result Remove(const Image& image, const std::string& restore, const Progress& pr
     job.progress = &progress;
     job.cancel = cancel;
     job.Report(0);
-    const std::optional<Bytes> data = ReadAll(restore, kMaxPatch);
-    if (!data) {
-        return Make(Status::Failed, kRestoreDamaged);
-    }
-    const std::optional<Restore> r = DecodeRestore(*data);
+    const std::optional<Restore> r = ReadRestore(restore);
     if (!r) {
         return Make(Status::Failed, kRestoreDamaged);
     }
-    const std::vector<std::string> files = ImageFiles(image);
     std::vector<FilePlan> plans;
-    for (size_t i = 0; i < r->files.size(); i++) {
-        const RestoreFile& rf = r->files[i];
-        const auto it = std::find_if(files.begin(), files.end(), [&](const std::string& p) { return BaseName(p) == rf.name; });
-        File f;
-        if (it == files.end() || !f.Open(*it, false)) {
-            return Make(Status::Failed, kNoImage);
-        }
-        const int lo = 40 * static_cast<int>(i) / static_cast<int>(r->files.size());
-        const int hi = 40 * static_cast<int>(i + 1) / static_cast<int>(r->files.size());
-        uint32_t crc = 0;
-        if (const Pass pass = FileCrc(f, f.Size(), nullptr, job, lo, hi, &crc); pass != Pass::Ok) {
-            return FromPass(pass);
-        }
-        if (f.Size() == rf.old_size && crc == rf.old_crc) {
-            continue; // already as it was
-        }
-        if (f.Size() != rf.new_size || crc != rf.new_crc) {
-            return Make(Status::OtherVersion, kImageChanged);
-        }
-        FilePlan plan;
-        plan.path = *it;
-        plan.old_size = rf.new_size;
-        plan.new_size = rf.old_size;
-        plan.old_crc = rf.new_crc;
-        plan.new_crc = rf.old_crc;
-        plan.changes = rf.ranges;
-        plans.push_back(std::move(plan));
+    Back back;
+    if (const Result res = PlanBack(*r, ImageFiles(image), job, 0, 40, &plans, &back); res.status != Status::Ok) {
+        return res;
     }
     if (!plans.empty()) {
         const Result w = Commit(plans, r->format, std::string(), job, 40, 50);
