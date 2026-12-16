@@ -51,6 +51,8 @@ struct StatsView {
     float menu_width = 0.0f, menu_height = 0.0f;
     /// The game's screen and the panels drawn this frame, which the stats never go behind.
     std::vector<FrameXr::Input::PanelQuad> obstacles;
+    /// PSXR next-visuals: the game's screen is among them (drawn this frame).
+    bool screen_shown = false;
     /// The left controller (Azahar's activity[0]): tracked, and its aim pose.
     bool left_tracked = false;
     FrameXr::Input::Posef left_aim{};
@@ -116,6 +118,9 @@ private:
     uint32_t stats_position_seen = 0;
     // In Front: placed when it next shows (pending), then where it stays.
     bool front_pending = true;
+    /// PSXR next-visuals: placed while the game had no screen yet (it boots) and not moved since:
+    /// placed again when its screen first shows, so they don't end up behind a near one.
+    bool front_before_screen = false;
     bool front_shown = false; ///< submitted last frame (the beam stops at it)
     FrameXr::Input::Posef front_pose{};
     float front_wanted = FrameXr::Vis::kStatsFrontDistance; ///< the distance asked for (the stick)

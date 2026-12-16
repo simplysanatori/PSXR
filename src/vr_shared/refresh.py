@@ -39,10 +39,15 @@ ROOT_FILE = "frame_xr/menu/tab_menu.cpp"
 # which tab_menu.cpp doesn't include: the host builds the rows and the menu draws them).
 # PSXR next-visuals: the stats panel's drawing (vis/panel_art.cpp) and where it goes
 # (vis/stats_place.cpp), which PSXR's stats overlay uses (src/vr/vis); Flat's Menu held 3 s
-# (input/flat_vr_hold.h, a header alone), which pcsx2-qt/PSXR/PsxrFlatVr.cpp uses.
+# (input/flat_vr_hold.h, a header alone), which pcsx2-qt/PSXR/PsxrFlatVr.cpp uses. Show
+# Controllers: the controller models' converter (core/frame_controller_models.*, the owner's
+# GPLv3 one, with the common/common_types.h it includes) and their reader (vis/model_file.cpp),
+# src/vr/vis's psxr_vr_models. Outside frame_xr/ nothing is followed, so both halves are named.
 EXTRA_SOURCES = ["frame_xr/menu/gba_drawing.cpp", "frame_xr/menu/cover_art.cpp",
                  "frame_xr/vis/stats_rows.cpp", "frame_xr/vis/panel_art.cpp",
-                 "frame_xr/vis/stats_place.cpp", "frame_xr/input/flat_vr_hold.h"]
+                 "frame_xr/vis/stats_place.cpp", "frame_xr/input/flat_vr_hold.h",
+                 "core/frame_controller_models.cpp", "core/frame_controller_models.h",
+                 "common/common_types.h", "frame_xr/vis/model_file.cpp"]
 # The host's own versions (they name a host's consoles, product and settings; Azahar's log, its
 # Windows strings and its art folder). Not copied, and their own includes not followed.
 HOST_HEADERS = {
