@@ -61,6 +61,9 @@ struct HostRules {
     /// The name of a button of the host's own for the running game, first in the Console section
     /// (Id::HostConsoleButton; "" or null: none).
     std::string (*console_button)() = nullptr;
+    /// The first Immersive Mode value that is a Full mode for the host's console: the Settings
+    /// rows of the Full modes lock (FullOnly) below it. Azahar's: 2 (Full, and Full's own kinds).
+    int full_mode_from = 2;
 };
 void SetHostRules(const HostRules& rules);
 /// The host's rules leave out an item drawn for every console (a Main tab tile, the Controls
@@ -79,5 +82,6 @@ std::vector<std::string> HostImmersiveChoices(const CoreCaps& core);
 std::vector<int> HostShaders(const CoreCaps& core);
 bool HostLocksDynamicResolution();
 std::string HostConsoleButton();
+int HostFullModeFrom();
 
 } // namespace FrameXr::Menu

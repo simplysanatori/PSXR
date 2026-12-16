@@ -20,6 +20,10 @@ struct ThreeDCaps {
     bool immersive = false;
     /// The core's <prefix>_immersive_ok read-back: Display's Immersive unlocks.
     bool immersive_ok = false;
+    /// PSXR next-scale: World Scale changes this game's Immersive: the core lists
+    /// <prefix>_world_scale and its <prefix>_immersive_3d read-back isn't "false" (a PS2 game
+    /// whose camera profile has no units a metre).
+    bool world_scale = true;
     /// In Geometry 3D the core draws the 3D, so a row works only where the core has its option:
     /// <prefix>_stereo_separation, _stereo_convergence, _hud_depth, _dominant_eye, _3d_fov.
     bool geometry_depth = true;

@@ -1171,6 +1171,11 @@ static struct retro_core_option_v2_definition kOptionDefinitions[] = {
 		"The headset turns the game's own camera, for games with a VR camera profile.",
 		nullptr, "video",
 		{{"disabled", nullptr}, {"enabled", nullptr}, {nullptr, nullptr}}, "disabled"},
+	// PSXR next-scale: Azahar VR's World Scale, percent (the frontend's eased value comes by
+	// RETRO_ENVIRONMENT_PSXR_GET_WORLD_SCALE; this is what a frontend without it sets).
+	{"armsx2_world_scale", "Immersive World Scale (%)", "Immersive World Scale (%)",
+		"How big the game world feels in Immersive (100: the game's own scale).", nullptr, "video",
+		{{"10", nullptr}, {"11", nullptr}, {"12", nullptr}, {"14", nullptr}, {"16", nullptr}, {"18", nullptr}, {"20", nullptr}, {"22", nullptr}, {"25", nullptr}, {"28", nullptr}, {"32", nullptr}, {"36", nullptr}, {"40", nullptr}, {"45", nullptr}, {"50", nullptr}, {"56", nullptr}, {"63", nullptr}, {"71", nullptr}, {"80", nullptr}, {"90", nullptr}, {"100", nullptr}, {"112", nullptr}, {"125", nullptr}, {"140", nullptr}, {"160", nullptr}, {"180", nullptr}, {"200", nullptr}, {"224", nullptr}, {"250", nullptr}, {"280", nullptr}, {"315", nullptr}, {"355", nullptr}, {"400", nullptr}, {nullptr, nullptr}}, "100"},
 	// PSXR: read back by the frontend (the core sets it with RETRO_ENVIRONMENT_SET_VARIABLE); not a setting.
 	{"armsx2_immersive_ok", "Immersive Available (read only)", "Immersive Available (read only)",
 		nullptr, nullptr, "video",
@@ -1290,6 +1295,7 @@ static struct retro_variable kCoreVariables[] = {
 	{"armsx2_stereo_convergence", "Stereo 3D convergence; 0|-100|-90|-80|-70|-60|-50|-40|-30|-20|-10|10|20|30|40|50|60|70|80|90|100"},
 	{"armsx2_dominant_eye", "Stereo 3D dominant eye; both|left|right"},
 	{"armsx2_immersive", "Immersive; disabled|enabled"},                       // PSXR Immersive
+	{"armsx2_world_scale", "Immersive World Scale (%); 100|10|11|12|14|16|18|20|22|25|28|32|36|40|45|50|56|63|71|80|90|112|125|140|160|180|200|224|250|280|315|355|400"}, // PSXR next-scale
 	{"armsx2_immersive_ok", "Immersive Available (read only); false|true"},    // PSXR: read back
 	{"armsx2_immersive_3d", "Immersive in 3D (read only); false|true"},        // PSXR: read back
 	{"armsx2_texture_filtering", "Texture filtering; Bilinear (PS2)|Nearest|Bilinear (Forced)|Bilinear (Forced excluding sprites)"},

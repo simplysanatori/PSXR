@@ -139,6 +139,12 @@ inline constexpr int kThreeDDepthOn = 50;
 /// Immersive Mode, per game: the head moves the game's camera (a core that has it for the game).
 inline constexpr const char* kImmersiveMode = "VR/immersive_mode";
 inline constexpr bool kImmersiveModeDefault = false;
+/// PSXR next-scale: Azahar VR's World Scale, per game: how big the game world feels in Immersive,
+/// percent (10..400, Azahar's kWorldScaleStops on the row; the grip keeps an exact value). 100 is
+/// the game's own scale; more makes the world bigger (fewer game units a metre). The cores read it
+/// eased (vr/stereo/world_scale.h, PSXR_GET_WORLD_SCALE), else from <prefix>_world_scale.
+inline constexpr const char* kWorldScale = "VR/world_scale";
+inline constexpr double kWorldScaleDefault = 100.0;
 /// Internal Resolution, per console and per game (the global value, each game's own over it): the
 /// core's multiple of the console's own resolution, as Azahar VR's resolution_factor (no Auto).
 /// The menu lane's rows write them; StereoScreen sends them to the cores (PS1

@@ -7,6 +7,7 @@
 #include <atomic>
 #include <string>
 
+#include "frame_xr/input/controls_in_use.h" // PSXR next-scale: World Scale's tooltip
 #include "vr/post/post_shaders.h"
 
 namespace PSXR::VR::SharedMenu {
@@ -181,6 +182,10 @@ const std::vector<RowEntry> kRows = {
     // Settings, Immersive
     {Id::ImmersiveMode, SettingId::ImmersiveMode, Kind::Menu,
      "stereo_screen.cpp ImmersiveActive (VR/immersive_mode)", kGate},
+    // PSXR next-scale: Azahar VR's World Scale, eased into the core's units a metre
+    {Id::WorldScale, SettingId::WorldScale, Kind::Slider,
+     "stereo/world_scale.cpp (PSXR_GET_WORLD_SCALE), stereo_screen.cpp <prefix>_world_scale "
+     "(VR/world_scale)", kGate},
 };
 
 // Every id of tab_menu.h that isn't a row of kRows is in one of the three lists below, once
@@ -266,11 +271,6 @@ const std::vector<LeftOut> kLeftOut = {
     {{Id::MatchBottom, Id::MatchBottomNormal}, "Settings, Graphics and Immersive: Match Bottom "
      "Screen Brightness", kOneScreen},
     // Settings, Immersive
-    {{Id::WorldScale}, "Settings, Immersive: World Scale",
-     "not in PSXR yet: on PS2 only a game whose profile has camera.lens unitsPerMetre has a scale "
-     "to change; the PS1 core's option takes five values, as a units-a-metre factor; the PSP core "
-     "has none; and Azahar's tooltip says a grip and the stick change it, where PSXR's grip and "
-     "stick move and size the screen"},
     {{Id::FillView, Id::ScaleMode, Id::ScaleX, Id::ScaleY, Id::MarginX, Id::MarginY,
       Id::FollowScreen},
      "Settings, Immersive: Fill View, Scale Mode, Horizontal and Vertical Scale, Render Margin, "
@@ -472,6 +472,9 @@ std::string HostExplain(Id id, const Menu::CoreCaps&) {
         return UI::GetSettingRow(SettingId::FastForwardSpeed).tooltip; // chord is View + Right Trigger
     case Id::MotionClarityNormal: // PSXR next-picture, draft: Azahar's names its Off and Wide modes
         return UI::GetSettingRow(SettingId::MotionClarityNormal).tooltip; // and the Primary screen
+    case Id::WorldScale: // PSXR next-scale: Azahar's for the Frame's controls; its other one says
+        // Move Screens, which PSXR hasn't, and the Quest's grips are the game's L2 and R2 (draft)
+        return FrameXr::Input::PcControlsInUse(0) ? "How big the game world feels." : std::string{};
     default:
         return {};
     }
@@ -571,6 +574,9 @@ void InstallHostRules() {
     // steps over it: at 1x it still has steps (owner, PLAN-2).
     rules.own_dynamic_resolution_lock = true;
     rules.console_button = [] { return std::string{g_console_button.load()}; };
+    // PSXR next-scale: Immersive Mode On is PSXR's Full mode (the camera follows the head), so
+    // World Scale unlocks with it (vr_shared 0030); Off has PSXR's own lock (menu_settings.cpp).
+    rules.full_mode_from = 1;
     Menu::SetHostRules(rules);
 }
 

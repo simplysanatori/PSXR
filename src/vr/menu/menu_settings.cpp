@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <utility>
 
+#include "frame_xr/immersive_names.h" // PSXR next-scale: World Scale's label, tooltip and stops
 #include "vr/foveation/foveation_rows.h" // PSXR foveation
 #include "vr/menu/menu_settings_3d.h"
 #include "vr/post/post_shaders.h"
@@ -505,6 +506,22 @@ std::vector<SettingRow> MakeRows() {
                        "clearer motion. Not in Immersive Mode. May flicker. Needs a 120 Hz display.",
                        Stored::Bool, Keys::kMotionClarityNormalDefault ? 1.0 : 0.0, Scope::PerGame));
 
+    // PSXR next-scale: Azahar VR's World Scale (tab_menu.cpp: Settings, Immersive, a slider over
+    // kWorldScaleStops, 100% by default, per game; immersive_names.h's label and tooltip). After
+    // Immersive Mode (the sort keeps a section's order). The grip keeps an exact value between
+    // the stops (the slider shows the nearest, FormatValue the whole percent).
+    {
+        namespace Names = FrameXr::Immersive::Names;
+        SettingRow world = Slider(WorldScale, Keys::kWorldScale, MenuSection::Immersive,
+                                  Names::kWorldScale, Names::WorldScaleTip(false),
+                                  Keys::kWorldScaleDefault, Scope::PerGame, Names::kWorldScaleMin,
+                                  Names::kWorldScaleMax, 1, "%", 0);
+        for (const float stop : Names::kWorldScaleStops) {
+            world.options.push_back({Names::WorldScaleText(stop), stop, {}});
+        }
+        rows.push_back(std::move(world));
+    }
+
     return rows;
 }
 
@@ -810,6 +827,20 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
     if (const Lock lock = Foveation::RowLock(row, state); lock != Lock::None) { // PSXR foveation
         return lock;
     }
+    // PSXR next-scale: World Scale is Immersive's (Azahar's FullOnly: its Full modes'): a game
+    // without Immersive, one whose Immersive has no scale (a PS2 game without its camera's units
+    // a metre), and Immersive Mode Off each say so.
+    if (row.id == SettingId::WorldScale && state.three_d.known) {
+        if (state.has_game && !state.three_d.immersive_ok) {
+            return Lock::NoImmersive;
+        }
+        if (!state.three_d.world_scale) {
+            return Lock::NoWorldScale;
+        }
+    }
+    if (row.id == SettingId::WorldScale && !ImmersiveOn(state)) {
+        return Lock::ImmersiveOff;
+    }
     // PSXR shaders: Immersive has no screen; the shader runs on the screen modes only (3D Depth
     // Off, plain 2D, included). ImmersiveOn is the one place that knows how Immersive is chosen.
     if ((row.id == SettingId::Shader || row.id == SettingId::CustomShader ||
@@ -854,6 +885,10 @@ std::string ExplainLock(Lock lock) {
         return "Missing Lossless.dll";
     case Lock::CannotFoveate: // PSXR foveation; the owner's wording (2026-12-09)
         return Foveation::kCannotFoveate;
+    case Lock::ImmersiveOff: // PSXR next-scale, draft (NoScreen's the other way round)
+        return "Turn on Immersive Mode to change it.";
+    case Lock::NoWorldScale: // PSXR next-scale, draft
+        return "This game's Immersive has no world scale yet.";
     case Lock::None:
         break;
     }

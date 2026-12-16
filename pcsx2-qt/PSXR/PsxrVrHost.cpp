@@ -42,6 +42,7 @@
 #endif
 #include "vr/libretro/libretro_frontend.h"
 #include "common/cpu_affinity.h" // PSXR next-picture: Use All CPU Cores (vr_shared)
+#include "frame_xr/immersive_names.h" // PSXR next-scale: World Scale's stops (vr_shared)
 #include "vr/dynamic_res.h" // PSXR next-rows: Dynamic Resolution
 #include "vr/flat/flat_presenter.h"
 #include "vr/framegen/dll_files.h"
@@ -157,7 +158,7 @@ void ApplyNativeOption(const std::string& key)
 {
 	if (key == "psxr_depth")
 		GSPsxrDepth::s_enabled.store(Option("psxr_depth") == "enabled", std::memory_order_relaxed);
-	else if (key == "armsx2_immersive")
+	else if (key == "armsx2_immersive" || key == "armsx2_world_scale") // PSXR next-scale: World Scale too
 		PSXRImmersive::ApplyOptions(NativeEnvironment);
 }
 
@@ -204,6 +205,8 @@ const std::map<std::string, std::vector<std::string>>& OptionValues()
 			v["armsx2_stereo_convergence"].push_back(std::to_string(i));
 		v["armsx2_dominant_eye"] = {"both", "left", "right"};
 		v["armsx2_immersive"] = {"disabled", "enabled"}; // PSXR Immersive (pcsx2/VR/PSXRImmersive.h)
+		for (const float stop : FrameXr::Immersive::Names::kWorldScaleStops) // PSXR next-scale
+			v["armsx2_world_scale"].push_back(std::to_string(static_cast<int>(stop)));
 		v["psxr_depth"] = {"disabled", "enabled"};       // Z-Buffer 3D: the GS keeps the shown frame's depth
 		for (int i = 1; i <= 8; i++)                     // PSXR picture: Internal Resolution in the headset
 			v["armsx2_upscale"].push_back(std::to_string(i) + "x");
@@ -285,7 +288,8 @@ VR::StereoScreen::CoreAccess NativeAccess()
 		}
 		Console.WriteLn("PSXR: %s = %s", key.c_str(), value.c_str());
 		ApplyNativeOption(key);
-		PostApplySettings();
+		if (key != "armsx2_world_scale") // PSXR next-scale: the PS2 reads it itself, no reload
+			PostApplySettings();
 		return true;
 	};
 	access.values = [](const std::string& key) {

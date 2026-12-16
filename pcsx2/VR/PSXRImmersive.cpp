@@ -14,6 +14,7 @@
 
 #include "fmt/format.h"
 
+#include <algorithm>
 #include <cmath>
 #include <mutex>
 #include <cstdlib>
@@ -48,6 +49,15 @@ struct retro_vr_frame_state
 // once per presented tracked frame before it is shown.
 #define RETRO_ENVIRONMENT_PSXR_SET_VIEW_POSES (0x505A | RETRO_ENVIRONMENT_PRIVATE)
 #endif
+/* PSXR next-scale: World Scale (Azahar VR's), how big the game world feels in Immersive, eased by the
+ * host (notes/WAVE2-CONTRACT.md "World Scale"). Copied verbatim into each core. data: float *, the
+ * percent now: 100 is the game's own scale, 10..400, more is bigger (the core's game units a metre
+ * are its own times 100 / percent, for the head's movement and the eyes alike). Ask once per
+ * retro_run while Immersive runs. false: no value from this host now; use the core option
+ * <prefix>_world_scale (the same percent, not eased). */
+#ifndef RETRO_ENVIRONMENT_PSXR_GET_WORLD_SCALE
+#define RETRO_ENVIRONMENT_PSXR_GET_WORLD_SCALE (0x505C | RETRO_ENVIRONMENT_PRIVATE)
+#endif
 
 namespace PSXRImmersive
 {
@@ -63,6 +73,11 @@ namespace PSXRImmersive
 		bool s_3d_reported = false;
 		float s_half_ipd = 0.032f; // metres, from the frontend's eyes
 		constexpr float kHudMetres = 1.5f; // where the game's HUD stands
+		// PSXR next-scale: World Scale, percent: the frontend's eased value each frame, else armsx2_world_scale.
+		float s_world_option = 100.0f;
+		float s_world = 100.0f;
+		float s_world_logged = 0.0f; // the log: each 5 % of a change, and where it holds
+		bool s_world_still = false;
 		unsigned s_frame_state_retry = 0; // retro_runs until GET_VR_FRAME_STATE is asked again after a refusal
 		bool s_frame_state_said = false;
 
@@ -138,8 +153,11 @@ namespace PSXRImmersive
 				shift = 0.0f;
 				if (VR::CameraDriver::LatestTake(&t) && t.units_per_metre > 0.0f && t.fov_tan_h > 0.0f)
 				{
-					GSPsxrEyes::s_hud_q.store(1.0f / (kHudMetres * t.units_per_metre), std::memory_order_relaxed);
-					shift = s_half_ipd * t.units_per_metre / t.fov_tan_h;
+					// PSXR next-scale: World Scale: a bigger world is fewer game units a metre (Azahar VR's
+					// solve), for the eyes and the HUD's place alike.
+					const float units = t.units_per_metre * 100.0f / s_world;
+					GSPsxrEyes::s_hud_q.store(1.0f / (kHudMetres * units), std::memory_order_relaxed);
+					shift = s_half_ipd * units / t.fov_tan_h;
 				}
 			}
 			const float was = GSPsxrEyes::s_shift.exchange(shift, std::memory_order_relaxed);
@@ -189,6 +207,10 @@ namespace PSXRImmersive
 		if (on != s_enabled)
 			Console.WriteLnFmt("(VR) Immersive {}", on ? "on" : "off");
 		s_enabled = on;
+		// PSXR next-scale: World Scale where the frontend doesn't ease it (PSXR_GET_WORLD_SCALE).
+		retro_variable world = {"armsx2_world_scale", nullptr};
+		const float pct = env(RETRO_ENVIRONMENT_GET_VARIABLE, &world) && world.value ? std::strtof(world.value, nullptr) : 100.0f;
+		s_world_option = std::isfinite(pct) ? std::clamp(pct, 10.0f, 400.0f) : 100.0f;
 		VR::CameraDriver::SetEnabled(on);
 	}
 
@@ -197,6 +219,20 @@ namespace PSXRImmersive
 		std::lock_guard lock(s_mutex);
 		InstallDevMemLog();
 		VR::CameraDriver::HeadSnapshot head;
+		// PSXR next-scale: World Scale for this frame: the frontend's eased value, else the option's.
+		float world = 0.0f;
+		const float was_world = s_world;
+		s_world = s_enabled && env(RETRO_ENVIRONMENT_PSXR_GET_WORLD_SCALE, &world) && std::isfinite(world) && world > 0.0f ?
+		              std::clamp(world, 10.0f, 400.0f) :
+		              s_world_option;
+		const bool still = std::abs(s_world - was_world) < 1e-3f;
+		if (s_world_logged <= 0.0f || std::abs(s_world / s_world_logged - 1.0f) >= 0.05f ||
+			(still && !s_world_still && s_world != s_world_logged))
+		{
+			Console.WriteLnFmt("(VR) Immersive: World Scale {:.1f}%", s_world);
+			s_world_logged = s_world;
+		}
+		s_world_still = still;
 		SetEyeShift();
 		if (!s_enabled)
 		{

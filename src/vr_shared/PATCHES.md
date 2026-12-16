@@ -101,3 +101,12 @@ Cheats segment's Install Cheat File uses it, so a host with cheat files of its o
 in the same place; the cheat window beside it stays Azahar's. Without host rules `HostShows` is
 false, so nothing changes for Azahar VR. PSXR: pnach, GameShark and CWCheat files
 (src/vr/mods/cheat_codes.h).
+
+## 0030-host-full-modes.patch (core_rows.h/.cpp, tab_menu.cpp)
+
+`HostRules::full_mode_from`: the first Immersive Mode value that is a Full mode for the host's
+console. The Settings rows of the Full modes (World Scale and the rest under `full()`) take
+`FullOnly` below it. Azahar's modes are Off, Wide, then Full and its kinds, so its default stays 2.
+PSXR's Immersive Mode is Off or On, and On is its only mode that moves the camera with the head,
+so it sets 1; Off then shows PSXR's own lock and text (the host's `row` lock comes first). Without
+host rules the value is 2 and nothing changes for Azahar VR.

@@ -4,8 +4,10 @@
 // Immersive still read, the start options per console, 3D Depth as the switch where the core has
 // one kind, the chord on Immersive Mode, the menu's writes reaching the core, a core with no 3D
 // left alone, the read-backs (has_3d, immersive_ok) in Caps and in the options, Z-Buffer 3D's
-// settings to the sink, the 3D rows' order, locks and choices.
+// settings to the sink, the 3D rows' order, locks and choices. PSXR next-scale: World Scale's option,
+// caps, locks and ease.
 
+#include <cmath>
 #include <cstdio>
 #include <map>
 #include <string>
@@ -16,6 +18,7 @@
 #include "vr/settings_keys.h"
 #include "vr/stereo/immersive_resolution.h"
 #include "vr/stereo/stereo_screen.h"
+#include "vr/stereo/world_scale.h"
 
 namespace {
 
@@ -581,6 +584,81 @@ void InternalResolution() {
     }
 }
 
+// PSXR next-scale: World Scale (Azahar VR's): the core option per game else global, the caps from the
+// core's options and its Immersive read-back, the row's locks, and the ease the cores read.
+void WorldScaleRow() {
+    g_name = "World Scale";
+    MemorySettingsStore store;
+    UI::SetDefaults(store);
+    CHECK(store.GetDouble(Keys::kWorldScale, 0.0) == 100.0);
+    FakeCore core = FakeCore::Ps1();
+    core.options["psxr_ps1_world_scale"] = {"100", "10", "50", "200", "400"};
+    core.read_back["psxr_ps1_immersive_ok"] = "true";
+    StereoScreen s(store, kCrash, "PS1");
+    s.Attach(core.Access());
+    CHECK(core.values["psxr_ps1_world_scale"] == "100");
+    CHECK(s.Caps().world_scale);
+    UI::WriteSetting(store, UI::SettingId::WorldScale, 200, UI::Scope::PerGame, kCrash);
+    CHECK(core.values["psxr_ps1_world_scale"] == "200");
+    UI::WriteSetting(store, UI::SettingId::WorldScale, 50, UI::Scope::Global, kCrash);
+    CHECK(core.values["psxr_ps1_world_scale"] == "200"); // the game's own value wins
+    CHECK(WorldScaleOption(store, "SLUS-00000") == "50");  // another game: the global one
+    store.Set(UI::PerGameKey(Keys::kWorldScale, kCrash), 87.25); // a grip's value: as it is
+    CHECK(WorldScaleOption(store, kCrash) == "87.3");
+    store.Set(UI::PerGameKey(Keys::kWorldScale, kCrash), 900.0);
+    CHECK(WorldScaleOption(store, kCrash) == "400");
+    CHECK(std::abs(WorldScale::Setting(store, kCrash) - 400.0f) < 1e-3f);
+    // PS2's Immersive without a measured world (armsx2_immersive_3d false): no World Scale.
+    core.read_back["psxr_ps1_immersive_3d"] = "false";
+    CHECK(!s.Caps().world_scale);
+    core.read_back.erase("psxr_ps1_immersive_3d");
+    core.options.erase("psxr_ps1_world_scale");
+    s.Attach(core.Access());
+    CHECK(!s.Caps().world_scale);
+    s.Attach(StereoScreen::CoreAccess{});
+
+    // The row: under Immersive Mode, per game, Azahar's 33 stops.
+    const UI::SettingRow& row = UI::GetSettingRow(UI::SettingId::WorldScale);
+    CHECK(row.section == UI::MenuSection::Immersive && row.scope == UI::Scope::PerGame);
+    CHECK(row.options.size() == 33 && row.options[20].value == 100.0);
+    UI::SettingState st;
+    st.has_game = true;
+    st.scope = UI::Scope::PerGame;
+    st.console = UI::Console::PS1;
+    st.three_d.known = true;
+    st.three_d.immersive = true;
+    const auto lock = [&] { return UI::GetLock(row, st); };
+    CHECK(lock() == UI::Lock::NoImmersive); // the game has no Immersive
+    st.three_d.immersive_ok = true;
+    st.three_d.world_scale = false;
+    CHECK(lock() == UI::Lock::NoWorldScale);
+    st.three_d.world_scale = true;
+    CHECK(lock() == UI::Lock::ImmersiveOff);
+    st.Set(UI::SettingId::ImmersiveMode, 1);
+    CHECK(lock() == UI::Lock::None);
+    CHECK(!UI::ExplainLock(UI::Lock::ImmersiveOff).empty() && !UI::ExplainLock(UI::Lock::NoWorldScale).empty());
+
+    // The ease: the first value at once, then Azahar's ratio ramp (ln 4 a second at most).
+    WorldScale::Reset();
+    CHECK(WorldScale::Now() == 0.0f);
+    const int64_t ms = 1000000;
+    CHECK(std::abs(WorldScale::Ease(100.0f, 1000 * ms) - 100.0f) < 1e-3f);
+    float v = WorldScale::Ease(200.0f, 1011 * ms);
+    CHECK(v > 100.0f && v < 102.0f); // 11 ms: at most 4^0.011
+    for (int64_t t = 1022; t <= 3000; t += 11) {
+        const float before = v;
+        v = WorldScale::Ease(200.0f, t * ms);
+        CHECK(v >= before && v / before <= std::pow(4.0f, 0.0111f));
+    }
+    CHECK(std::abs(v - 200.0f) < 1.0f && WorldScale::Now() == v);
+    CHECK(WorldScale::Target() == 200.0f);
+    const float up = WorldScale::Ease(900.0f, 3011 * ms); // 20 ms after the last: clamped to 400, eased
+    CHECK(up > v && up / v <= std::pow(4.0f, 0.0201f));
+    WorldScale::Reset();
+    CHECK(std::abs(WorldScale::Ease(50.0f, 4000 * ms) - 50.0f) < 1e-3f); // a new game: at once
+    WorldScale::Reset();
+}
+
 int main() {
     DefaultOn();
     OldSwitchRead();
@@ -591,6 +669,7 @@ int main() {
     ZBufferSink();
     Separation();
     InternalResolution();
+    WorldScaleRow();
     std::printf("%s\n", g_failed ? "FAILED" : "all passed");
     return g_failed ? 1 : 0;
 }
