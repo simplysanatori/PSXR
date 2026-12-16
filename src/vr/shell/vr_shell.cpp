@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/cpu_affinity.h" // PSXR next-picture: Use All CPU Cores (vr_shared)
 #include "frame_xr/input/geometry.h"
 #include "frame_xr/menu/md3.h"
 #include "vr/controls/controls_page.h"
@@ -872,6 +873,7 @@ struct VrShell::State {
         host.can_flat = static_cast<bool>(opt.switch_to_flat); // PSXR desktop
         host.can_window = static_cast<bool>(opt.show_window) && WindowPanel::Enabled(); // PSXR display
         host.passthrough_ok = passthrough_ok;                   // PSXR android
+        host.cpu_narrowed = Common::CpuAffinity::Narrowed();    // PSXR next-picture
         if (ask_caps) {
             host.three_d = owner->three_d_caps ? owner->three_d_caps() : ThreeDCaps{};
         }

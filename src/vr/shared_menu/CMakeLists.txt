@@ -7,6 +7,9 @@
 
 set(PSXR_VR_SHARED "${PSXR_ROOT}/src/vr_shared")
 file(GLOB_RECURSE PSXR_VR_SHARED_SOURCES CONFIGURE_DEPENDS "${PSXR_VR_SHARED}/frame_xr/*.cpp")
+# PSXR next-picture: Use All CPU Cores (Azahar's common/cpu_affinity; the test switch from
+# host/common/frame_test_switches.h).
+list(APPEND PSXR_VR_SHARED_SOURCES "${PSXR_VR_SHARED}/common/cpu_affinity.cpp")
 add_library(vr_shared_menu STATIC ${PSXR_VR_SHARED_SOURCES})
 # The host's headers first: common/alt_core_types.h and the rest are PSXR's, not Azahar's.
 target_include_directories(vr_shared_menu PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/host" "${PSXR_VR_SHARED}")

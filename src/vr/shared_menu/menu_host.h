@@ -67,6 +67,7 @@ struct HostState {
     bool can_flat = false;       ///< Switch to Flat has a host (the desktop)
     bool can_window = false;     ///< PSXR display: PSXR's Window has a Qt window (the desktop)
     bool passthrough_ok = false;
+    bool cpu_narrowed = false; ///< PSXR next-picture: common/cpu_affinity.h Narrowed()
     ThreeDCaps three_d;          ///< the running core's 3D
     bool quick_save = false;     ///< the game's quick save is there
     std::array<std::string, kSlots> slots; ///< each slot's time ("" empty)

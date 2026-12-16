@@ -55,6 +55,12 @@ inline constexpr int kLeftStickDPad = 2;
 inline constexpr const char* kShareButtons = "VR/share_buttons";
 inline constexpr bool kShareButtonsDefault = false;
 
+/// PSXR next-picture: Use All CPU Cores (global, on: Azahar's vr_use_all_cpu_cores). Shown only
+/// where the session gave fewer CPUs than are online (the Frame's SteamOS: 0-4); every thread
+/// then runs on all of them, or on the session's (vr_shared common/cpu_affinity.h).
+inline constexpr const char* kUseAllCpuCores = "VR/use_all_cpu_cores";
+inline constexpr bool kUseAllCpuCoresDefault = true;
+
 /// Menu Pauses Game (global).
 inline constexpr const char* kMenuPausesGame = "VR/menu_pauses_game";
 inline constexpr bool kMenuPausesGameDefault = true;

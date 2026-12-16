@@ -30,6 +30,7 @@ UI::SettingState StateFor(const SettingsStore& store, const HostState& host, int
     s.console = host.console;
     s.profile = host.profile;
     s.passthrough_ok = host.passthrough_ok;
+    s.cpu_narrowed = host.cpu_narrowed; // PSXR next-picture
     s.three_d = host.three_d;
     s.immersive_ok = host.three_d.immersive_ok;
     s.can_curve = host.can_curve;
@@ -122,6 +123,9 @@ void Fill(Menu::MenuModel& m, Id id, double stored, const HostState& host) {
     switch (id) {
     case Id::MenuPausesGame:
         m.menu_pauses_game = v != 0;
+        break;
+    case Id::UseAllCpuCores: // PSXR next-picture
+        m.use_all_cpu_cores = v != 0;
         break;
     case Id::FastForwardSpeed:
         m.fast_forward_speed = NearestIndex(kFastForwardSpeeds, stored);
@@ -336,6 +340,7 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
         m.locked[static_cast<std::size_t>(Id::Scope)] = Menu::Lock::NoGame;
     }
     m.passthrough_ok = host.passthrough_ok;
+    m.cpu_narrowed = host.cpu_narrowed; // PSXR next-picture: Use All CPU Cores shows
     m.quick_load_available = host.quick_save;
     m.save_slots.clear();
     for (int i = 0; i < kSlots; i++) {

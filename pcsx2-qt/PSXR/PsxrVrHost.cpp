@@ -41,6 +41,7 @@
 #define RETRO_VIDEO_VIEWS_STATUS_HMD (1 << 2)
 #endif
 #include "vr/libretro/libretro_frontend.h"
+#include "common/cpu_affinity.h" // PSXR next-picture: Use All CPU Cores (vr_shared)
 #include "vr/dynamic_res.h" // PSXR next-rows: Dynamic Resolution
 #include "vr/flat/flat_presenter.h"
 #include "vr/framegen/dll_files.h"
@@ -1145,6 +1146,7 @@ namespace PsxrVrHost
 	{
 		PSXR::VR::UI::SettingState state;
 		state.console = PSXR::VR::UI::Console::PS2;
+		state.cpu_narrowed = Common::CpuAffinity::Narrowed(); // PSXR next-picture
 		if (const std::string console = PsxrCoreHost::Console(); !console.empty())
 		{
 			// PSXR qt-cores: the PS1 or PSP game of the second slot.

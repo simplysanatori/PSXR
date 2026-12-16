@@ -84,6 +84,11 @@ const std::vector<RowEntry> kRows = {
     // Settings, General
     {Id::MenuPausesGame, SettingId::MenuPausesGame, Kind::Switch,
      "vr_shell.cpp ApplyPause (VR/menu_pauses_game)", kGate},
+    // PSXR next-picture: Azahar's Use All CPU Cores (only where the session narrowed the CPUs)
+    {Id::UseAllCpuCores, SettingId::UseAllCpuCores, Kind::Switch,
+     "PsxrDesktop.cpp ApplyCpuCores: Common::CpuAffinity::Apply, then PCSX2's own thread placement "
+     "again (VR/use_all_cpu_cores)",
+     "gate cpu-<console> under taskset -c 0-4: every thread's Cpus_allowed_list before and after"},
     {Id::DownloadGameCovers, SettingId::DownloadGameCovers, Kind::Switch,
      "covers/cover_feed.cpp (VR/download_game_covers)",
      "the mods lane's covers run (switch on: covers come)"},
@@ -203,7 +208,6 @@ const std::vector<LeftOut> kLeftOut = {
      "in this table nor run by the beam yet"},
     {{Id::Background, Id::KeyColor}, "Settings, General: Background, Key Colour",
      "no reader on the Frame or the desktop (Passthrough is Android only)"},
-    {{Id::UseAllCpuCores}, "Settings, General: Use All CPU Cores", "not in PSXR yet"},
     {{Id::MenuSounds}, "Settings, General: Menu Sounds",
      "where its sounds come from is the owner's call"},
     {{Id::MoreSettings}, "Settings, General: More Settings",
