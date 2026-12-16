@@ -98,7 +98,8 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     for (const RowEntry& r : Rows()) {
         bool shown = false;
         if (r.setting == SettingId::None) {
-            shown = playing && (r.id != Id::SwitchToFlat || host.can_flat);
+            shown = playing && (r.id != Id::SwitchToFlat || host.can_flat) &&
+                    (r.id != Id::AzaharWindow || host.can_window);
         } else {
             shown = SettingShown(s, r.setting);
             const UI::SettingRow& row = UI::GetSettingRow(r.setting);

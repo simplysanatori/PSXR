@@ -123,6 +123,14 @@ bool Enabled() {
     return FrameXr::g_mirror.Enabled();
 }
 
+bool MenuWindow() {
+    return FrameXr::g_menu_window;
+}
+
+void ClearMenuWindow() {
+    FrameXr::g_menu_window = false;
+}
+
 Shown Frame(const FrameInput& in, const Fx::InputFrame& input, bool have_input, FrameOverlay* out,
             float dot_m) {
     using FrameXr::g_mirror;

@@ -4,6 +4,7 @@
 #include "PsxrVrHost.h"
 #include "PsxrDesktop.h"
 #include "PsxrCoreHost.h"
+#include "PsxrWindow.h"
 
 #include "QtHost.h"
 
@@ -539,6 +540,9 @@ bool StartXr()
 	so.play = [](const std::string& path, const std::string& console) {
 		OnQtThread([path, console] { PsxrCoreHost::PlayFromMenu(path, console); });
 	};
+	// PSXR display: PSXR's window in the in-game menu (Azahar's SetInGameMenu, the window's tile).
+	so.menu_open_changed = [](bool open) { OnQtThread([open] { PsxrWindow::SetMenuOpen(open); }); };
+	so.show_window = [] { OnQtThread([] { PsxrWindow::ShowInMenu(); }); };
 	s_shell = std::make_unique<VR::VrShell>(so);
 	// The Games tab's list from the same folders (psxr-vrhost's GameLibrary).
 	s_library = std::make_unique<VR::Games::GameLibrary>(*s_store, [](FrameXr::Menu::GamesList list) {
@@ -911,6 +915,11 @@ namespace PsxrVrHost
 	bool Active()
 	{
 		return s_vr;
+	}
+
+	bool GameRunning()
+	{
+		return !s_game.empty() || PsxrCoreHost::Running();
 	}
 
 	PSXR::VR::UI::SettingState MenuContext()

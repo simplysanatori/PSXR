@@ -294,6 +294,10 @@ struct VrShell::State {
     /// When each controller was last used or moved: an idle one's beam fades (Azahar VR's).
     std::array<FrameXr::Vis::HandActivity, 2> activity{};
     int pointer_hand = 1; ///< PSXR's window: the hand that pointed last
+    /// PSXR display: the in-game menu shows PSXR's window (Azahar's menu_window), the panel closed
+    /// until it goes back (WindowPanel::MenuWindow).
+    bool in_window = false;
+    uint64_t last_frame = 0; ///< the session's frame seen last (a new session starts lower)
 
     // The Games tab's list (SetGames, any thread).
     std::mutex games_mutex;
@@ -333,7 +337,7 @@ struct VrShell::State {
     }
 
     bool IsOpen() const {
-        return menu.IsOpen();
+        return menu.IsOpen() || in_window;
     }
 
     /// Azahar VR's ShowToastText and HideToastText (hud.cpp): a newer text replaces the shown
@@ -519,6 +523,7 @@ struct VrShell::State {
         host.console = GameConsole();
         host.profile = profile;
         host.can_flat = static_cast<bool>(opt.switch_to_flat); // PSXR desktop
+        host.can_window = static_cast<bool>(opt.show_window) && WindowPanel::Enabled(); // PSXR display
         host.passthrough_ok = passthrough_ok;                   // PSXR android
         if (ask_caps) {
             host.three_d = owner->three_d_caps ? owner->three_d_caps() : ThreeDCaps{};
@@ -600,6 +605,14 @@ struct VrShell::State {
         }
         const Fx::Vec3f at = head + ahead * kMenuDistance;
         menu.Open({Fx::FaceViewer(at, head, {0.0f, 1.0f, 0.0f}), at}, kPanelWidth, tab);
+        // PSXR display: Azahar's EnterMenu: the window goes where the menu is, for its tile.
+        in_window = false;
+        WindowPanel::Hide();
+        WindowPanel::ClearMenuWindow();
+        WindowPanel::PlaceForMenu(in, kMenuDistance);
+        if (opt.menu_open_changed) {
+            opt.menu_open_changed(true);
+        }
         menu_hold = {}; // Menu is still held from opening: a new hold closes the menu
         view_hold = {};
         grab.Reset();
@@ -614,7 +627,16 @@ struct VrShell::State {
             return;
         }
         menu.Close();
+        // PSXR display: Azahar's LeaveMenu and SetInGameMenu(false): the window back home, the
+        // next menu opens on the tab menu.
+        in_window = false;
+        WindowPanel::Hide();
+        WindowPanel::ClearMenuWindow();
+        WindowPanel::Restore();
         VR_LOG_INFO("shell: menu closed");
+        if (opt.menu_open_changed) {
+            opt.menu_open_changed(false);
+        }
         ApplyPause();
     }
 
@@ -657,6 +679,12 @@ struct VrShell::State {
             case Action::PlayGame:
                 Play(e.path);
                 break;
+            case Action::Window: // PSXR display: Azahar's window in the in-game menu
+                VR_LOG_INFO("shell: PSXR's Window");
+                if (opt.show_window) {
+                    opt.show_window();
+                }
+                break;
             case Action::SwitchToFlat: // PSXR desktop
                 VR_LOG_INFO("shell: Switch to Flat");
                 Close();
@@ -693,6 +721,27 @@ struct VrShell::State {
                 VR_LOG_INFO("shell: View held, stopping the game");
                 Stop();
             }
+        }
+        // PSXR display: Azahar's MenuFrame: PSXR's window when it is asked for (the tile, or a
+        // dialog over the game), else the menu; back from the window, the menu as it was
+        // (MenuPanel::Resume: Open keeps the tab, buttons held from the window click nothing).
+        const bool window = WindowPanel::Enabled() && WindowPanel::MenuWindow();
+        if (window && !in_window) {
+            in_window = true;
+            menu.Close();
+            VR_LOG_INFO("shell: in-game menu: PSXR's window");
+        } else if (!window && in_window) {
+            in_window = false;
+            WindowPanel::Hide();
+            menu.Open(menu.Pose(), menu.Width(), menu.View().tab);
+            VR_LOG_INFO("shell: in-game menu: the tab menu again");
+        }
+        if (in_window) {
+            out->quads = {};
+            Window(fin, in, out);
+            return;
+        }
+        if (fin.have_input) {
             // A Frame grip moves the menu (Azahar VR's MoveMenuByGrip).
             if (profile == UI::Profile::Frame) {
                 if (const auto moved =
@@ -915,6 +964,13 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
         st.filter.Reset(); // not FOCUSED: nothing held counts
     }
     st.had_input = in.have_input;
+    // PSXR display: a new session (a new shell, or the runtime began again): the window's and
+    // the keyboard's pictures go to its new swapchains, the beams' too.
+    if (st.last_frame == 0 || in.frame < st.last_frame) {
+        WindowPanel::Destroy();
+        st.beam_sent = false;
+    }
+    st.last_frame = in.frame;
 
     ShellPad game_pad;
     if (in.have_input) {
@@ -1027,6 +1083,12 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     }
     if (!st.IsOpen()) {
         out->quads = {}; // a click that closed it: no beams either
+        // PSXR display: no game and the menu shut: PSXR's window (Azahar's home panel).
+        if (!st.core && WindowPanel::Enabled()) {
+            st.Window(in, input, out);
+        } else {
+            WindowPanel::Hide();
+        }
     }
     st.Toast(in, input, out);
 }

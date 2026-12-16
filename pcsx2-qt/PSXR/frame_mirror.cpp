@@ -33,6 +33,9 @@
 #include <QWidget>
 #include <QWindow>
 // AzaharFrame keyboard: the widgets that take typed text
+#include <QAbstractItemView>
+#include <QListView>
+#include <QTableView>
 #include <QAbstractSpinBox>
 #include <QComboBox>
 #include <QLineEdit>
@@ -40,13 +43,13 @@
 #include <QTextEdit>
 #include <fmt/format.h>
 
-#include "citra_qt/frame_flat_dialog.h" // AzaharFrame flatdialog
-#include "citra_qt/frame_mirror.h"
-#include "citra_qt/frame_offscreen.h" // AzaharFrame stall
-#include "citra_qt/game_list.h" // AzaharFrame gamelist
-#include "citra_qt/uisettings.h"
-#include "common/logging/log.h"
-#include "common/settings.h"
+#include "frame_flat_dialog.h" // AzaharFrame flatdialog
+#include "frame_mirror.h"
+#include "frame_offscreen.h" // AzaharFrame stall
+#include "frame_log.h"       // PSXR: Azahar's LOG_INFO on PCSX2's console
+#include "PsxrDesktop.h"     // PSXR: Window Scale from the store
+#include "vr/settings_keys.h"
+#include "vr/settings_store.h"
 
 QT_BEGIN_NAMESPACE
 // QtGui's entry points for synthetic input (exported for QtTest, which declares them
@@ -101,6 +104,25 @@ constexpr double kDragFraction = 0.025;
 bool IsDialogLike(const QWidget* w) {
     const Qt::WindowType type = w->windowType();
     return type == Qt::Dialog || type == Qt::Window || type == Qt::Tool || type == Qt::Sheet;
+}
+
+// PSXR: PCSX2's game window, a top-level QWindowContainer of its DisplaySurface when it renders
+// to a window of its own (Azahar's GRenderWindow).
+bool IsRenderWindow(const QWidget* w) {
+    return w->inherits("QWindowContainer");
+}
+
+// PSXR: GameListModel::Column_Title, the column a row's name is in.
+constexpr int kTitleColumn = 2;
+
+// PSXR: PCSX2's game list (pcsx2-qt/GameList/GameListWidget), Azahar's GameList.
+QWidget* GameListWidgetOf(const QWidget* main) {
+    for (QWidget* w : main->findChildren<QWidget*>()) {
+        if (w->inherits("GameListWidget")) {
+            return w;
+        }
+    }
+    return nullptr;
 }
 
 } // namespace
@@ -165,7 +187,7 @@ FrameMirror::FrameMirror(QWidget* main_window) : QObject(main_window), main(main
             inbox->owner->Queue(e);
         }
     });
-    LOG_INFO(Frontend, "xr: home panel: Azahar's window (AZAHARFRAME_VR_PICKER=1: the picker)");
+    LOG_INFO(Frontend, "xr: home panel: PSXR's window");
     StartKeyboard(); // AzaharFrame keyboard
     // AzaharFrame gamelist
     qt_drag_distance = QGuiApplication::styleHints()->startDragDistance();
@@ -175,8 +197,11 @@ FrameMirror::FrameMirror(QWidget* main_window) : QObject(main_window), main(main
     list_nav_timer.start();
     // A game chosen in the list (a double click with the beam, which A's double tap may also
     // be): A's double tap that comes right after it does not start the game again.
-    if (auto* list = main->findChild<GameList*>()) {
-        connect(list, &GameList::GameChosen, this, [this] { list_game_chosen.start(); });
+    // PSXR: PCSX2's list and grid start a game on `activated` (GameListWidget's entryActivated).
+    if (QWidget* list = GameListWidgetOf(main)) {
+        for (QAbstractItemView* view : list->findChildren<QAbstractItemView*>()) {
+            connect(view, &QAbstractItemView::activated, this, [this] { list_game_chosen.start(); });
+        }
     }
     MarkDirty();
 }
@@ -214,7 +239,7 @@ void FrameMirror::SetMenuWindow(bool window) {
     }
     menu_window = window;
     FrameXr::SetInGameMenuWindow(window);
-    LOG_INFO(Frontend, "xr: in-game menu: {}", window ? "Azahar's window" : "the tab menu");
+    LOG_INFO(Frontend, "xr: in-game menu: {}", window ? "PSXR's window" : "the tab menu");
     Shown();
 }
 
@@ -302,7 +327,7 @@ QRect FrameMirror::Canvas() const {
     QRect r = main->geometry();
     const QRect near = Near();
     for (QWidget* w : QApplication::topLevelWidgets()) {
-        if (w != main && w->isVisible() && IsDialogLike(w) && !w->inherits("GRenderWindow") &&
+        if (w != main && w->isVisible() && IsDialogLike(w) && !IsRenderWindow(w) &&
             w->geometry().intersects(near)) {
             r |= w->geometry().adjusted(-1, -kTitleHeight, 1, 1);
         }
@@ -317,7 +342,12 @@ static double Growth(qreal s) {
 }
 
 qreal FrameMirror::WindowScale() const {
-    return std::clamp(Settings::values.vr_window_scale.GetValue() / 100.0, 1.0, 2.0);
+    // PSXR: the store's VR/window_scale (Azahar's Settings::values.vr_window_scale).
+    const PSXR::VR::SettingsStore* store = PsxrDesktop::Store();
+    const double pct = store ? static_cast<double>(store->GetInt(PSXR::VR::Keys::kWindowScale,
+                                                                 PSXR::VR::Keys::kWindowScaleDefault))
+                             : PSXR::VR::Keys::kWindowScaleDefault;
+    return std::clamp(pct / 100.0, 1.0, 2.0);
 }
 
 QSize FrameMirror::WindowSizeFor(qreal window_scale) const {
@@ -390,14 +420,15 @@ bool FrameMirror::ApplyWindowSize() {
     return true;
 }
 
-// In VR the game list has no horizontal scroll bar: the Name column takes the width the other
-// columns leave and elides its text. Flat keeps Azahar's own behaviour.
+// In VR the game list has no horizontal scroll bar. Flat keeps PCSX2's own behaviour. PSXR:
+// PCSX2's table already gives the Title column the width the other columns leave
+// (GameListWidget::resizeTableViewColumnsToFit), which Azahar's tree did here.
 void FrameMirror::FitGameList() {
-    auto* tree = main ? main->findChild<QTreeView*>() : nullptr;
-    if (!tree || !tree->header()) {
+    QWidget* list = main ? GameListWidgetOf(main) : nullptr;
+    auto* tree = list ? list->findChild<QTableView*>() : nullptr;
+    if (!tree) {
         return;
     }
-    QHeaderView* header = tree->header();
     if (!vr_showing) {
         if (tree->horizontalScrollBarPolicy() == Qt::ScrollBarAlwaysOff) {
             tree->setHorizontalScrollBarPolicy(Qt::ScrollBarAsNeeded);
@@ -405,14 +436,6 @@ void FrameMirror::FitGameList() {
         return;
     }
     tree->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    const int avail = tree->viewport()->width();
-    if (avail <= 0 || header->count() < 2) {
-        return;
-    }
-    const int name = std::max(120, avail - (header->length() - header->sectionSize(0)));
-    if (name != header->sectionSize(0)) {
-        header->resizeSection(0, name);
-    }
 }
 
 std::vector<QWidget*> FrameMirror::Stack() const {
@@ -422,7 +445,7 @@ std::vector<QWidget*> FrameMirror::Stack() const {
     const QRect near = Near();
     for (QWidget* w : QApplication::topLevelWidgets()) {
         if (w == main || !w->isVisible() || w->windowType() == Qt::Desktop ||
-            w->inherits("GRenderWindow") || !w->geometry().intersects(near)) {
+            IsRenderWindow(w) || !w->geometry().intersects(near)) {
             continue;
         }
         switch (w->windowType()) {
@@ -471,7 +494,7 @@ QWidget* FrameMirror::WindowAt(const QPoint& global) const {
 }
 
 QRect FrameMirror::TitleStrip(const QWidget* w) const {
-    if (!w || w == main || !w->isWindow() || !IsDialogLike(w) || w->inherits("GRenderWindow")) {
+    if (!w || w == main || !w->isWindow() || !IsDialogLike(w) || IsRenderWindow(w)) {
         return {};
     }
     const QRect r = w->geometry();
@@ -659,7 +682,7 @@ bool FrameMirror::eventFilter(QObject* object, QEvent* event) {
     // maps, and again once its own showEvent has run (frame_flat_dialog.h).
     if (event->type() == QEvent::Show && !vr_showing) {
         if (auto* w = qobject_cast<QWidget*>(object);
-            w && w != main && w->isWindow() && IsDialogLike(w) && !w->inherits("GRenderWindow") &&
+            w && w != main && w->isWindow() && IsDialogLike(w) && !IsRenderWindow(w) &&
             !w->testAttribute(Qt::WA_DontShowOnScreen)) {
             FrameFlatDialog::Fit(w, main, true);
             QPointer<QWidget> window{w};
@@ -674,7 +697,7 @@ bool FrameMirror::eventFilter(QObject* object, QEvent* event) {
     // seen in Azahar's window, so the in-game menu shows the window.
     if (event->type() == QEvent::Show && vr_showing && game_running && menu_open && !menu_window) {
         if (auto* w = qobject_cast<QWidget*>(object);
-            w && w != main && w->isWindow() && IsDialogLike(w) && !w->inherits("GRenderWindow")) {
+            w && w != main && w->isWindow() && IsDialogLike(w) && !IsRenderWindow(w)) {
             LOG_INFO(Frontend, "xr: in-game menu: {} opened, showing Azahar's window",
                      w->metaObject()->className());
             SetMenuWindow(true);
@@ -695,7 +718,7 @@ bool FrameMirror::eventFilter(QObject* object, QEvent* event) {
     case QEvent::Show:
         MarkDirty();
         if (auto* w = qobject_cast<QWidget*>(object);
-            w && w != main && w->isWindow() && IsDialogLike(w) && !w->inherits("GRenderWindow")) {
+            w && w != main && w->isWindow() && IsDialogLike(w) && !IsRenderWindow(w)) {
             QPointer<QWidget> dialog{w};
             QTimer::singleShot(0, this, [this, dialog] {
                 if (dialog) {
@@ -779,17 +802,9 @@ void FrameMirror::MarkDirty() {
 }
 
 namespace {
-// What is behind the windows on the panel: the dark themes colour widgets with their style
-// sheet and leave the palette as it is (light), so the palette alone filled the gaps white.
+// What is behind the windows on the panel. PSXR: PCSX2's themes set the palette (Azahar's dark
+// themes are style sheets with a light palette, which needed their own colours here).
 QColor PanelBackground(const QWidget* main) {
-    const QString& theme = UISettings::values.theme;
-    if (theme == QStringLiteral("qdarkstyle") || theme == QStringLiteral("colorful_dark")) {
-        return QColor(0x31, 0x36, 0x3b); // qdarkstyle/style.qss, QWidget background-color
-    }
-    if (theme == QStringLiteral("qdarkstyle_midnight_blue") ||
-        theme == QStringLiteral("colorful_midnight_blue")) {
-        return QColor(0x19, 0x23, 0x2d);
-    }
     return main->palette().color(QPalette::Window);
 }
 } // namespace
@@ -1103,24 +1118,38 @@ void FrameMirror::Deliver(const FrameXr::HomePanelEvent& e) {
 
 // AzaharFrame gamelist ---------------------------------------------------------------------
 
-QTreeView* FrameMirror::GameListTree() const {
+QAbstractItemView* FrameMirror::GameListTree() const {
     if (!main) {
         return nullptr;
     }
-    auto* list = main->findChild<GameList*>();
-    return list ? list->findChild<QTreeView*>() : nullptr;
+    // PSXR: PCSX2's list (a table) or grid (covers), the one shown.
+    QWidget* list = GameListWidgetOf(main);
+    if (!list) {
+        return nullptr;
+    }
+    QAbstractItemView* any = nullptr;
+    for (QAbstractItemView* view : list->findChildren<QAbstractItemView*>()) {
+        if (!qobject_cast<QTableView*>(view) && !qobject_cast<QListView*>(view)) {
+            continue;
+        }
+        if (view->isVisible()) {
+            return view;
+        }
+        any = any ? any : view;
+    }
+    return any;
 }
 
 FrameXr::Input::ListNavState FrameMirror::ListState() const {
     FrameXr::Input::ListNavState s;
     s.game_running = game_running;
     s.vr_showing = vr_showing;
-    const QTreeView* tree = GameListTree();
+    const QAbstractItemView* tree = GameListTree();
     s.list_visible = tree && tree->isVisible();
     s.popup_open = QApplication::activePopupWidget() != nullptr;
     s.dialog_open = QApplication::activeModalWidget() != nullptr;
     for (const QWidget* w : QApplication::topLevelWidgets()) {
-        if (w != main && w->isVisible() && IsDialogLike(w) && !w->inherits("GRenderWindow")) {
+        if (w != main && w->isVisible() && IsDialogLike(w) && !IsRenderWindow(w)) {
             s.dialog_open = true;
         }
     }
@@ -1152,7 +1181,7 @@ void FrameMirror::UpdateListNav() {
 
 void FrameMirror::ListInput(const FrameXr::HomePanelEvent& e) {
     const bool start = e.type == FrameXr::HomePanelEvent::Type::ListStart;
-    QTreeView* tree = GameListTree();
+    QAbstractItemView* tree = GameListTree();
     if (!tree || !FrameXr::Input::ListNavAllowed(ListState())) {
         LOG_INFO(Frontend, "xr: game list: {} ignored, the list does not take it now",
                  start ? "double tap of A" : "step");
@@ -1166,27 +1195,30 @@ void FrameMirror::ListInput(const FrameXr::HomePanelEvent& e) {
     if (!tree->hasFocus()) {
         tree->setFocus(Qt::OtherFocusReason);
     }
+    // PSXR: a row's name from PCSX2's Title column (the table's cells are its columns).
+    const auto title = [tree](const QModelIndex& index) {
+        const QModelIndex t = qobject_cast<QTableView*>(tree) ? index.siblingAtColumn(kTitleColumn)
+                                                              : index;
+        return t.data().toString().simplified();
+    };
     if (!tree->currentIndex().isValid()) {
-        // Nothing highlighted yet: the first game (as GameListTreeView::focusInEvent does, which
-        // only runs once the window is active).
+        // Nothing highlighted yet: the first game. PSXR: PCSX2's list is flat (Azahar's tree
+        // has folders).
         const QAbstractItemModel* model = tree->model();
-        for (int i = 0; model && i < model->rowCount(); i++) {
-            const QModelIndex folder = model->index(i, 0);
-            if (model->rowCount(folder) > 0) {
-                const QModelIndex first = model->index(0, 0, folder);
-                tree->setCurrentIndex(first);
-                tree->scrollTo(first);
-                break;
-            }
+        if (model && model->rowCount() > 0) {
+            const QModelIndex first =
+                model->index(0, qobject_cast<QTableView*>(tree) ? kTitleColumn : 0);
+            tree->setCurrentIndex(first);
+            tree->scrollTo(first);
         }
         LOG_INFO(Frontend, "xr: game list: highlight on \"{}\"",
-                 tree->currentIndex().data().toString().simplified().toStdString());
+                 title(tree->currentIndex()).toStdString());
         MarkDirty();
         return;
     }
     const int key = start ? Qt::Key_Return : e.step < 0 ? Qt::Key_Up : Qt::Key_Down;
     const QString text = start ? QStringLiteral("\r") : QString();
-    const QString before = tree->currentIndex().data().toString().simplified();
+    const QString before = title(tree->currentIndex());
     for (int i = 0; i < (start ? 1 : std::max(1, std::abs(e.step))); i++) {
         QKeyEvent press(QEvent::KeyPress, key, Qt::NoModifier, text);
         QCoreApplication::sendEvent(tree, &press);
@@ -1197,7 +1229,7 @@ void FrameMirror::ListInput(const FrameXr::HomePanelEvent& e) {
         LOG_INFO(Frontend, "xr: game list: double tap of A starts \"{}\"", before.toStdString());
     } else {
         LOG_INFO(Frontend, "xr: game list: {} to \"{}\"", e.step < 0 ? "up" : "down",
-                 tree->currentIndex().data().toString().simplified().toStdString());
+                 title(tree->currentIndex()).toStdString());
     }
     MarkDirty();
 }
@@ -1240,20 +1272,16 @@ void FrameMirror::LogLayout(const QRect& canvas) {
             }
         }
     }
-    if (auto* tree = main->findChild<QTreeView*>(); tree && tree->isVisible() && tree->model()) {
+    // PSXR: PCSX2's list, its rows by their Title cell (Azahar's tree had folders).
+    if (QAbstractItemView* tree = GameListTree(); tree && tree->isVisible() && tree->model()) {
         const auto* model = tree->model();
+        const int column = qobject_cast<QTableView*>(tree) ? kTitleColumn : 0;
         for (int r = 0; r < model->rowCount(); r++) {
-            const QModelIndex parent = model->index(r, 0);
-            const auto row = [&](const QModelIndex& index) {
-                const QRect v = tree->visualRect(index);
-                if (!v.isEmpty()) {
-                    add("game list", index.data().toString().simplified(),
-                        QRect(tree->viewport()->mapToGlobal(v.topLeft()), v.size()), true);
-                }
-            };
-            row(parent);
-            for (int c = 0; c < model->rowCount(parent); c++) {
-                row(model->index(c, 0, parent));
+            const QModelIndex index = model->index(r, column);
+            const QRect v = tree->visualRect(index);
+            if (!v.isEmpty()) {
+                add("game list", index.data().toString().simplified(),
+                    QRect(tree->viewport()->mapToGlobal(v.topLeft()), v.size()), true);
             }
         }
     }

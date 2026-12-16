@@ -22,9 +22,9 @@
 #include <QVariant>
 #include <QWidget>
 
-#include "citra_qt/frame_flat_dialog.h"
-#include "common/logging/log.h"
-#include "frame_xr/flat_fit.h"
+#include "frame_flat_dialog.h"
+#include "frame_log.h" // PSXR: Azahar's LOG_INFO on PCSX2's console
+#include "flat_fit.h"
 
 namespace FrameFlatDialog {
 

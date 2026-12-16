@@ -5,6 +5,7 @@
 #include "PsxrCoreHost.h"
 #include "PsxrGameList.h"
 #include "PsxrVrHost.h"
+#include "PsxrWindow.h"
 
 #include "QtHost.h"
 
@@ -578,6 +579,7 @@ namespace PsxrDesktop
 	{
 		PsxrCoreHost::Shutdown(); // PSXR qt-cores: a PS1 or PSP game stops before the headset goes
 		InputManager::SetGenericPadCallback({});
+		PsxrWindow::Stop(); // PSXR display
 		delete s_pad_nav;
 		s_pad_nav = nullptr;
 		PsxrVrHost::Shutdown();
@@ -628,6 +630,8 @@ namespace PsxrDesktop
 		{
 			s_pad_nav = new PSXR::VR::QtUi::PadNav(view_menu->parentWidget() ? view_menu->parentWidget()->window() : nullptr, qApp);
 			InputManager::SetGenericPadCallback(OnPad);
+			// PSXR display: the main window in the headset (Azahar's FrameMirror).
+			PsxrWindow::Start(view_menu->parentWidget() ? view_menu->parentWidget()->window() : nullptr);
 		}
 		view_menu->addSeparator();
 		QAction* flat = view_menu->addAction(QCoreApplication::translate("PsxrDesktop", "Flat"));

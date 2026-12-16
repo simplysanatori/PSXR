@@ -37,6 +37,9 @@ const std::vector<RowEntry> kRows = {
     {Id::CloseGame, SettingId::None, "vr_shell.cpp Stop (CoreCommand::Unload)",
      "gate rows (tile, then Play on the Games tab)"},
     {Id::SwitchToFlat, SettingId::None, "PsxrVrHost switch_to_flat (desktop only)", kRowsRun},
+    {Id::AzaharWindow, SettingId::None,
+     "vr_shell.cpp Action::Window (pcsx2-qt/PSXR FrameMirror::SetMenuWindow, desktop only)",
+     "gate window (tile, the window by beam, B back to the menu)"},
     // Settings, General
     {Id::MenuPausesGame, SettingId::MenuPausesGame, "vr_shell.cpp ApplyPause (VR/menu_pauses_game)",
      "gate rows (switch off resumes, on pauses)"},
@@ -50,8 +53,6 @@ const std::vector<RowEntry> kRows = {
 };
 
 const std::vector<LeftOut> kLeftOut = {
-    {"Main: PSXR's Window (Azahar's Window tile)",
-     "PSXR's Qt window in the headset (src/vr/qt_mirror) isn't built yet"},
     {"Controls tab (Face Buttons, Show Controllers, Controllers in Front, Edit Controls, pages)",
      "Face Buttons is the Quest's only in PSXR; Show Controllers and Controllers in Front have "
      "no PSXR row or reader; Azahar's Edit Controls is the 3DS's remap: PSXR's chips "

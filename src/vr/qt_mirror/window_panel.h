@@ -22,6 +22,11 @@ namespace PSXR::VR::WindowPanel {
 
 /// A Qt side gave the panel its handler (FrameXr::SetHomePanel). Any thread.
 bool Enabled();
+/// Azahar's menu_window: the in-game menu shows PSXR's window, not the tab menu (the Qt side's
+/// FrameXr::SetInGameMenuWindow: the menu's tile, or a dialog over the game). Any thread.
+bool MenuWindow();
+/// Azahar's SetInGameMenu(false): the next in-game menu opens on the tab menu. Any thread.
+void ClearMenuWindow();
 
 /// What the panel showed this frame, for the beams and the dots.
 struct Shown {

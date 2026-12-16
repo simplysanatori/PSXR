@@ -34,6 +34,12 @@ struct ShellOptions {
     /// PSXR desktop: Switch to Flat (the Main tab's bar, and the VR or Flat chord): the host's
     /// window takes the game. Called on the XR thread: post it on. Empty: the bar is locked.
     std::function<void()> switch_to_flat;
+    /// PSXR display: the in-game menu opened or closed (Azahar's SetInGameMenu, for the Qt side's
+    /// FrameMirror::SetMenuOpen). Called on the XR thread: post it on. Empty: no Qt window.
+    std::function<void(bool open)> menu_open_changed;
+    /// PSXR display: the menu's PSXR's Window tile (Azahar's window for the in-game menu,
+    /// FrameMirror::SetMenuWindow(true)). Called on the XR thread: post it on.
+    std::function<void()> show_window;
 };
 
 /// The game the shell works for.
