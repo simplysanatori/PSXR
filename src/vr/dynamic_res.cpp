@@ -33,14 +33,17 @@ double g_since_start = 0.0; // XR thread
 // PSXR_DYNRES_TEST_LOAD=MS,FROM,TO (a test aid): from FROM to TO seconds after VR started, each
 // timed second's game GPU time gains MS at the ceiling, scaled by the factor's pixels ((drawn /
 // ceiling)^2), as a GPU too slow for the ceiling would take: the desktop's GPU never reaches the
-// line with these consoles.
+// line with these consoles. A fourth number, GAME, stands for the game's own time at the ceiling
+// instead of the measured one, scaled the same way: a desktop GPU clocks down under a light game, and
+// its times then say nothing of the factor.
 struct TestLoad {
     double ms = 0.0, from = 0.0, to = 0.0;
+    double game = -1.0; ///< the game's own cost at the ceiling instead of the measured one (-1: measured)
 };
 TestLoad ReadTestLoad() {
     TestLoad t;
     if (const char* e = std::getenv("PSXR_DYNRES_TEST_LOAD")) {
-        if (std::sscanf(e, "%lf,%lf,%lf", &t.ms, &t.from, &t.to) != 3) {
+        if (std::sscanf(e, "%lf,%lf,%lf,%lf", &t.ms, &t.from, &t.to, &t.game) < 3) {
             t = {};
         }
     }
@@ -177,6 +180,10 @@ void NoteSecond(double seconds, uint32_t display_frames, double period_ms, bool 
     const double measured = s.gpu_ms;
     const double gap_ms = static_cast<double>(g_max_gap_us.exchange(0, std::memory_order_relaxed)) / 1000.0;
     const int ceiling = g_ceiling.load(), drawn = g_drawn.load();
+    if (test.game >= 0.0 && s.gpu_frames > 0 && ceiling > 0 && drawn > 0) {
+        const double share = static_cast<double>(drawn) / ceiling;
+        s.gpu_ms = test.game * share * share;
+    }
     const bool loaded = test.ms > 0.0 && g_since_start >= test.from && g_since_start < test.to &&
                         s.gpu_frames > 0 && ceiling > 0 && drawn > 0;
     if (loaded) {
