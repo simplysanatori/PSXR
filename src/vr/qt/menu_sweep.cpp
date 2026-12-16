@@ -61,11 +61,12 @@ QString Skipped(const QString& path) {
         "Save State", "Autosave",  "Quick",   "Debug >",       "Clear",        "Open Log",
         "Switch to",  "Stop",      "Reset",   "Close Room",    "Leave Room",
         // PCSX2's: its own other interface, the VM, a disc drive, a file manager, dumps and
-        // recordings, its web pages, the mode switch (PSXR's View > Flat), its log settings.
+        // recordings, its web pages, the mode switch (PSXR's View > Flat), its log settings,
+        // Window Size (10x Scale makes the main window larger than the screen for the rest).
         "Big Picture", "Shut Down", "Directory", "Dump",       "Recording",    "Forums",
         "Repository",  "Server",    "Flat",      "Fullscreen", "Software Rendering",
         "Start Disc",  "From Device", "Console", "Log Window", "Logging",
-        "Debugger",
+        "Debugger",    "Window Size",
     };
     for (const char* w : kWords) {
         if (path.contains(QLatin1String(w), Qt::CaseInsensitive)) {
@@ -108,15 +109,21 @@ QString Describe(QWidget* w, QMainWindow* main, bool vr) {
     int total = 0;
     QStringList missed;
     const int reached = PadNav::Reachable(w, &total, &missed);
-    out += QStringLiteral("; %1x%2 %3; pad reaches %4/%5")
+    out += QStringLiteral("; %1x%2 at %6,%7 on %8x%9 at %10,%11 %3; pad reaches %4/%5")
                .arg(win.width())
                .arg(win.height())
                .arg(fits ? QStringLiteral("fits") : QStringLiteral("DOES NOT FIT"))
                .arg(reached)
-               .arg(total);
+               .arg(total)
+               .arg(win.x())
+               .arg(win.y())
+               .arg(screen.width())
+               .arg(screen.height())
+               .arg(screen.x())
+               .arg(screen.y());
     if (!missed.isEmpty()) {
-        out += QStringLiteral(" (MISSES ") + missed.mid(0, 6).join(QStringLiteral(", ")) +
-               (missed.size() > 6 ? QStringLiteral(", ...") : QString()) + QLatin1Char(')');
+        out += QStringLiteral(" (MISSES ") + missed.mid(0, 10).join(QStringLiteral(", ")) +
+               (missed.size() > 10 ? QStringLiteral(", ...") : QString()) + QLatin1Char(')');
     }
     return out;
 }
@@ -125,7 +132,7 @@ QString Describe(QWidget* w, QMainWindow* main, bool vr) {
 void CheckPages(QWidget* window) {
     for (const SweepPage& p : SweepPages(window, QStringLiteral("Settings"),
                                          QStringLiteral("settingsCategory"))) {
-        VR_LOG_INFO("xr test: sweep page %s", p.Describe().toUtf8().constData());
+        VR_LOG_INFO("%s", p.Describe().toUtf8().constData());
     }
 }
 } // namespace

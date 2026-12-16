@@ -590,6 +590,17 @@ void RunScript(const QString& path)
 					PSXR::VR::UI::Scope::PerGame, key);
 				Console.WriteLn("PSXR script: 3D Depth %s for %s", arg.toUtf8().constData(), key.c_str());
 			}
+			else if (action == QLatin1String("activate"))
+			{
+				// The window that opened last gets the keyboard, as a window manager gives it (the
+				// test X server has none).
+				for (QWidget* w : QApplication::topLevelWidgets())
+					if (w->isVisible() && w->isWindow() && !w->inherits("MainWindow") && w->inherits(arg.toUtf8().constData()))
+					{
+						w->activateWindow();
+						w->raise();
+					}
+			}
 			else if (action == QLatin1String("closewindows"))
 			{
 				for (QWidget* w : QApplication::topLevelWidgets())
