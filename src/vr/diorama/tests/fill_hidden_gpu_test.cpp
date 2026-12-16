@@ -6,8 +6,8 @@
 // (the desktop's GPU, or lavapipe); none: skipped (exit 0, says so).
 //
 // The stacks are as a game leaves them: random runs of opaque pixels per layer, each layer empty
-// where a nearer one is opaque, a HUD and a sprite layer (never filled), the core's depths 0 back
-// .. 1 front.
+// where a nearer one is opaque, a HUD (never filled) and a sprite layer (filled only where nothing
+// behind it is: PSXR's, FillSprites below), the core's depths 0 back .. 1 front.
 
 // The loader's own functions here (vr/xr_includes.h asks for none): first.
 #include <vulkan/vulkan.h>
@@ -216,6 +216,48 @@ Stack MakeStack(std::mt19937& rng, uint32_t w, uint32_t h) {
     return s;
 }
 
+// PSXR's own rule on top: an empty, covered pixel of a sprite layer takes the layer's nearest colour
+// where no layer behind has one within reach. Returns how many it filled.
+std::size_t FillSprites(const Stack& st, Common::Diorama::OwnedStack& cpu) {
+    const int reach = static_cast<int>(Diorama::LayerIntake::kFillReach);
+    const auto opaque = [](uint32_t c) { return (c >> 24) >= 0x80; };
+    const auto nearest = [&](uint32_t layer, uint32_t x, uint32_t y) -> uint32_t {
+        for (int d = 0; d <= reach; d++) {
+            for (const int at : {static_cast<int>(x) - d, static_cast<int>(x) + d}) {
+                if (at >= 0 && at < static_cast<int>(st.w)) {
+                    const uint32_t c = st.layers[layer][std::size_t{y} * st.w + at];
+                    if (opaque(c)) {
+                        return c;
+                    }
+                }
+            }
+        }
+        return 0;
+    };
+    std::size_t filled = 0;
+    for (uint32_t i = 0; i < st.count; i++) {
+        for (uint32_t y = 0; y < st.h && st.sprite[i] && !st.hud[i]; y++) {
+            for (uint32_t x = 0; x < st.w; x++) {
+                const std::size_t p = std::size_t{y} * st.w + x;
+                if ((st.layers[i][p] >> 24) != 0) {
+                    continue;
+                }
+                bool covered = false, behind = false;
+                for (uint32_t j = 0; j < st.count; j++) {
+                    covered |= st.depths[j] > st.depths[i] && opaque(st.layers[j][p]);
+                    behind |= st.depths[j] < st.depths[i] && !st.hud[j] && nearest(j, x, y) != 0;
+                }
+                const uint32_t c = covered && !behind ? nearest(i, x, y) : 0;
+                if (c != 0) {
+                    cpu.layers[i].pixels[p] = c | 0xFF000000u;
+                    filled++;
+                }
+            }
+        }
+    }
+    return filled;
+}
+
 bool Compare(const Device& d, Diorama::LayerIntake& intake, const Stack& st, uint64_t serial,
              VkImage src, VkImageView /*unused*/) {
     // The CPU reference: Azahar's FillHidden on the same pixels (its depth: 0 at the screen).
@@ -230,6 +272,7 @@ bool Compare(const Device& d, Diorama::LayerIntake& intake, const Stack& st, uin
         cpu.layers[i].is_sprite = st.sprite[i];
     }
     Common::Diorama::Mailbox::FillHidden(cpu);
+    const std::size_t sprite_filled = FillSprites(st, cpu);
 
     CoreLayers in;
     in.image = src;
@@ -284,6 +327,7 @@ bool Compare(const Device& d, Diorama::LayerIntake& intake, const Stack& st, uin
                 st.count, filled, diffs);
     CHECK(diffs == 0);
     CHECK(filled > 0);
+    CHECK(sprite_filled > 0);
     return diffs == 0;
 }
 
