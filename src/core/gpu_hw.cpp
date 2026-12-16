@@ -4109,7 +4109,9 @@ void GPU_HW::OnBufferSwapped()
 
   // PSXR layers: the game flipped, its frame is done.
   m_psxr_vblanks_since_swap = 0;
-  PSXRLayersEndFrame();
+  if (!m_psxr_frame_early) // else it ended when the next one began (PSXRLayersBuffer)
+    PSXRLayersEndFrame();
+  m_psxr_frame_in_back = m_psxr_frame_in_shown = m_psxr_frame_early = false; // the buffers changed places
 }
 
 void GPU_HW::DownsampleFramebuffer()
@@ -4995,12 +4997,37 @@ void GPU_HW::PSXRLayersEndFrame()
   m_psxr_buckets->BeginFrame(std::max<s32>(m_crtc_state.display_vram_width, 1),
                              std::max<s32>(m_crtc_state.display_vram_height, 1));
   m_psxr_layer_draws = 0;
+  m_psxr_frame_in_back = m_psxr_frame_in_shown = m_psxr_frame_early = false;
+}
+
+void GPU_HW::PSXRLayersBuffer(const GSVector4i vram_rect)
+{
+  // Many games clear the buffer of their next frame right before the flip. Counted as this frame's last draw, that
+  // clear was the nearest plane instead of the backdrop. Until the flip the next frame's buffer is the shown one, so
+  // a screen-sized draw there, in a frame drawn into the other buffer, is where the next frame begins.
+  const s32 left = static_cast<s32>(m_crtc_state.display_vram_left);
+  const s32 top = static_cast<s32>(m_crtc_state.display_vram_top);
+  const s32 width = std::max<s32>(m_crtc_state.display_vram_width, 1);
+  const s32 height = std::max<s32>(m_crtc_state.display_vram_height, 1);
+  if (vram_rect.width() * 4 < width * 3 || vram_rect.height() * 4 < height * 3)
+    return;
+  const GSVector4i both = vram_rect.rintersect(GSVector4i(left, top, left + width, top + height));
+  const bool shown = !both.rempty() && both.width() * 2 > width && both.height() * 2 > height;
+  if (shown && m_psxr_frame_in_back && !m_psxr_frame_in_shown && !m_psxr_frame_early)
+  {
+    PSXRLayersEndFrame();
+    m_psxr_frame_early = true;
+  }
+  (shown ? m_psxr_frame_in_shown : m_psxr_frame_in_back) = true;
 }
 
 u32 GPU_HW::PSXRLayerDraw(PSXRLayerKind kind, bool textured, bool semi_transparent, bool perspective, GSVector4i rect)
 {
   // One draw for the buckets: its rectangle in the drawing area (fills and uploads: their own), whether that area
   // is shown at all, and its texture page and CLUT. Returns the group in the colour's alpha byte.
+  if (kind != PSXRLayerKind::Upload)
+    PSXRLayersBuffer(kind == PSXRLayerKind::Fill ? rect : m_clamped_drawing_area);
+
   LayerBuckets::Draw d;
   d.index = m_psxr_layer_draws++;
   d.kind = static_cast<LayerBuckets::Kind>(kind);

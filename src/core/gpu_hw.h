@@ -297,6 +297,7 @@ private:
   void PSXRLayerCopy(u32 src_x, u32 src_y, u32 dst_x, u32 dst_y, u32 width, u32 height);
   void PSXRTagBatch(u32 index_count, u32 base_index, u32 base_vertex);
   void PSXRLayersEndFrame();
+  void PSXRLayersBuffer(const GSVector4i vram_rect);
   GPUPipeline* PSXRTagPipeline(u8 texture_mode, bool interlacing, bool check_mask, bool depth_test);
 
   void DownsampleFramebuffer();
@@ -456,6 +457,9 @@ private:
   std::unique_ptr<LayerBuckets::Buckets> m_psxr_buckets;
   bool m_psxr_layers_on = false;     // tagging this frame
   u32 m_psxr_layer_draws = 0;        // draws handed to the buckets this frame
+  bool m_psxr_frame_in_back = false;  // this frame has drawn into a buffer that isn't shown
+  bool m_psxr_frame_in_shown = false; // ... into the shown one
+  bool m_psxr_frame_early = false;    // this frame began before the flip that ends the last one
   u32 m_psxr_vblanks_since_swap = 0; // a game that never flips: a frame a v-blank
   PSXRStereo::LayerStack m_psxr_layer_stats;
 
