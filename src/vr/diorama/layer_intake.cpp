@@ -395,8 +395,9 @@ bool LayerIntake::Submit(const CoreLayers& in) {
     for (uint32_t i = 0; i < count; i++) {
         const CoreLayers::Layer& l = in.layers[i];
         push.depth[i] = 1.0f - std::clamp(l.depth_norm, 0.0f, 1.0f); // Azahar's: 0 at the screen
-        if (!l.hud && !l.sprite) {
-            fill_bits |= 1u << i; // Azahar's FillHidden skips HUD and sprite layers
+        if (!l.hud) {
+            // Azahar's FillHidden skips HUD and sprite layers; a sprite one is the shader's last resort
+            fill_bits |= (l.sprite ? 0x101u : 1u) << i;
         }
     }
     push.info[0] = count;

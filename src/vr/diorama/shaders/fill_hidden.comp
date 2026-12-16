@@ -5,8 +5,9 @@
 // hands its layers over as a GPU image (RETRO_ENVIRONMENT_PSXR_SET_LAYERS), so the copy into the
 // host's own array and the fill are one pass: each layer, where it is empty (alpha 0) and a nearer
 // layer covers it, takes the colour of its own nearest opaque pixel on the row, at most `reach`
-// away (Azahar's kFillReach, 12), the left one on a tie, opaque. HUD and sprite layers are copied
-// as they are. Opaque is alpha >= 0x80, as Azahar's.
+// away (Azahar's kFillReach, 12), the left one on a tie, opaque. HUD layers are copied as they are;
+// so are sprite layers (Azahar's rule), except where no layer behind has a colour either. Opaque is
+// alpha >= 0x80, as Azahar's.
 //
 // Also writes each layer's alpha, one byte per pixel at every `step`th pixel and row, into `mask`
 // (zeroed before): the small CPU copy the By Role router and Extruded's walls read.
@@ -25,7 +26,7 @@ layout(set = 0, binding = 2, std430) buffer Mask {
 
 layout(push_constant) uniform PC {
     vec4 depth[2];   // each layer's depth_norm, Azahar's way (0 at the screen, 1 farthest)
-    uvec4 info;      // x: count, y: layers to fill (bits), z: bit 0 encode, bit 1 fill on, w: reach
+    uvec4 info;      // x: count, y: layers to fill (bits 0-7), of them sprites (8-15), z: bit 0 encode, bit 1 fill on, w: reach
     uvec4 mask_info; // x: mask width, y: mask height, z: step, w: words per mask layer
 } pc;
 
@@ -44,6 +45,25 @@ vec3 ToSrgb(vec3 c) {
     return mix(hi, lo, lessThanEqual(c, vec3(0.0031308)));
 }
 
+// The layer's nearest opaque pixel on the row, itself first, at most `reach` away; the left one on a tie.
+bool Nearest(ivec2 p, int layer, int width, out vec4 c) {
+    for (int d = 0; d <= int(pc.info.w); d++) {
+        if (p.x - d >= 0) {
+            c = texelFetch(src, ivec3(p.x - d, p.y, layer), 0);
+            if (Opaque(c)) {
+                return true;
+            }
+        }
+        if (p.x + d < width) {
+            c = texelFetch(src, ivec3(p.x + d, p.y, layer), 0);
+            if (Opaque(c)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 void main() {
     const ivec3 size = textureSize(src, 0);
     const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
@@ -58,24 +78,18 @@ void main() {
         for (uint j = 0u; j < pc.info.x && !covered; j++) {
             covered = j != i && DepthOf(j) < DepthOf(i) && Opaque(texelFetch(src, ivec3(p, int(j)), 0));
         }
-        if (covered) {
-            const int reach = int(pc.info.w);
-            for (int d = 1; d <= reach; d++) {
-                if (p.x - d >= 0) {
-                    vec4 l = texelFetch(src, ivec3(p.x - d, p.y, int(i)), 0);
-                    if (Opaque(l)) {
-                        c = vec4(l.rgb, 1.0);
-                        break;
-                    }
-                }
-                if (p.x + d < size.x) {
-                    vec4 r = texelFetch(src, ivec3(p.x + d, p.y, int(i)), 0);
-                    if (Opaque(r)) {
-                        c = vec4(r.rgb, 1.0);
-                        break;
-                    }
-                }
+        // A sprite layer only where every layer behind it stays empty: the scenery a PS1 game draws in
+        // sprites, not a character's outline drawn twice.
+        if (covered && (pc.info.y & (0x100u << i)) != 0u) {
+            for (uint j = 0u; j < pc.info.x && covered; j++) {
+                vec4 behind;
+                covered = !(j != i && DepthOf(j) > DepthOf(i) && (pc.info.y & (1u << j)) != 0u &&
+                            Nearest(p, int(j), size.x, behind));
             }
+        }
+        vec4 own;
+        if (covered && Nearest(p, int(i), size.x, own)) {
+            c = vec4(own.rgb, 1.0);
         }
     }
     if ((pc.info.z & 1u) != 0u) {
