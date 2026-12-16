@@ -8,6 +8,7 @@
 // through MenuPanel's own Click (the beam's release), and only that key.
 
 #include <cstdio>
+#include <cstdlib>
 #include <regex>
 #include <set>
 #include <string>
@@ -249,6 +250,21 @@ int main() {
                 CHECK(drawn("Per-Game Value"));
                 CHECK(drawn(Menu::ExplainLock(Menu::Lock::GameValue)));
                 store.Erase(PerGameKey(Keys::kThreeDDepth, host.game));
+            }
+            if (playing) {
+                // The desktop's Switch to Flat button (PsxrVrHost always has the hook).
+                SM::HostState flat_host = host;
+                flat_host.can_flat = true;
+                Menu::MenuModel f;
+                SM::BuildModel(store, flat_host, 1, &f);
+                const Seen with_flat = LookEverywhere(f);
+                CHECK(with_flat.ids.count(Id::SwitchToFlat));
+                seen.texts.insert(with_flat.texts.begin(), with_flat.texts.end());
+            }
+            if (std::getenv("SHARED_MENU_TEXTS") && playing && console == UI::Console::PSP) {
+                for (const std::string& t : seen.texts) {
+                    std::printf("text: %s\n", t.c_str());
+                }
             }
             for (const std::string& t : seen.texts) {
                 if (std::regex_search(t, kBanned)) {
