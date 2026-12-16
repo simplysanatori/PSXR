@@ -6,6 +6,8 @@
 #include "vr_calls.h"
 
 #include "vr/foveation/foveation_state.h" // PSXR foveation
+#include "vr/mods/mods_bus.h"        // PSXR next-memory: the preload stop's toast
+#include "vr/mods/preload_budget.h"  // PSXR next-memory
 
 #include <algorithm>
 #include <cmath>
@@ -139,6 +141,33 @@ bool VrEnvironment(VrSide& v, unsigned cmd, void* data, unsigned frame, VR::Runt
         Log("frame %u: the core sets %s = %s", frame, var->key, var->value);
       old = var->value;
       *result = true;
+      return true;
+    }
+
+    case RETRO_ENVIRONMENT_PSXR_PRELOAD_CHECK:
+    {
+      // PSXR next-memory: Azahar's preload stop for a core's own preload (the PS1 core): the room the
+      // system and the scope still have (preload_budget.h ShouldStop, the Preload question's reserve)
+      namespace PB = PSXR::VR::Mods::PreloadBudget;
+      auto* c = static_cast<retro_psxr_preload_check*>(data);
+      *result = true;
+      if (!c)
+        return true;
+      if (c->stopped)
+      {
+        Log("frame %u: the core's texture preload stopped at %u of %u textures (%llu MiB): told the player \"%s\"",
+            frame, c->loaded, c->total, static_cast<unsigned long long>(c->bytes >> 20), PB::kStoppedToast);
+        PSXR::VR::Mods::TheBus().Toast(PB::kStoppedToast, true);
+        return true;
+      }
+      const PB::Room room = PB::ReadRoom();
+      c->stop = PB::ShouldStop(room, PB::ReserveFromEnv());
+      if (c->stop)
+        Log("frame %u: memory low during the core's texture preload (%u of %u, %llu MiB; cgroup %llu of %llu MiB used, "
+            "MemAvailable %lld MiB): stop",
+            frame, c->loaded, c->total, static_cast<unsigned long long>(c->bytes >> 20),
+            static_cast<unsigned long long>(room.cgroup_used >> 20),
+            static_cast<unsigned long long>(room.cgroup_limit >> 20), static_cast<long long>(room.available >> 20));
       return true;
     }
 

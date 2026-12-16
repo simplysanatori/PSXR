@@ -24,6 +24,9 @@
 #include "VMManager.h"
 
 #include <atomic>
+#ifdef __GLIBC__
+#include <malloc.h> // PSXR next-memory: malloc_trim
+#endif
 #include <cinttypes>
 #include <chrono>
 #include <condition_variable>
@@ -801,7 +804,14 @@ void GSTextureReplacements::UpdateConfig(Pcsx2Config::GSOptions& old_config)
 	if (GSConfig.LoadTextureReplacements && !old_config.LoadTextureReplacements)
 		ReloadReplacementMap();
 	else if (!GSConfig.LoadTextureReplacements && old_config.LoadTextureReplacements)
+	{
 		ClearReplacementTextures();
+#ifdef __GLIBC__
+		// PSXR next-memory: as Azahar VR's CustomTexManager::Unload: large frees stay in the heap
+		// otherwise (Turn Off Custom Textures must give the memory back)
+		malloc_trim(0);
+#endif
+	}
 
 	if (!GSConfig.DumpReplaceableTextures && old_config.DumpReplaceableTextures)
 		ClearDumpedTextureList();
@@ -1105,8 +1115,9 @@ void GSTextureReplacements::QueueAsyncReplacementTextureLoad(const TextureName& 
 			return;
 		s_precache_since_check = 0;
 		s_precache_bytes_since_check = 0;
+		const std::function<bool()> should_stop = s_precache_should_stop; // Stop() may change it
 		lock.unlock();
-		if (s_precache_should_stop())
+		if (should_stop())
 			StopPrecache(precache);
 	}, !cache_only);
 }

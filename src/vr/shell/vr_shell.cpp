@@ -1727,6 +1727,17 @@ void VrShell::SetCore(CoreControl* core, const ShellGame& game) {
     st.core = core;
     st.game = game;
     st.paused_by_menu = false;
+    if (!core && st.mem_asking) {
+        // PSXR next-memory: the game went another way (View held, it ended): its question goes too
+        // (Azahar's dialog cleanup at game stop)
+        st.mem_asking = st.mem_opened_menu = st.mem_textures = false;
+        st.mem_textures_off = {};
+        st.mem_test_answer.clear();
+        std::scoped_lock games_lock{st.games_mutex};
+        st.notice_answer = {};
+        st.notice = {};
+        st.notice_new = true;
+    }
     if (core) {
         st.user_stop = st.playing_next = st.open_games = false;
         st.filter.SetConfig(st.PadConfigFor());
