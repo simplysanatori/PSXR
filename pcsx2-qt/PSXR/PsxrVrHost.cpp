@@ -464,8 +464,10 @@ public:
 	float m_ff_turbo = 2.0f;
 	bool FastForward() const override { return s_fast_forward; }
 	void SetFastForwardSpeed(int percent) override { s_ff_speed = std::clamp(percent, 100, 1000); }
-	// PSXR next-rows: the Stats tab. Frame Time, its peak and Slow Frames from the GS's frames
-	// (OnGsFrame); App FPS and Speed are PCSX2's own (the game's pictures, percent of full speed).
+	// PSXR next-rows: the Stats tab. App FPS, Speed, Frame Time and its peak are PCSX2's own (the
+	// game's pictures, percent of full speed, the time from one vsync to the next as Azahar's is
+	// from one vblank to the next); Slow Frames are the game's pictures later than 125% of its own
+	// picture time (OnGsFrame).
 	VR::GameSecond LastSecond() const override
 	{
 		VR::GameSecond g = meter.Last();
@@ -473,6 +475,8 @@ public:
 		{
 			g.fps = PerformanceMetrics::GetInternalFPS();
 			g.speed = PerformanceMetrics::GetSpeed() / 100.0;
+			g.frame_ms = PerformanceMetrics::GetAverageFrameTime();
+			g.frame_peak_ms = PerformanceMetrics::GetMaximumFrameTime();
 		}
 		return g;
 	}
@@ -526,7 +530,11 @@ void OnGsFrame(const VKLibretro::Frame& f, void*)
 	c.color.height = f.height;
 	c.aspect = f.height ? static_cast<float>(f.width) / static_cast<float>(f.height) : 4.0f / 3.0f; // the canvas, 1:1
 	c.picture = ++s_picture;
-	s_core.meter.Frame(true, VMManager::GetFrameRate()); // PSXR next-rows: Stats
+	{ // PSXR next-rows: Stats. The game's picture rate: the vsync rate over a whole number of vsyncs.
+		const float vsync = VMManager::GetFrameRate(), fps = PerformanceMetrics::GetInternalFPS();
+		const float per = fps > 1.0f ? std::max(1.0f, std::round(vsync / fps)) : 1.0f;
+		s_core.meter.Frame(true, vsync / per);
+	}
 	{
 		std::lock_guard lock(s_env_mutex);
 		PSXR::Libretro::BuildVrFrame(s_side, f.width, f.height, c.aspect, xr, &c);
