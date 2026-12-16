@@ -1,0 +1,361 @@
+// SPDX-FileCopyrightText: 2026 PSXR contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "vr/shared_menu/menu_mods.h"
+
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
+
+#include "frame_xr/menu/mods_tab.h"
+#include "vr/log.h"
+#include "vr/mods/mods_bus.h"
+#include "vr/shared_menu/menu_rows.h"
+
+namespace PSXR::VR::SharedMenu {
+
+namespace {
+
+using Menu::Id;
+using Menu::Target;
+namespace Mods = VR::Mods;
+using Mods::Command;
+
+// MenuPanel's own members for the tab (one menu a process).
+long long g_catalog_ask_ms = -1;
+long long g_textures_told_ms = -1;
+int g_turned_off_seen = 0;
+std::map<std::string, bool> g_cheats_other_open;                     ///< per game, this run
+std::map<std::string, std::set<std::string>> g_cheats_toggled_groups; ///< per game, this run
+std::string g_game_seen;
+Mods::TabCaps g_caps; ///< the service's, as FillMods read them
+
+void Ask(Command c, std::string text = {}, int value = 0) {
+    VR_LOG_INFO("menu: mods: %s%s%s", Mods::CommandName(c), text.empty() ? "" : " ",
+                text.c_str());
+    Mods::TheBus().Send({c, std::move(text), value});
+}
+
+int Spin(long long now_ms) {
+    return static_cast<int>(now_ms / 66); // 15 steps a second (Azahar's)
+}
+
+} // namespace
+
+// MenuPanel::BuildModel, the Mods tab's part (menu_panel.cpp 1244-1700): the Qt side's model
+// (here the service's) and the rings that turn while something runs.
+void FillMods(Menu::MenuModel& m, Menu::MenuView& view, int64_t now_ms) {
+    Mods::TabCaps caps;
+    Mods::TheBus().Read(&m.mods, &caps);
+    g_caps = caps;
+    // The tab and its segments: what the service says the running game has (Capabilities).
+    m.core.has_alt_cheats = caps.game;
+    m.core.has_mods = caps.game && caps.mods;
+    m.core.has_texture_packs = caps.game && caps.textures;
+    ShowTab(m.core, Menu::Tab::Mods, caps.game);
+    // Download Cheats: PS1 and PSP have libretro-database's (cheats_tab.cpp can_download).
+    if (!caps.cheats_download) {
+        m.core.has_alt_cheats = false;
+    }
+    // Another game: the Cheats list's open sections are that game's (kept per game this run).
+    if (m.game_title != g_game_seen) {
+        g_game_seen = m.game_title;
+        view.cheats_other_open = g_cheats_other_open[m.game_title];
+        view.cheats_toggled_groups = g_cheats_toggled_groups[m.game_title];
+        view.mods_page = Menu::ModsPage::Loaded;
+        view.textures_page = Menu::TexturesPage::Packs;
+        view.confirm = {};
+        view.open_link.clear();
+    }
+    if (m.mods.cheats.download == Menu::DownloadState::Downloading &&
+        view.tab == Menu::Tab::Mods && view.mods_segment == Menu::ModsSegment::Cheats) {
+        m.mods.cheats.spin = Spin(now_ms);
+    }
+    // AzaharFrame compat: the "Turned Off" snackbar shows the Mods segment once per notice.
+    if (m.mods.mods.turned_off_serial != g_turned_off_seen) {
+        g_turned_off_seen = m.mods.mods.turned_off_serial;
+        if (!m.mods.mods.turned_off.empty()) {
+            view.tab = Menu::Tab::Mods;
+            view.mods_segment = Menu::ModsSegment::Mods;
+            view.mods_page = Menu::ModsPage::Loaded;
+            view.page = Menu::Page::Tabs;
+        }
+    }
+    // AzaharFrame jsoncrash: Install Mods asks again until something answers.
+    {
+        const bool shown = view.tab == Menu::Tab::Mods &&
+                           view.mods_segment == Menu::ModsSegment::Mods &&
+                           view.mods_page == Menu::ModsPage::Install;
+        if (!shown) {
+            g_catalog_ask_ms = -1;
+        } else if (Menu::ShouldAskCatalog(m.mods.mods.catalog, shown, now_ms, g_catalog_ask_ms)) {
+            g_catalog_ask_ms = now_ms;
+            Ask(Command::LoadModCatalog);
+        }
+    }
+    {
+        const bool shown =
+            view.tab == Menu::Tab::Mods && view.mods_segment == Menu::ModsSegment::Textures;
+        if (!shown) {
+            g_textures_told_ms = -1;
+        } else if (Menu::ShouldTellTextures(m.mods.textures.shown, now_ms, g_textures_told_ms)) {
+            g_textures_told_ms = now_ms;
+            Ask(Command::TexturesShown);
+        }
+    }
+    bool spinning = m.mods.mods.catalog == Menu::CatalogState::Loading ||
+                    (m.mods.mods.catalog != Menu::CatalogState::Ready &&
+                     m.mods.mods.catalog != Menu::CatalogState::Failed &&
+                     view.mods_page == Menu::ModsPage::Install);
+    for (const auto& o : m.mods.mods.available) {
+        spinning |= o.state == Menu::OfferState::Installing;
+    }
+    if (spinning && view.tab == Menu::Tab::Mods && view.mods_segment == Menu::ModsSegment::Mods) {
+        m.mods.mods.spin = Spin(now_ms);
+    }
+    if (m.mods.textures.downloading && view.tab == Menu::Tab::Mods &&
+        view.mods_segment == Menu::ModsSegment::Textures &&
+        view.textures_page == Menu::TexturesPage::Download) {
+        m.mods.textures.spin = Spin(now_ms);
+    }
+}
+
+// MenuPanel::Click, the Mods tab's cases (menu_panel.cpp 3295-3710).
+bool ModsClick(Target t, const Menu::MenuModel& model, Menu::MenuView& view,
+               std::vector<Event>* events) {
+    const auto mods_scroll = [&view] {
+        view.scroll[static_cast<std::size_t>(Menu::Tab::Mods)] = 0.0f;
+    };
+    switch (t.id) {
+    case Id::ModsSegment:
+        // AzaharFrame kiufix: the index is the segment's value (ModsSegmentsShown)
+        if (t.index >= 0 && t.index <= static_cast<int>(Menu::ModsSegment::PokeDaisy) &&
+            Menu::ShownSegment(model.mods, static_cast<Menu::ModsSegment>(t.index)) ==
+                static_cast<Menu::ModsSegment>(t.index) &&
+            static_cast<Menu::ModsSegment>(t.index) != view.mods_segment) {
+            static constexpr const char* kSegmentNames[] = {"Cheats",      "Mods",
+                                                            "Textures",    "CTGP-7",
+                                                            "Angel's Aim", "PokeDaisy"};
+            VR_LOG_INFO("menu: Mods tab: %s", kSegmentNames[t.index]);
+            view.mods_segment = static_cast<Menu::ModsSegment>(t.index);
+            mods_scroll();
+        }
+        return true;
+    case Id::DownloadCheats:
+        Ask(Command::DownloadCheats);
+        return true;
+    case Id::CheatsOtherVersion: // AzaharFrame scroll: opens or closes, kept per game this session
+        view.cheats_other_open = !view.cheats_other_open;
+        g_cheats_other_open[model.game_title] = view.cheats_other_open;
+        return true;
+    case Id::CheatGroup: {
+        const auto cats = Menu::CheatCategories(model.mods.cheats);
+        if (t.index >= 0 && t.index < static_cast<int>(cats.size())) {
+            const std::string& cat = cats[static_cast<std::size_t>(t.index)];
+            if (view.cheats_toggled_groups.count(cat) > 0) {
+                view.cheats_toggled_groups.erase(cat);
+            } else {
+                view.cheats_toggled_groups.insert(cat);
+            }
+            g_cheats_toggled_groups[model.game_title] = view.cheats_toggled_groups;
+        }
+        return true;
+    }
+    case Id::Cheat:
+        if (t.index >= 0) {
+            // AzaharFrame compat: a cheat for another version asks before it turns on
+            const auto& cheats = model.mods.cheats.cheats;
+            if (t.index < static_cast<int>(cheats.size())) {
+                const auto& cheat = cheats[static_cast<std::size_t>(t.index)];
+                if (!cheat.enabled && !cheat.version_note.empty()) {
+                    view.confirm = {Id::Cheat, t.index, cheat.name};
+                    return true;
+                }
+            }
+            Ask(Command::ToggleCheat, {}, t.index);
+        }
+        return true;
+    // AzaharFrame texui: the Mods tab's Mods and Textures segments
+    case Id::CustomTextures:
+        Ask(Command::CustomTextures, {}, model.mods.textures.custom_textures ? 0 : 1);
+        return true;
+    case Id::TexturePack: // AzaharFrame texlayers: its checkbox, on or off
+        if (t.index >= 0 && t.index < static_cast<int>(model.mods.textures.packs.size())) {
+            const auto& p = model.mods.textures.packs[static_cast<std::size_t>(t.index)];
+            Ask(Command::SelectTexturePack, p.id, p.active ? 0 : 1);
+        }
+        return true;
+    case Id::PackDelete: // "Delete <name>?" first (the service asks)
+        if (t.index >= 0 && t.index < static_cast<int>(model.mods.textures.packs.size())) {
+            Ask(Command::DeletePack, model.mods.textures.packs[static_cast<std::size_t>(t.index)].id);
+        }
+        return true;
+    case Id::DownloadPacks:
+    case Id::UpdateNote: // the snackbar's Update: the player starts it there
+        view.textures_page = Menu::TexturesPage::Download;
+        mods_scroll();
+        Ask(Command::LoadPackDownloads);
+        return true;
+    case Id::TexturesBack:
+        view.textures_page = Menu::TexturesPage::Packs;
+        mods_scroll();
+        return true;
+    case Id::PackDownload:
+        if (t.index >= 0 && t.index < static_cast<int>(model.mods.textures.downloads.size())) {
+            const auto& o = model.mods.textures.downloads[static_cast<std::size_t>(t.index)];
+            if (o.mismatch || o.unscanned) { // AzaharFrame compat: "This May Not Work" first
+                view.confirm = {Id::PackDownload, t.index, o.id};
+                return true;
+            }
+            Ask(Command::DownloadPack, o.id);
+        }
+        return true;
+    case Id::PackCancel:
+        Ask(Command::CancelPackDownload);
+        return true;
+    case Id::ModCancel: // AzaharFrame integ3
+        Ask(Command::CancelModInstall);
+        return true;
+    case Id::PackLink: // "Open <host>?" first
+        if (t.index >= 0 && t.index < static_cast<int>(model.mods.textures.downloads.size())) {
+            const std::string& url =
+                model.mods.textures.downloads[static_cast<std::size_t>(t.index)].url;
+            if (!Menu::LinkText(url).empty()) {
+                view.open_link = url;
+            }
+        }
+        return true;
+    case Id::RestartGame:
+        if (g_caps.reload && !model.games.running.empty()) {
+            // a disc patch is written between two runs: the game starts again from its file
+            events->push_back({Action::PlayGame, 0, model.games.running, {}});
+        } else {
+            events->push_back({Action::Restart, 0, {}, {}});
+        }
+        return true;
+    case Id::InstallMods:
+        view.mods_page = Menu::ModsPage::Install;
+        mods_scroll();
+        Ask(Command::LoadModCatalog);
+        return true;
+    case Id::ModsBack:
+        view.mods_page = Menu::ModsPage::Loaded;
+        mods_scroll();
+        return true;
+    case Id::Mod:
+        if (t.index >= 0 && t.index < static_cast<int>(model.mods.mods.loaded.size())) {
+            const auto& row = model.mods.mods.loaded[static_cast<std::size_t>(t.index)];
+            Ask(Command::SetModActive, row.id, row.active ? 0 : 1);
+        }
+        return true;
+    case Id::ModRemove:
+        if (t.index >= 0 && t.index < static_cast<int>(model.mods.mods.loaded.size())) {
+            Ask(Command::RemoveMod, model.mods.mods.loaded[static_cast<std::size_t>(t.index)].id);
+        }
+        return true;
+    case Id::ModInstall:
+        if (t.index >= 0 && t.index < static_cast<int>(model.mods.mods.available.size())) {
+            const auto& o = model.mods.mods.available[static_cast<std::size_t>(t.index)];
+            if (o.mismatch || o.unscanned) { // AzaharFrame compat: "This May Not Work" first
+                view.confirm = {Id::ModInstall, t.index, o.id};
+                return true;
+            }
+            Ask(Command::InstallMod, o.id);
+        }
+        return true;
+    case Id::ModLink: { // "Open GitHub?" first
+        const auto& mm = model.mods.mods;
+        const bool install = view.mods_page == Menu::ModsPage::Install;
+        const std::size_t n = install ? mm.available.size() : mm.loaded.size();
+        if (t.index >= 0 && static_cast<std::size_t>(t.index) < n) {
+            const std::string& url = install ? mm.available[static_cast<std::size_t>(t.index)].url
+                                             : mm.loaded[static_cast<std::size_t>(t.index)].url;
+            if (!Menu::LinkText(url).empty()) {
+                view.open_link = url;
+            }
+        }
+        return true;
+    }
+    case Id::DialogConfirm:
+    case Id::DialogCancel: {
+        if (view.tab != Menu::Tab::Mods) {
+            return false;
+        }
+        // AzaharFrame compat: "This May Not Work": Install Anyway, Download Anyway, Turn On Anyway
+        // (the model's own question, drawn first, is answered first)
+        if (view.confirm.id != Id::None) {
+            const Menu::MenuView::Confirm c = std::exchange(view.confirm, {});
+            const bool own = (view.mods_segment == Menu::ModsSegment::Textures
+                                  ? model.mods.textures.dialog
+                                  : model.mods.mods.dialog)
+                                 .kind != Menu::ModsDialogKind::None;
+            Menu::MenuView v = view;
+            v.confirm = c;
+            if (!own && Menu::CompatConfirmDialog(model, v).kind != Menu::ModsDialogKind::None) {
+                if (t.id == Id::DialogConfirm) {
+                    const int allowed = Menu::CompatConfirmFlags(model, v);
+                    if (c.id == Id::ModInstall) {
+                        Ask(Command::InstallMod, c.key, allowed);
+                    } else if (c.id == Id::PackDownload) {
+                        Ask(Command::DownloadPack, c.key, allowed);
+                    } else if (c.id == Id::Cheat) {
+                        Ask(Command::ToggleCheat, {}, c.index);
+                    }
+                    VR_LOG_INFO("menu: %s anyway", c.key.c_str());
+                }
+                return true;
+            }
+            if (!own) {
+                return true; // the row went: nothing to answer
+            }
+            view.confirm = c; // after the model's question
+        }
+        // The segment's own dialog (the service's), else the link's (the view's).
+        const bool textures = view.mods_segment == Menu::ModsSegment::Textures;
+        const auto& dialog = textures ? model.mods.textures.dialog : model.mods.mods.dialog;
+        const bool yes = t.id == Id::DialogConfirm;
+        if (dialog.kind == Menu::ModsDialogKind::None && !view.open_link.empty()) {
+            const std::string url = std::exchange(view.open_link, {});
+            if (yes) {
+                Ask(Command::OpenUrl, url);
+            }
+        } else {
+            Ask(textures ? Command::TexturesDialog : Command::ModsDialog, {}, yes ? 1 : 0);
+        }
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+// MenuPanel::Frame's B (menu_panel.cpp 4514-4560), the Mods tab's part: its dialog (Cancel), then
+// Install Mods or Download Packs (back).
+Target ModsBack(const Menu::MenuModel& model, const Menu::MenuView& view) {
+    if (view.tab != Menu::Tab::Mods || view.open_menu != Id::None) {
+        return {};
+    }
+    const bool mods_shown = view.mods_segment == Menu::ModsSegment::Mods;
+    const bool textures_shown = view.mods_segment == Menu::ModsSegment::Textures;
+    if (Menu::CompatConfirmDialog(model, view).kind != Menu::ModsDialogKind::None) {
+        return {Id::DialogCancel}; // AzaharFrame compat: "This May Not Work"
+    }
+    if (mods_shown &&
+        (model.mods.mods.dialog.kind != Menu::ModsDialogKind::None || !view.open_link.empty())) {
+        return {Id::DialogCancel};
+    }
+    if (textures_shown && (model.mods.textures.dialog.kind != Menu::ModsDialogKind::None ||
+                           !view.open_link.empty())) {
+        return {Id::DialogCancel};
+    }
+    if (mods_shown && view.mods_page == Menu::ModsPage::Install) {
+        return {Id::ModsBack};
+    }
+    if (textures_shown && view.textures_page == Menu::TexturesPage::Download) {
+        return {Id::TexturesBack};
+    }
+    return {};
+}
+
+} // namespace PSXR::VR::SharedMenu

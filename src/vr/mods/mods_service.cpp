@@ -1,0 +1,1429 @@
+// SPDX-FileCopyrightText: 2026 PSXR contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "vr/mods/mods_service.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdlib>
+#include <filesystem>
+#include <map>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <thread>
+
+#include <rapidjson/document.h>
+#include <rapidjson/prettywriter.h>
+#include <rapidjson/stringbuffer.h>
+
+#include "frame_xr/menu/mods_tab.h"
+#include "vr/libretro/libretro_frontend.h"
+#include "vr/log.h"
+#include "vr/mods/cheat_db.h"
+#include "vr/mods/disc_patch.h"
+#include "vr/mods/http.h"
+#include "vr/mods/mods_bus.h"
+#include "vr/mods/mods_util.h"
+#include "vr/mods/textures.h"
+
+namespace PSXR::VR::Mods {
+
+namespace fs = std::filesystem;
+namespace Menu = FrameXr::Menu;
+
+namespace {
+
+// ---- Where things come from ----------------------------------------------------------------
+
+/// The catalogue's branch the app reads (the owner's repo; AGENTS.md "publishing").
+constexpr const char* kCatalogRef = "main";
+constexpr const char* kLibretroPrefix = "https://raw.githubusercontent.com/libretro/libretro-database/";
+
+std::string Env(const char* name) {
+    const char* v = std::getenv(name);
+    return v ? v : "";
+}
+
+/// A file of the catalogue or libretro-database read from a folder (tests: no download), or "".
+std::string LocalFor(const std::string& url) {
+    const std::string fixes =
+        "https://raw.githubusercontent.com/" + std::string(Catalog::kRepo) + "/";
+    if (url.rfind(fixes, 0) == 0) {
+        const std::string dir = Env("PSXR_MODS_CATALOG");
+        const std::size_t slash = url.find('/', fixes.size()); // after the ref
+        if (!dir.empty() && slash != std::string::npos) {
+            return dir + url.substr(slash);
+        }
+    }
+    if (url.rfind(kLibretroPrefix, 0) == 0) {
+        const std::string dir = Env("PSXR_MODS_LIBRETRO_DB");
+        const std::size_t slash = url.find('/', std::string(kLibretroPrefix).size());
+        if (!dir.empty() && slash != std::string::npos) {
+            std::string rest = url.substr(slash);
+            // "%20" and the like: the files' own names
+            std::string plain;
+            for (std::size_t i = 0; i < rest.size(); i++) {
+                if (rest[i] == '%' && i + 2 < rest.size()) {
+                    plain += static_cast<char>(std::stoi(rest.substr(i + 1, 2), nullptr, 16));
+                    i += 2;
+                } else {
+                    plain += rest[i];
+                }
+            }
+            return dir + plain;
+        }
+    }
+    return {};
+}
+
+CheatDb::Fetched Fetch(const std::string& url, std::size_t max_bytes) {
+    CheatDb::Fetched out;
+    if (const std::string local = LocalFor(url); !local.empty()) {
+        const auto data = ReadFile(local, max_bytes + 1);
+        if (!data) {
+            out.status = 404;
+            out.error = "Not Found";
+        } else if (data->size() > max_bytes) {
+            out.error = "Reply too large";
+        } else {
+            out.status = 200;
+            out.body = *data;
+        }
+        VR_LOG_INFO("mods: %s from %s (%s)", url.c_str(), local.c_str(),
+                    out.status == 200 ? "read" : "missing");
+        return out;
+    }
+    Http::Request r;
+    r.url = url;
+    r.max_bytes = max_bytes;
+    const Http::Reply reply = Http::Get(r);
+    out.status = reply.status;
+    out.body = reply.body;
+    out.error = reply.error;
+    if (out.error.empty() && reply.status != 200) {
+        out.error = reply.status == 404 ? "Not Found" : "HTTP " + std::to_string(reply.status);
+    }
+    VR_LOG_INFO("mods: GET %s: %d %s", url.c_str(), reply.status, out.error.c_str());
+    return out;
+}
+
+// ---- A game's state (games/<key>.json) -------------------------------------------------------
+
+struct Installed {
+    bool active = true;
+    std::string patch;   ///< disc_patch: the downloaded patch file
+    bool applied = false; ///< disc_patch: the image is patched
+    std::string pending; ///< disc_patch: "apply", "remove", "delete" at the next start
+    std::string failed;  ///< disc_patch: why the last try failed
+};
+
+struct GameState {
+    std::vector<CheatDb::Cheat> downloaded;
+    std::set<std::string> cheats_on; ///< "c:<catalogue id>", "d:<name>"
+    std::map<std::string, Installed> mods;
+    int custom_textures = -1;
+};
+
+std::string StatePath(const std::string& data_dir, const std::string& key) {
+    std::string name;
+    for (const char c : key) {
+        name += (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.' ||
+                 c == ' ' || c == '(' || c == ')')
+                    ? c
+                    : '_';
+    }
+    return data_dir + "/games/" + name + ".json";
+}
+
+GameState LoadState(const std::string& path) {
+    GameState s;
+    const auto text = ReadFile(path, 8u << 20);
+    if (!text) {
+        return s;
+    }
+    rapidjson::Document d;
+    if (d.Parse(text->data(), text->size()).HasParseError() || !d.IsObject()) {
+        VR_LOG_WARNING("mods: %s is no JSON: started again", path.c_str());
+        return s;
+    }
+    const auto str = [](const rapidjson::Value& o, const char* k) {
+        return o.HasMember(k) && o[k].IsString() ? std::string(o[k].GetString()) : std::string();
+    };
+    if (d.HasMember("downloaded") && d["downloaded"].IsArray()) {
+        for (const auto& c : d["downloaded"].GetArray()) {
+            if (c.IsObject()) {
+                s.downloaded.push_back({str(c, "name"), str(c, "code"), str(c, "category")});
+            }
+        }
+    }
+    if (d.HasMember("cheats_on") && d["cheats_on"].IsArray()) {
+        for (const auto& c : d["cheats_on"].GetArray()) {
+            if (c.IsString()) {
+                s.cheats_on.insert(c.GetString());
+            }
+        }
+    }
+    if (d.HasMember("mods") && d["mods"].IsObject()) {
+        for (const auto& m : d["mods"].GetObject()) {
+            if (!m.value.IsObject()) {
+                continue;
+            }
+            Installed i;
+            i.active = !m.value.HasMember("active") || !m.value["active"].IsBool() ||
+                       m.value["active"].GetBool();
+            i.patch = str(m.value, "patch");
+            i.applied = m.value.HasMember("applied") && m.value["applied"].IsBool() &&
+                        m.value["applied"].GetBool();
+            i.pending = str(m.value, "pending");
+            i.failed = str(m.value, "failed");
+            s.mods[m.name.GetString()] = i;
+        }
+    }
+    if (d.HasMember("custom_textures") && d["custom_textures"].IsInt()) {
+        s.custom_textures = d["custom_textures"].GetInt();
+    }
+    return s;
+}
+
+bool SaveState(const std::string& path, const GameState& s) {
+    rapidjson::StringBuffer buf;
+    rapidjson::PrettyWriter<rapidjson::StringBuffer> w(buf);
+    w.StartObject();
+    w.Key("downloaded");
+    w.StartArray();
+    for (const auto& c : s.downloaded) {
+        w.StartObject();
+        w.Key("name");
+        w.String(c.name.c_str());
+        w.Key("code");
+        w.String(c.code.c_str());
+        w.Key("category");
+        w.String(c.category.c_str());
+        w.EndObject();
+    }
+    w.EndArray();
+    w.Key("cheats_on");
+    w.StartArray();
+    for (const auto& c : s.cheats_on) {
+        w.String(c.c_str());
+    }
+    w.EndArray();
+    w.Key("mods");
+    w.StartObject();
+    for (const auto& [id, i] : s.mods) {
+        w.Key(id.c_str());
+        w.StartObject();
+        w.Key("active");
+        w.Bool(i.active);
+        if (!i.patch.empty()) {
+            w.Key("patch");
+            w.String(i.patch.c_str());
+            w.Key("applied");
+            w.Bool(i.applied);
+        }
+        if (!i.pending.empty()) {
+            w.Key("pending");
+            w.String(i.pending.c_str());
+        }
+        if (!i.failed.empty()) {
+            w.Key("failed");
+            w.String(i.failed.c_str());
+        }
+        w.EndObject();
+    }
+    w.EndObject();
+    w.Key("custom_textures");
+    w.Int(s.custom_textures);
+    w.EndObject();
+    std::error_code ec;
+    fs::create_directories(fs::path(path).parent_path(), ec);
+    return WriteFileAtomic(path, std::string_view(buf.GetString(), buf.GetSize()));
+}
+
+// ---- Helpers ---------------------------------------------------------------------------------
+
+std::string ConsoleTag(const std::string& console) { // "ps1", as the catalogue writes it
+    return Lower(console);
+}
+
+std::string EmulatorOf(const std::string& console) {
+    return console == "PS2" ? "pcsx2" : console == "PSP" ? "ppsspp" : "duckstation";
+}
+
+/// "SLUS-21207" when the key is a serial (letters, a dash, digits), else "".
+std::string SerialOf(const std::string& key) {
+    const std::size_t dash = key.find('-');
+    if (dash < 3 || dash > 5 || dash + 3 > key.size()) {
+        return {};
+    }
+    for (std::size_t i = 0; i < key.size(); i++) {
+        const unsigned char c = static_cast<unsigned char>(key[i]);
+        if (i < dash ? !std::isupper(c) : i > dash && !std::isdigit(c)) {
+            return {};
+        }
+    }
+    return key;
+}
+
+/// The name without its bracketed parts, squashed (cheat_db's BareName, for the catalogue).
+std::string Bare(std::string_view s) {
+    std::string out;
+    int depth = 0;
+    for (const char c : s) {
+        if (c == '(' || c == '[') {
+            depth++;
+        } else if ((c == ')' || c == ']') && depth > 0) {
+            depth--;
+        } else if (depth == 0 && std::isalnum(static_cast<unsigned char>(c))) {
+            out += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+    }
+    return out;
+}
+
+bool CodeKindFits(Catalog::Kind kind, const std::string& console) {
+    switch (kind) {
+    case Catalog::Kind::Pnach: return console == "PS2";
+    case Catalog::Kind::Gameshark: return console == "PS1";
+    case Catalog::Kind::Cwcheat: return console == "PSP";
+    default: return false;
+    }
+}
+
+std::string JoinLines(const std::vector<std::string>& lines) {
+    std::string out;
+    for (const std::string& l : lines) {
+        if (!out.empty()) {
+            out += '\n';
+        }
+        out += l;
+    }
+    return out;
+}
+
+/// "https://github.com/..." links aren't opened by PSXR (no browser on the menu yet): no link.
+std::string NoLink(const std::string&) {
+    return {};
+}
+
+// ---- The service ---------------------------------------------------------------------------
+
+class Service {
+public:
+    void Configure(const Config& c) {
+        std::unique_lock lock{mutex};
+        config = c;
+        if (!thread.joinable()) {
+            thread = std::thread([this] { Run(); });
+            thread.detach();
+            TheBus().SetWaker([](void* self) { static_cast<Service*>(self)->Wake(); }, this);
+        }
+    }
+
+    void SetGame(const Game& g) {
+        {
+            std::unique_lock lock{mutex};
+            if (g == game) {
+                return;
+            }
+            game = g;
+            game_serial++;
+            if (!g.console.empty()) {
+                VR_LOG_INFO("mods: game %s \"%s\" (%s, serial %s, crc %s)", g.key.c_str(),
+                            g.title.c_str(), g.console.c_str(),
+                            SerialOf(g.key).empty() ? "none" : SerialOf(g.key).c_str(),
+                            g.crc.empty() ? "none" : g.crc.c_str());
+            } else {
+                VR_LOG_INFO("mods: no game");
+            }
+            if (!config.data_dir.empty() && !g.console.empty()) {
+                ApplyPendingPatches(g); // before the core opens the image
+            }
+        }
+        Wake();
+    }
+
+    Game Current() {
+        std::unique_lock lock{mutex};
+        return game;
+    }
+
+    void Wake() {
+        std::unique_lock lock{mutex};
+        woken = true;
+        cv.notify_all();
+    }
+
+    Wanted GetWanted() {
+        std::unique_lock lock{wanted_mutex};
+        return wanted;
+    }
+    uint64_t Generation() const { return wanted_generation.load(); }
+
+    void SetPs2Sink(std::function<void(const Wanted&)> sink) {
+        std::unique_lock lock{wanted_mutex};
+        ps2_sink = std::move(sink);
+    }
+
+private:
+    // ---- The thread ----
+    void Run() {
+        for (;;) {
+            Game g;
+            uint64_t serial = 0;
+            {
+                std::unique_lock lock{mutex};
+                cv.wait_for(lock, std::chrono::milliseconds(Polling() ? 250 : 2000),
+                            [this] { return woken; });
+                woken = false;
+                g = game;
+                serial = game_serial;
+            }
+            if (serial != seen_serial) {
+                seen_serial = serial;
+                StartGame(g);
+            }
+            for (Request& r : TheBus().Take()) {
+                Handle(r);
+            }
+            Poll();
+            Publish();
+        }
+    }
+
+    bool Polling() const {
+        return tex_downloading || installing.load() || cheats_state == Menu::DownloadState::Downloading;
+    }
+
+    void StartGame(const Game& g) {
+        cur = g;
+        cur_serial = SerialOf(g.key);
+        state = {};
+        state_path.clear();
+        cheats_state = Menu::DownloadState::Idle;
+        cheats_status.clear();
+        mods_dialog = {};
+        tex_dialog = {};
+        pending_pack.clear();
+        tex_shown = false;
+        offers.clear();
+        install_failed.clear();
+        install_error.clear();
+        if (g.console.empty()) {
+            PublishWanted();
+            return;
+        }
+        state_path = StatePath(config.data_dir, g.key);
+        state = LoadState(state_path);
+        LoadCatalogs(false);
+        RefreshPacks();
+        PublishWanted();
+    }
+
+    // ---- The catalogue ----
+    void LoadCatalogs(bool again) {
+        if (!again && catalog_state == Menu::CatalogState::Ready) {
+            return;
+        }
+        catalog_state = Menu::CatalogState::Loading;
+        Publish();
+        std::string error;
+        const CheatDb::Fetched m = Fetch(Catalog::Url(kCatalogRef, "catalog/mods.json"), Catalog::kMaxBytes);
+        std::optional<Catalog::Mods> parsed;
+        std::vector<std::string> warnings;
+        if (m.status == 200) {
+            parsed = Catalog::Parse(m.body, &error, &warnings);
+        } else {
+            error = m.error;
+        }
+        const std::string cache = config.data_dir + "/cache/mods.json";
+        if (parsed) {
+            std::error_code ec;
+            fs::create_directories(config.data_dir + "/cache", ec);
+            WriteFileAtomic(cache, m.body);
+        } else if (const auto cached = ReadFile(cache, Catalog::kMaxBytes)) {
+            VR_LOG_WARNING("mods: the catalogue: %s; the copy from before", error.c_str());
+            parsed = Catalog::Parse(*cached, nullptr, nullptr);
+        }
+        for (const std::string& w : warnings) {
+            VR_LOG_WARNING("mods: catalogue: %s", w.c_str());
+        }
+        if (parsed) {
+            mods_catalog = std::move(*parsed);
+            catalog_state = Menu::CatalogState::Ready;
+            VR_LOG_INFO("mods: catalogue: %zu mods (%zu skipped)", mods_catalog.mods.size(),
+                        warnings.size());
+        } else {
+            catalog_state = Menu::CatalogState::Failed;
+            VR_LOG_WARNING("mods: catalogue: %s", error.c_str());
+        }
+        const CheatDb::Fetched t =
+            Fetch(Catalog::Url(kCatalogRef, "catalog/textures.json"), Tex::kMaxCatalogBytes);
+        std::vector<std::string> tw;
+        std::string terr;
+        if (t.status == 200) {
+            if (auto tc = Tex::ParseCatalog(t.body, &terr, &tw)) {
+                VR_LOG_INFO("mods: texture packs: %zu in the catalogue", tc->packs.size());
+                downloader.SetCatalog(std::move(*tc));
+            } else {
+                VR_LOG_WARNING("mods: textures.json: %s", terr.c_str());
+            }
+        }
+    }
+
+    /// The game's entries: by serial (and the PS2's CRC); a game without a serial by its name.
+    std::vector<const Catalog::Mod*> Entries() const {
+        std::vector<const Catalog::Mod*> out;
+        const std::string tag = ConsoleTag(cur.console);
+        const std::string bare_title = Bare(cur.title);
+        const std::string bare_stem = Bare(fs::path(cur.path).stem().string());
+        for (const Catalog::Mod& m : mods_catalog.mods) {
+            if (m.console != tag) {
+                continue;
+            }
+            bool fits = false;
+            if (!cur_serial.empty()) {
+                fits = m.ServesSerial(cur_serial) && (cur.crc.empty() || m.FitsCrc(cur.crc));
+            } else {
+                const std::string bare = Bare(m.title);
+                fits = !bare.empty() && (bare == bare_title || bare == bare_stem);
+            }
+            if (fits) {
+                out.push_back(&m);
+            }
+        }
+        return out;
+    }
+
+    // ---- Cheats ----
+    struct CheatRef {
+        std::string key;  ///< cheats_on's
+        std::string name;
+        std::string code;
+        std::string category;
+        bool verified = false;
+    };
+
+    std::vector<CheatRef> Cheats() const {
+        std::vector<CheatRef> out;
+        for (const Catalog::Mod* m : Entries()) {
+            if (m->IsCheat() && CodeKindFits(m->kind, cur.console)) {
+                out.push_back({"c:" + m->id, m->name, JoinLines(m->lines), "", m->verified});
+            }
+        }
+        for (const CheatDb::Cheat& c : state.downloaded) {
+            out.push_back({"d:" + c.name, c.name, c.code, c.category, false});
+        }
+        return out;
+    }
+
+    bool CheatsDownloadable() const {
+        return cur.console == "PS1" || cur.console == "PSP";
+    }
+
+    void DownloadCheats() {
+        if (!CheatsDownloadable() || cheats_state == Menu::DownloadState::Downloading) {
+            return;
+        }
+        cheats_state = Menu::DownloadState::Downloading;
+        cheats_status.clear();
+        Publish();
+        VR_LOG_INFO("mods: downloading cheats");
+        const CheatDb::System system =
+            cur.console == "PSP" ? CheatDb::System::Psp : CheatDb::System::Ps1;
+        const CheatDb::Result r =
+            CheatDb::Download(Fetch, system, cur_serial, cur.title, fs::path(cur.path).stem().string());
+        // Azahar's Cheats::Online::StatusText, as its other cores show it
+        std::string text;
+        if (!r.error.empty()) {
+            text = "Download failed: " + r.error;
+            cheats_state = Menu::DownloadState::Failed;
+            cheats_status = Menu::FailureReason(text);
+        } else if (!r.found) {
+            text = "No cheats for this game";
+            cheats_state = Menu::DownloadState::Done;
+            cheats_status = text;
+        } else {
+            int added = 0;
+            std::set<std::string> have;
+            for (const auto& c : state.downloaded) {
+                have.insert(c.name + "\n" + c.code);
+            }
+            for (const CheatDb::Cheat& c : r.cheats) {
+                if (have.insert(c.name + "\n" + c.code).second) {
+                    state.downloaded.push_back(c);
+                    added++;
+                }
+            }
+            text = added == 0   ? "No new cheats"
+                   : added == 1 ? "1 cheat added"
+                                : std::to_string(added) + " cheats added";
+            if (r.by_name) {
+                text += " (Matched by Name)";
+            }
+            cheats_state = Menu::DownloadState::Done;
+            cheats_status = text;
+            SaveState(state_path, state);
+        }
+        VR_LOG_INFO("mods: cheats download: %s (%s, %d not valid)", text.c_str(),
+                    r.file.empty() ? "no file" : r.file.c_str(), r.skipped);
+    }
+
+    void ToggleCheat(int index) {
+        const auto list = Cheats();
+        if (index < 0 || index >= static_cast<int>(list.size())) {
+            return;
+        }
+        const CheatRef& c = list[static_cast<std::size_t>(index)];
+        const bool on = state.cheats_on.count(c.key) == 0;
+        if (on) {
+            state.cheats_on.insert(c.key);
+        } else {
+            state.cheats_on.erase(c.key);
+        }
+        VR_LOG_INFO("mods: cheat \"%s\" %s", c.name.c_str(), on ? "on" : "off");
+        SaveState(state_path, state);
+        PublishWanted();
+    }
+
+    // ---- Mods ----
+    const Catalog::Mod* ModEntry(const std::string& id) const {
+        for (const Catalog::Mod* m : Entries()) {
+            if (m->id == id && !m->IsCheat()) {
+                return m;
+            }
+        }
+        return nullptr;
+    }
+
+    /// Why the entry can't be installed here ("" it can).
+    std::string Unavailable(const Catalog::Mod& m) const {
+        switch (m.kind) {
+        case Catalog::Kind::Pnach:
+        case Catalog::Kind::Gameshark:
+        case Catalog::Kind::Cwcheat:
+            return CodeKindFits(m.kind, cur.console) ? "" : "Not Supported";
+        case Catalog::Kind::Settings: {
+            const std::string emu = EmulatorOf(cur.console);
+            for (const auto& s : m.settings) {
+                if (s.emulator == emu) {
+                    return cur.console == "PS1" ? "" : "Not Supported";
+                }
+            }
+            return "Not Supported";
+        }
+        case Catalog::Kind::DiscPatch:
+            if (m.url.empty() || m.sha256.empty()) {
+                return "Only a Browser Can Download It";
+            }
+            if (!DiscPatch::Patchable(cur.path)) {
+                return "Needs the BIN/CUE";
+            }
+            return "";
+        }
+        return "Not Supported";
+    }
+
+    void InstallMod(const std::string& id) {
+        const Catalog::Mod* m = ModEntry(id);
+        if (!m || installing || state.mods.count(id) || !Unavailable(*m).empty()) {
+            return;
+        }
+        install_failed.clear();
+        install_error.clear();
+        if (m->kind != Catalog::Kind::DiscPatch) {
+            state.mods[id] = Installed{};
+            VR_LOG_INFO("mods: installed %s", id.c_str());
+            SaveState(state_path, state);
+            PublishWanted();
+            return;
+        }
+        // A disc patch: the file, checked; then written to the image at the next start.
+        installing = true;
+        installing_id = id;
+        install_cancel = false;
+        Publish();
+        const std::string dir = config.data_dir + "/patches/" + id;
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        std::string name = fs::path(m->url).filename().string();
+        if (!SafeName(name)) {
+            name = "patch";
+        }
+        const std::string file = dir + "/" + name;
+        std::string error = DownloadChecked(m->url, file, m->size, m->sha256);
+        installing = false;
+        installing_id.clear();
+        if (!error.empty()) {
+            install_failed = id;
+            install_error = error;
+            VR_LOG_WARNING("mods: install %s failed: %s", id.c_str(), error.c_str());
+            return;
+        }
+        Installed i;
+        i.patch = file;
+        i.pending = "apply";
+        state.mods[id] = i;
+        SaveState(state_path, state);
+        VR_LOG_INFO("mods: %s downloaded: written to the game at its next start", id.c_str());
+    }
+
+    /// https only, the size and SHA-256 the catalogue says; a .part resumed. "" done.
+    std::string DownloadChecked(const std::string& url, const std::string& file, uint64_t size,
+                                const std::string& sha256) {
+        if (url.rfind("https://", 0) != 0) {
+            return "Not a Secure Link";
+        }
+        if (fs::exists(file) && FileSha256(file) == Lower(sha256)) {
+            return {};
+        }
+        const std::string part = file + ".part";
+        std::error_code ec;
+        const uint64_t have = fs::exists(part) ? fs::file_size(part, ec) : 0;
+        Http::Request r;
+        r.url = url;
+        r.file = part;
+        r.resume = have;
+        r.max_bytes = size ? size + 1 : (256u << 20);
+        r.cancel = &install_cancel;
+        const Http::Reply reply = Http::Get(r);
+        VR_LOG_INFO("mods: GET %s: %d %s (resumed at %llu)", url.c_str(), reply.status,
+                    reply.error.c_str(), static_cast<unsigned long long>(have));
+        if (reply.cancelled) {
+            return "Cancelled";
+        }
+        if (!reply.error.empty()) {
+            return reply.error;
+        }
+        if (!reply.is_file) {
+            return "HTTP " + std::to_string(reply.status);
+        }
+        if (size && fs::file_size(part, ec) != size) {
+            fs::remove(part, ec);
+            return "The download does not match the catalog checksum";
+        }
+        if (FileSha256(part) != Lower(sha256)) {
+            fs::remove(part, ec);
+            return "The download does not match the catalog checksum";
+        }
+        fs::rename(part, file, ec);
+        return ec ? "Cannot Save the File" : "";
+    }
+
+    void SetModActive(const std::string& id, bool on) {
+        auto it = state.mods.find(id);
+        const Catalog::Mod* m = ModEntry(id);
+        if (it == state.mods.end() || !m) {
+            return;
+        }
+        Installed& i = it->second;
+        i.active = on;
+        if (m->kind == Catalog::Kind::DiscPatch) {
+            i.pending = on ? (i.applied ? "" : "apply") : (i.applied ? "remove" : "");
+            i.failed.clear();
+        }
+        VR_LOG_INFO("mods: %s %s", id.c_str(), on ? "on" : "off");
+        SaveState(state_path, state);
+        PublishWanted();
+    }
+
+    void RemoveMod(const std::string& id) {
+        auto it = state.mods.find(id);
+        if (it == state.mods.end()) {
+            return;
+        }
+        Installed& i = it->second;
+        if (!i.patch.empty() && i.applied) {
+            i.pending = "delete"; // the original back at the next start, then the file goes
+            i.active = false;
+            VR_LOG_INFO("mods: %s: the original goes back at the next start", id.c_str());
+        } else {
+            std::error_code ec;
+            if (!i.patch.empty()) {
+                fs::remove_all(fs::path(i.patch).parent_path(), ec);
+            }
+            state.mods.erase(it);
+            VR_LOG_INFO("mods: removed %s", id.c_str());
+        }
+        SaveState(state_path, state);
+        PublishWanted();
+    }
+
+    /// SetGame's: the disc patches waiting for this game, written before its core opens it.
+    void ApplyPendingPatches(const Game& g) {
+        GameState s = LoadState(StatePath(config.data_dir, g.key));
+        bool changed = false;
+        for (auto it = s.mods.begin(); it != s.mods.end();) {
+            Installed& i = it->second;
+            if (i.patch.empty() || i.pending.empty()) {
+                ++it;
+                continue;
+            }
+            const std::string restore = config.data_dir + "/restore/" + it->first + ".restore";
+            std::error_code ec;
+            fs::create_directories(config.data_dir + "/restore", ec);
+            DiscPatch::Image image{g.path, {}};
+            const auto t0 = std::chrono::steady_clock::now();
+            int last = -1;
+            const DiscPatch::Progress progress = [&last](int p) {
+                if (p / 25 != last / 25) {
+                    VR_LOG_INFO("mods: disc patch %d%%", p);
+                }
+                last = p;
+            };
+            DiscPatch::Result r;
+            const std::string what = i.pending;
+            if (what == "apply") {
+                DiscPatch::Format f = DiscPatch::Detect(i.patch);
+                if (f == DiscPatch::Format::Unknown) {
+                    f = DiscPatch::FromName(i.patch);
+                }
+                r = DiscPatch::Apply(image, i.patch, f, restore, progress, nullptr);
+                if (r.status == DiscPatch::Result::Status::Ok ||
+                    r.status == DiscPatch::Result::Status::AlreadyApplied) {
+                    i.applied = true;
+                    i.failed.clear();
+                } else {
+                    i.failed = r.error.empty() ? "Not Applied" : r.error;
+                    i.active = false;
+                }
+            } else {
+                r = DiscPatch::Remove(image, restore, progress, nullptr);
+                if (r.status == DiscPatch::Result::Status::Ok) {
+                    i.applied = false;
+                    i.failed.clear();
+                } else {
+                    i.failed = r.error.empty() ? "Not Removed" : r.error;
+                }
+            }
+            const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::steady_clock::now() - t0)
+                                     .count();
+            VR_LOG_INFO("mods: disc patch %s %s on %s: status %d %s (%lld ms)", it->first.c_str(),
+                        what.c_str(), g.path.c_str(), static_cast<int>(r.status), r.error.c_str(), ms);
+            i.pending.clear();
+            changed = true;
+            if (what == "delete" && !i.applied) {
+                fs::remove_all(fs::path(i.patch).parent_path(), ec);
+                it = s.mods.erase(it);
+                continue;
+            }
+            ++it;
+        }
+        if (changed) {
+            SaveState(StatePath(config.data_dir, g.key), s);
+        }
+    }
+
+    // ---- Texture packs ----
+    std::optional<Tex::Place> PlaceOf() const {
+        const std::string& root = cur.console == "PS2"   ? config.textures_ps2
+                                  : cur.console == "PSP" ? config.textures_psp
+                                                         : config.textures_ps1;
+        if (root.empty() || cur_serial.empty()) {
+            return std::nullopt;
+        }
+        Tex::Place p;
+        p.textures_root = root;
+        p.folder = cur.console == "PSP" ? [&] {
+            std::string f = cur_serial;
+            f.erase(std::remove(f.begin(), f.end(), '-'), f.end());
+            return f;
+        }()
+                                        : cur_serial;
+        p.downloads = config.data_dir + "/downloads";
+        return p;
+    }
+
+    void RefreshPacks() {
+        packs.clear();
+        if (const auto place = PlaceOf()) {
+            packs = Tex::ListPacks(*place, downloader.GetCatalog());
+        }
+    }
+
+    void ListOffers() {
+        offers.clear();
+        if (const auto place = PlaceOf()) {
+            offers = downloader.ListFor(cur_serial, *place);
+            std::sort(offers.begin(), offers.end(), Tex::ListedBefore);
+        }
+    }
+
+    void SelectPack(const std::string& id, bool on) {
+        const auto place = PlaceOf();
+        if (!place) {
+            return;
+        }
+        for (const Tex::Pack& p : packs) {
+            if (p.id != id) {
+                continue;
+            }
+            const Tex::Result r = on ? Tex::Activate(*place, p) : Tex::Deactivate(*place);
+            VR_LOG_INFO("mods: texture pack %s %s: %s", p.name.c_str(), on ? "on" : "off",
+                        r.ok ? "done" : r.error.c_str());
+            if (r.ok && on && state.custom_textures != 1) {
+                state.custom_textures = 1; // a pack turned on turns Custom Textures on
+                SaveState(state_path, state);
+            }
+            tex_needs_restart = r.ok && cur.console == "PSP"; // PPSSPP reads it as the game starts
+        }
+        RefreshPacks();
+        PublishWanted();
+    }
+
+    void DeletePackNow(const std::string& id) {
+        const auto place = PlaceOf();
+        for (const Tex::Pack& p : packs) {
+            if (p.id == id && place) {
+                const Tex::Result r = Tex::DeletePack(*place, p);
+                VR_LOG_INFO("mods: texture pack %s deleted: %s", p.name.c_str(),
+                            r.ok ? "done" : r.error.c_str());
+            }
+        }
+        RefreshPacks();
+        ListOffers();
+    }
+
+    void StartPack(const std::string& id) {
+        const auto place = PlaceOf();
+        if (!place || tex_downloading) {
+            return;
+        }
+        if (!downloader.Start(id, cur_serial, *place)) {
+            VR_LOG_WARNING("mods: texture packs: download %s did not start", id.c_str());
+            return;
+        }
+        VR_LOG_INFO("mods: texture packs: download %s", id.c_str());
+        tex_downloading = true;
+        pack_failed.clear();
+        pack_error.clear();
+    }
+
+    void PollPack() {
+        if (!tex_downloading) {
+            return;
+        }
+        const Tex::State st = downloader.GetState();
+        if (st.Busy()) {
+            return;
+        }
+        tex_downloading = false;
+        if (st.phase == Tex::State::Phase::Done) {
+            VR_LOG_INFO("mods: texture packs: %s downloaded (%s)", st.pack_id.c_str(),
+                        st.installed.c_str());
+        } else if (st.phase == Tex::State::Phase::Failed) {
+            VR_LOG_WARNING("mods: texture packs: download %s failed: %s", st.pack_id.c_str(),
+                           st.error.c_str());
+            pack_failed = st.pack_id;
+            pack_error = st.error.empty() ? "Download Failed" : st.error;
+        } else {
+            VR_LOG_INFO("mods: texture packs: download %s cancelled", st.pack_id.c_str());
+        }
+        downloader.Acknowledge();
+        RefreshPacks();
+        ListOffers();
+    }
+
+    // ---- What the menu sent ----
+    void Handle(const Request& r) {
+        VR_LOG_INFO("mods: %s %s %d", CommandName(r.command), r.text.c_str(), r.value);
+        if (cur.console.empty()) {
+            return;
+        }
+        switch (r.command) {
+        case Command::ToggleCheat:
+            ToggleCheat(r.value);
+            break;
+        case Command::DownloadCheats:
+            DownloadCheats();
+            break;
+        case Command::LoadModCatalog:
+            LoadCatalogs(catalog_state == Menu::CatalogState::Failed);
+            break;
+        case Command::InstallMod:
+            InstallMod(r.text);
+            break;
+        case Command::CancelModInstall:
+            install_cancel = true;
+            break;
+        case Command::SetModActive:
+            SetModActive(r.text, r.value != 0);
+            break;
+        case Command::RemoveMod:
+            RemoveMod(r.text);
+            break;
+        case Command::ModsDialog:
+            mods_dialog = {};
+            break;
+        case Command::TexturesShown:
+            tex_shown = true;
+            ListOffers();
+            break;
+        case Command::LoadPackDownloads:
+            ListOffers();
+            break;
+        case Command::DownloadPack:
+            for (const Tex::PackInfo& p : offers) {
+                if (p.id != r.text) {
+                    continue;
+                }
+                if (p.size > 1000000000ull) { // Azahar's: a big one asks first
+                    pending_pack = p.id;
+                    pending_delete.clear();
+                    tex_dialog = {Menu::ModsDialogKind::BigDownload, p.name, Tex::SizeText(p.size)};
+                } else {
+                    StartPack(p.id);
+                }
+            }
+            break;
+        case Command::CancelPackDownload:
+            downloader.Cancel();
+            break;
+        case Command::DeletePack:
+            for (const Tex::Pack& p : packs) {
+                if (p.id == r.text && p.managed) {
+                    pending_delete = p.id;
+                    pending_pack.clear();
+                    tex_dialog = {Menu::ModsDialogKind::DeletePack, p.name,
+                                  Menu::DeletePackBody({})};
+                }
+            }
+            break;
+        case Command::SelectTexturePack:
+            SelectPack(r.text, r.value != 0);
+            break;
+        case Command::TexturesDialog: {
+            const std::string pack = std::exchange(pending_pack, {});
+            const std::string del = std::exchange(pending_delete, {});
+            tex_dialog = {};
+            if (r.value != 0 && !pack.empty()) {
+                StartPack(pack);
+            } else if (r.value != 0 && !del.empty()) {
+                DeletePackNow(del);
+            }
+            break;
+        }
+        case Command::CustomTextures:
+            state.custom_textures = r.value != 0 ? 1 : 0;
+            SaveState(state_path, state);
+            tex_needs_restart = cur.console == "PSP";
+            PublishWanted();
+            break;
+        case Command::OpenUrl:
+            break; // no link is shown (NoLink)
+        }
+    }
+
+    void Poll() {
+        PollPack();
+    }
+
+    // ---- The model ----
+    void Publish() {
+        Menu::ModsTabModel m;
+        TabCaps caps;
+        if (!cur.console.empty()) {
+            caps.game = true;
+            caps.cheats_download = CheatsDownloadable();
+            caps.mods = true;
+            caps.textures = PlaceOf().has_value();
+            for (const auto& [id, i] : state.mods) {
+                caps.reload |= !i.pending.empty(); // a disc patch: the game starts again from its file
+            }
+            FillCheats(m.cheats);
+            FillMods(m.mods);
+            FillTextures(m.textures);
+        }
+        TheBus().Publish(m, caps);
+    }
+
+    void FillCheats(Menu::CheatsModel& c) const {
+        for (const CheatRef& r : Cheats()) {
+            Menu::CheatItem item;
+            item.name = r.name;
+            item.source = r.verified ? Menu::CheatSource::Developer : Menu::CheatSource::User;
+            item.enabled = state.cheats_on.count(r.key) != 0;
+            item.category = r.category;
+            c.cheats.push_back(std::move(item));
+        }
+        c.download = cheats_state;
+        c.status = cheats_status;
+    }
+
+    void FillMods(Menu::ModsListModel& mm) const {
+        bool pending_patch = false;
+        for (const Catalog::Mod* m : Entries()) {
+            if (m->IsCheat()) {
+                continue;
+            }
+            const auto it = state.mods.find(m->id);
+            if (it != state.mods.end()) {
+                Menu::ModRow row;
+                row.id = m->id;
+                row.name = m->name;
+                row.author = m->author;
+                row.url = NoLink(m->author_url);
+                row.managed = true;
+                row.active = it->second.active;
+                row.verified = m->verified;
+                row.recommended = m->recommended;
+                if (!it->second.failed.empty()) {
+                    row.detail = it->second.failed;
+                }
+                pending_patch |= !it->second.pending.empty();
+                mm.loaded.push_back(std::move(row));
+            }
+            Menu::ModOffer o;
+            o.id = m->id;
+            o.name = m->name;
+            o.author = m->author;
+            o.url = NoLink(m->author_url);
+            o.recommended = m->recommended;
+            o.verified = m->verified;
+            o.notes = m->notes;
+            o.updated = Tex::UpdatedText(m->updated);
+            const std::string why = Unavailable(*m);
+            if (it != state.mods.end()) {
+                o.state = Menu::OfferState::Installed;
+            } else if (installing && installing_id == m->id) {
+                o.state = Menu::OfferState::Installing;
+                o.note = "Downloading";
+            } else if (!why.empty()) {
+                o.state = Menu::OfferState::Unavailable;
+                o.note = why;
+            } else if (install_failed == m->id) {
+                o.note = "Install Failed: " + install_error;
+                o.error = true;
+            }
+            mm.available.push_back(std::move(o));
+        }
+        // ListLoaded's order: on, then off
+        std::stable_sort(mm.loaded.begin(), mm.loaded.end(),
+                         [](const Menu::ModRow& a, const Menu::ModRow& b) { return a.active > b.active; });
+        mm.catalog = catalog_state;
+        mm.busy = installing;
+        mm.dialog = mods_dialog;
+        mm.needs_restart = pending_patch;
+    }
+
+    void FillTextures(Menu::TexturesModel& t) const {
+        for (const Tex::Pack& p : packs) {
+            Menu::TexturePackItem item;
+            item.id = p.id;
+            item.name = p.name;
+            item.active = p.active;
+            item.can_delete = p.managed;
+            for (const Tex::PackInfo& o : offers) {
+                if (o.installed && o.folder == p.path) {
+                    item.verified = o.verified;
+                    item.recommended = o.recommended;
+                    item.update = o.update;
+                    item.detail = o.author.empty() ? o.size_text : o.author + " · " + o.size_text;
+                }
+            }
+            t.packs.push_back(std::move(item));
+        }
+        t.custom_textures = state.custom_textures == 1;
+        t.needs_restart = tex_needs_restart;
+        t.downloading = tex_downloading;
+        t.dialog = tex_dialog;
+        t.shown = tex_shown;
+        const Tex::State st = downloader.GetState();
+        for (const Tex::PackInfo& p : offers) {
+            Menu::PackOffer o;
+            o.id = p.id;
+            o.name = p.name;
+            o.author = p.author;
+            o.url = NoLink(p.id);
+            o.size_text = p.size_text;
+            o.updated = Tex::UpdatedText(p.updated);
+            o.recommended = p.recommended;
+            o.verified = p.verified;
+            o.notes = p.notes;
+            if (tex_downloading && st.pack_id == p.id) {
+                o.state = Menu::PackOfferState::Downloading;
+                o.note = st.text;
+                o.percent = st.phase == Tex::State::Phase::Downloading && st.bytes_total > 0
+                                ? static_cast<int>(std::min<uint64_t>(st.bytes_done * 100 / st.bytes_total, 100))
+                            : st.phase == Tex::State::Phase::Extracting ? st.unpack_percent
+                                                                        : -1;
+                if (st.phase == Tex::State::Phase::Downloading) {
+                    o.note = Menu::ProgressSizeText(st.bytes_done, st.bytes_total);
+                }
+            } else if (p.installed && !p.update) {
+                o.state = Menu::PackOfferState::Installed;
+            } else if (p.id == pack_failed) {
+                o.state = Menu::PackOfferState::Failed;
+                o.note = pack_error;
+            } else if (p.update) {
+                o.state = Menu::PackOfferState::Update;
+            } else if (p.unavailable) {
+                o.state = Menu::PackOfferState::Failed;
+                o.note = "Only a Browser Can Download It";
+            }
+            if ((o.state == Menu::PackOfferState::Download || o.state == Menu::PackOfferState::Update) &&
+                p.partial) {
+                o.resume = Menu::ResumeText(p.partial_bytes, p.size);
+            }
+            t.downloads.push_back(std::move(o));
+        }
+    }
+
+    // ---- What reaches the game ----
+    void PublishWanted() {
+        Wanted w;
+        w.console = cur.console;
+        w.key = cur.key;
+        if (!cur.console.empty()) {
+            for (const CheatRef& c : Cheats()) {
+                if (state.cheats_on.count(c.key)) {
+                    w.codes.push_back({c.name, c.code});
+                }
+            }
+            const std::string emu = EmulatorOf(cur.console);
+            for (const Catalog::Mod* m : Entries()) {
+                const auto it = state.mods.find(m->id);
+                if (m->IsCheat() || it == state.mods.end() || !it->second.active) {
+                    continue;
+                }
+                if (CodeKindFits(m->kind, cur.console)) {
+                    w.codes.push_back({m->name, JoinLines(m->lines)});
+                } else if (m->kind == Catalog::Kind::Settings) {
+                    for (const auto& s : m->settings) {
+                        if (s.emulator == emu) {
+                            w.settings.push_back(s);
+                        }
+                    }
+                }
+            }
+            w.custom_textures = state.custom_textures;
+        }
+        std::function<void(const Wanted&)> sink;
+        {
+            std::unique_lock lock{wanted_mutex};
+            const uint64_t gen = wanted.generation;
+            const bool same = w.console == wanted.console && w.key == wanted.key &&
+                              w.codes == wanted.codes && w.custom_textures == wanted.custom_textures &&
+                              w.settings.size() == wanted.settings.size() &&
+                              std::equal(w.settings.begin(), w.settings.end(), wanted.settings.begin(),
+                                         [](const Catalog::Setting& a, const Catalog::Setting& b) {
+                                             return a.emulator == b.emulator && a.section == b.section &&
+                                                    a.key == b.key && a.value == b.value;
+                                         });
+            if (same) {
+                return;
+            }
+            w.generation = gen + 1;
+            wanted = w;
+            wanted_generation = w.generation;
+            if (w.console == "PS2") {
+                sink = ps2_sink;
+            }
+        }
+        VR_LOG_INFO("mods: wanted %llu: %zu codes, %zu settings for %s",
+                    static_cast<unsigned long long>(w.generation), w.codes.size(), w.settings.size(),
+                    w.key.c_str());
+        if (sink) {
+            sink(w);
+        }
+    }
+
+    // Guarded by `mutex`
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool woken = false;
+    Config config;
+    Game game;
+    uint64_t game_serial = 0;
+    std::thread thread;
+
+    // The thread's own
+    uint64_t seen_serial = 0;
+    Game cur;
+    std::string cur_serial;
+    GameState state;
+    std::string state_path;
+    Catalog::Mods mods_catalog;
+    Menu::CatalogState catalog_state = Menu::CatalogState::Idle;
+    Menu::DownloadState cheats_state = Menu::DownloadState::Idle;
+    std::string cheats_status;
+    std::atomic_bool installing{false};
+    std::string installing_id;
+    std::atomic_bool install_cancel{false};
+    std::string install_failed, install_error;
+    Menu::ModsDialog mods_dialog;
+    Tex::Downloader downloader;
+    std::vector<Tex::Pack> packs;
+    std::vector<Tex::PackInfo> offers;
+    bool tex_downloading = false;
+    bool tex_shown = false;
+    bool tex_needs_restart = false;
+    std::string pack_failed, pack_error;
+    std::string pending_pack, pending_delete;
+    Menu::ModsDialog tex_dialog;
+
+    // Wanted
+    std::mutex wanted_mutex;
+    Wanted wanted;
+    std::atomic<uint64_t> wanted_generation{0};
+    std::function<void(const Wanted&)> ps2_sink;
+};
+
+Service& The() {
+    static Service* s = new Service; // lives as long as the process (its thread is detached)
+    return *s;
+}
+
+// ---- Peeks (tests) ----
+struct Peek {
+    uint32_t addr = 0;
+    int bytes = 4;
+    bool seen = false;
+    uint32_t last = 0;
+};
+
+std::vector<Peek>& Peeks() {
+    static std::vector<Peek> peeks = [] {
+        std::vector<Peek> out;
+        std::string spec = Env("PSXR_MODS_PEEK");
+        std::size_t i = 0;
+        while (i < spec.size()) {
+            const std::size_t comma = spec.find(',', i);
+            const std::string one = spec.substr(i, comma == std::string::npos ? std::string::npos : comma - i);
+            i = comma == std::string::npos ? spec.size() : comma + 1;
+            Peek p;
+            const std::size_t colon = one.find(':');
+            p.addr = static_cast<uint32_t>(std::strtoul(one.substr(0, colon).c_str(), nullptr, 16));
+            if (colon != std::string::npos) {
+                p.bytes = std::atoi(one.c_str() + colon + 1);
+            }
+            if (p.bytes == 1 || p.bytes == 2 || p.bytes == 4) {
+                out.push_back(p);
+            }
+        }
+        return out;
+    }();
+    return peeks;
+}
+
+// ---- The libretro sink ----
+struct LibretroSeen {
+    const Libretro::LibretroCore* core = nullptr;
+    uint64_t generation = 0;
+    unsigned codes = 0;
+    std::string ini;
+    int textures = -1;
+};
+LibretroSeen g_libretro;
+
+} // namespace
+
+void Configure(const Config& config) {
+    VR_LOG_INFO("mods: data in %s; catalogue %s", config.data_dir.c_str(),
+                Env("PSXR_MODS_CATALOG").empty() ? "from GitHub" : Env("PSXR_MODS_CATALOG").c_str());
+    The().Configure(config);
+}
+
+void SetGame(const Game& game) {
+    The().SetGame(game);
+}
+
+Game CurrentGame() {
+    return The().Current();
+}
+
+Wanted GetWanted() {
+    return The().GetWanted();
+}
+
+uint64_t WantedGeneration() {
+    return The().Generation();
+}
+
+void SetPs2Sink(std::function<void(const Wanted&)> sink) {
+    The().SetPs2Sink(std::move(sink));
+}
+
+void LibretroBeforeFrame(Libretro::LibretroCore& core) {
+    const uint64_t gen = The().Generation();
+    if (&core != g_libretro.core) {
+        g_libretro = {};
+        g_libretro.core = &core;
+        g_libretro.generation = ~0ull;
+    }
+    if (gen != g_libretro.generation && gen != 0) {
+        g_libretro.generation = gen;
+        const Wanted w = The().GetWanted();
+        if (w.console == "PS1" || w.console == "PSP") {
+            if (g_libretro.codes > 0 || !w.codes.empty()) {
+                core.ResetCheats();
+                unsigned index = 0;
+                for (const Code& c : w.codes) {
+                    const bool ok = core.SetCheat(index++, true, c.text);
+                    VR_LOG_INFO("mods: core cheat %u \"%s\": %s", index - 1, c.name.c_str(),
+                                ok ? "set" : "the core has no cheats");
+                }
+                g_libretro.codes = index;
+            }
+            if (w.console == "PS1") {
+                std::string ini;
+                for (const Catalog::Setting& s : w.settings) {
+                    ini += (ini.empty() ? "" : ";") + s.section + "/" + s.key + "=" + s.value;
+                }
+                if (w.custom_textures >= 0) {
+                    ini += std::string(ini.empty() ? "" : ";") +
+                           "TextureReplacements/EnableVRAMWriteReplacements=" +
+                           (w.custom_textures ? "true" : "false");
+                }
+                if (ini != g_libretro.ini) {
+                    g_libretro.ini = ini;
+                    const bool ok = core.SetOption("psxr_ps1_ini", ini);
+                    VR_LOG_INFO("mods: psxr_ps1_ini \"%s\": %s", ini.c_str(), ok ? "set" : "no such option");
+                }
+            } else if (w.custom_textures >= 0 && w.custom_textures != g_libretro.textures) {
+                g_libretro.textures = w.custom_textures;
+                const bool ok = core.SetOption("ppsspp_texture_replacement",
+                                               w.custom_textures ? "enabled" : "disabled");
+                VR_LOG_INFO("mods: ppsspp_texture_replacement %s: %s",
+                            w.custom_textures ? "enabled" : "disabled", ok ? "set" : "no such option");
+            }
+        }
+    }
+    if (!Peeks().empty() && core.Frames() % 60 == 0) {
+        size_t size = 0;
+        const uint8_t* ram = core.SystemRam(&size);
+        PeekLog([ram, size](uint32_t addr, int bytes, uint32_t* value) {
+            const uint32_t off = addr & 0x1FFFFFFu; // PS1 0x80xxxxxx, PSP 0x08xxxxxx: from RAM's start
+            const uint32_t base = (addr & 0xF0000000u) == 0x80000000u ? off : (addr - 0x08000000u);
+            if (!ram || base + static_cast<uint32_t>(bytes) > size) {
+                return false;
+            }
+            uint32_t v = 0;
+            for (int i = 0; i < bytes; i++) {
+                v |= static_cast<uint32_t>(ram[base + static_cast<uint32_t>(i)]) << (8 * i);
+            }
+            *value = v;
+            return true;
+        });
+    }
+}
+
+void PeekLog(const std::function<bool(uint32_t addr, int bytes, uint32_t* value)>& read) {
+    for (Peek& p : Peeks()) {
+        uint32_t v = 0;
+        if (!read(p.addr, p.bytes, &v)) {
+            continue;
+        }
+        if (!p.seen || v != p.last) {
+            VR_LOG_INFO("mods: peek %08X = %0*X", p.addr, p.bytes * 2, v);
+            p.seen = true;
+            p.last = v;
+        }
+    }
+}
+
+} // namespace PSXR::VR::Mods

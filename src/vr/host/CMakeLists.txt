@@ -8,7 +8,7 @@
 # pcsx2-qt's PS1/PSP slot (pcsx2-qt/PSXR/PsxrCoreHost) alike.
 add_library(psxr_vr_coregame STATIC core_game.cpp core_game.h)
 target_include_directories(psxr_vr_coregame PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(psxr_vr_coregame PUBLIC psxr_libretro psxr_vr_shell psxr_vr_stereo psxr_vr)
+target_link_libraries(psxr_vr_coregame PUBLIC psxr_libretro psxr_vr_shell psxr_vr_stereo psxr_vr psxr_vr_mods)
 # PSXR android: on Android the same code is libpsxr.so, started by the APK's activity
 # (src/vr/android).
 if(ANDROID)

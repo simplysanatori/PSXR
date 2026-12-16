@@ -414,11 +414,13 @@ if(PSXR_VR)
 		PSXR/PsxrDesktop.h
 		PSXR/PsxrGameList.cpp
 		PSXR/PsxrGameList.h
+		PSXR/PsxrModsSink.cpp
+		PSXR/PsxrModsSink.h
 		PSXR/PsxrVrHost.cpp
 		PSXR/PsxrVrHost.h
 	)
 	set_source_files_properties(PSXR/PsxrCoreHost.cpp PSXR/PsxrDesktop.cpp PSXR/PsxrGameList.cpp PSXR/PsxrVrHost.cpp
-		PROPERTIES COMPILE_DEFINITIONS QT_NO_KEYWORDS)
+		PSXR/PsxrModsSink.cpp PROPERTIES COMPILE_DEFINITIONS QT_NO_KEYWORDS)
 	target_compile_definitions(pcsx2-qt PRIVATE PSXR_DESKTOP)
 	# The desktop runs' script driver (PSXR_DESKTOP_SCRIPT): test builds only.
 	option(PSXR_DESKTOP_TEST_DRIVER "pcsx2-qt reads PSXR_DESKTOP_SCRIPT (desktop test runs)" OFF)

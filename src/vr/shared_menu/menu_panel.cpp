@@ -17,6 +17,7 @@
 #include "frame_xr/menu/games_tab.h"
 #include "frame_xr/menu/md3.h"
 #include "vr/log.h"
+#include "vr/shared_menu/menu_mods.h"
 
 namespace PSXR::VR::SharedMenu {
 
@@ -142,7 +143,7 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
         VR_LOG_INFO("menu: %s%s", Menu::LabelFor(t.id).c_str(),
                     t.index >= 0 ? (" (" + std::to_string(t.index) + ")").c_str() : "");
     }
-    if (GamesClick(t, host, events)) {
+    if (GamesClick(t, host, events) || ModsClick(t, model, view, events)) { // menu_mods.cpp
         return;
     }
     switch (t.id) {
@@ -405,6 +406,7 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
         last_ns ? std::min(0.1f, static_cast<float>(now_ns - last_ns) * 1e-9f) : 0.0f;
     last_ns = now_ns;
     BuildModel(store, host, scope, &model);
+    FillMods(model, view, now_ns / 1000000); // the mods service's Mods tab (menu_mods.cpp)
     if (!Menu::TabShown(view.tab, model)) { // a tab that went (the game ended): the first one
         const auto tabs = Menu::RailTabs(model);
         view.tab = tabs.empty() ? Menu::Tab::Settings : tabs.front();
@@ -553,6 +555,8 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
     if (b_edge) {
         if (view.open_menu != Id::None) {
             view.open_menu = Id::None;
+        } else if (const Target mb = ModsBack(model, view); mb.id != Id::None) {
+            Click(mb, host, &events); // the Mods tab's dialog, then its page (menu_mods.cpp)
         } else if (view.page != Menu::Page::Tabs) {
             view.page = Menu::Page::Tabs;
         } else {
@@ -682,8 +686,10 @@ void Panel::LogPlaces() {
 std::vector<Event> Panel::ClickForTest(const HostState& host, Target t) {
     std::vector<Event> events;
     BuildModel(store, host, scope, &model);
+    FillMods(model, view, 0);
     Click(t, host, &events);
     BuildModel(store, host, scope, &model);
+    FillMods(model, view, 0);
     return events;
 }
 

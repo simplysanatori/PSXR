@@ -4,6 +4,7 @@
 #include "PsxrVrHost.h"
 #include "PsxrDesktop.h"
 #include "PsxrCoreHost.h"
+#include "PsxrModsSink.h"
 
 #include "QtHost.h"
 
@@ -319,6 +320,7 @@ void VSync()
 {
 	s_frames++;
 	s_env_frame++;
+	PsxrMods::VSync(); // PSXR mods: test peeks
 	// As the libretro core's retro_run: the read-back of the frame before, then the head for the
 	// EE's next vsync, then this frame's foveation rings.
 	PSXRImmersive::AfterFrame(NativeEnvironment);
@@ -707,6 +709,7 @@ void AttachGame()
 		g.states_dir = EmuFolders::Savestates;
 		s_shell->SetCore(s_game.empty() ? nullptr : &s_core, g);
 	}
+	PsxrMods::GameChanged(s_game); // PSXR mods: the PS2 game's Mods tab
 	if (s_xr)
 		s_xr->SetGame(s_game);
 	if (s_flat)
@@ -997,6 +1000,7 @@ namespace PsxrVrHost
 		// psxr-vrhost's layout (steam-frame/psxr.sh: system/, saves/) in PCSX2's data folder: the
 		// PS1 and PSP cores' BIOS and resources apart from PCSX2's bios/ (DuckStation takes a PS2
 		// BIOS for a PS1 one when it finds it), their memory cards and saves in saves/.
+		PsxrMods::Init(); // PSXR mods: before a PS1 or PSP game's first start
 		fo->system_dir = Path::Combine(EmuFolders::DataRoot, "system");
 		fo->save_dir = Path::Combine(EmuFolders::DataRoot, "saves");
 		FileSystem::EnsureDirectoryExists(fo->system_dir.c_str(), false);
