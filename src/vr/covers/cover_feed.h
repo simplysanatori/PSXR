@@ -10,12 +10,14 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <deque>
@@ -59,6 +61,14 @@ void SetShellHooks(ShellHooks hooks);
 void ToggleFavourite(const std::string& path);
 void ChooseCover(const std::string& path, CoverAction action);
 void DownloadThumbnails(const std::vector<std::string>& paths);
+/// PSXR next-files: Use My Own Image (FrameGames::UseOwnImage): `png`, the picture the host's
+/// dialog read (PSXR's Window: decoded and kept as a PNG), becomes the game's own cover; a toast
+/// if it can't.
+void UseOwnImage(const std::string& path, const std::string& png);
+/// PSXR next-files: a game runs or not (Azahar's FrameGames hooks.running_path and GameStopped):
+/// the Download Thumbnails? for games a scan found waits while one runs, and is asked a second
+/// after the game stops (not when another starts at once). Any thread.
+void GameRunning(bool running);
 
 class CoverFeed {
 public:
@@ -77,6 +87,11 @@ public:
     void DoFavourite(const std::string& path);
     void DoCover(const std::string& path, CoverAction action);
     void DoDownload(const std::vector<std::string>& paths);
+    void DoOwn(const std::string& path, const std::string& png);
+    /// PSXR next-files: FrameGames::Listed's NewGames::Scanned and AskForNewGames.
+    void DoScanned(const FrameXr::Menu::GamesList& list);
+    void AskForNewGames();
+    void AskSoon(); ///< GameStopped: AskForNewGames a second from now
 
 private:
     struct Batch { ///< Azahar's CoverBatch: one toast when the last is done
@@ -116,6 +131,8 @@ private:
     std::deque<std::function<void(CoverFeed&)>> jobs; ///< mutex
     std::deque<Fetch> fetches;                        ///< the feed's thread only
     std::set<uint64_t> favourites;                    ///< mutex; <dir>favourites.txt
+    NewGames new_games; ///< the feed's thread only (PSXR next-files)
+    std::optional<std::chrono::steady_clock::time_point> ask_at; ///< mutex: AskSoon's time
     std::thread thread;
 };
 

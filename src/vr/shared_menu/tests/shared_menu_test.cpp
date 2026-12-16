@@ -66,6 +66,12 @@ bool Navigation(Id id) {
     // GamesAction, GamesDownload; cover_feed.h)
     case Id::GameOptions:
     case Id::DownloadThumbnails:
+    // PSXR next-files: Search opens the game keyboard, Add Folder Qt's dialog in PSXR's Window
+    // (menu_panel.cpp GamesClick)
+    case Id::GamesSearch:
+    case Id::GamesSearchChip:
+    case Id::GamesSearchClear:
+    case Id::GamesAddFolder:
     // PSXR next-controls: Edit Controls and its page work the bindings (menu_edit.cpp)
     case Id::EditControls:
     case Id::RemapChip:

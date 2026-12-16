@@ -1338,6 +1338,13 @@ void FrameMirror::LogLayout(const QRect& canvas) {
                         b->isEnabled());
                 }
             }
+            // PSXR next-files: its text fields by their object names (a file dialog's name field)
+            for (QLineEdit* e : w->findChildren<QLineEdit*>()) {
+                if (e->isVisible() && !e->objectName().isEmpty()) {
+                    add("field", e->objectName(), QRect(e->mapToGlobal(QPoint()), e->size()),
+                        e->isEnabled());
+                }
+            }
         }
     }
     std::string all;
@@ -1501,6 +1508,13 @@ void FrameMirror::TypeKey(const FrameXr::KeyboardEvent& e) {
 void FrameMirror::CheckTextFocus(bool clicked) {
     QWidget* target = Capturing() ? KeyTarget() : nullptr;
     QWidget* focus = target ? target->focusWidget() : nullptr;
+    // PSXR next-files: a completer's list over a field (the file dialog's name as it is typed)
+    // keeps the keys in the field: the list sends them on (QCompleter's popup has the field as its
+    // focus proxy).
+    if (!IsTextField(focus) && target && target == QApplication::activePopupWidget() &&
+        IsTextField(target->focusProxy())) {
+        focus = target->focusProxy();
+    }
     const bool text = IsTextField(focus);
     if (text && clicked) {
         // Only a click on the field itself: one elsewhere that leaves the keys in it does not.

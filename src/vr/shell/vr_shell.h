@@ -43,6 +43,11 @@ struct ShellOptions {
     /// PSXR display: the menu's PSXR's Window tile (Azahar's window for the in-game menu,
     /// FrameMirror::SetMenuWindow(true)). Called on the XR thread: post it on.
     std::function<void()> show_window;
+    /// PSXR next-files: the Games tab's Add Folder and a tile's Use My Own Image (Azahar's
+    /// AddGameFolder and GameCover Own): Qt's folder or image dialog in PSXR's Window. Called on the
+    /// XR thread: post it on. Empty: no Qt window (the rows are left out).
+    std::function<void()> add_game_folder;
+    std::function<void(const std::string& path)> own_image;
 };
 
 /// The game the shell works for.

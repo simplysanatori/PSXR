@@ -48,6 +48,8 @@ enum class Action {
     // PSXR next-controls: Azahar's autosave requests (MenuCommand::LoadAutosave, UndoLoad)
     LoadAutosave, ///< path: the card's AutosaveCard::id (Autosave::EntryId)
     UndoLoad,
+    // PSXR next-files: Azahar's AddGameFolder (Qt's folder dialog in PSXR's Window)
+    AddGameFolder,
 };
 
 struct Event {
@@ -104,6 +106,10 @@ void SetSetting(SettingsStore& store, const HostState& host, int scope, Menu::Id
 int CurrentValue(const SettingsStore& store, const HostState& host, int scope, Menu::Id id);
 
 /// Azahar's MenuPanel::UseGlobal: the row's setting follows the global value again.
+/// PSXR next-files: Install from Zip's Custom Shader: `path` as the shader file and Shader on
+/// Custom, for `game` when `per_game` (Azahar's ZipShader). Any thread (the mods service's).
+void PickCustomShader(SettingsStore& store, const std::string& path, bool per_game,
+                      const std::string& game);
 void UseGlobal(SettingsStore& store, const HostState& host, Menu::Id id,
                std::vector<Event>* events);
 

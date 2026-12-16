@@ -9,6 +9,8 @@
 
 #pragma once
 
+#include <string>
+
 class QWidget;
 
 namespace PsxrWindow
@@ -22,6 +24,13 @@ namespace PsxrWindow
 	void SetMenuOpen(bool open);
 	/// The in-game menu's PSXR's Window tile (the VR shell's show_window).
 	void ShowInMenu();
+	/// PSXR next-files: the Games tab's Add Folder (Azahar's AddGameFolder): Qt's folder dialog in
+	/// PSXR's Window in the in-game menu, then the menu again; the folder chosen joins the game
+	/// folders (PCSX2's GameList/Paths, as Azahar adds it: not its subfolders) and the lists scan it.
+	void AddGameFolder();
+	/// PSXR next-files: a tile's Use My Own Image (Azahar's GameCover Own): Qt's image dialog there,
+	/// the picture becomes the game's cover (`path`: the game's file as the Games tab has it).
+	void UseOwnImage(const std::string& path);
 	/// B in Flat (Azahar's FrameMirror::Back): Escape to the open popup or dialog.
 	void Back();
 	/// The game list takes the pad's steps now (Azahar's ListTakesPad).

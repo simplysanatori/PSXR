@@ -183,6 +183,18 @@ Result Deactivate(const Place& place);
 /// A pack of the library: switched off first when in use, then removed.
 Result DeletePack(const Place& place, const Pack& pack);
 
+/// PSXR next-files: Install from Zip, a pack archive the player has: into the library under the
+/// archive's name (not switched on). Conflict: a pack of that name is there (ask, then `replace`).
+struct LocalInstall {
+    enum class Result { Ok, Conflict, Error };
+    Result result = Result::Error;
+    std::string name;   ///< the library folder's name
+    std::string folder; ///< Ok: where it went
+    std::string error;  ///< Error: why (Archive::Extract's words, "No textures found")
+};
+LocalInstall InstallLocalPack(const std::string& archive, const Place& place, PackStyle style,
+                              bool replace);
+
 // ---- The Downloader ----
 constexpr const char* kPreparing = "Preparing";
 

@@ -10,7 +10,10 @@
 
 #include "frame_xr/menu/mods_tab.h"
 #include "vr/log.h"
+#include "frame_xr/menu/cheat_entry.h"
+#include "vr/mods/cheat_codes.h"
 #include "vr/mods/mods_bus.h"
+#include "vr/shared_menu/menu_keyboard.h"
 #include "vr/shared_menu/menu_rows.h"
 
 namespace PSXR::VR::SharedMenu {
@@ -41,7 +44,79 @@ int Spin(long long now_ms) {
     return static_cast<int>(now_ms / 66); // 15 steps a second (Azahar's)
 }
 
+// PSXR next-files: Add Cheat (Azahar's FrameCheats::AskName and AskCode, frame_alt_cheats.cpp's
+// for its other cores): a name, then the code in the console's form, on the game's keyboard over
+// the menu; the mods service keeps it, on.
+void AskCode(const std::string& console, const std::string& name) {
+    Swkbd::Spec spec;
+    spec.hint = Mods::Codes::CodeHint(console);
+    spec.max_length = 4000;
+    spec.multiline = true;
+    spec.buttons = {{"Cancel", 0, false}, {"Add", 1, true}};
+    spec.validate = [console](const std::string& text) {
+        std::string code;
+        return Mods::Codes::NormalizeTyped(text, console, code);
+    };
+    spec.over_menu = true;
+    OpenGameKeyboard(std::move(spec), [console, name](const SwkbdOutcome& o) {
+        std::string code;
+        if (!o.shown || o.button != 1 || !Mods::Codes::NormalizeTyped(o.text, console, code).empty()) {
+            return;
+        }
+        Ask(Command::AddCheat, name + "\n" + o.text);
+    });
+    VR_LOG_INFO("menu: add cheat: code");
+}
+
+void AskName(const std::string& console) {
+    Swkbd::Spec spec;
+    spec.hint = "Cheat Name";
+    spec.max_length = 60;
+    spec.buttons = {{"Cancel", 0, false}, {"Next", 1, true}};
+    spec.validate = [](const std::string& text) { return Menu::CheckCheatName(text); };
+    spec.over_menu = true;
+    if (OpenGameKeyboard(std::move(spec), [console](const SwkbdOutcome& o) {
+            if (o.shown && o.button == 1) {
+                AskCode(console, o.text);
+            }
+        })) {
+        VR_LOG_INFO("menu: add cheat: name");
+    }
+}
+
+/// The browser's scroll goes back to the top of the tab it shows on.
+void TabScrollTop(Menu::MenuView& view) {
+    view.scroll[static_cast<std::size_t>(view.tab)] = 0.0f;
+}
+
 } // namespace
+
+// Azahar's ZipShown: Install from Zip's page shows (over the segment and page it came from).
+bool ZipShown(const Menu::MenuModel& model, const Menu::MenuView& view) {
+    const auto& zip = model.mods.zip;
+    if (!zip.open) {
+        return false;
+    }
+    if (zip.target == Menu::ZipTarget::Shaders || zip.target == Menu::ZipTarget::LosslessDll) {
+        return view.tab == Menu::Tab::Settings && view.section == Menu::SettingsSection::Graphics;
+    }
+    if (view.tab != Menu::Tab::Mods) {
+        return false;
+    }
+    if (zip.target == Menu::ZipTarget::Cheats) {
+        return view.mods_segment == Menu::ModsSegment::Cheats;
+    }
+    if (zip.target == Menu::ZipTarget::Textures) {
+        return view.mods_segment == Menu::ModsSegment::Textures &&
+               view.textures_page == Menu::TexturesPage::Download;
+    }
+    return zip.target == Menu::ZipTarget::Mods && view.mods_segment == Menu::ModsSegment::Mods &&
+           view.mods_page == Menu::ModsPage::Install;
+}
+
+void OpenFileBrowser(Menu::ZipTarget target, bool per_game, const std::string& current) {
+    Ask(Command::InstallFromZip, current, static_cast<int>(target) | (per_game ? Mods::kZipPerGame : 0));
+}
 
 // MenuPanel::BuildModel, the Mods tab's part (menu_panel.cpp 1244-1700): the Qt side's model
 // (here the service's) and the rings that turn while something runs.
@@ -71,6 +146,9 @@ void FillMods(Menu::MenuModel& m, Menu::MenuView& view, int64_t now_ms) {
     if (m.mods.cheats.download == Menu::DownloadState::Downloading &&
         view.tab == Menu::Tab::Mods && view.mods_segment == Menu::ModsSegment::Cheats) {
         m.mods.cheats.spin = Spin(now_ms);
+    }
+    if ((m.mods.zip.working || m.mods.zip.loading) && ZipShown(m, view)) { // Install from Zip's ring
+        m.mods.zip.spin = Spin(now_ms);
     }
     // AzaharFrame compat: the "Turned Off" snackbar shows the Mods segment once per notice.
     if (m.mods.mods.turned_off_serial != g_turned_off_seen) {
@@ -144,6 +222,63 @@ bool ModsClick(Target t, const Menu::MenuModel& model, Menu::MenuView& view,
         return true;
     case Id::DownloadCheats:
         Ask(Command::DownloadCheats);
+        return true;
+    // PSXR next-files: Add Cheat and Install Cheat File (Azahar's), Install from Zip's page
+    case Id::AddCheat:
+        if (!GameKeyboardOpen()) {
+            AskName(ConsoleName(model.core));
+        }
+        return true;
+    case Id::InstallCheatFile:
+        mods_scroll();
+        Ask(Command::InstallFromZip, {}, static_cast<int>(Menu::ZipTarget::Cheats));
+        return true;
+    case Id::InstallFromZip:
+        if (t.index == static_cast<int>(Menu::ZipTarget::Textures) ||
+            t.index == static_cast<int>(Menu::ZipTarget::Mods) ||
+            t.index == static_cast<int>(Menu::ZipTarget::Cheats)) {
+            mods_scroll();
+            Ask(Command::InstallFromZip, {}, t.index);
+        }
+        return true;
+    case Id::ZipBack:
+        if (!model.mods.zip.working) { // B on a page that is working does nothing (Azahar's)
+            TabScrollTop(view);
+            Ask(Command::ZipClose);
+        }
+        return true;
+    case Id::ZipChip:
+        if (t.index >= 0 && t.index < static_cast<int>(model.mods.zip.chips.size())) {
+            TabScrollTop(view);
+            Ask(Command::ZipBrowse, model.mods.zip.chips[static_cast<std::size_t>(t.index)].path);
+        }
+        return true;
+    case Id::ZipUp:
+        if (model.mods.zip.can_go_up) {
+            TabScrollTop(view);
+            const std::string& folder = model.mods.zip.folder;
+            const std::size_t slash = folder.find_last_of('/');
+            Ask(Command::ZipBrowse,
+                slash == std::string::npos || slash == 0 ? std::string("/") : folder.substr(0, slash));
+        }
+        return true;
+    case Id::ZipEntry:
+        if (t.index >= 0 && t.index < static_cast<int>(model.mods.zip.entries.size())) {
+            const Menu::ZipEntry& e = model.mods.zip.entries[static_cast<std::size_t>(t.index)];
+            const std::string& folder = model.mods.zip.folder;
+            const std::string path = (folder == "/" ? folder : folder + "/") + e.name;
+            if (e.folder) {
+                TabScrollTop(view);
+                Ask(Command::ZipBrowse, path);
+            } else {
+                Ask(Command::ZipPick, path);
+            }
+        }
+        return true;
+    case Id::ZipChoice:
+        if (t.index >= 0 && t.index < static_cast<int>(model.mods.zip.choices.size())) {
+            Ask(Command::ZipChoose, {}, t.index);
+        }
         return true;
     case Id::CheatsOtherVersion: // AzaharFrame scroll: opens or closes, kept per game this session
         view.cheats_other_open = !view.cheats_other_open;
@@ -279,6 +414,11 @@ bool ModsClick(Target t, const Menu::MenuModel& model, Menu::MenuView& view,
     }
     case Id::DialogConfirm:
     case Id::DialogCancel: {
+        // PSXR next-files: Install from Zip's question (Replace), over its page
+        if (ZipShown(model, view) && model.mods.zip.dialog.kind != Menu::ModsDialogKind::None) {
+            Ask(Command::ZipDialog, {}, t.id == Id::DialogConfirm ? 1 : 0);
+            return true;
+        }
         if (view.tab != Menu::Tab::Mods) {
             return false;
         }
@@ -333,7 +473,16 @@ bool ModsClick(Target t, const Menu::MenuModel& model, Menu::MenuView& view,
 // MenuPanel::Frame's B (menu_panel.cpp 4514-4560), the Mods tab's part: its dialog (Cancel), then
 // Install Mods or Download Packs (back).
 Target ModsBack(const Menu::MenuModel& model, const Menu::MenuView& view) {
-    if (view.tab != Menu::Tab::Mods || view.open_menu != Id::None) {
+    if (view.open_menu != Id::None) {
+        return {};
+    }
+    // PSXR next-files: Install from Zip's page over the segment it came from (or Graphics): its
+    // question's Cancel, else back (the service keeps a page that is working)
+    if (ZipShown(model, view)) {
+        return model.mods.zip.dialog.kind != Menu::ModsDialogKind::None ? Target{Id::DialogCancel}
+                                                                       : Target{Id::ZipBack};
+    }
+    if (view.tab != Menu::Tab::Mods) {
         return {};
     }
     const bool mods_shown = view.mods_segment == Menu::ModsSegment::Mods;

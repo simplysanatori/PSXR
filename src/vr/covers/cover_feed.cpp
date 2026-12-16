@@ -65,6 +65,7 @@ RawReply GetCover(const std::string& host, const std::string& path, std::size_t 
 std::mutex g_live_mutex;
 CoverFeed* g_live = nullptr; ///< the feed there is
 ShellHooks g_hooks;
+std::atomic_bool g_running{false}; ///< a game runs (GameRunning)
 
 /// A job for the feed there is (none: dropped).
 void PostLive(std::function<void(CoverFeed&)> job) {
@@ -95,6 +96,16 @@ void ChooseCover(const std::string& path, CoverAction action) {
 
 void DownloadThumbnails(const std::vector<std::string>& paths) {
     PostLive([paths](CoverFeed& f) { f.DoDownload(paths); });
+}
+
+void UseOwnImage(const std::string& path, const std::string& png) {
+    PostLive([path, png](CoverFeed& f) { f.DoOwn(path, png); });
+}
+
+void GameRunning(bool running) {
+    if (g_running.exchange(running) && !running) {
+        PostLive([](CoverFeed& f) { f.AskSoon(); });
+    }
 }
 
 uint64_t KeyOf(Common::GameSystem system, const std::string& file_name) {
@@ -147,6 +158,8 @@ void CoverFeed::Listed(GamesList list) {
         std::scoped_lock lock{mutex};
         last = list;
         wanted = true;
+        // PSXR next-files: Azahar's Listed: the new games, asked about (DoScanned)
+        jobs.push_back([list](CoverFeed& f) { f.DoScanned(list); });
         cv.notify_all();
     }
     publish(Dress(list));
@@ -212,9 +225,21 @@ void CoverFeed::Worker() {
         std::deque<std::function<void(CoverFeed&)>> todo;
         {
             std::unique_lock lock{mutex};
-            cv.wait(lock, [&] { return quit || wanted || !jobs.empty(); });
+            const auto ready = [&] {
+                return quit || wanted || !jobs.empty() ||
+                       (ask_at && std::chrono::steady_clock::now() >= *ask_at);
+            };
+            if (ask_at) {
+                cv.wait_until(lock, *ask_at, ready);
+            } else {
+                cv.wait(lock, ready);
+            }
             if (quit) {
                 return;
+            }
+            if (ask_at && std::chrono::steady_clock::now() >= *ask_at) { // AskSoon's
+                ask_at.reset();
+                jobs.push_back([](CoverFeed& f) { f.AskForNewGames(); });
             }
             todo.swap(jobs);
             if (todo.empty()) {
@@ -375,6 +400,83 @@ void CoverFeed::DoFavourite(const std::string& path) {
     Republish();
 }
 
+// FrameGames::Listed: the scan's games that could have a cover, new to the library, wait to be
+// asked about (NewGames); the rest are known from now.
+void CoverFeed::DoScanned(const GamesList& list) {
+    if (!list) {
+        return;
+    }
+    std::vector<NewGames::Listed> listed;
+    for (const GameEntry& listed_entry : list->games) {
+        if (!Covered(listed_entry.system)) {
+            continue;
+        }
+        GameEntry e = listed_entry;
+        if (e.key == 0) {
+            e.key = KeyOf(e.system, e.file_name);
+        }
+        listed.push_back({e.path, GameOf(e)});
+    }
+    new_games.Scanned(listed, library, std::time(nullptr));
+    AskForNewGames();
+}
+
+// FrameGames::AskForNewGames: Download Thumbnails? for them, not while a game runs, not without
+// a network, and not when Download Game Covers is on (they come by themselves then).
+void CoverFeed::AskForNewGames() {
+    namespace Text = Common::CoverText;
+    const auto games = new_games.Take(library, {.automatic = store.GetBool(kDownloadKey, false),
+                                                .running = g_running.load(),
+                                                .online = NetworkUp(),
+                                                .time = std::time(nullptr)});
+    if (games.empty()) {
+        return;
+    }
+    std::vector<Game> wanted_games;
+    for (const auto& g : games) {
+        wanted_games.push_back(g.game);
+    }
+    VR_LOG_INFO("covers: %zu new games could have a cover: asked", wanted_games.size());
+    Confirm(Text::AskBody(wanted_games.size(), true), [wanted_games](bool yes) {
+        VR_LOG_INFO("covers: new games' Download Thumbnails?: %s", yes ? "Download" : "Not Now");
+        if (!yes) {
+            return;
+        }
+        PostLive([wanted_games](CoverFeed& f) { // StartDownload
+            auto batch = std::make_shared<Batch>();
+            batch->left = static_cast<int>(wanted_games.size());
+            for (const Game& game : wanted_games) {
+                f.fetches.push_back({game, Art::Box, false, batch});
+            }
+        });
+    });
+}
+
+void CoverFeed::AskSoon() {
+    std::scoped_lock lock{mutex};
+    ask_at = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    cv.notify_all();
+}
+
+// FrameGames::UseOwnImage, after its dialog: kept, chosen, shown; or Azahar's toast.
+void CoverFeed::DoOwn(const std::string& path, const std::string& png) {
+    namespace Text = Common::CoverText;
+    Game game;
+    if (!GameOfPath(path, &game)) {
+        return;
+    }
+    const std::string why = png.size() > kMaxOwnBytes ? std::string{"too large"}
+                            : !IsPng(png)              ? std::string{"not an image"}
+                                                       : library.SetOwn(game, png);
+    if (!why.empty()) {
+        VR_LOG_WARNING("covers: %s: own image: %s", game.stem.c_str(), why.c_str());
+        Toast(why == "too large" ? Text::kOwnTooLarge : Text::kOwnNotImage);
+        return;
+    }
+    VR_LOG_INFO("covers: %s: own image kept and shown (%zu bytes)", game.stem.c_str(), png.size());
+    Republish();
+}
+
 // FrameGames::ChooseCover, NoCover, ResetCover
 void CoverFeed::DoCover(const std::string& path, CoverAction action) {
     namespace Text = Common::CoverText;
@@ -390,7 +492,7 @@ void CoverFeed::DoCover(const std::string& path, CoverAction action) {
                     action == CoverAction::None ? "No Cover" : "Reset Cover");
         Republish();
         return;
-    case CoverAction::Own: // no file picker in VR: the item is not offered (menu_rows.cpp)
+    case CoverAction::Own: // the host's dialog reads it (UseOwnImage); none here (menu_rows.cpp)
         VR_LOG_WARNING("covers: Use My Own Image has no picker here");
         return;
     default:

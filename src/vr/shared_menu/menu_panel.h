@@ -51,6 +51,8 @@ public:
     void Open(const Fx::Posef& pose, float width_m, Menu::Tab tab);
     /// MenuPanel::Close.
     void Close();
+    /// MenuPanel::Resume: the menu again after the game keyboard over it (PSXR next-files).
+    void Resume();
     bool IsOpen() const {
         return open;
     }

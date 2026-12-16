@@ -11,6 +11,17 @@
 
 namespace PSXR::VR::SharedMenu {
 
+const char* ConsoleName(const Menu::CoreCaps& caps) {
+    switch (caps.kind) {
+    case Common::AltCore::CoreKind::PS1:
+        return "PS1";
+    case Common::AltCore::CoreKind::PSP:
+        return "PSP";
+    default:
+        return "PS2";
+    }
+}
+
 namespace {
 
 using Menu::Id;
@@ -30,6 +41,7 @@ constexpr const char* kWindowLane = "gate rows-<console>: beam and write only (t
 
 // The Console section's button for the running game (a literal: the drawing thread reads it).
 std::atomic<const char*> g_console_button{""};
+std::atomic<bool> g_has_window{false}; ///< PSXR next-files (SetHasWindow)
 
 const std::vector<RowEntry> kRows = {
     // Main tab: the tiles (Azahar's), each a shell action.
@@ -165,34 +177,29 @@ const std::vector<LeftOut> kLeftOut = {
     {"Settings, General: Background, Key Colour", "no reader in PSXR (Passthrough is Android only)"},
     {"Settings, General: Menu Sounds", "where its sounds come from is the owner's call"},
     {"Settings, General: Report a Problem, About", "Report a Problem is hidden (PLAN-2); no About page in VR"},
-    {"Settings, Graphics: Custom Shader, Import Lossless.dll", "need Azahar's file browser in VR"},
     {"Settings, Graphics: Edge Fill's Overscan", "no PSXR value: the choice writes nothing"},
-    {"Games tab: Search, Add Folder, a tile's Options' Use My Own Image; Download Thumbnails? for "
-     "the games a scan found",
-     "no keyboard on the shared menu yet, no file or folder picker in VR (Azahar shows Qt's in its "
-     "window); Azahar's after-scan question (FrameGames::AskForNewGames, NewGames) isn't wired"},
 };
 
 bool HostRow(Id id, const Menu::CoreCaps& caps) {
     if (id == Id::GameOptions) { // PSXR covers: a tile's three dots (menu_panel.cpp GamesAction)
         return true;
     }
-    if (id == Id::GameOption) { // its Use My Own Image: no file picker in VR (vr_shared 0010)
-        return false;
+    if (id == Id::GamesSearch) { // PSXR next-files: the game keyboard over the menu
+        return true;
+    }
+    // PSXR next-files: Custom Shader's file and Import Lossless.dll: the mods service's browser
+    // (the shared rows show them under Shader on Custom and Frame Generation on)
+    if (id == Id::BrowseShader || id == Id::ImportLosslessDll) {
+        return true;
+    }
+    // PSXR next-files: Add Folder and a tile's Use My Own Image open Qt's dialog in PSXR's Window,
+    // as Azahar's in its window; without one (Android) they're left out (vr_shared 0010)
+    if (id == Id::GamesAddFolder || id == Id::GameOption) {
+        return g_has_window.load();
     }
     return RowShown(caps, id);
 }
 
-const char* ConsoleName(const Menu::CoreCaps& caps) {
-    switch (caps.kind) {
-    case Common::AltCore::CoreKind::PS1:
-        return "PS1";
-    case Common::AltCore::CoreKind::PSP:
-        return "PSP";
-    default:
-        return "PS2";
-    }
-}
 
 // A PSXR lock (UI::Lock) the menu shows with PSXR's own reason (menu_host.cpp MenuLock).
 std::string HostLockText(uint8_t lock) {
@@ -246,10 +253,9 @@ std::vector<std::string> HostImmersiveChoices(const Menu::CoreCaps&) {
 // file browser, which PSXR's menu hasn't, so it stays on the Qt page.
 std::vector<int> HostShaders(const Menu::CoreCaps& caps) {
     std::vector<int> out;
+    // PSXR next-files: Custom too (its file from Install from Zip's browser, BrowseShader)
     for (const Post::PostShaderId id : Post::ShadersFor(ConsoleName(caps))) {
-        if (id != Post::PostShaderId::Custom) {
-            out.push_back(static_cast<int>(id));
-        }
+        out.push_back(static_cast<int>(id));
     }
     return out;
 }
@@ -280,6 +286,14 @@ UI::SettingId SettingOf(const RowEntry& row, UI::Console console) {
 
 void SetConsoleButton(const char* name) {
     g_console_button.store(name ? name : "");
+}
+
+void SetHasWindow(bool window) {
+    g_has_window.store(window);
+}
+
+bool HasWindow() {
+    return g_has_window.load();
 }
 
 const std::vector<LeftOut>& LeftOutRows() {
