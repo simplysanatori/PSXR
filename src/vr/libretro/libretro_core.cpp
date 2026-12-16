@@ -10,6 +10,7 @@
 #include "adapter_internal.h"
 #include "vr_calls.h"
 
+#include "vr_shared/common/transient_memory.h" // PSXR next-memory
 #include "vr/audio/audio_output.h" // PSXR audio
 #include "vr/core_frame.h"
 #include "vr/dynamic_res.h" // PSXR next-rows: Dynamic Resolution
@@ -955,6 +956,9 @@ bool SaveState(const std::string& path, size_t* out_size)
 {
   Core& c = s_session->core;
   const size_t size = c.retro_serialize_size();
+  // PSXR next-memory: Azahar's savemem (alt_core_host.cpp): the state's buffer is left out of the
+  // memory watch's rules while it is held (frame_xr/mem_watch.h)
+  const Common::TransientMemory::Hold hold(size);
   std::vector<uint8_t> state(size);
   if (!size || !c.retro_serialize(state.data(), size))
     return false;

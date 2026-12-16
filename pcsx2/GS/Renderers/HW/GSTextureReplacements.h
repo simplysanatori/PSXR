@@ -43,6 +43,15 @@ namespace GSTextureReplacements
 	u32 CalcMipmapLevelsForReplacement(u32 width, u32 height);
 
 	bool HasAnyReplacementTextures();
+
+	/// PSXR next-memory: the bytes the replacement cache holds now (the memory watch offers Turn
+	/// Off Custom Textures when they matter). Any thread.
+	size_t GetReplacementCacheBytes();
+	/// PSXR next-memory: Azahar VR's preload stop. Asked on the loader thread every 8 textures or
+	/// 64 MiB a precache loads: true stops it, what it loaded goes from the cache (the rest loads as
+	/// it's drawn), then `stopped` gets the textures and bytes it had loaded, of how many. Set once
+	/// by PSXR; empty: a precache runs to its end.
+	void SetPrecacheStopHooks(std::function<bool()> should_stop, std::function<void(u32 loaded, u32 total, u64 bytes)> stopped);
 	bool HasReplacementTextureWithOtherPalette(const GSTextureCache::HashCacheKey& hash);
 	GSTexture* LookupReplacementTexture(const GSTextureCache::HashCacheKey& hash, bool mipmap, bool* pending, std::pair<u8, u8>* alpha_minmax);
 	GSTexture* CreateReplacementTexture(const ReplacementTexture& rtex, bool mipmap);

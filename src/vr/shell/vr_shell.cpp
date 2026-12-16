@@ -35,6 +35,7 @@
 #include "vr/platform.h"
 #include "vr/ui/hud_toast.h"
 #include "vr/shell/screen_grab.h"
+#include "vr/shell/mem_warn.h" // PSXR next-memory
 #include "vr/pointer/beam.h"
 #include "vr/pointer/panel_grab.h"
 #include "vr/qt_mirror/window_panel.h" // PSXR display
@@ -347,8 +348,22 @@ struct VrShell::State {
     /// PSXR covers: the question over the menu (Azahar's SetInGameMenuNotice) and its answer;
     /// games_mutex.
     FrameXr::Menu::ModsDialog notice;
-    std::function<void(bool)> notice_answer;
+    std::function<void(int)> notice_answer; ///< 1 confirm, 0 cancel, 2 extra (next-memory)
     bool notice_new = false;
+    /// PSXR next-memory: Azahar's memwarn (MemoryEvent): the watch's events for the XR thread
+    /// (mem_mutex); the question asked (its pause, whether it opened the menu, Turn Off Custom
+    /// Textures offered and what it does).
+    struct MemEvent {
+        FrameXr::MemWatch::Action action;
+        uint64_t used, max, texture_bytes;
+        std::function<void()> textures_off;
+    };
+    std::mutex mem_mutex;
+    std::deque<MemEvent> mem_events;
+    bool mem_asking = false, mem_opened_menu = false, mem_textures = false;
+    std::function<void()> mem_textures_off;
+    std::string mem_test_answer; ///< PSXR_TEST_MEMWARN_ANSWER="textures|resume|stop:SECONDS"
+    int64_t mem_test_at_ms = 0;
     /// Close Game: the menu opens on the Games tab once the core is gone (SetCore(null)).
     bool user_stop = false, playing_next = false, open_games = false;
     bool recentre = false; ///< Reset Position, sent with this frame's overlay
@@ -623,6 +638,143 @@ struct VrShell::State {
         Request(CoreCommand::Unload);
     }
 
+    /// PSXR next-memory: Azahar's FrameMemoryEvent, its VR half (citra_qt.cpp): Level 1's toast
+    /// (not over the menu), Level 2's question over the menu, which it opens: Turn Off Custom
+    /// Textures (when they hold enough to matter), Resume, Stop Game. The game is paused while it
+    /// shows, with Menu Pauses Game off too (its text says so). No Save State there: a state needs
+    /// its memory more while it is written (the autosaves wait too: AutosaveGates).
+    void MemoryFrame(const Fx::InputFrame& in) {
+        namespace MW = FrameXr::MemWatch;
+        std::deque<MemEvent> events;
+        {
+            std::scoped_lock lock{mem_mutex};
+            events.swap(mem_events);
+        }
+        for (MemEvent& e : events) {
+            if (!core) {
+                continue; // only a game is paused or saved; the watch's log has the numbers
+            }
+            if (e.action == MW::Action::Warn) {
+                if (mem_asking) {
+                    continue;
+                }
+                const std::string text = MW::WarnText(e.used, e.max);
+                if (IsOpen()) {
+                    VR_LOG_INFO("memwarn: not shown over the menu: %s", text.c_str());
+                    continue;
+                }
+                VR_LOG_INFO("memwarn: shown: %s", text.c_str());
+                owner->ShowToast(text, FrameXr::ToastTime::Long);
+                continue;
+            }
+            if (e.action != MW::Action::Pause || mem_asking) {
+                continue;
+            }
+            const bool textures = e.textures_off && MW::TexturesMatter(e.texture_bytes, e.max);
+            VR_LOG_INFO("memwarn: custom textures hold %llu MiB%s",
+                        static_cast<unsigned long long>(e.texture_bytes >> 20),
+                        textures ? "" : ": not worth turning off");
+            const MW::PauseText t = MW::MakePauseText(e.used, e.max, textures);
+            VR_LOG_WARNING("memwarn: paused: %s: %s", t.title.c_str(), t.body.c_str());
+            mem_asking = true;
+            mem_textures = textures;
+            mem_textures_off = textures ? std::move(e.textures_off) : std::function<void()>{};
+            std::function<void(int)> earlier;
+            {
+                std::scoped_lock lock{games_mutex};
+                earlier = std::exchange(notice_answer,
+                                        [this](int choice) { MemoryAnswer(choice, true); });
+                notice = {};
+                notice.kind = FrameXr::Menu::ModsDialogKind::Notice;
+                notice.mod = t.title; // Notice: `mod` the title, `other` the body
+                notice.other = t.body;
+                notice.confirm = textures ? t.textures : t.resume;
+                notice.cancel = textures ? t.resume : std::string{};
+                notice.extra = t.stop;
+                notice_new = true;
+            }
+            if (earlier) {
+                earlier(0); // a new question answers the open one with no
+            }
+            mem_opened_menu = !IsOpen();
+            if (!IsOpen()) {
+                Open(in, true, Menu::Tab::Main);
+            }
+            ApplyPause();
+            if (const char* env = std::getenv("PSXR_TEST_MEMWARN_ANSWER")) {
+                const std::string a = env;
+                const size_t colon = a.find(':');
+                mem_test_answer = a.substr(0, colon);
+                mem_test_at_ms =
+                    SteadyMs() +
+                    (colon == std::string::npos ? 0
+                                                : static_cast<int64_t>(
+                                                      std::atof(a.c_str() + colon + 1) * 1000));
+            }
+        }
+        if (mem_asking && !mem_test_answer.empty() && SteadyMs() >= mem_test_at_ms) {
+            const std::string a = std::exchange(mem_test_answer, {});
+            VR_LOG_INFO("memwarn test: answered %s", a.c_str());
+            // as the menu's buttons: confirm 1, cancel 0, extra 2
+            const int choice = a == "stop"       ? 2
+                               : a == "textures" ? (mem_textures ? 1 : 0)
+                                                 : (mem_textures ? 0 : 1);
+            std::function<void(int)> answer;
+            {
+                std::scoped_lock lock{games_mutex};
+                answer = std::exchange(notice_answer, {});
+                notice = {};
+                notice_new = true;
+            }
+            if (answer) {
+                answer(choice);
+            }
+        }
+    }
+
+    /// Azahar's FrameMemoryAnswer and FrameNoticeAnswer: Stop Game, Turn Off Custom Textures or
+    /// Resume; then the menu closes (it opened for the question, or the answer was a yes) and the
+    /// game goes on. `from_menu` false: the menu closed unanswered (Close), the question goes.
+    void MemoryAnswer(int choice, bool from_menu) {
+        if (!mem_asking) {
+            return;
+        }
+        mem_asking = false;
+        mem_test_answer.clear();
+        const bool opened = std::exchange(mem_opened_menu, false);
+        const bool textures = std::exchange(mem_textures, false);
+        const std::function<void()> off = std::exchange(mem_textures_off, {});
+        if (!from_menu) {
+            std::scoped_lock lock{games_mutex};
+            notice_answer = {};
+            notice = {};
+            notice_new = true;
+        }
+        if (choice == 2) {
+            VR_LOG_INFO("memwarn: Stop Game");
+            paused_by_menu = false; // the game goes: nothing to resume
+            Stop();
+            return;
+        }
+        if (choice == 1 && textures) {
+            VR_LOG_INFO("memwarn: Turn Off Custom Textures");
+            if (off) { // PsxrMemWarn's: the mods service, and the memory 2 s and 6 s after in the log
+                off();
+            }
+        } else {
+            VR_LOG_INFO("memwarn: Resume");
+        }
+        const bool was_paused = paused_by_menu;
+        if (from_menu && IsOpen() && (opened || choice != 0)) {
+            Close();
+        } else {
+            ApplyPause();
+        }
+        if (was_paused && !paused_by_menu) {
+            VR_LOG_INFO("memwarn: the game goes on");
+        }
+    }
+
     void Play(const std::string& path) {
         const FrameXr::Menu::GamesList list = CurrentGames();
         const FrameXr::Menu::GameEntry* entry = nullptr;
@@ -738,6 +890,7 @@ struct VrShell::State {
         g.playing = g.game && !g.paused;
         g.frames_recent = g.game && SteadyMs() - frames_moved_ms < 1000;
         g.loading_state = states_pending > 0;
+        g.memory_low = MemWarn::Critical(); // PSXR next-memory: Azahar's FrameAutosaveGates
         return g;
     }
 
@@ -1073,7 +1226,8 @@ struct VrShell::State {
 
     /// Menu Pauses Game: paused while open, and only resumed if the menu paused it.
     void ApplyPause() {
-        const bool want = IsOpen() && PausesGame();
+        // PSXR next-memory: and while the memory question shows ("The game is paused so ...")
+        const bool want = IsOpen() && (PausesGame() || mem_asking);
         if (want && !paused_by_menu && core && core->Running() && !core->Paused()) {
             paused_by_menu = true;
             Request(CoreCommand::Pause);
@@ -1133,6 +1287,9 @@ struct VrShell::State {
         VR_LOG_INFO("shell: menu closed");
         if (opt.menu_open_changed) {
             opt.menu_open_changed(false);
+        }
+        if (mem_asking) {
+            MemoryAnswer(0, false); // Azahar's: the menu closed unanswered resumes
         }
         ApplyPause();
     }
@@ -1244,16 +1401,17 @@ struct VrShell::State {
                 break;
             }
             case Action::NoticeAnswer: {
-                std::function<void(bool)> answer;
+                std::function<void(int)> answer;
                 {
                     std::scoped_lock lock{games_mutex};
                     answer = std::exchange(notice_answer, {});
                     notice = {};
                     notice_new = true;
                 }
-                VR_LOG_INFO("shell: the question: %s", e.index ? "yes" : "no");
+                VR_LOG_INFO("shell: the question: %s",
+                            e.index == 2 ? "extra" : e.index ? "yes" : "no");
                 if (answer) {
-                    answer(e.index != 0);
+                    answer(e.index);
                 }
                 break;
             }
@@ -1601,10 +1759,12 @@ VrShell::VrShell(ShellOptions options) : s{std::make_unique<State>(this, std::mo
     hooks.confirm = [this](const std::string& title, const std::string& body,
                            const std::string& yes, const std::string& no,
                            std::function<void(bool)> answer) {
-        std::function<void(bool)> earlier;
+        std::function<void(int)> earlier;
         {
             std::scoped_lock lock{s->games_mutex};
-            earlier = std::exchange(s->notice_answer, std::move(answer));
+            earlier = std::exchange(s->notice_answer, [answer = std::move(answer)](int choice) {
+                answer(choice == 1);
+            });
             s->notice = {};
             s->notice.kind = FrameXr::Menu::ModsDialogKind::Notice;
             s->notice.mod = title; // Notice: `mod` the title, `other` the body
@@ -1614,7 +1774,7 @@ VrShell::VrShell(ShellOptions options) : s{std::make_unique<State>(this, std::mo
             s->notice_new = true;
         }
         if (earlier) {
-            earlier(false); // as Azahar's: a new question answers the open one with no
+            earlier(0); // as Azahar's: a new question answers the open one with no
         }
     };
     Covers::SetShellHooks(std::move(hooks));
@@ -1673,6 +1833,17 @@ void VrShell::SetCore(CoreControl* core, const ShellGame& game) {
     st.core = core;
     st.game = game;
     st.paused_by_menu = false;
+    if (!core && st.mem_asking) {
+        // PSXR next-memory: the game went another way (View held, it ended): its question goes too
+        // (Azahar's dialog cleanup at game stop)
+        st.mem_asking = st.mem_opened_menu = st.mem_textures = false;
+        st.mem_textures_off = {};
+        st.mem_test_answer.clear();
+        std::scoped_lock games_lock{st.games_mutex};
+        st.notice_answer = {};
+        st.notice = {};
+        st.notice_new = true;
+    }
     if (core) {
         st.user_stop = st.playing_next = st.open_games = false;
         st.filter.SetConfig(st.PadConfigFor());
@@ -1686,6 +1857,12 @@ void VrShell::SetCore(CoreControl* core, const ShellGame& game) {
     }
     Covers::GameRunning(core != nullptr); // PSXR next-files: the new games' question waits
     st.FillHost(false);
+}
+
+void VrShell::MemoryEvent(FrameXr::MemWatch::Action action, uint64_t used, uint64_t max,
+                          uint64_t texture_bytes, std::function<void()> textures_off) {
+    std::scoped_lock lock{s->mem_mutex};
+    s->mem_events.push_back({action, used, max, texture_bytes, std::move(textures_off)});
 }
 
 void VrShell::SetThreeDCaps(std::function<ThreeDCaps()> caps) {
@@ -1943,6 +2120,7 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     if (st.close_menu.exchange(false) && st.IsOpen()) {
         st.Close(); // PSXR desktop: Flat took the game
     }
+    st.MemoryFrame(input); // PSXR next-memory
     if (st.display_check.exchange(false)) {
         st.RefuseImmersive();
     }

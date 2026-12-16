@@ -45,7 +45,7 @@ enum class Action {
     FavouriteGame,      ///< path
     GameCover,          ///< path; index: Covers::CoverAction (Box, Title, Snap, None, Own, Reset)
     DownloadThumbnails, ///< path: the games the Games tab shows, one per line
-    NoticeAnswer,       ///< the question over the menu (HostState::notice): index 1 yes, 0 no
+    NoticeAnswer,       ///< the question over the menu (HostState::notice): index 1 yes, 0 no, 2 extra
     // PSXR next-controls: Azahar's autosave requests (MenuCommand::LoadAutosave, UndoLoad)
     LoadAutosave, ///< path: the card's AutosaveCard::id (Autosave::EntryId)
     UndoLoad,

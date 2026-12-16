@@ -56,6 +56,10 @@ void Configure(const Config& config);
 void SetGame(const Game& game);
 /// The game SetGame last gave ({} none).
 Game CurrentGame();
+/// PSXR next-memory: Azahar's Turn Off Custom Textures (the memory watch's question): off for the
+/// running game only (Wanted's custom_textures 0), not saved; back as they were with the next game,
+/// or when the player sets Custom Textures. Any thread.
+void TexturesOffForMemory();
 
 /// A code switched on, in the console's format: PS1 GameShark lines ("800618EC 6300"), PSP
 /// CWCheat lines ("_L 0x... 0x..."), PS2 pnach lines ("patch=1,EE,...").
@@ -77,6 +81,9 @@ struct Wanted {
     /// PSXR next-files: Azahar's Preload. -1 leave it (also while no pack is in use); 0 off; 1 on
     /// (on and the pack fits now: preload_budget.h ShouldPreload)
     int preload = -1;
+    /// PSXR next-memory: custom_textures is 0 for TexturesOffForMemory, not the player's choice (a
+    /// sink that wrote it somewhere puts back what was there once this goes false again)
+    bool textures_off_for_memory = false;
 };
 Wanted GetWanted();
 uint64_t WantedGeneration();

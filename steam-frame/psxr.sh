@@ -15,6 +15,8 @@
 # PSXR_HOME: the data folder (default ~/.local/share/PSXR). pcsx2-qt keeps everything in ARMSX2/ there
 # (-datapath): bios/, inis/, memcards/, sstates/, system/ (the PS1 and PSP cores' BIOS and resources), saves/
 # (theirs, shaders/ for Custom Shader, lsfg/ for Frame Generation). This wrapper's log: logs/launch.log.
+# Memory: pcsx2-qt runs in a user scope with a memory limit (PSXR_MEMORY_*, below); this wrapper waits for it and
+# passes on its exit status.
 set -u
 APP=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 DATA=${PSXR_HOME:-$HOME/.local/share/PSXR}
@@ -83,5 +85,98 @@ ARGS+=("${EXTRA[@]}")
 # SteamOS keeps user processes on cores 0-4: all eight for the emulator's threads.
 PIN=()
 command -v taskset > /dev/null && PIN=(taskset -c 0-7)
+
+# PSXR next-memory: Azahar VR's memguard (azaharframe.sh), with PSXR's names. The emulator runs in a
+# user systemd scope with a memory limit, so one that runs away (a texture pack far too large) is
+# killed by the kernel instead of pushing the whole headset into swap until it freezes and reboots
+# (seen twice with Azahar, no OOM kill: the Frame's memory is shared with SteamVR, passthrough and the
+# GPU). MemoryMax is the smaller of PSXR_MEMORY_MAX_PCT % of RAM (default 65, 30 to 90) and what is
+# free now (MemAvailable) less PSXR_MEMORY_RESERVE_MB for SteamVR and the compositor (default 2048),
+# but never under PSXR_MEMORY_FLOOR_MB (default 4096). MemoryHigh (reclaim and slow down first) is
+# 1/12 under it, and at most PSXR_MEMORY_SWAP_MB of swap (default 2048). GPU memory counts too: msm's
+# buffers are shmem, charged to the scope. systemd-run --scope executes the emulator itself: the same
+# process, environment, folder and parent (this wrapper, which Steam's reaper tracks), only its cgroup
+# changes. When systemd-run is missing or the user manager says no, the emulator runs as before.
+# PSXR_MEMORY_SCOPE=0: no scope; PSXR_MEMORY_MAX_MB: this limit instead (no floor). The emulator reads
+# the limit for its memory warnings (pcsx2-qt/PSXR/frame_memwarn.cpp) and its texture preload
+# (src/vr/mods/preload_budget.h). When the kernel kills the emulator for memory, the scope's result
+# says oom-kill; the file out-of-memory in the data folder then holds the limit. Tests:
+# PSXR_MEMINFO reads another meminfo file, PSXR_SYSTEMD_RUN another systemd-run
+# (steam-frame/test/launch-memory-test.sh).
+SCOPE=()
+SYSTEMD_RUN=${PSXR_SYSTEMD_RUN:-systemd-run}
+MEMINFO=${PSXR_MEMINFO:-/proc/meminfo}
+MEM_KB=$(awk '/^MemTotal:/ {print $2}' "$MEMINFO" 2> /dev/null)
+AVAIL_KB=$(awk '/^MemAvailable:/ {print $2}' "$MEMINFO" 2> /dev/null)
+num() { case "$1" in '' | *[!0-9]*) echo "$2" ;; *) echo "$1" ;; esac; }
+PCT=$(num "${PSXR_MEMORY_MAX_PCT:-}" 65)
+[ "$PCT" -lt 30 ] && PCT=30
+[ "$PCT" -gt 90 ] && PCT=90
+RESERVE_MB=$(num "${PSXR_MEMORY_RESERVE_MB:-}" 2048)
+FLOOR_MB=$(num "${PSXR_MEMORY_FLOOR_MB:-}" 4096)
+SWAP_MB=$(num "${PSXR_MEMORY_SWAP_MB:-}" 2048)
+if [ "${PSXR_MEMORY_SCOPE:-1}" = 0 ]; then
+  echo "memory: no scope (PSXR_MEMORY_SCOPE=0), no memory limit"
+elif ! command -v "$SYSTEMD_RUN" > /dev/null 2>&1; then
+  echo "memory: $SYSTEMD_RUN not found, running without a memory limit"
+elif [ -z "$MEM_KB" ]; then
+  echo "memory: no MemTotal in /proc/meminfo, running without a memory limit"
+else
+  MAX_MB=$((MEM_KB * PCT / 100 / 1024))
+  WHY="${PCT} % of $((MEM_KB / 1024)) MiB"
+  if [ -n "$AVAIL_KB" ]; then
+    FREE_MB=$((AVAIL_KB / 1024 - RESERVE_MB))
+    if [ "$FREE_MB" -lt "$MAX_MB" ]; then
+      MAX_MB=$FREE_MB
+      WHY="$((AVAIL_KB / 1024)) MiB free less $RESERVE_MB MiB for SteamVR"
+    fi
+  fi
+  if [ -n "$(num "${PSXR_MEMORY_MAX_MB:-}" "")" ]; then
+    MAX_MB=$PSXR_MEMORY_MAX_MB
+    WHY="PSXR_MEMORY_MAX_MB"
+  elif [ "$MAX_MB" -lt "$FLOOR_MB" ]; then
+    MAX_MB=$FLOOR_MB
+    WHY="the floor; only $((${AVAIL_KB:-0} / 1024)) MiB free, memory is tight"
+  fi
+  HIGH_MB=$((MAX_MB - MAX_MB / 12))
+  UNIT=psxr-$$
+  # A trial scope first: systemd-run's own failure and the emulator's exit status look alike.
+  if PROBE=$("$SYSTEMD_RUN" --user --scope --quiet --collect -p MemoryMax=256M true 2>&1); then
+    # Not --collect: a scope the kernel killed for memory stays (failed) until its result is
+    # read below. Ones a wrapper never got to read (it was killed too) are cleared here.
+    systemctl --user reset-failed 'psxr-*.scope' > /dev/null 2>&1
+    SCOPE=("$SYSTEMD_RUN" --user --scope --quiet --unit="$UNIT"
+           --description="PSXR" -p MemoryHigh="${HIGH_MB}M" -p MemoryMax="${MAX_MB}M"
+           -p MemorySwapMax="${SWAP_MB}M" --)
+    echo "memory: scope $UNIT.scope, MemoryMax ${MAX_MB} MiB ($WHY), MemoryHigh ${HIGH_MB} MiB, swap ${SWAP_MB} MiB"
+  else
+    echo "memory: systemd-run --user failed ($(echo "$PROBE" | head -n 1)), running without a memory limit"
+  fi
+fi
+
 echo "psxr.sh: armsx2-qt ${ARGS[*]}"
-exec env LD_LIBRARY_PATH="$APP/lib" "${PIN[@]}" "$APP/bin/armsx2-qt" "${ARGS[@]}"
+# Not exec: the wrapper stays to read the scope's result. A signal for the wrapper (Steam stopping
+# the app) goes on to the emulator.
+"${SCOPE[@]}" env LD_LIBRARY_PATH="$APP/lib" "${PIN[@]}" "$APP/bin/armsx2-qt" "${ARGS[@]}" &
+PID=$!
+trap 'kill -TERM "$PID" 2> /dev/null' TERM INT HUP
+rc=0
+while kill -0 "$PID" 2> /dev/null; do  # a signal interrupts wait before the emulator is gone
+  wait "$PID"
+  rc=$?
+done
+trap - TERM INT HUP
+echo "exit status $rc"
+# PSXR next-memory: why the scope ended (Azahar's memguard). oom-kill: the emulator ran into its
+# memory limit; out-of-memory holds the limit, in MiB.
+if [ ${#SCOPE[@]} -gt 0 ]; then
+  RESULT=$(systemctl --user show -p Result --value "$UNIT.scope" 2> /dev/null)
+  systemctl --user reset-failed "$UNIT.scope" > /dev/null 2>&1
+  if [ "$RESULT" = oom-kill ]; then
+    echo "the emulator ran out of memory: killed at its limit of ${MAX_MB} MiB (out-of-memory holds it)"
+    echo "$MAX_MB" > "$DATA/out-of-memory"
+  elif [ "$rc" = 137 ]; then
+    echo "the emulator was killed (SIGKILL, scope result ${RESULT:-unknown})"
+  fi
+fi
+exit $rc

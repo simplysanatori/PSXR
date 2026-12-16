@@ -416,6 +416,9 @@ if(PSXR_VR)
 		PSXR/PsxrFlatVr.h
 		PSXR/PsxrGameList.cpp
 		PSXR/PsxrGameList.h
+		# PSXR next-memory: Azahar VR's memory watch and preload stop
+		PSXR/PsxrMemWarn.cpp
+		PSXR/PsxrMemWarn.h
 		PSXR/PsxrModsSink.cpp
 		PSXR/PsxrModsSink.h
 		PSXR/PsxrVrHost.cpp
@@ -432,7 +435,7 @@ if(PSXR_VR)
 		PSXR/flat_fit.h
 		PSXR/frame_log.h
 	)
-	set_source_files_properties(PSXR/PsxrCoreHost.cpp PSXR/PsxrDesktop.cpp PSXR/PsxrFlatVr.cpp PSXR/PsxrGameList.cpp PSXR/PsxrVrHost.cpp
+	set_source_files_properties(PSXR/PsxrCoreHost.cpp PSXR/PsxrDesktop.cpp PSXR/PsxrFlatVr.cpp PSXR/PsxrGameList.cpp PSXR/PsxrMemWarn.cpp PSXR/PsxrVrHost.cpp
 		PSXR/PsxrModsSink.cpp PSXR/PsxrWindow.cpp PSXR/frame_mirror.cpp PSXR/frame_offscreen.cpp
 		PSXR/frame_flat_dialog.cpp PROPERTIES COMPILE_DEFINITIONS QT_NO_KEYWORDS)
 	target_compile_definitions(pcsx2-qt PRIVATE PSXR_DESKTOP)

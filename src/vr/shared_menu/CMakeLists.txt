@@ -52,3 +52,13 @@ add_test(NAME vr_shared_manifest
 add_executable(shared_menu_test tests/shared_menu_test.cpp)
 target_link_libraries(shared_menu_test PRIVATE psxr_vr_shared_menu)
 add_test(NAME shared_menu COMMAND shared_menu_test)
+
+# PSXR next-memory: Azahar VR's memory watch test (src/vr_shared/tests, Azahar's with patch 0040),
+# with the few Catch2 macros it uses (src/vr/tests/catch2) and PSXR's preload budget under Azahar's
+# path (host/video_core).
+add_executable(mem_watch_test "${PSXR_VR_SHARED}/tests/frame_xr/mem_watch.cpp"
+	"${PSXR_ROOT}/src/vr/tests/catch2/catch_main.cpp")
+target_include_directories(mem_watch_test PRIVATE "${PSXR_ROOT}/src/vr/tests/catch2"
+	"${CMAKE_CURRENT_SOURCE_DIR}/host" "${PSXR_VR_SHARED}" "${PSXR_ROOT}/src")
+target_compile_features(mem_watch_test PRIVATE cxx_std_20)
+add_test(NAME mem_watch COMMAND mem_watch_test)

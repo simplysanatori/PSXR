@@ -110,3 +110,10 @@ console. The Settings rows of the Full modes (World Scale and the rest under `fu
 PSXR's Immersive Mode is Off or On, and On is its only mode that moves the camera with the head,
 so it sets 1; Off then shows PSXR's own lock and text (the host's `row` lock comes first). Without
 host rules the value is 2 and nothing changes for Azahar VR.
+
+## 0040-product-name-in-memory-texts.patch (frame_xr/mem_watch.h, tests/frame_xr/mem_watch.cpp)
+
+The memory watch's dialog ("Azahar Is Almost Out of Memory", "...so Azahar isn't closed...") takes
+the name from `common/frame_product.h` (`kShortName`), as 0004 does for the menu's texts; its test
+builds the expected texts the same way. Azahar VR needs `kShortName` (0004's
+`patches/azahar-side/frame_product.h.diff`); its texts stay as they were.

@@ -10,8 +10,13 @@ VR's own paths (frame_xr/, common/, video_core/). Never edit them here.
   `patches/`, writes MANIFEST. `--check` compares with Azahar VR without writing.
 - `PATCHES.md`: why each patch is there.
 
+Also the memory watch (`frame_xr/mem_watch.h`, with Azahar's test in `tests/frame_xr/`, built with
+the few Catch2 macros in `src/vr/tests/catch2`) and `common/transient_memory.h`: pcsx2-qt's
+`PSXR/frame_memwarn.cpp` reads the launcher's scope with them.
+
 What the files read from Azahar VR's `common/` (`alt_core_types.h`, `frame_product.h`,
-`game_system.h`, `console_group.h`) isn't copied: each app has its own. PSXR's are in
+`game_system.h`, `console_group.h`, and `video_core/custom_textures/preload_budget.h`) isn't
+copied: each app has its own. PSXR's are in
 `src/vr/shared_menu/host/common/`, found first on the include path.
 
 Each app has its own adapter: PSXR's is `src/vr/shared_menu/` (the rows it shows, the model,

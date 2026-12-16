@@ -25,6 +25,7 @@
 #include "vr/mods/mods_service.h"
 
 #include <atomic>
+#include <optional>
 #include <memory>
 #include <mutex>
 #include <cstdlib>
@@ -62,16 +63,54 @@ namespace
 	/// While the game is still starting (the first Wanted comes then) it's tried again every 250 ms:
 	/// the settings are applied only to a running game (PSXR next-files: Preload's Precache is set
 	/// for each start, as Azahar decides at each).
-	void ApplyGameSettings(const std::string& key, int custom, int preload, bool repack, int tries)
+	/// PSXR next-memory: what the game's ini said before Turn Off Custom Textures wrote it (Azahar's
+	/// custom_textures_off_for_memory): put back once the service stops asking (the game stopped),
+	/// unless the player set Custom Textures meanwhile.
+	struct MemoryOff
+	{
+		std::string path;
+		bool had = false, value = false;
+	};
+	std::optional<MemoryOff> s_memory_off;
+
+	void ApplyGameSettings(const std::string& key, int custom, int preload, bool repack, bool memory_off, int tries)
 	{
 		if (!VMManager::HasValidVM() && VMManager::GetState() == VMState::Initializing && tries > 0)
 		{
-			QTimer::singleShot(250, [key, custom, preload, repack, tries] {
-				ApplyGameSettings(key, custom, preload, repack, tries - 1);
+			QTimer::singleShot(250, [key, custom, preload, repack, memory_off, tries] {
+				ApplyGameSettings(key, custom, preload, repack, memory_off, tries - 1);
 			});
 			return;
 		}
 		const bool ours = VMManager::HasValidVM() && VMManager::GetDiscSerial() == key;
+		if (ours && memory_off && !s_memory_off)
+		{
+			MemoryOff m;
+			m.path = VMManager::GetGameSettingsPath(key, VMManager::GetDiscCRC());
+			INISettingsInterface ini(m.path);
+			ini.Load();
+			m.had = ini.ContainsValue("EmuCore/GS", "LoadTextureReplacements");
+			m.value = m.had && ini.GetBoolValue("EmuCore/GS", "LoadTextureReplacements", false);
+			s_memory_off = m;
+		}
+		else if (!memory_off && s_memory_off)
+		{
+			if (custom < 0)
+			{
+				INISettingsInterface ini(s_memory_off->path);
+				ini.Load();
+				if (s_memory_off->had)
+					ini.SetBoolValue("EmuCore/GS", "LoadTextureReplacements", s_memory_off->value);
+				else
+					ini.DeleteValue("EmuCore/GS", "LoadTextureReplacements");
+				ini.Save();
+				Console.WriteLnFmt("PSXR mods: {} LoadTextureReplacements as before Turn Off Custom Textures ({})",
+					s_memory_off->path, s_memory_off->had ? (s_memory_off->value ? "true" : "false") : "not set");
+				if (ours)
+					g_emu_thread->reloadGameSettings();
+			}
+			s_memory_off.reset(); // custom >= 0: the player's own value is written below
+		}
 		if (ours && custom >= 0)
 			SetGameGsBool(key, VMManager::GetDiscCRC(), "LoadTextureReplacements", custom != 0);
 		if (ours && preload >= 0)
@@ -108,7 +147,8 @@ namespace
 		const std::string key = w.key;
 		const int custom = w.custom_textures;
 		const int preload = w.preload;
-		QtHost::RunOnUIThread([key, custom, preload, repack] { ApplyGameSettings(key, custom, preload, repack, 40); });
+		const bool memory_off = w.textures_off_for_memory;
+		QtHost::RunOnUIThread([key, custom, preload, repack, memory_off] { ApplyGameSettings(key, custom, preload, repack, memory_off, 40); });
 	}
 } // namespace
 

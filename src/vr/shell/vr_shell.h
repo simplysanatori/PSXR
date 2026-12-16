@@ -21,6 +21,10 @@
 #include "vr/settings_store.h"
 #include "vr/stereo/three_d_caps.h"
 
+namespace FrameXr::MemWatch {
+enum class Action; // frame_xr/mem_watch.h (PSXR next-memory)
+}
+
 namespace PSXR::VR {
 
 struct ShellOptions {
@@ -97,6 +101,12 @@ public:
     void GameEnded(const std::string& reason);
     /// PSXR desktop: the menu closes at the next frame (the game went to Flat). Any thread.
     void CloseMenu();
+    /// PSXR next-memory: the memory watch's Warn (Azahar's toast, not over the menu) or Pause (its
+    /// question over the menu, which opens it and pauses the game). `texture_bytes`: what the
+    /// game's custom textures hold; Turn Off Custom Textures is offered when that matters
+    /// (mem_watch.h TexturesMatter) and `textures_off` does it (empty: never offered). Any thread.
+    void MemoryEvent(FrameXr::MemWatch::Action action, uint64_t used, uint64_t max,
+                     uint64_t texture_bytes, std::function<void()> textures_off);
 
     void OnFrame(const FrameInput& in, FrameOverlay* out) override;
 
