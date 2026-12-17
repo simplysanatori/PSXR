@@ -8,6 +8,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -283,6 +284,35 @@ TEST_CASE("The library: a copy being made is left out; a complete one is a pair,
         CHECK(row.can_remove);
         CHECK_FALSE(row.original_removed);
     }
+}
+
+TEST_CASE("Delete: an unfinished copy goes with its pack; a finished one stays", "[optimize]") {
+    const fs::path root = Scratch("delete");
+    Tex::Place place;
+    place.textures_root = (root / "textures").string();
+    place.folder = "SLUS-21207";
+    const fs::path lib = place.Library();
+    for (const char* name : {"HD", "Other"}) {
+        fs::create_directories(lib / name / "replacements");
+        std::ofstream(lib / name / Tex::kMarker) << R"({"id": "x", "source": "https"})";
+    }
+    fs::create_directories(lib / "HD-astc4x4/replacements"); // stopped: no marker
+    std::ofstream(lib / "HD-astc4x4/replacements/a.ktx") << "x";
+    fs::create_directories(lib / "Other-astc4x4/replacements"); // finished
+    std::ofstream(lib / "Other-astc4x4" / Tex::kOptimizedMarker) << R"({"source": "../Other"})";
+    std::ofstream(lib / "Other-astc4x4" / Tex::kMarker) << R"({"id": "x", "source": "https"})";
+    std::vector<Tex::Pack> packs = Tex::ListPacks(place, {});
+    REQUIRE(packs.size() == 3); // HD, Other, Other-astc4x4 (HD-astc4x4 hidden)
+    REQUIRE(fs::path(packs[0].path).filename() == "HD");
+    REQUIRE(Tex::DeletePack(place, packs[0]).ok); // HD
+    CHECK_FALSE(fs::exists(lib / "HD"));
+    CHECK_FALSE(fs::exists(lib / "HD-astc4x4")); // it would show as a finished pack otherwise
+    packs = Tex::ListPacks(place, {});
+    REQUIRE(packs.size() == 2);
+    const auto other = std::find_if(packs.begin(), packs.end(), [](const Tex::Pack& p) { return !p.optimized; });
+    REQUIRE(other != packs.end());
+    REQUIRE(Tex::DeletePack(place, *other).ok);
+    CHECK(fs::exists(lib / "Other-astc4x4")); // a pair's Delete takes both (the service: PairedWith)
 }
 
 TEST_CASE("The pack page's row: PNG, Checking, Converting, Stopped, Failed, in use", "[optimize]") {

@@ -1078,6 +1078,26 @@ void GSTextureReplacements::QueueAsyncReplacementTextureLoad(const TextureName& 
 		if (cache_only && s_test_delay_ms > 0)
 			std::this_thread::sleep_for(std::chrono::milliseconds(s_test_delay_ms));
 
+		// PSXR next-optimize: tests: PSXR_TEST_TEXTURE_STATS logs each texture loaded to be drawn
+		// (its file and the format it reaches the GPU in) and, when a precache's last texture is in,
+		// the precache's time and the cache's bytes (a PNG pack against its Optimize for Frame copy)
+		static const bool s_test_stats = std::getenv("PSXR_TEST_TEXTURE_STATS") != nullptr;
+		if (s_test_stats && !cache_only && replacement.has_value())
+		{
+			Console.WriteLnFmt("Texture replacements: drawn {} ({}x{} {}, {} levels)", Path::GetFileName(filename),
+				replacement->width, replacement->height, GSTexture::GetFormatName(replacement->format),
+				replacement->mips.size() + 1);
+		}
+		const auto precache_done = [&]() {
+			if (!s_test_stats || !cache_only || precache != s_precache_generation.load() ||
+				++s_precache_done != s_precache_total)
+				return;
+			const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+				std::chrono::steady_clock::now() - s_precache_start).count();
+			Console.WriteLnFmt("Texture replacements: precached {} textures in {} ms, cache {} bytes",
+				s_precache_total, ms, s_replacement_texture_cache_bytes);
+		};
+
 		// check the pending set, there's a race here if we disable replacements while loading otherwise
 		// also check the full replacement list, if async loading is off, it might already be in there
 		std::unique_lock<std::mutex> lock(s_replacement_texture_cache_mutex);
@@ -1085,6 +1105,7 @@ void GSTextureReplacements::QueueAsyncReplacementTextureLoad(const TextureName& 
 		if (it == s_pending_async_load_textures.end() ||
 			s_replacement_texture_cache.find(name) != s_replacement_texture_cache.end())
 		{
+			precache_done(); // PSXR next-optimize: tests (drawn before its precache item ran)
 			if (it != s_pending_async_load_textures.end())
 				s_pending_async_load_textures.erase(it);
 
@@ -1105,17 +1126,7 @@ void GSTextureReplacements::QueueAsyncReplacementTextureLoad(const TextureName& 
 			s_pending_async_load_textures.erase(name);
 		}
 
-		// PSXR next-optimize: tests: PSXR_TEST_TEXTURE_STATS logs the precache's time and the cache's
-		// bytes when its last texture is in (a PNG pack against its Optimize for Frame copy)
-		static const bool s_test_stats = std::getenv("PSXR_TEST_TEXTURE_STATS") != nullptr;
-		if (s_test_stats && cache_only && precache == s_precache_generation.load() &&
-			++s_precache_done == s_precache_total)
-		{
-			const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-				std::chrono::steady_clock::now() - s_precache_start).count();
-			Console.WriteLnFmt("Texture replacements: precached {} textures in {} ms, cache {} bytes",
-				s_precache_total, ms, s_replacement_texture_cache_bytes);
-		}
+		precache_done(); // PSXR next-optimize: tests
 
 		// PSXR next-memory: Azahar's preload stop: every 8 textures or 64 MiB the precache loaded,
 		// is there still room? (asked without the lock: it reads /proc and the cgroup's files)

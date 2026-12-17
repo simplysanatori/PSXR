@@ -1921,6 +1921,7 @@ private:
         optimize_states.erase(png);
         optimize_progress = {Menu::OptimizeState::Converting};
         const int jobs = OptimizeJobs();
+        optimize_jobs = jobs;
         VR_LOG_INFO("mods: optimize: converting %s (%d jobs)", png.c_str(), jobs);
 
         Conv::Request request = Optimize::Pcsx2Request(png);
@@ -1986,8 +1987,20 @@ private:
             const std::string copy = Optimize::Canon(CO::OptimizedPath(png));
             VR_LOG_INFO("mods: optimize: %s done: %s", png.c_str(), copy.c_str());
             sizes.clear();
-            if (CO::IsOptimized(copy)) {
+            // Azahar puts the copy in its pair's place, other packs left on. PSXR has one pack a
+            // game: the copy only takes the place of its PNG pack, or of none; another pack in use
+            // stays (the copy is on its row, to turn on)
+            std::optional<Tex::Pack> active;
+            for (const Tex::Pack& p : Tex::ListPacks(optimize_place, {})) {
+                if (p.active) {
+                    active = p;
+                }
+            }
+            if (!CO::IsOptimized(copy)) {
+            } else if (!active || Optimize::Canon(active->path) == png) {
                 ChoosePack(optimize_place, optimize_key, copy);
+            } else {
+                VR_LOG_INFO("mods: optimize: %s stays in use (not the pack optimized)", active->path.c_str());
             }
         }
         if (optimize_key == cur.key) {
@@ -2116,6 +2129,10 @@ private:
         }
         if (progress && optimize_converter && !optimize_stopping) {
             Menu::PackOptimize& row = optimize_progress;
+            if (progress->permille / 100 != row.permille / 100) { // the log: every tenth
+                VR_LOG_INFO("mods: optimize: %d of %d textures (%d permille)", progress->done, progress->total,
+                            progress->permille);
+            }
             row.done = progress->done;
             row.total = progress->total;
             row.permille = progress->permille;
@@ -2123,7 +2140,12 @@ private:
             row.total_bytes = progress->total_bytes;
         }
         if (optimize_converter && !result) {
-            optimize_converter->SetJobs(OptimizeJobs()); // Azahar's 500 ms timer
+            const int jobs = OptimizeJobs();
+            if (jobs != optimize_jobs) {
+                VR_LOG_INFO("mods: optimize: %d jobs (%s)", jobs, TheBus().MenuOpen() ? "the menu is open" : "the menu is closed");
+                optimize_jobs = jobs;
+            }
+            optimize_converter->SetJobs(jobs); // Azahar's 500 ms timer
         }
         if (result) {
             optimize_converter.reset();
@@ -2680,6 +2702,7 @@ private:
     std::string optimize_key; ///< the game it was started for
     Tex::Place optimize_place;
     bool optimize_stopping = false;
+    int optimize_jobs = 0;
     Menu::PackOptimize optimize_progress;
     std::map<std::string, Menu::PackOptimize> optimize_states; ///< Stopped, Failed: by PNG pack
     bool removing = false; ///< Remove Original runs (Azahar's textures.busy)

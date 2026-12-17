@@ -1054,10 +1054,25 @@ Result DeletePack(const Place& place, const Pack& pack) {
         r.error = "Not a downloaded pack";
         return r;
     }
+    // PSXR next-optimize: an Optimize for Frame copy still being made or stopped (no marker) goes
+    // with its pack: with the pack gone nothing would hide it any more, and it would look finished
+    std::string base = dir.filename().string();
+    if (base.size() > 9 && base.ends_with("-original")) {
+        base.resize(base.size() - 9); // the converter's OptimizedPath drops it
+    }
+    const fs::path copy = dir.parent_path() / (base + kOptimizedSuffix);
+    const bool unfinished_copy = IsDir(copy) && !IsLink(copy) && OptimizingCopy(copy);
     fs::remove_all(dir, ec);
     r.ok = !ec;
     if (ec) {
         r.error = "Could not delete the pack: " + ec.message();
+        return r;
+    }
+    if (unfinished_copy) {
+        std::error_code cec;
+        fs::remove_all(copy, cec);
+        VR_LOG_INFO("mods: textures: the unfinished optimized copy %s %s", copy.c_str(),
+                    cec ? ("stays: " + cec.message()).c_str() : "is deleted too");
     }
     return r;
 }
