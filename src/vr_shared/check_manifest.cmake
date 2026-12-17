@@ -29,7 +29,7 @@ foreach(line IN LISTS lines)
   endif()
 endforeach()
 file(GLOB_RECURSE found RELATIVE "${DIR}" "${DIR}/frame_xr/*" "${DIR}/common/*" "${DIR}/video_core/*"
-     "${DIR}/tests/*")
+     "${DIR}/core/*" "${DIR}/tests/*")
 foreach(path IN LISTS found)
   list(FIND listed "${path}" at)
   if(at EQUAL -1)
