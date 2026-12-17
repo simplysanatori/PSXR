@@ -110,7 +110,7 @@ def check_uniform_offsets(path, stage):
             offsets[(args[0], args[1])] = args[3]
         index += size
     actual = {names[key]: value for key, value in offsets.items() if key in names}
-    expected = {"StereoParams": 48, "StereoDepth": 64} if stage == "vert" else {
+    expected = {"StereoParams": 48, "StereoDepth": 64, "StereoEdge": 80} if stage == "vert" else {
         "StereoRemap": 304, "StereoClipParams": 320, "StereoScissorLeft": 336,
         "StereoScissorRight": 352, "StereoDrawLeft": 368, "StereoDrawRight": 384,
         "StereoSource": 400, "StereoTarget": 416}

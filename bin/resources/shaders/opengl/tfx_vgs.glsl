@@ -17,7 +17,17 @@ layout(std140, binding = 1) uniform cb20
 	float LineAA1Width;
 	vec4 StereoParams;
 	vec4 StereoDepth;
+	vec4 StereoEdge;
 };
+
+// Geometry 3D's shift, faded to nothing at the scissor edge it pulls away from (the Vulkan tfx.glsl's).
+float stereo_edge_shift(float x, float shift)
+{
+	if (StereoEdge.z <= 0.0f)
+		return shift;
+	float band = max(StereoEdge.z, 1.5f * abs(shift));
+	return shift * smoothstep(0.0f, band, shift > 0.0f ? x - StereoEdge.x : StereoEdge.y - x);
+}
 
 #ifdef VERTEX_SHADER
 
@@ -123,7 +133,8 @@ void vs_main()
 		float stereo_z = StereoDepth.z > 0.5f ?
 			(StereoDepth.z > 1.5f ? i_q : float(i_z)) * StereoDepth.x + StereoDepth.y : float(z);
 		float depth = 1.0f - (stereo_z * 0.00000000006f - StereoParams.z * 0.0005f) * StereoParams.y;
-		gl_Position.x += clamp(eye_sep * (StereoDepth.w > 0.5f ? depth : min(depth, 1.0f)), -0.2f, 0.2f);
+		gl_Position.x += stereo_edge_shift(gl_Position.x,
+			clamp(eye_sep * (StereoDepth.w > 0.5f ? depth : min(depth, 1.0f)), -0.2f, 0.2f));
 
 		gl_Position.x *= 0.5f;
 		gl_Position.x += eye_sign * 0.5f;
@@ -232,7 +243,8 @@ ProcessedVertex load_vertex(uint index)
 		float stereo_z = StereoDepth.z > 0.5f ?
 			(StereoDepth.z > 1.5f ? i_q : float(i_z)) * StereoDepth.x + StereoDepth.y : float(z);
 		float depth = 1.0f - (stereo_z * 0.00000000006f - StereoParams.z * 0.0005f) * StereoParams.y;
-		vtx.p.x += clamp(eye_sep * (StereoDepth.w > 0.5f ? depth : min(depth, 1.0f)), -0.2f, 0.2f);
+		vtx.p.x += stereo_edge_shift(vtx.p.x,
+			clamp(eye_sep * (StereoDepth.w > 0.5f ? depth : min(depth, 1.0f)), -0.2f, 0.2f));
 
 		{
 			vtx.p.x *= 0.5f;

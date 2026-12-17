@@ -1139,6 +1139,10 @@ struct alignas(16) GSHWDrawConfig
 		float line_aa1_width;
 		GSVector4 stereo_params;
 		GSVector4 stereo_depth;
+		/// The fade of an eye shift that pulls away from the scissor's left or right edge, in the vertex
+		/// shader's x before the eyes are packed: x = left edge, y = right edge, z = width of the fade
+		/// (0: no fade).
+		GSVector4 stereo_edge;
 		__fi VSConstantBuffer()
 		{
 			memset(static_cast<void*>(this), 0, sizeof(*this));
@@ -1173,7 +1177,8 @@ struct alignas(16) GSHWDrawConfig
 	// Paired with the SPIR-V reflection checks in tests/stereoscopy/check_shaders.py.
 	static_assert(offsetof(VSConstantBuffer, stereo_params) == 48);
 	static_assert(offsetof(VSConstantBuffer, stereo_depth) == 64);
-	static_assert(sizeof(VSConstantBuffer) == 80);
+	static_assert(offsetof(VSConstantBuffer, stereo_edge) == 80);
+	static_assert(sizeof(VSConstantBuffer) == 96);
 
 	struct alignas(16) VSPushConstants
 	{

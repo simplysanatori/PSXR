@@ -102,6 +102,7 @@ struct GSMTLMainVSUniform
 	float line_aa1_width;
 	vector_float4 stereo_params;
 	vector_float4 stereo_depth;
+	vector_float4 stereo_edge; // GSHWDrawConfig::VSConstantBuffer's; the Metal shader does not fade the shift
 };
 
 struct GSMTLMainPSUniform

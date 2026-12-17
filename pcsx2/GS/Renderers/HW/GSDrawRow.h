@@ -212,7 +212,7 @@ namespace GSDrawRows
 		alignas(16) u8 cb[CB_BYTES];
 		/// Which constant words the derivation wrote. A hit writes only those: the others keep what the previous draw
 		/// left, as on the derived path, so a draw hands the device the same bytes either way.
-		u64 cb_written[2];
+		u64 cb_written[3];
 		u64 optimized_blend;
 		u32 test; ///< TEST as the derivation left it
 		u16 flags;
@@ -220,11 +220,11 @@ namespace GSDrawRows
 		u8 colclip_mode; ///< with COLCLIP_FRAME
 	};
 
-	static_assert(CB_WORDS <= 128, "cb_written holds one bit per constant word");
+	static_assert(CB_WORDS <= 192, "cb_written holds one bit per constant word");
 
 	/// The written words of `src` over `dst`: word i is copied when bit i of `mask` is set. Both 16-byte aligned, a
-	/// whole number of vectors; four words at a time, a chunk never straddling the two halves of the mask.
-	inline void CopyWrittenWords(void* dst, const void* src, const u64 mask[2])
+	/// whole number of vectors; four words at a time, a chunk never straddling two words of the mask.
+	inline void CopyWrittenWords(void* dst, const void* src, const u64 mask[3])
 	{
 		alignas(16) static constexpr u32 lanes[16][4] = {
 			{0, 0, 0, 0}, {~0u, 0, 0, 0}, {0, ~0u, 0, 0}, {~0u, ~0u, 0, 0}, {0, 0, ~0u, 0}, {~0u, 0, ~0u, 0},
