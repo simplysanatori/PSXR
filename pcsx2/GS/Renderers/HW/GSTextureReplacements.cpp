@@ -1087,11 +1087,8 @@ void GSTextureReplacements::QueueAsyncReplacementTextureLoad(const TextureName& 
 	QueueWorkerThreadItem([name, filename, mipmap, cache_only, precache]() {
 		if (cache_only && precache != s_precache_generation.load())
 		{
-			// PSXR next-memory: its precache stopped: it loads when it's drawn
-			std::unique_lock<std::mutex> lock(s_replacement_texture_cache_mutex);
-			const auto pit = s_pending_async_load_textures.find(name);
-			if (pit != s_pending_async_load_textures.end() && pit->second)
-				s_pending_async_load_textures.erase(pit);
+			// PSXR next-memory: its precache stopped (the texture loads when it's drawn) or a new one
+			// began. Either took this load's pending mark off; one that's there now is the new one's.
 			return;
 		}
 
@@ -1189,6 +1186,10 @@ void GSTextureReplacements::PrecacheReplacementTextures()
 	s_precache_names.clear();
 	s_precache_done = 0; // PSXR next-optimize: tests
 	s_precache_start = std::chrono::steady_clock::now();
+
+	// The old precache's loads still queued skip, so their marks go: with them, the textures would
+	// count as on their way and this precache would leave them out.
+	std::erase_if(s_pending_async_load_textures, [](const auto& pending) { return pending.second; });
 
 	// predict whether the requests will come with mipmaps
 	// TODO: This will be wrong for hw mipmap games like Jak.
