@@ -2355,9 +2355,11 @@ private:
                     item.verified = o.verified;
                     item.recommended = o.recommended;
                     item.update = o.update;
-                    item.detail = o.author.empty() ? o.size_text : o.author + " · " + o.size_text;
-                } else if (o.installed && other && o.folder == other->path) {
-                    // the optimized copy of a catalogue pack: its chips, its own size
+                    item.detail = Menu::JoinDetail({o.author, o.size_text}); // no size: no " · "
+                } else if (p.optimized && (other ? o.installed && o.folder == other->path
+                                                 : !p.catalog_id.empty() && o.id == p.catalog_id)) {
+                    // the optimized copy of a catalogue pack (with its original, or alone once that is
+                    // removed): its chips, its own size
                     item.verified = o.verified;
                     item.recommended = o.recommended;
                     item.detail = Menu::JoinDetail({o.author, PackSizeText(p.path)});
@@ -2383,7 +2385,7 @@ private:
                     item.verified = o.verified;
                     item.recommended = o.recommended;
                     item.update = o.update;
-                    item.detail = o.author.empty() ? o.size_text : o.author + " · " + o.size_text;
+                    item.detail = Menu::JoinDetail({o.author, o.size_text});
                 }
             }
             t.packs.push_back(std::move(item));
