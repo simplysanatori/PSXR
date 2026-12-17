@@ -23,6 +23,7 @@
 #include "GS/Renderers/HW/GSTextureUpscaler.h"
 #include "VMManager.h"
 
+#include <algorithm>
 #include <atomic>
 #ifdef __GLIBC__
 #include <malloc.h> // PSXR next-memory: malloc_trim
@@ -663,6 +664,25 @@ static bool GetWrongCasePath(std::string* output, const char* dir, std::string_v
 	return false;
 }
 
+/// PSXR next-optimize: Windows' order of a recursive FindFiles: each folder's entries by name, case
+/// ignored (NTFS compares upper case), a folder's contents straight after its name. A path compared with
+/// its separators below every other character, in upper case, falls in that order.
+static bool InWindowsOrder(const std::string& a, const std::string& b)
+{
+	const auto key = [](char c) {
+		const unsigned char u = static_cast<unsigned char>(c);
+		return (c == '/' || c == '\\') ? 0 : ((u >= 'a' && u <= 'z') ? u - 'a' + 'A' : u) + 1;
+	};
+	const size_t n = std::min(a.size(), b.size());
+	for (size_t i = 0; i < n; i++)
+	{
+		const int ka = key(a[i]), kb = key(b[i]);
+		if (ka != kb)
+			return ka < kb;
+	}
+	return a.size() < b.size();
+}
+
 void GSTextureReplacements::ReloadReplacementMap()
 {
 	// The back thread's texture cache looks replacements up in these maps while it draws.
@@ -720,6 +740,14 @@ void GSTextureReplacements::ReloadReplacementMap()
 		Console.WriteLnFmt("Texture replacements: 0 indexed for '{}' (no folder at {})", s_current_serial, replacement_dir);
 		return;
 	}
+
+	// PSXR next-optimize: the first file of a name wins (emplace below), and a pack may hold a name in
+	// two folders (two authors' work merged, "A-..." and "Z-..."). readdir's order is the filesystem's
+	// (creation on btrfs, a hash on ext4), so a pack and its Optimize for Frame copy, or one pack on two
+	// drives, could pick different files. In Windows' order the pick is the one PCSX2 makes there,
+	// whatever wrote the folders.
+	std::sort(files.begin(), files.end(),
+		[](const FILESYSTEM_FIND_DATA& a, const FILESYSTEM_FIND_DATA& b) { return InWindowsOrder(a.FileName, b.FileName); });
 
 	std::string filename;
 	for (FILESYSTEM_FIND_DATA& fd : files)
@@ -1084,7 +1112,10 @@ void GSTextureReplacements::QueueAsyncReplacementTextureLoad(const TextureName& 
 		static const bool s_test_stats = std::getenv("PSXR_TEST_TEXTURE_STATS") != nullptr;
 		if (s_test_stats && !cache_only && replacement.has_value())
 		{
-			Console.WriteLnFmt("Texture replacements: drawn {} ({}x{} {}, {} levels)", Path::GetFileName(filename),
+			// the path in the pack: which file of a name two folders share was taken
+			const size_t in_pack = filename.find("/replacements/");
+			Console.WriteLnFmt("Texture replacements: drawn {} ({}x{} {}, {} levels)",
+				in_pack == std::string::npos ? std::string(Path::GetFileName(filename)) : filename.substr(in_pack + 14),
 				replacement->width, replacement->height, GSTexture::GetFormatName(replacement->format),
 				replacement->mips.size() + 1);
 		}
