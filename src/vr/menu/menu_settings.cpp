@@ -134,6 +134,11 @@ std::vector<SettingRow> MakeRows() {
                        RowKind::Switch, "Menu Pauses Game",
                        "Pauses the game while this menu is open.", Stored::Bool,
                        Keys::kMenuPausesGameDefault ? 1.0 : 0.0, Scope::Global));
+    // Azahar VR's Window Scale (vr_window_scale, global): PSXR's Window in VR (frame_mirror.cpp).
+    rows.push_back(Choice(WindowScale, Keys::kWindowScale, MenuSection::General, RowKind::Segmented,
+                          "Window Scale", "The size of text and buttons in PSXR's window.",
+                          Keys::kWindowScaleDefault, Scope::Global,
+                          {{"100%", 100, {}}, {"150%", 150, {}}, {"200%", 200, {}}}));
     // PSXR next-rows: Azahar VR's Fast Forward rows (tab_menu.cpp: names, choices, tooltips; Fast
     // Forward Audio is per game there, Fast Forward Speed global).
     rows.push_back(Choice(FastForwardSpeed, Keys::kFastForwardSpeed, MenuSection::General,

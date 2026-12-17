@@ -27,6 +27,8 @@ namespace PsxrWindow
 	// PSXR next-picture: Azahar's MenuCommand::About: the window in the in-game menu (as
 	// ShowInMenu; at home it shows anyway), then pcsx2-qt's About over it once that has run.
 	void ShowAbout();
+	/// Azahar's MenuCommand::MoreSettings: the same with pcsx2-qt's Settings open.
+	void ShowSettings();
 	/// PSXR next-files: the Games tab's Add Folder (Azahar's AddGameFolder): Qt's folder dialog in
 	/// PSXR's Window in the in-game menu, then the menu again; the folder chosen joins the game
 	/// folders (PCSX2's GameList/Paths, as Azahar adds it: not its subfolders) and the lists scan it.

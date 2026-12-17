@@ -109,6 +109,7 @@ RowNow Evaluate(const RowEntry& r, const UI::SettingState& s, const HostState& h
 }
 
 constexpr std::array<int, 4> kFastForwardSpeeds{150, 200, 300, 400}; // Azahar's choices
+constexpr std::array<int, 3> kWindowScales{100, 150, 200};           // Azahar's kScaleSteps
 constexpr std::array<int, 7> kCurveDegrees{0, 15, 30, 45, 60, 75, 90}; // Azahar's stops
 
 int NearestIndex(const auto& steps, double v) {
@@ -139,6 +140,9 @@ void Fill(Menu::MenuModel& m, Id id, double stored, const HostState& host) {
         break;
     case Id::MotionClarityNormal: // PSXR next-picture
         m.motion_clarity_normal = v != 0;
+        break;
+    case Id::WindowScale:
+        m.window_scale = NearestIndex(kWindowScales, stored);
         break;
     case Id::FastForwardSpeed:
         m.fast_forward_speed = NearestIndex(kFastForwardSpeeds, stored);
@@ -277,6 +281,9 @@ void Fill(Menu::MenuModel& m, Id id, double stored, const HostState& host) {
 /// a slider's value). False: the choice has nothing behind it in PSXR.
 bool ToStored(Id id, int value, const HostState& host, const UI::SettingRow& row, double* out) {
     switch (id) {
+    case Id::WindowScale:
+        *out = kWindowScales[static_cast<std::size_t>(std::clamp(value, 0, 2))];
+        return true;
     case Id::FastForwardSpeed:
         *out = kFastForwardSpeeds[static_cast<std::size_t>(std::clamp(value, 0, 3))];
         return true;
@@ -400,13 +407,15 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
         } else if (r.setting == SettingId::None) {
             // PSXR next-picture: About with or without a game, as Azahar's (its window shows at
             // home), where PSXR's Window has a Qt window (the desktop).
-            shown = r.id == Id::ResetPosition || (r.id == Id::AboutApp && host.can_window) ||
-                    (playing && r.id != Id::AboutApp &&
+            // More Settings the same.
+            const bool in_window = r.id == Id::AboutApp || r.id == Id::MoreSettings;
+            shown = r.id == Id::ResetPosition || (in_window && host.can_window) ||
+                    (playing && !in_window &&
                      (r.id != Id::SwitchToFlat || host.can_flat) &&
                      (r.id != Id::AzaharWindow || host.can_window));
         } else {
             const RowNow now = Evaluate(r, s, host);
-            shown = now.shown;
+            shown = now.shown && (r.id != Id::WindowScale || host.can_window);
             Fill(m, r.id, now.stored, host);
             m.locked[i] = now.lock;
             // PSXR next-files: Azahar's Frame Generation has no lock without Lossless.dll: turned on,

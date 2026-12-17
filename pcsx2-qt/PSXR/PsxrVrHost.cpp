@@ -755,6 +755,7 @@ bool StartXr()
 	so.menu_open_changed = [](bool open) { OnQtThread([open] { PsxrWindow::SetMenuOpen(open); }); };
 	so.show_window = [] { OnQtThread([] { PsxrWindow::ShowInMenu(); }); };
 	so.show_about = [] { OnQtThread([] { PsxrWindow::ShowAbout(); }); }; // PSXR next-picture
+	so.show_settings = [] { OnQtThread([] { PsxrWindow::ShowSettings(); }); };
 	// PSXR next-files: Add Folder and Use My Own Image: Qt's dialogs in PSXR's Window (Azahar's).
 	so.add_game_folder = [] { OnQtThread([] { PsxrWindow::AddGameFolder(); }); };
 	so.own_image = [](const std::string& path) { OnQtThread([path] { PsxrWindow::UseOwnImage(path); }); };

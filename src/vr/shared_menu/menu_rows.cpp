@@ -69,6 +69,10 @@ const std::vector<RowEntry> kRows = {
      "vr_shell.cpp Action::About -> PsxrWindow::ShowAbout (FrameMirror::SetMenuWindow, then "
      "MainWindow::onAboutActionTriggered; desktop only)",
      "gate about-<console>: beam, the window and pcsx2-qt's About in the window's capture, B"},
+    {Id::MoreSettings, SettingId::None, Kind::Action,
+     "vr_shell.cpp Action::MoreSettings -> PsxrWindow::ShowSettings (FrameMirror::SetMenuWindow, "
+     "then MainWindow's Settings; desktop only)",
+     "gate more-<console>: beam, the window and pcsx2-qt's Settings in the window's capture, B"},
     // Position: Azahar's Reset Position button, its size and curve rows.
     {Id::ResetPosition, SettingId::None, Kind::Action,
      "vr_shell.cpp recentre -> session.cpp Recentre (screen back in front of the head)", kGate},
@@ -95,6 +99,8 @@ const std::vector<RowEntry> kRows = {
     {Id::WristSide, SettingId::WristSide, Kind::Choice,
      "VR/wrist_side (the window lane's wrist displays)", kWindowLane},
     // Settings, General
+    {Id::WindowScale, SettingId::WindowScale, Kind::Choice,
+     "frame_mirror.cpp WindowSizeFor and PanelScale (VR/window_scale)", kGate},
     {Id::MenuPausesGame, SettingId::MenuPausesGame, Kind::Switch,
      "vr_shell.cpp ApplyPause (VR/menu_pauses_game)", kGate},
     // PSXR next-picture: Azahar's Background and Key Colour (Settings, General; per game)
@@ -227,13 +233,8 @@ const std::vector<LeftOut> kLeftOut = {
     {{Id::UseDevice}, "Controls tab: Use This Device",
      "PSXR's Edit Controls has the controllers only (menu_edit.cpp), no keyboard or mouse device"},
     // Settings, General
-    {{Id::WindowScale}, "Settings, General: Window Scale",
-     "the window lane reads VR/window_scale (frame_mirror.cpp WindowSizeFor), but the row isn't "
-     "in this table nor run by the beam yet"},
     {{Id::MenuSounds}, "Settings, General: Menu Sounds",
      "where its sounds come from is the owner's call"},
-    {{Id::MoreSettings}, "Settings, General: More Settings",
-     "not wired: it would open pcsx2-qt's Settings in PSXR's Window"},
     {{Id::ReportProblem}, "Settings, General: Report a Problem", "hidden (PLAN-2)"},
     // Settings, Graphics
     {{Id::TextureFilter}, "Settings, Graphics: Texture Filter",

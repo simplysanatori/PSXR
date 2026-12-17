@@ -50,6 +50,9 @@ struct ShellOptions {
     /// PSXR next-picture: Settings, General's About (Azahar's MenuCommand::About): PSXR's Window
     /// as show_window does, with pcsx2-qt's About open in it. Called on the XR thread: post it on.
     std::function<void()> show_about;
+    /// Settings, General's More Settings (Azahar's MenuCommand::MoreSettings): the same, with
+    /// pcsx2-qt's Settings open in it.
+    std::function<void()> show_settings;
     /// PSXR next-files: the Games tab's Add Folder and a tile's Use My Own Image (Azahar's
     /// AddGameFolder and GameCover Own): Qt's folder or image dialog in PSXR's Window. Called on the
     /// XR thread: post it on. Empty: no Qt window (the rows are left out).

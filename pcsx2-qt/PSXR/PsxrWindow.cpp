@@ -28,6 +28,7 @@
 #include <QtCore/QBuffer>
 #include <QtCore/QDir>
 #include <QtCore/QFile>
+#include <QtGui/QAction>
 #include <QtGui/QImage>
 #include <QtGui/QImageReader>
 #include <QtWidgets/QFileDialog>
@@ -273,6 +274,18 @@ namespace PsxrWindow
 		{
 			LOG_INFO(Frontend, "xr: in-game menu: About (pcsx2-qt's, in PSXR's window)");
 			QMetaObject::invokeMethod(s_main.data(), "onAboutActionTriggered", Qt::QueuedConnection);
+		}
+	}
+
+	void ShowSettings()
+	{
+		if (s_mirror && s_mirror->MenuOpen())
+			s_mirror->SetMenuWindow(true);
+		// Azahar's OnConfigure after SetMenuWindow: here MainWindow's own Settings action.
+		if (QAction* settings = s_main ? s_main->findChild<QAction*>(QStringLiteral("actionSettings")) : nullptr)
+		{
+			LOG_INFO(Frontend, "xr: in-game menu: More Settings (pcsx2-qt's, in PSXR's window)");
+			QMetaObject::invokeMethod(settings, "trigger", Qt::QueuedConnection);
 		}
 	}
 
