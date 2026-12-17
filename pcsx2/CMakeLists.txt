@@ -2116,6 +2116,12 @@ function(pcsx2_copy_runtime_resources target)
 		pcsx2_resource(${target} ${path} ${CMAKE_SOURCE_DIR}/bin/resources/)
 	endforeach()
 
+	# PSXR: PCSX2's game patches (widescreen, no interlacing). Upstream's packages download the zip;
+	# the Android app's copy in the tree is the same file, so every build has it.
+	pcsx2_resource(${target}
+		${CMAKE_SOURCE_DIR}/platforms/android/app/src/main/assets/resources/patches.zip
+		${CMAKE_SOURCE_DIR}/platforms/android/app/src/main/assets/resources/)
+
 	# Mobile-GPU GameDB overlay (ARM64 Linux handheld tilers). It lives OUTSIDE
 	# bin/resources/ so the GLOB above never ships it on a desktop GPU; copy it in
 	# only when explicitly enabled. It lands flat as resources/armsx2_overrides.yaml,

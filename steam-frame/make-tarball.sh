@@ -111,6 +111,8 @@ for so in "$STAGE"/lib/armsx2_libretro.so "$STAGE"/lib/psxr_ps1_libretro.so "$ST
 done
 # Never the player's Lossless.dll (Frame Generation reads their own copy).
 if find "$STAGE" -iname 'lossless*.dll' | grep -q .; then echo "make-tarball: a Lossless.dll in the stage" >&2; exit 1; fi
+# PCSX2's game patches: without them the PS2 games' widescreen patches are gone.
+[ -s "$STAGE/bin/resources/patches.zip" ] || { echo "make-tarball: no bin/resources/patches.zip" >&2; exit 1; }
 # The licences: the program's (GPLv3), the cores', the fonts', the shaders', the VR profiles'.
 for f in COPYING licenses/DuckStation-LICENSE.txt licenses/PPSSPP-LICENSE.txt bin/shaders/LICENSES.txt \
          bin/resources/vr-profiles/LICENSE.md; do
