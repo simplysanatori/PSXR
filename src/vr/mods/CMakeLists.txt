@@ -154,6 +154,10 @@ target_include_directories(psxr_vr_mods PRIVATE "${PSXR_ROOT}/3rdparty/rapidjson
 # PSXR next-files: Install from Zip's Custom Shader (shader_files) and Import Lossless.dll (dll_files)
 target_link_libraries(psxr_vr_mods PUBLIC psxr_vr_mods_backend psxr_vr_mods_bus PRIVATE psxr_libretro
 	psxr_vr_framegen_cpu psxr_vr_post_cpu)
+if(TARGET psxr_vr_optimize) # PSXR next-optimize: Optimize for Frame (not on Android)
+	target_link_libraries(psxr_vr_mods PRIVATE psxr_vr_optimize)
+	target_compile_definitions(psxr_vr_mods PRIVATE PSXR_OPTIMIZE_PACKS=1)
+endif()
 if(NOT MSVC)
 	target_compile_options(psxr_vr_mods_bus PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 	target_compile_options(psxr_vr_mods PRIVATE -Wall -Wextra -Wno-missing-field-initializers)

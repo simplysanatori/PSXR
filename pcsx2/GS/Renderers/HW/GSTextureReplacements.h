@@ -135,6 +135,11 @@ namespace GSTextureReplacements
 	/// Load a validated KTX1 ASTC chain. Device capability is checked by the registered loader.
 	bool LoadKTXTexture(const std::string& filename, ReplacementTexture* tex, u32 max_texture_size);
 
+	/// PSXR next-optimize: an ASTC replacement, every level, decoded to RGBA8 (Format::Color) on the
+	/// CPU, for a GPU that samples no ASTC. False when it is not ASTC, or there is no decoder here
+	/// (built without astcenc), or a level is corrupt; the texture is then as it was.
+	bool DecodeASTCTexture(const std::string& filename, ReplacementTexture* tex);
+
 	/// Saves an image buffer to a PNG file (for dumping).
 	bool SavePNGImage(const std::string& filename, u32 width, u32 height, const u8* buffer, u32 pitch);
 

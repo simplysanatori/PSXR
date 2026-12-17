@@ -231,6 +231,9 @@ namespace GSTextureReplacements
 	static std::atomic<u32> s_precache_generation{0};
 	static u32 s_precache_total = 0, s_precache_loaded = 0, s_precache_since_check = 0;
 	static u64 s_precache_bytes = 0, s_precache_bytes_since_check = 0;
+	/// PSXR next-optimize: tests (PSXR_TEST_TEXTURE_STATS): the precache's loads done, its start
+	static u32 s_precache_done = 0;
+	static std::chrono::steady_clock::time_point s_precache_start;
 	static std::vector<TextureName> s_precache_names;
 
 	/// List of textures that are pending asynchronous load. Second element is whether we're only precaching.
@@ -1102,6 +1105,18 @@ void GSTextureReplacements::QueueAsyncReplacementTextureLoad(const TextureName& 
 			s_pending_async_load_textures.erase(name);
 		}
 
+		// PSXR next-optimize: tests: PSXR_TEST_TEXTURE_STATS logs the precache's time and the cache's
+		// bytes when its last texture is in (a PNG pack against its Optimize for Frame copy)
+		static const bool s_test_stats = std::getenv("PSXR_TEST_TEXTURE_STATS") != nullptr;
+		if (s_test_stats && cache_only && precache == s_precache_generation.load() &&
+			++s_precache_done == s_precache_total)
+		{
+			const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+				std::chrono::steady_clock::now() - s_precache_start).count();
+			Console.WriteLnFmt("Texture replacements: precached {} textures in {} ms, cache {} bytes",
+				s_precache_total, ms, s_replacement_texture_cache_bytes);
+		}
+
 		// PSXR next-memory: Azahar's preload stop: every 8 textures or 64 MiB the precache loaded,
 		// is there still room? (asked without the lock: it reads /proc and the cgroup's files)
 		if (!inserted || !cache_only || precache != s_precache_generation.load() || !s_precache_should_stop)
@@ -1130,6 +1145,8 @@ void GSTextureReplacements::PrecacheReplacementTextures()
 	s_precache_loaded = s_precache_since_check = 0;
 	s_precache_bytes = s_precache_bytes_since_check = 0;
 	s_precache_names.clear();
+	s_precache_done = 0; // PSXR next-optimize: tests
+	s_precache_start = std::chrono::steady_clock::now();
 
 	// predict whether the requests will come with mipmaps
 	// TODO: This will be wrong for hw mipmap games like Jak.

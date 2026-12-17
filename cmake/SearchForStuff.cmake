@@ -227,6 +227,12 @@ endif()
 # Prevent fmt from being built with exceptions, or being thrown at call sites.
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DFMT_USE_EXCEPTIONS=0 -DFMT_USE_RTTI=0")
 add_subdirectory(3rdparty/fmt EXCLUDE_FROM_ALL)
+# PSXR next-optimize: astcenc decodes an ASTC replacement texture where the GPU samples none
+# (GSTextureReplacementLoaders.cpp), and Optimize for Frame encodes with it (src/vr/mods). Not on
+# Android or iOS: their GPUs sample ASTC, and Optimize for Frame is off there.
+if(NOT ANDROID AND NOT ARMSX2_IOS)
+	add_subdirectory(3rdparty/astcenc EXCLUDE_FROM_ALL)
+endif()
 
 # Deliberately at the end. We don't want to set the flag on third-party projects.
 if(MSVC)

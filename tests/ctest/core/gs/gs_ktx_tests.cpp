@@ -341,3 +341,54 @@ TEST(GSKtxLoader, LaterInvalidLevelLeavesOutputUntouched)
 	EXPECT_EQ(texture.data, (std::vector<u8>{4, 5, 6}));
 	EXPECT_TRUE(texture.mips.empty());
 }
+
+// PSXR next-optimize: a GPU with no ASTC gets the texture decoded to RGBA8 on the CPU, every level
+// (Optimize for Frame's copies are ASTC 4x4; desktop GPUs sample none).
+TEST(GSKtxLoader, DecodesASTCOnTheCPU)
+{
+	// 8x4, two levels: two void-extent (one colour) blocks, then one
+	std::vector<u8> data = MakeKTX(KTX::FORMAT_ASTC_4X4, 8, 4, 2);
+	const auto block = [](u16 r, u16 g, u16 b, u16 a) {
+		std::vector<u8> out = {0xFC, 0xFD, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+		for (const u16 v : {r, g, b, a})
+		{
+			out.push_back(static_cast<u8>(v));
+			out.push_back(static_cast<u8>(v >> 8));
+		}
+		return out;
+	};
+	const size_t mip1 = data.size() - 16;
+	const size_t base = mip1 - sizeof(u32) - 32;
+	const std::vector<u8> red = block(0xFFFF, 0, 0, 0x8080), blue = block(0, 0, 0xFFFF, 0xFFFF);
+	std::copy(red.begin(), red.end(), data.begin() + base);
+	std::copy(blue.begin(), blue.end(), data.begin() + base + 16);
+	std::copy(red.begin(), red.end(), data.begin() + mip1);
+	const TempKTXFile file(data);
+	ASSERT_TRUE(file.IsValid());
+
+	GSTextureReplacements::ReplacementTexture texture;
+	ASSERT_TRUE(GSTextureReplacements::LoadKTXTexture(file.Path(), &texture, 16384));
+	ASSERT_EQ(texture.format, GSTexture::Format::ASTC4x4);
+#ifdef PSXR_ASTC_CPU_DECODE
+	ASSERT_TRUE(GSTextureReplacements::DecodeASTCTexture(file.Path(), &texture));
+	EXPECT_EQ(texture.format, GSTexture::Format::Color);
+	EXPECT_EQ(texture.pitch, 32u);
+	ASSERT_EQ(texture.data.size(), 8u * 4u * 4u);
+	const auto near = [](u8 got, u8 want) { return (got > want ? got - want : want - got) <= 1; };
+	EXPECT_TRUE(near(texture.data[0], 255) && near(texture.data[1], 0) && near(texture.data[2], 0));
+	EXPECT_TRUE(near(texture.data[3], 0x80));
+	EXPECT_TRUE(near(texture.data[(3 * 8 + 7) * 4 + 2], 255)); // bottom right: blue
+	EXPECT_TRUE(near(texture.data[(3 * 8 + 7) * 4 + 3], 255));
+	ASSERT_EQ(texture.mips.size(), 1u);
+	EXPECT_EQ(texture.mips[0].pitch, 16u);
+	ASSERT_EQ(texture.mips[0].data.size(), 4u * 2u * 4u);
+	EXPECT_TRUE(near(texture.mips[0].data[0], 255));
+
+	// Not ASTC: left as it is
+	EXPECT_FALSE(GSTextureReplacements::DecodeASTCTexture(file.Path(), &texture));
+	EXPECT_EQ(texture.format, GSTexture::Format::Color);
+#else
+	EXPECT_FALSE(GSTextureReplacements::DecodeASTCTexture(file.Path(), &texture));
+	EXPECT_EQ(texture.format, GSTexture::Format::ASTC4x4);
+#endif
+}
