@@ -137,17 +137,8 @@ act ln -sfn ../../bios "$DATA/ARMSX2/system/pcsx2/bios"
 act ln -sfn "$DEST/bin/resources" "$DATA/ARMSX2/system/pcsx2/resources"
 echo "installed PSXR $VERSION in $DEST (data: $DATA)"
 
-# ---- the Steam Frame controllers drawn in VR: converted from SteamVR's own models on this Frame (Valve's, so
-# never shipped) into $DATA/ARMSX2/frame-models. Without SteamVR psxr.sh tries again in the background later.
-MODELS=$DATA/ARMSX2/frame-models
-if [ -f "$MODELS/frame_controller_left.model" ] && [ -f "$MODELS/frame_controller_right.model" ]; then
-  echo "controller models: already in $MODELS"
-elif [ -d /opt/steamvr/drivers/frame_controller/resources/rendermodels ]; then
-  act env LD_LIBRARY_PATH="$DEST/lib" timeout 300 "$DEST/bin/armsx2-qt" --frame-controller-models "$MODELS" ||
-    echo "warning: the controller models could not be made (the beams still show)"
-else
-  echo "note: SteamVR's Frame controller models are not here; the controllers are not drawn in VR"
-fi
+# ---- the Steam Frame controllers drawn in VR: nothing to do here. The program makes its models from SteamVR's
+# own the first time it draws them ($DATA/ARMSX2/frame-models); they are never shipped.
 
 # ---- the Steam library entry, its art, the dock icon and SteamVR's per-app settings
 APPID=none
