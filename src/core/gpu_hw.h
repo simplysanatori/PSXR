@@ -432,6 +432,7 @@ private:
   u32 m_frame_flushes = 0;           // batches drawn this frame (each a target change in stereo)
   u32 m_frames_without_3d = 0;
   u32 m_has3d_frames = 0;            // frames with 3D since the game last looked 2D (has_3d gain)
+  u32 m_has3d_stretch = 0;           // 3D frames since has_3d last turned true (a short stretch ends sooner)
   bool m_psxr_mark_hud = false;      // this frame: 2D over 3D is written at depth 0
   bool m_psxr_hud_off = false;       // the game drew 3D after a HUD draw in one frame: marking off this session
   bool m_frame_hud_drawn = false;

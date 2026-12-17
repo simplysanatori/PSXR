@@ -4575,19 +4575,27 @@ void GPU_HW::PSXRBeginFrame()
     status.boot_grace--;
     m_has3d_frames = 0;
     m_frames_without_3d = 0;
+    m_has3d_stretch = 0;
   }
   else if (m_frame_draws_3d >= PSXRStereo::kHas3DDraws)
   {
     m_frames_without_3d = 0;
     if (!status.has_3d && ++m_has3d_frames >= PSXRStereo::kHas3DGainFrames)
+    {
       status.has_3d = true;
+      m_has3d_stretch = 0;
+    }
+    if (status.has_3d && m_has3d_stretch < PSXRStereo::kHas3DShortStretch)
+      m_has3d_stretch++;
   }
   else
   {
     ++m_frames_without_3d;
+    const u32 off_after = m_has3d_stretch < PSXRStereo::kHas3DShortStretch ? PSXRStereo::kHas3DShortOffFrames :
+                                                                               PSXRStereo::kHas3DOffFrames;
     if (!status.has_3d && m_frames_without_3d >= PSXRStereo::kHas3DGapFrames)
       m_has3d_frames = 0;
-    else if (status.has_3d && m_frames_without_3d >= PSXRStereo::kHas3DOffFrames)
+    else if (status.has_3d && m_frames_without_3d >= off_after)
     {
       status.has_3d = false;
       m_has3d_frames = 0;

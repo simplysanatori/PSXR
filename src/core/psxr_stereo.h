@@ -91,10 +91,15 @@ inline constexpr float kMaxConvergencePerEye = 0.015f;
 /// The game turns 3D after kHas3DGainFrames 3D frames with no 2-second gap between them (sustained 3D, not a logo
 /// or one effect), and stays 3D until kHas3DOffFrames frames in a row (5 minutes at 60) have none: menus, FMVs and
 /// loading screens of a 3D game don't take the 3D modes away. Nothing counts during the boot grace (BIOS logo).
+/// A short 3D stretch (under kHas3DShortStretch 3D frames, 5 minutes) is a 2D game's 3D scene: it ends after
+/// kHas3DShortOffFrames (10 s) with none (the owner's Frame test, 2026-12-17: Castlevania SOTN's prologue made it 3D
+/// for the rest of the session, so its Diorama never came back).
 inline constexpr u32 kHas3DDraws = 15;
 inline constexpr u32 kHas3DGainFrames = 30;
 inline constexpr u32 kHas3DGapFrames = 120;
 inline constexpr u32 kHas3DOffFrames = 5 * 60 * 60;
+inline constexpr u32 kHas3DShortStretch = 5 * 60 * 60;
+inline constexpr u32 kHas3DShortOffFrames = 10 * 60;
 inline constexpr u32 kHas3DBootGrace = 900;
 
 /// The shift per eye as a share of the picture's width.
