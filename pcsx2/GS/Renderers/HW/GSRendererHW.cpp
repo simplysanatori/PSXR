@@ -13126,7 +13126,7 @@ void GSRendererHW::CaptureDrawState(GSDrawRows::StateBody& body, const GSTexture
 	// derived path.
 	u32* const cb = reinterpret_cast<u32*>(&m_conf.cb_vs);
 	u32* const entry_cb = reinterpret_cast<u32*>(body.cb);
-	body.cb_written[0] = body.cb_written[1] = 0;
+	body.cb_written[0] = body.cb_written[1] = body.cb_written[2] = 0;
 	for (u32 i = 0; i < GSDrawRows::CB_WORDS; i++)
 	{
 		const bool written = cb[i] != DRAW_STATE_CANARY;
@@ -13334,7 +13334,8 @@ bool GSRendererHW::DrawStateSlow(GSTextureCache::Target* rt, GSTextureCache::Tar
 			what = "optimized blend";
 		else if (body.colclip_mode != fresh.colclip_mode)
 			what = "colclip mode";
-		else if (body.cb_written[0] != fresh.cb_written[0] || body.cb_written[1] != fresh.cb_written[1])
+		else if (body.cb_written[0] != fresh.cb_written[0] || body.cb_written[1] != fresh.cb_written[1] ||
+		         body.cb_written[2] != fresh.cb_written[2])
 			what = "constant words written";
 		else
 		{
@@ -13842,6 +13843,7 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 	}
 	m_conf.cb_vs.stereo_params = GSVector4::zero();
 	m_conf.cb_vs.stereo_depth = GSVector4::zero();
+	m_conf.cb_vs.stereo_edge = GSVector4::zero();
 	m_conf.cb_ps.StereoRemap = GSVector4(0.0f, 0.0f, -1.0f, 0.0f);
 	m_conf.cb_ps.StereoClipParams = GSVector4::zero();
 	m_conf.cb_ps.StereoScissorLeft = GSVector4::zero();
@@ -14194,6 +14196,9 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 				{
 					separation = 0.0f;
 				}
+				// The HUD keeps one depth across the screen; Immersive moves each eye's camera itself.
+				if (!ui_detect && !psxr_eyes && separation > 0.000001f)
+					m_conf.cb_vs.stereo_edge = StereoEdgeFade(separation);
 				NoteStereoPieceShift(separation, convergence, screen_depth);
 				if (IsPackedStereoEnabled())
 					SubmitPackedDraw(tex, separation, convergence, screen_depth);
@@ -14306,6 +14311,24 @@ GSVector4 GSRendererHW::GetStereoProjectionDepth(GSTextureCache::Source* tex)
 	if (psxr_eyes)
 		return GSPsxrEyes::World(m_stereo_projection.Current(key, true));
 	return transform ? GSVector4(transform->scale, transform->bias, transform->use_q ? 2.0f : 1.0f, 0.0f) : GSVector4::zero();
+}
+
+GSVector4 GSRendererHW::StereoEdgeFade(float separation) const
+{
+	// Geometry 3D moves each eye's picture sideways by its depth, but a game clips what it draws at
+	// the screen's edge (DQ8's world ends exactly on the scissor), so the eye moved away from an edge
+	// would show a strip nothing was drawn in: the target's clear colour, DQ8's blue bars, wider for
+	// the far ground at one side and the near ground at the other. The shift fades to nothing over a
+	// band at the scissor's left and right edges instead, so what the game clipped there stays put in
+	// both eyes and covers the edge as it does in 2D. The band is five times the shift at screen
+	// depth; tfx.glsl widens it for a vertex moved further, so no triangle folds over.
+	// The edges go through the vertices' own transform (tfx.glsl): x = (X - 0.05) * scale - offset.
+	const GSVector4i& scissor = m_context->scissor.in;
+	const float ofx = static_cast<float>(static_cast<int>(m_context->XYOFFSET.OFX));
+	const auto edge = [this, ofx](int x) {
+		return (static_cast<float>(x * 16) + ofx - 0.05f) * m_conf.cb_vs.vertex_scale.x - m_conf.cb_vs.vertex_offset.x;
+	};
+	return GSVector4(edge(scissor.x), edge(scissor.z), std::clamp(5.0f * separation, 0.05f, 0.3f), 0.0f);
 }
 
 void GSRendererHW::WidenStereoPieceCopy()
@@ -14482,6 +14505,7 @@ void GSRendererHW::SubmitPackedDraw(GSTextureCache::Source* tex, float separatio
 	if (mono || image_effect || overlay || visibility_mask)
 	{
 		m_conf.cb_vs.stereo_depth = GSVector4::zero();
+		m_conf.cb_vs.stereo_edge = GSVector4::zero();
 		separation = 0.0f;
 		convergence = 0.0f;
 		screen_depth = 0.0f;

@@ -2732,6 +2732,7 @@ static void DumpVSConstantBuffer(DrawConfigWriter& out, const GSHWDrawConfig::VS
 	out.WriteLn("line_aa1_width: {}", cb.line_aa1_width);
 	DumpVector4(out, "stereo_params", cb.stereo_params);
 	DumpVector4(out, "stereo_depth", cb.stereo_depth);
+	DumpVector4(out, "stereo_edge", cb.stereo_edge);
 }
 
 static void DumpConfig(DrawConfigWriter& out, const GSHWDrawConfig& conf,

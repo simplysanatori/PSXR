@@ -251,6 +251,8 @@ private:
 		float shift = 0.0f;      ///< pixels the furthest moved vertex drawn there since moved
 	};
 	StereoPiece m_stereo_piece;
+	/// Geometry 3D: where the eye shift fades out (VSConstantBuffer::stereo_edge), for this draw's scissor.
+	GSVector4 StereoEdgeFade(float separation) const;
 	void WidenStereoPieceCopy();
 	void NoteStereoPieceShift(float separation, float convergence, float screen_depth);
 	bool IsPackedScreenVisibilityMask() const;
