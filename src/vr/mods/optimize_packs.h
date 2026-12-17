@@ -1,0 +1,92 @@
+// SPDX-FileCopyrightText: 2026 PSXR contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// PSXR next-optimize: Optimize for Frame's PSXR side. The work is Azahar VR's (src/vr_shared/core/
+// custom_tex: the converter, convert.h, and the pair's rules, optimize.h, at c00087c07); the mods
+// service runs it as Azahar's citra_qt/frame_mods_optimize.cpp does (mods_service.cpp, function by
+// function). This file is what Azahar's packs.cpp and layers.cpp tell frame_mods_optimize.cpp, for
+// PSXR's library (textures.h), and the converter's request for PCSX2:
+// - a pack's format (CustomTex::Format::Png): it has a PNG texture;
+// - one row a pair (Layers::PackRows), for PSXR's one pack in use at a time;
+// - where it is offered: PS2 only (PCSX2 reads the copies; DuckStation reads PNG-type images only,
+//   PPSSPP no KTX 1), and only a pack whose folder is in the library (the copy goes beside it);
+// - the request: rows top first, KTXorientation, 7 levels at most, an RGB PNG's alpha 0x80 and
+//   other PNG types kept as PNG, as PCSX2's own PNG and KTX readers take them;
+// - the pack page's row (UpdateOptimizeRow), from what the service knows.
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "core/custom_tex/convert.h"
+#include "frame_xr/menu/mods_segments.h"
+#include "vr/mods/textures.h"
+
+namespace PSXR::VR::Mods::Optimize {
+
+namespace Menu = FrameXr::Menu;
+
+/// Azahar's CustomTex::Format::Png: the pack holds a .png texture (a pack of DDS files only, or an
+/// optimized copy that kept none, is not one: its files go to the GPU as they are).
+bool HasPng(const std::string& folder);
+
+/// Layers::PackRows for one pack in use at a time: one row a pack, and a pair (an optimized copy
+/// and the pack its marker names, both listed) one row, where its first copy is. The row shows the
+/// one in use, else the optimized copy; `on` when either is in use.
+struct PackRow {
+    std::size_t shown = 0;
+    std::optional<std::size_t> other;
+    bool on = false;
+    bool operator==(const PackRow&) const = default;
+};
+std::vector<PackRow> PackRows(const std::vector<Tex::Pack>& packs);
+
+/// Optimize for Frame is offered for the console's packs (PS2: PCSX2 reads ASTC KTX files).
+bool OfferedFor(const std::string& console);
+/// The pack's real folder is in the game's library (Place::Library), not the emulator's own folder:
+/// the copy "<pack>-astc4x4" goes beside it, where Remove Original may delete the original.
+bool InLibrary(const Tex::Place& place, const Tex::Pack& pack);
+
+/// The converter's request for a PNG pack PCSX2 reads (GSTextureReplacementLoaders.cpp): no flip
+/// (PS2 packs have no pack.json; PCSX2's KTX reader wants "S=r,T=d"), the orientation key, at most
+/// the PS2's 7 levels, an 8-bit RGB PNG's alpha 0x80 (PCSX2's PNG reader makes it opaque so) and
+/// any other PNG type (palette, grey, 16-bit) kept as PNG, which PCSX2 reads as it always has.
+CustomTex::Convert::Request Pcsx2Request(const std::string& png);
+
+/// What UpdateOptimizeRow reads of the service, for the pack page's `page` pack.
+struct RowInput {
+    const Tex::Pack* page = nullptr;
+    bool page_png = false;           ///< HasPng(page): Azahar's page->format == Format::Png
+    std::vector<Tex::Pack> packs;
+    std::string converting;          ///< optimize_png: the PNG pack converting now ("" none)
+    Menu::PackOptimize progress;     ///< optimize_progress
+    std::string checking;            ///< optimize_checking: its estimate runs
+    std::map<std::string, Menu::PackOptimize> states; ///< optimize_states: Stopped, Failed
+    std::string active_link;         ///< ActiveLink(): what the running game reads
+    std::function<std::string(const std::string&)> size_of; ///< PackSizeText
+};
+/// frame_mods_optimize.cpp UpdateOptimizeRow, with no waiting switch (PSXR switches at once).
+Menu::PackOptimize OptimizeRow(const RowInput& in);
+
+/// Paths compare as the packs' ids do (Tex::Pack::id is the canonical path).
+std::string Canon(const std::string& path);
+
+/// The folder's size, every file (links not followed); 0 when it is gone.
+uint64_t FolderBytes(const std::string& folder);
+
+/// The bytes of the folder's PNG files (a PCSX2 pack mixes them with DDS, which Optimize leaves as
+/// they are): what Azahar's nudge measures, its packs being PNG only.
+uint64_t PngBytes(const std::string& folder);
+
+/// What Remove Original frees: the original's files the copy does not share. The copy hard-links what it
+/// does not convert (a PCSX2 pack's DDS), and those stay on the drive. Where files have no identity to
+/// compare (not POSIX), every file of the original.
+uint64_t FreedBytes(const std::string& original, const std::string& copy);
+
+} // namespace PSXR::VR::Mods::Optimize

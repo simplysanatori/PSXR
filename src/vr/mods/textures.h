@@ -172,7 +172,15 @@ struct Pack {
     std::string path;
     bool managed = false; ///< in the library (deletable)
     bool active = false;
+    /// PSXR next-optimize: an Optimize for Frame copy (kOptimizedMarker, which its converter writes
+    /// last); the pack it was made from is its pair (src/vr/mods/optimize_packs.h)
+    bool optimized = false;
 };
+/// PSXR next-optimize: the marker of Azahar's converter (CustomTex::Convert::kMarker): a complete
+/// Optimize for Frame copy. A library folder "<pack>-astc4x4" without it, beside its pack, is a copy
+/// still being made (or stopped): ListPacks leaves it out.
+constexpr const char* kOptimizedMarker = ".azaharframe-ktx.json";
+constexpr const char* kOptimizedSuffix = "-astc4x4";
 std::vector<Pack> ListPacks(const Place& place, const Catalog& catalog);
 struct Result {
     bool ok = false;

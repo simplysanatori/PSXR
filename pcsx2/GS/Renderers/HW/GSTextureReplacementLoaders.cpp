@@ -20,6 +20,10 @@
 #include <csetjmp>
 #include <cstring>
 #include <png.h>
+#ifdef PSXR_ASTC_CPU_DECODE
+#include <astcenc.h> // PSXR next-optimize: ASTC replacements decoded where the GPU samples none
+#include <memory>
+#endif
 
 struct LoaderDefinition
 {
@@ -695,19 +699,140 @@ static bool ReadDDSMipLevel(std::FILE* fp, const std::string& filename, u32 mip_
 // ASTC Handlers
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-static bool SupportsASTCReplacement(const std::string& filename)
+/// PSXR next-optimize: how an ASTC replacement reaches the GPU. As it is; else decoded to RGBA8 on
+/// the CPU, as the BC formats are (desktop GPUs sample no ASTC; Optimize for Frame's copies are
+/// ASTC 4x4); else not at all.
+enum class ASTCPath
+{
+	Native,
+	Decode,
+	None,
+};
+
+static ASTCPath ASTCReplacementPath(const std::string& filename)
 {
 	if (g_gs_device && g_gs_device->Features().astc_textures)
-		return true;
+		return ASTCPath::Native;
 
 	static std::atomic<bool> warned{false};
+#ifdef PSXR_ASTC_CPU_DECODE
+	if (g_gs_device)
+	{
+		if (!warned.exchange(true))
+		{
+			Console.Warning("Decoding ASTC replacement textures (e.g. %s) on the CPU: the active GS "
+							"backend does not support native ASTC LDR compression.",
+				filename.c_str());
+		}
+		return ASTCPath::Decode;
+	}
+#endif
 	if (!warned.exchange(true))
 	{
 		Console.Warning("Skipping ASTC replacement textures (e.g. %s): the active GS backend "
 						"does not support native ASTC LDR compression.",
 			filename.c_str());
 	}
+	return ASTCPath::None;
+}
+
+static bool SupportsASTCReplacement(const std::string& filename)
+{
+	return ASTCReplacementPath(filename) != ASTCPath::None;
+}
+
+#ifdef PSXR_ASTC_CPU_DECODE
+/// A decompress-only context for one block size, one for each loading thread (Azahar VR's
+/// video_core/custom_textures/material.cpp AstcContext).
+static astcenc_context* ASTCDecodeContext(u32 bx, u32 by)
+{
+	struct Entry
+	{
+		u32 bx = 0, by = 0;
+		astcenc_context* context = nullptr;
+		Entry() = default;
+		Entry(const Entry&) = delete;
+		Entry& operator=(const Entry&) = delete;
+		~Entry()
+		{
+			if (context)
+				astcenc_context_free(context);
+		}
+	};
+	thread_local std::vector<std::unique_ptr<Entry>> cache;
+	for (const auto& e : cache)
+	{
+		if (e->bx == bx && e->by == by)
+			return e->context;
+	}
+	astcenc_config config{};
+	if (astcenc_config_init(ASTCENC_PRF_LDR, bx, by, 1, ASTCENC_PRE_FASTEST, ASTCENC_FLG_DECOMPRESS_ONLY, &config) !=
+		ASTCENC_SUCCESS)
+		return nullptr;
+	astcenc_context* context = nullptr;
+	if (astcenc_context_alloc(&config, 1, &context, nullptr) != ASTCENC_SUCCESS)
+		return nullptr;
+	auto entry = std::make_unique<Entry>(); // made in place: a copy's destructor would free it
+	entry->bx = bx;
+	entry->by = by;
+	entry->context = context;
+	cache.push_back(std::move(entry));
+	return context;
+}
+#endif
+
+bool GSTextureReplacements::DecodeASTCTexture(const std::string& filename, ReplacementTexture* tex)
+{
+#ifdef PSXR_ASTC_CPU_DECODE
+	if (!GSTexture::IsASTCFormat(tex->format))
+		return false;
+	const GSTexture::BlockInfo block = GSTexture::GetBlockInfo(tex->format);
+	astcenc_context* const context = ASTCDecodeContext(block.width, block.height);
+	if (!context)
+	{
+		Console.Error("Texture replacements: no ASTC decoder for %ux%u blocks (%s).", block.width, block.height,
+			filename.c_str());
+		return false;
+	}
+	const astcenc_swizzle swizzle{ASTCENC_SWZ_R, ASTCENC_SWZ_G, ASTCENC_SWZ_B, ASTCENC_SWZ_A};
+	const auto decode = [&](u32 width, u32 height, const std::vector<u8>& in, std::vector<u8>& out, u32 level) {
+		out.resize(static_cast<size_t>(width) * height * sizeof(u32));
+		void* slices[1] = {out.data()};
+		astcenc_image image{width, height, 1, ASTCENC_TYPE_U8, slices};
+		const astcenc_error e = astcenc_decompress_image(context, in.data(), in.size(), &image, &swizzle, 0);
+		astcenc_decompress_reset(context);
+		if (e != ASTCENC_SUCCESS)
+		{
+			Console.Warning("Rejecting ASTC replacement texture %s: level %u: %s.", filename.c_str(), level,
+				astcenc_get_error_string(e));
+			return false;
+		}
+		return true;
+	};
+	// Decoded into new buffers first, so a corrupt later level leaves the texture as it was
+	std::vector<u8> base;
+	if (!decode(tex->width, tex->height, tex->data, base, 0))
+		return false;
+	std::vector<std::vector<u8>> mips(tex->mips.size());
+	for (size_t i = 0; i < tex->mips.size(); i++)
+	{
+		if (!decode(tex->mips[i].width, tex->mips[i].height, tex->mips[i].data, mips[i], static_cast<u32>(i + 1)))
+			return false;
+	}
+	tex->format = GSTexture::Format::Color;
+	tex->data = std::move(base);
+	tex->pitch = tex->width * sizeof(u32);
+	for (size_t i = 0; i < tex->mips.size(); i++)
+	{
+		tex->mips[i].data = std::move(mips[i]);
+		tex->mips[i].pitch = tex->mips[i].width * sizeof(u32);
+	}
+	return true;
+#else
+	(void)filename;
+	(void)tex;
 	return false;
+#endif
 }
 
 static bool ASTCLoader(const std::string& filename, GSTextureReplacements::ReplacementTexture* tex, bool only_base_image)
@@ -794,6 +919,10 @@ static bool ASTCLoader(const std::string& filename, GSTextureReplacements::Repla
 		return false;
 	}
 
+	// PSXR next-optimize: the GPU samples no ASTC: decoded on the CPU
+	if (ASTCReplacementPath(filename) == ASTCPath::Decode)
+		return GSTextureReplacements::DecodeASTCTexture(filename, tex);
+
 	return true;
 }
 
@@ -840,9 +969,18 @@ static const char* KTXParseResultToString(KTX::ParseResult result)
 static bool KTXLoader(const std::string& filename, GSTextureReplacements::ReplacementTexture* tex, bool only_base_image)
 {
 	(void)only_base_image; // KTX is the explicit-chain format; always load every supplied level.
-	if (!SupportsASTCReplacement(filename))
+	const ASTCPath path = ASTCReplacementPath(filename);
+	if (path == ASTCPath::None)
 		return false;
-	return GSTextureReplacements::LoadKTXTexture(filename, tex, g_gs_device->GetMaxTextureSize());
+	if (path == ASTCPath::Native)
+		return GSTextureReplacements::LoadKTXTexture(filename, tex, g_gs_device->GetMaxTextureSize());
+	// PSXR next-optimize: the GPU samples no ASTC: every level decoded on the CPU
+	GSTextureReplacements::ReplacementTexture loaded{};
+	if (!GSTextureReplacements::LoadKTXTexture(filename, &loaded, g_gs_device->GetMaxTextureSize()) ||
+		!GSTextureReplacements::DecodeASTCTexture(filename, &loaded))
+		return false;
+	*tex = std::move(loaded);
+	return true;
 }
 
 bool GSTextureReplacements::LoadKTXTexture(

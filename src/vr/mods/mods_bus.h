@@ -10,6 +10,7 @@
 #pragma once
 
 #include <cstdint>
+#include <atomic>
 #include <deque>
 #include <vector>
 #include <mutex>
@@ -52,6 +53,12 @@ enum class Command : uint8_t {
     // PSXR next-files: Azahar's Preload, its memguard question first
     AskPreload, ///< "Preload Textures?" with this moment's numbers (preload_budget.h)
     Preload,    ///< value: 1 on (the question's Turn On), 0 off
+    // PSXR next-optimize: Azahar's Optimize for Frame (a pack's page: its MenuCommands)
+    OpenTextureParts,   ///< text: the pack's id (the page; the nudge's Optimize too)
+    OptimizePack,       ///< text: the page's pack (the service asks first)
+    OptimizeStop,       ///< text: the page's pack
+    UseOriginalPack,    ///< text: the page's pack
+    RemoveOriginalPack, ///< text: the page's pack (the service asks first)
 };
 
 /// InstallFromZip's value: the shader picked for the game (Azahar's MenuRequest per_game).
@@ -105,6 +112,10 @@ public:
     };
     void PickShader(ShaderPick pick);
     std::vector<ShaderPick> TakeShaderPicks();
+    /// PSXR next-optimize: the menu draws a frame (Azahar's menu_open_source, for the converter's
+    /// jobs: Convert::JobsFor); MenuOpen: one came in the last second.
+    void MenuShown();
+    bool MenuOpen() const;
 
 private:
     mutable std::mutex mutex;
@@ -116,6 +127,7 @@ private:
     std::vector<ShaderPick> shader_picks;
     void (*waker)(void*) = nullptr;
     void* waker_arg = nullptr;
+    std::atomic<int64_t> menu_shown_ms{-1};
 };
 
 /// The one bus of the process (one game, one menu).

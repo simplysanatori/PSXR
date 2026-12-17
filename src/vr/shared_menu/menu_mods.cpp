@@ -123,6 +123,7 @@ void OpenFileBrowser(Menu::ZipTarget target, bool per_game, const std::string& c
 void FillMods(Menu::MenuModel& m, Menu::MenuView& view, int64_t now_ms) {
     Mods::TabCaps caps;
     Mods::TheBus().Read(&m.mods, &caps);
+    Mods::TheBus().MenuShown(); // PSXR next-optimize: the converter's jobs (Azahar's menu_open_source)
     g_caps = caps;
     // The tab and its segments: what the service says the running game has (Capabilities).
     m.core.has_alt_cheats = caps.game;
@@ -196,6 +197,11 @@ void FillMods(Menu::MenuModel& m, Menu::MenuView& view, int64_t now_ms) {
         view.mods_segment == Menu::ModsSegment::Textures &&
         view.textures_page == Menu::TexturesPage::Download) {
         m.mods.textures.spin = Spin(now_ms);
+    }
+    // PSXR next-optimize: Azahar's, Optimize for Frame's ring while the estimate runs
+    if (m.mods.textures.parts.optimize.state == Menu::OptimizeState::Checking &&
+        view.tab == Menu::Tab::Mods && view.textures_page == Menu::TexturesPage::Parts) {
+        m.mods.textures.parts.optimize.spin = Spin(now_ms);
     }
 }
 
@@ -342,6 +348,38 @@ bool ModsClick(Target t, const Menu::MenuModel& model, Menu::MenuView& view,
     case Id::TexturesBack:
         view.textures_page = Menu::TexturesPage::Packs;
         mods_scroll();
+        return true;
+    // PSXR next-optimize: Azahar's texparts page (a PNG pack's or its optimized copy's: Optimize
+    // for Frame), its ui3 rows and the snackbar's Optimize (menu_panel.cpp 3426-3456)
+    case Id::PackCustomize:
+        if (t.index >= 0 && t.index < static_cast<int>(model.mods.textures.packs.size())) {
+            view.textures_page = Menu::TexturesPage::Parts;
+            mods_scroll();
+            Ask(Command::OpenTextureParts, model.mods.textures.packs[static_cast<std::size_t>(t.index)].id);
+        }
+        return true;
+    case Id::PartsBack:
+        view.textures_page = Menu::TexturesPage::Packs;
+        mods_scroll();
+        return true;
+    case Id::OptimizePack:
+        Ask(Command::OptimizePack, model.mods.textures.parts.pack_id);
+        return true;
+    case Id::OptimizeStop:
+        Ask(Command::OptimizeStop, model.mods.textures.parts.pack_id);
+        return true;
+    case Id::UseOriginal:
+        Ask(Command::UseOriginalPack, model.mods.textures.parts.pack_id);
+        return true;
+    case Id::RemoveOriginal:
+        Ask(Command::RemoveOriginalPack, model.mods.textures.parts.pack_id);
+        return true;
+    case Id::OptimizeNudge:
+        if (!model.mods.textures.nudge_pack.empty()) {
+            view.textures_page = Menu::TexturesPage::Parts;
+            mods_scroll();
+            Ask(Command::OpenTextureParts, model.mods.textures.nudge_pack);
+        }
         return true;
     case Id::PackDownload:
         if (t.index >= 0 && t.index < static_cast<int>(model.mods.textures.downloads.size())) {
@@ -510,6 +548,9 @@ Target ModsBack(const Menu::MenuModel& model, const Menu::MenuView& view) {
     }
     if (textures_shown && view.textures_page == Menu::TexturesPage::Download) {
         return {Id::TexturesBack};
+    }
+    if (textures_shown && view.textures_page == Menu::TexturesPage::Parts) {
+        return {Id::PartsBack}; // PSXR next-optimize: Azahar's texparts
     }
     return {};
 }

@@ -284,14 +284,11 @@ const std::vector<LeftOut> kLeftOut = {
     // Mods tab
     {{Id::CheatsWindow}, "Mods tab: Azahar's cheat editor in its window",
      "Add Cheat and Install from File do it in the menu; pcsx2-qt's cheats are its own page"},
-    {{Id::PackCustomize, Id::PartsBack, Id::PartsAllOn, Id::PartsAllOff, Id::TexturePart, Id::PartUp,
-      Id::PartDown, Id::TextureLayer, Id::LayerUp, Id::LayerDown},
-     "Mods tab: a texture pack's Customize, Enabled Textures' order",
-     "not in PSXR yet: the cores read one folder a game and know no parts or order"},
-    {{Id::OptimizePack, Id::OptimizeStop, Id::UseOriginal, Id::OptimizeNudge, Id::RemoveOriginal},
-     "Mods tab: Optimize for Frame",
-     "not in PSXR yet: only PCSX2 reads Azahar's KTX copies as they are; it takes the converter and "
-     "astcenc (notes/handoff/files.md)"},
+    {{Id::PartsAllOn, Id::PartsAllOff, Id::TexturePart, Id::PartUp, Id::PartDown, Id::TextureLayer,
+      Id::LayerUp, Id::LayerDown},
+     "Mods tab: a texture pack's parts, Enabled Textures' order",
+     "not in PSXR yet: the cores read one folder a game and know no parts or order (a pack's page "
+     "has only its Optimize for Frame row)"},
     {{Id::TurnBackOn, Id::DialogCheck},
      "Mods tab: the Turned Off snackbar's Turn Back On, a dialog's checkbox",
      "not wired in menu_mods.cpp ModsClick"},
@@ -374,6 +371,15 @@ const std::vector<OtherPlace> kOtherPlaces = {
     {Id::ModVersion, "the Mods tab's drawing: a tooltip's anchor, no action"},
     {Id::ModCompat, "the Mods tab's drawing: a tooltip's anchor, no action"},
     {Id::PackCompat, "the Mods tab's drawing: a tooltip's anchor, no action"},
+    // PSXR next-optimize: Optimize for Frame (PS2 only: PCSX2 reads the KTX copies), each run in xrmock
+    // on Dragon Quest VIII with a 15 GB pack and its PNG version (beam and trigger, beam and A, B back)
+    {Id::PackCustomize, "menu_mods.cpp ModsClick: the pack's page (OpenTextureParts)"},
+    {Id::PartsBack, "menu_mods.cpp ModsClick, ModsBack: the page's back arrow, B"},
+    {Id::OptimizePack, "menu_mods.cpp ModsClick: the estimate, its question, the converter (mods_service.cpp)"},
+    {Id::OptimizeStop, "menu_mods.cpp ModsClick: the converter stops; Optimize again carries on"},
+    {Id::UseOriginal, "menu_mods.cpp ModsClick: the PNG pack in use again"},
+    {Id::OptimizeNudge, "menu_mods.cpp ModsClick: a PNG pack of 1 GB or more turned on: its page"},
+    {Id::RemoveOriginal, "menu_mods.cpp ModsClick: its question, the original deleted"},
 };
 
 // Only a 3DS, DS, GBA or Game Boy game, Kid Icarus: Uprising, PokeDaisy, CTGP-7 or the Homebrew

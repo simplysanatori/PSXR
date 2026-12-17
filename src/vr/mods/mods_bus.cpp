@@ -3,6 +3,8 @@
 
 #include "vr/mods/mods_bus.h"
 
+#include <chrono>
+
 namespace PSXR::VR::Mods {
 
 const char* CommandName(Command c) {
@@ -33,6 +35,11 @@ const char* CommandName(Command c) {
     case Command::ZipClose: return "ZipClose";
     case Command::AskPreload: return "AskPreload";
     case Command::Preload: return "Preload";
+    case Command::OpenTextureParts: return "OpenTextureParts";
+    case Command::OptimizePack: return "OptimizePack";
+    case Command::OptimizeStop: return "OptimizeStop";
+    case Command::UseOriginalPack: return "UseOriginalPack";
+    case Command::RemoveOriginalPack: return "RemoveOriginalPack";
     }
     return "?";
 }
@@ -110,6 +117,23 @@ void Bus::SetWaker(void (*wake)(void*), void* arg) {
 Bus& TheBus() {
     static Bus bus;
     return bus;
+}
+
+namespace {
+int64_t NowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+} // namespace
+
+void Bus::MenuShown() {
+    menu_shown_ms = NowMs();
+}
+
+bool Bus::MenuOpen() const {
+    const int64_t shown = menu_shown_ms.load();
+    return shown >= 0 && NowMs() - shown < 1000;
 }
 
 } // namespace PSXR::VR::Mods

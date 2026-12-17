@@ -1972,6 +1972,12 @@ if(APPLE OR BSD)
 		${pcsx2LinuxHeaders})
 endif()
 
+# PSXR next-optimize: ASTC replacement textures decoded on the CPU where the GPU samples none
+if(TARGET astcenc)
+	target_link_libraries(PCSX2_FLAGS INTERFACE astcenc)
+	target_compile_definitions(PCSX2_FLAGS INTERFACE PSXR_ASTC_CPU_DECODE)
+endif()
+
 target_link_libraries(PCSX2_FLAGS INTERFACE
 	common
 	imgui

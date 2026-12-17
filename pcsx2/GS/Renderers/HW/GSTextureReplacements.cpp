@@ -23,6 +23,7 @@
 #include "GS/Renderers/HW/GSTextureUpscaler.h"
 #include "VMManager.h"
 
+#include <algorithm>
 #include <atomic>
 #ifdef __GLIBC__
 #include <malloc.h> // PSXR next-memory: malloc_trim
@@ -231,6 +232,9 @@ namespace GSTextureReplacements
 	static std::atomic<u32> s_precache_generation{0};
 	static u32 s_precache_total = 0, s_precache_loaded = 0, s_precache_since_check = 0;
 	static u64 s_precache_bytes = 0, s_precache_bytes_since_check = 0;
+	/// PSXR next-optimize: tests (PSXR_TEST_TEXTURE_STATS): the precache's loads done, its start
+	static u32 s_precache_done = 0;
+	static std::chrono::steady_clock::time_point s_precache_start;
 	static std::vector<TextureName> s_precache_names;
 
 	/// List of textures that are pending asynchronous load. Second element is whether we're only precaching.
@@ -660,6 +664,25 @@ static bool GetWrongCasePath(std::string* output, const char* dir, std::string_v
 	return false;
 }
 
+/// PSXR next-optimize: Windows' order of a recursive FindFiles: each folder's entries by name, case
+/// ignored (NTFS compares upper case), a folder's contents straight after its name. A path compared with
+/// its separators below every other character, in upper case, falls in that order.
+static bool InWindowsOrder(const std::string& a, const std::string& b)
+{
+	const auto key = [](char c) {
+		const unsigned char u = static_cast<unsigned char>(c);
+		return (c == '/' || c == '\\') ? 0 : ((u >= 'a' && u <= 'z') ? u - 'a' + 'A' : u) + 1;
+	};
+	const size_t n = std::min(a.size(), b.size());
+	for (size_t i = 0; i < n; i++)
+	{
+		const int ka = key(a[i]), kb = key(b[i]);
+		if (ka != kb)
+			return ka < kb;
+	}
+	return a.size() < b.size();
+}
+
 void GSTextureReplacements::ReloadReplacementMap()
 {
 	// The back thread's texture cache looks replacements up in these maps while it draws.
@@ -717,6 +740,14 @@ void GSTextureReplacements::ReloadReplacementMap()
 		Console.WriteLnFmt("Texture replacements: 0 indexed for '{}' (no folder at {})", s_current_serial, replacement_dir);
 		return;
 	}
+
+	// PSXR next-optimize: the first file of a name wins (emplace below), and a pack may hold a name in
+	// two folders (two authors' work merged, "A-..." and "Z-..."). readdir's order is the filesystem's
+	// (creation on btrfs, a hash on ext4), so a pack and its Optimize for Frame copy, or one pack on two
+	// drives, could pick different files. In Windows' order the pick is the one PCSX2 makes there,
+	// whatever wrote the folders.
+	std::sort(files.begin(), files.end(),
+		[](const FILESYSTEM_FIND_DATA& a, const FILESYSTEM_FIND_DATA& b) { return InWindowsOrder(a.FileName, b.FileName); });
 
 	std::string filename;
 	for (FILESYSTEM_FIND_DATA& fd : files)
@@ -1075,6 +1106,29 @@ void GSTextureReplacements::QueueAsyncReplacementTextureLoad(const TextureName& 
 		if (cache_only && s_test_delay_ms > 0)
 			std::this_thread::sleep_for(std::chrono::milliseconds(s_test_delay_ms));
 
+		// PSXR next-optimize: tests: PSXR_TEST_TEXTURE_STATS logs each texture loaded to be drawn
+		// (its file and the format it reaches the GPU in) and, when a precache's last texture is in,
+		// the precache's time and the cache's bytes (a PNG pack against its Optimize for Frame copy)
+		static const bool s_test_stats = std::getenv("PSXR_TEST_TEXTURE_STATS") != nullptr;
+		if (s_test_stats && !cache_only && replacement.has_value())
+		{
+			// the path in the pack: which file of a name two folders share was taken
+			const size_t in_pack = filename.find("/replacements/");
+			Console.WriteLnFmt("Texture replacements: drawn {} ({}x{} {}, {} levels)",
+				in_pack == std::string::npos ? std::string(Path::GetFileName(filename)) : filename.substr(in_pack + 14),
+				replacement->width, replacement->height, GSTexture::GetFormatName(replacement->format),
+				replacement->mips.size() + 1);
+		}
+		const auto precache_done = [&]() {
+			if (!s_test_stats || !cache_only || precache != s_precache_generation.load() ||
+				++s_precache_done != s_precache_total)
+				return;
+			const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+				std::chrono::steady_clock::now() - s_precache_start).count();
+			Console.WriteLnFmt("Texture replacements: precached {} textures in {} ms, cache {} bytes",
+				s_precache_total, ms, s_replacement_texture_cache_bytes);
+		};
+
 		// check the pending set, there's a race here if we disable replacements while loading otherwise
 		// also check the full replacement list, if async loading is off, it might already be in there
 		std::unique_lock<std::mutex> lock(s_replacement_texture_cache_mutex);
@@ -1082,6 +1136,7 @@ void GSTextureReplacements::QueueAsyncReplacementTextureLoad(const TextureName& 
 		if (it == s_pending_async_load_textures.end() ||
 			s_replacement_texture_cache.find(name) != s_replacement_texture_cache.end())
 		{
+			precache_done(); // PSXR next-optimize: tests (drawn before its precache item ran)
 			if (it != s_pending_async_load_textures.end())
 				s_pending_async_load_textures.erase(it);
 
@@ -1101,6 +1156,8 @@ void GSTextureReplacements::QueueAsyncReplacementTextureLoad(const TextureName& 
 			// injected later (injection reads back out of the cache), so drop the pending mark.
 			s_pending_async_load_textures.erase(name);
 		}
+
+		precache_done(); // PSXR next-optimize: tests
 
 		// PSXR next-memory: Azahar's preload stop: every 8 textures or 64 MiB the precache loaded,
 		// is there still room? (asked without the lock: it reads /proc and the cgroup's files)
@@ -1130,6 +1187,8 @@ void GSTextureReplacements::PrecacheReplacementTextures()
 	s_precache_loaded = s_precache_since_check = 0;
 	s_precache_bytes = s_precache_bytes_since_check = 0;
 	s_precache_names.clear();
+	s_precache_done = 0; // PSXR next-optimize: tests
+	s_precache_start = std::chrono::steady_clock::now();
 
 	// predict whether the requests will come with mipmaps
 	// TODO: This will be wrong for hw mipmap games like Jak.

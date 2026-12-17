@@ -36,6 +36,11 @@
 #include "vr/mods/mods_util.h"
 #include "vr/mods/preload_budget.h"
 #include "vr/mods/textures.h"
+#ifdef PSXR_OPTIMIZE_PACKS // PSXR next-optimize: Optimize for Frame (not on Android)
+#include "core/custom_tex/convert.h"
+#include "core/custom_tex/optimize.h"
+#include "vr/mods/optimize_packs.h"
+#endif
 
 namespace PSXR::VR::Mods {
 
@@ -592,7 +597,7 @@ private:
 
     bool Polling() const {
         return tex_downloading || installing.load() || cheats_state == Menu::DownloadState::Downloading ||
-               lossless_importing;
+               lossless_importing || OptimizeBusy();
     }
 
     void StartGame(const Game& g) {
@@ -620,6 +625,14 @@ private:
         verdict_key.clear();
         tex_shown = false;
         tex_needs_restart = false;
+        parts = {}; // PSXR next-optimize: the pack's page is the old game's (the converter goes on)
+        nudge_pack.clear();
+        nudge_name.clear();
+        nudge_candidates.clear();
+        nudge_active = false;
+        pending_optimize.clear();
+        pending_remove.clear();
+        pack_png.clear();
         if (zip.target != Menu::ZipTarget::Shaders && zip.target != Menu::ZipTarget::LosslessDll) {
             zip = {}; // PSXR next-files: another game: its page goes (Azahar's tid checks)
             zip_question = ZipQuestion::None;
@@ -1067,6 +1080,18 @@ private:
         if (const auto place = PlaceOf()) {
             packs = Tex::ListPacks(*place, downloader.GetCatalog());
         }
+#ifdef PSXR_OPTIMIZE_PACKS
+        // PSXR next-optimize: Azahar's pack_parts' `optimizable` (frame_mods.cpp RefreshPacks): a
+        // PNG pack, or an optimized copy, has its page; looked at once a pack (a folder walk)
+        std::map<std::string, bool> png;
+        for (const Tex::Pack& p : packs) {
+            const auto it = pack_png.find(p.id);
+            png[p.id] = it != pack_png.end() ? it->second : Optimize::HasPng(p.path);
+        }
+        pack_png = std::move(png);
+        sizes.clear();
+        CheckNudge();
+#endif
     }
 
     void ListOffers() {
@@ -1103,6 +1128,9 @@ private:
             // texture up again at once (PsxrModsSink).
             tex_needs_restart = r.ok && cur.console != "PS2";
             packs_changed++;
+            if (r.ok && on) {
+                nudge_candidates.insert(p.id); // PSXR next-optimize: Azahar's, a pack turned on
+            }
         }
         RefreshPacks();
         PublishWanted();
@@ -1110,8 +1138,9 @@ private:
 
     void DeletePackNow(const std::string& id) {
         const auto place = PlaceOf();
+        const std::string other = PairedWith(id); // PSXR next-optimize: the pair's other copy too
         for (const Tex::Pack& p : packs) {
-            if (p.id == id && place) {
+            if ((p.id == id || (!other.empty() && p.id == other)) && place) {
                 const Tex::Result r = Tex::DeletePack(*place, p);
                 VR_LOG_INFO("mods: texture pack %s deleted: %s", p.name.c_str(),
                             r.ok ? "done" : r.error.c_str());
@@ -1150,6 +1179,7 @@ private:
         if (st.phase == Tex::State::Phase::Done) {
             VR_LOG_INFO("mods: texture packs: %s downloaded (%s)", st.pack_id.c_str(),
                         st.installed.c_str());
+            PackDownloaded(st.installed); // PSXR next-optimize
         } else if (st.phase == Tex::State::Phase::Failed) {
             VR_LOG_WARNING("mods: texture packs: download %s failed: %s", st.pack_id.c_str(),
                            st.error.c_str());
@@ -1571,11 +1601,19 @@ private:
         case Command::DeletePack:
             for (const Tex::Pack& p : packs) {
                 if (p.id == r.text && p.managed) {
+                    if (OptimizeHolds(p.id)) { // PSXR next-optimize: Azahar's PacksBusy
+                        VR_LOG_WARNING("mods: texture packs: not deleting %s: in use", p.path.c_str());
+                        TheBus().Toast("Texture Pack Not Deleted");
+                        break;
+                    }
                     pending_delete = p.id;
                     pending_pack.clear();
                     pending_preload = false;
-                    tex_dialog = {Menu::ModsDialogKind::DeletePack, p.name,
-                                  Menu::DeletePackBody({})};
+                    pending_optimize.clear();
+                    pending_remove.clear();
+                    Menu::DeletePackText text;
+                    text.both = !PairedWith(p.id).empty(); // PSXR next-optimize: Azahar's texrow
+                    tex_dialog = {Menu::ModsDialogKind::DeletePack, p.name, Menu::DeletePackBody(text)};
                 }
             }
             break;
@@ -1586,11 +1624,17 @@ private:
             const std::string pack = std::exchange(pending_pack, {});
             const std::string del = std::exchange(pending_delete, {});
             const bool preload = std::exchange(pending_preload, false);
+            const std::string optimize = std::exchange(pending_optimize, {}); // PSXR next-optimize
+            const std::string remove = std::exchange(pending_remove, {});
             tex_dialog = {};
             if (r.value != 0 && !pack.empty()) {
                 StartPack(pack);
             } else if (r.value != 0 && !del.empty()) {
                 DeletePackNow(del);
+            } else if (r.value != 0 && !optimize.empty()) {
+                OptimizeStart(optimize);
+            } else if (r.value != 0 && !remove.empty()) {
+                RemoveOriginalDo(remove);
             } else if (preload) {
                 VR_LOG_INFO("mods: Preload Textures?: %s", r.value != 0 ? "Turn On" : "Cancel");
                 if (r.value != 0) {
@@ -1617,6 +1661,22 @@ private:
         case Command::AddCheat:
             AddCheat(r.text);
             break;
+        // PSXR next-optimize: Azahar's Optimize for Frame (frame_mods.cpp's MenuCommand cases)
+        case Command::OpenTextureParts:
+            OpenParts(r.text);
+            break;
+        case Command::OptimizePack:
+            OptimizeAsk(r.text);
+            break;
+        case Command::OptimizeStop:
+            OptimizeStop();
+            break;
+        case Command::UseOriginalPack:
+            UseOriginal(r.text);
+            break;
+        case Command::RemoveOriginalPack:
+            RemoveOriginalAsk(r.text);
+            break;
         default:
             break;
         }
@@ -1625,7 +1685,564 @@ private:
     void Poll() {
         PollPack();
         PollLosslessImport();
+        PollOptimize(); // PSXR next-optimize
     }
+
+    // ---- PSXR next-optimize: Optimize for Frame (Azahar's citra_qt/frame_mods_optimize.cpp) ----
+    // The converter is Azahar's (core/custom_tex/convert.h): worker threads of its own at the lowest
+    // CPU and disk priority, two while a game runs, that only read the pack and write its copy
+    // "<pack>-astc4x4" beside it in the library (never the folder the game reads). It goes on when
+    // the menu closes; Stop ends it, and Optimize carries on from there. When it is done the copy
+    // is the game's pack at once (Azahar's waits for the next start; PCSX2 looks every texture up
+    // again: PsxrModsSink); Use Original does the same the other way. Azahar's queued calls to the
+    // GUI thread are the mail below, which this thread reads every 250 ms while something runs.
+    // PS2 only (PCSX2 reads ASTC KTX files; optimize_packs.h), not on Android.
+
+    bool OptimizeBusy() const {
+#ifdef PSXR_OPTIMIZE_PACKS
+        return optimize_converter != nullptr || !optimize_checking.empty() || removing;
+#else
+        return false;
+#endif
+    }
+
+    /// The pack is converted from or to now (Azahar's PacksBusy, the converter's part).
+    bool OptimizeHolds(const std::string& id) const {
+#ifdef PSXR_OPTIMIZE_PACKS
+        if (optimize_png.empty() && optimize_checking.empty()) {
+            return false;
+        }
+        const std::string c = Optimize::Canon(id);
+        for (const std::string& png : {optimize_png, optimize_checking}) {
+            if (!png.empty() && (c == png || c == Optimize::Canon(CustomTex::Optimize::OptimizedPath(png)))) {
+                return true;
+            }
+        }
+#endif
+        (void)id;
+        return false;
+    }
+
+    /// The other pack of the row's pair, listed too ("" none): Azahar's Layers partners.
+    std::string PairedWith(const std::string& id) const {
+#ifdef PSXR_OPTIMIZE_PACKS
+        for (const Optimize::PackRow& r : Optimize::PackRows(packs)) {
+            if (r.other && (packs[r.shown].id == id || packs[*r.other].id == id)) {
+                return packs[r.shown].id == id ? packs[*r.other].id : packs[r.shown].id;
+            }
+        }
+#endif
+        (void)id;
+        return {};
+    }
+
+    /// A pack's download, done: Azahar's update (a copy of the version before is stale) and nudge.
+    void PackDownloaded(const std::string& folder) {
+#ifdef PSXR_OPTIMIZE_PACKS
+        const std::string c = Optimize::Canon(folder);
+        nudge_candidates.insert(c);
+        const std::string copy = CustomTex::Optimize::OptimizedPath(c);
+        if (CustomTex::Optimize::IsOptimized(copy) && !CustomTex::Optimize::IsStale(copy)) {
+            VR_LOG_INFO("mods: optimize: %s is of the version before", copy.c_str());
+            CustomTex::Optimize::MarkStale(copy, true);
+        }
+#endif
+        (void)folder;
+    }
+
+    void NudgeOptimizeActive() {
+#ifdef PSXR_OPTIMIZE_PACKS
+        nudge_active = true;
+        CheckNudge();
+#endif
+    }
+
+#ifdef PSXR_OPTIMIZE_PACKS
+    /// What the workers hand to this thread (Azahar's QMetaObject::invokeMethod to the GUI thread).
+    struct OptimizeMail {
+        struct Estimated {
+            std::string png;
+            std::optional<CustomTex::Convert::Estimate> estimate;
+            std::string error;
+        };
+        struct Removed {
+            std::string optimized, png, key, error;
+        };
+        std::mutex mutex;
+        std::optional<CustomTex::Convert::Progress> progress;
+        std::optional<CustomTex::Convert::Result> result;
+        std::optional<Estimated> estimated;
+        std::optional<Removed> removed;
+        // The quit (OptimizeQuit, from atexit): the converter running and whether its Run returned
+        std::shared_ptr<CustomTex::Convert::Converter> running;
+        bool finished = true;
+        std::condition_variable finished_cv;
+    };
+
+    bool OptimizeOffered() const {
+        return Optimize::OfferedFor(cur.console);
+    }
+
+    int OptimizeJobs() const {
+        namespace Conv = CustomTex::Convert;
+        return Conv::JobsFor(Conv::UsableCpus(), !cur.console.empty(), TheBus().MenuOpen());
+    }
+
+    const Tex::Pack* PackById(const std::string& id) const {
+        for (const Tex::Pack& p : packs) {
+            if (p.id == id) {
+                return &p;
+            }
+        }
+        return nullptr;
+    }
+
+    const Tex::Pack* PackByPath(const std::string& path) const {
+        const std::string c = Optimize::Canon(path);
+        for (const Tex::Pack& p : packs) {
+            if (p.id == c || Optimize::Canon(p.path) == c) {
+                return &p;
+            }
+        }
+        return nullptr;
+    }
+
+    /// Azahar's Format::Png (RefreshPacks looks once a pack).
+    bool PackPng(const std::string& id) const {
+        const auto it = pack_png.find(id);
+        return it != pack_png.end() && it->second;
+    }
+
+    /// Azahar's PackSizeText: the folder's size ("4.7 GB"), "" unknown. Walked once (sizes).
+    std::string PackSizeText(const std::string& path) const {
+        const std::string c = Optimize::Canon(path);
+        auto it = sizes.find(c);
+        if (it == sizes.end()) {
+            it = sizes.emplace(c, Optimize::FolderBytes(c)).first;
+        }
+        return it->second ? Menu::SizeText(it->second) : std::string{};
+    }
+
+    uint64_t PackBytes(const std::string& path) const {
+        PackSizeText(path);
+        const auto it = sizes.find(Optimize::Canon(path));
+        return it != sizes.end() ? it->second : 0;
+    }
+
+    /// Azahar's ActiveLink: what the running game reads (Place::Load, the link).
+    std::string ActiveLink() const {
+        const auto place = PlaceOf();
+        return place ? place->Load() : std::string{};
+    }
+
+    void OpenParts(const std::string& pack_id) {
+        const Tex::Pack* pack = PackById(pack_id);
+        if (pack == nullptr) {
+            return;
+        }
+        parts = {};
+        parts.pack_id = pack_id;
+        parts.title = pack->name;
+        // Azahar's pack.json author; PSXR's: the catalogue's (Download Packs' rows), when it has it
+        const std::string other = PairedWith(pack_id);
+        const Tex::Pack* partner = other.empty() ? nullptr : PackById(other);
+        for (const Tex::PackInfo& o : offers) {
+            if (o.installed && (o.folder == pack->path || (partner && o.folder == partner->path))) {
+                parts.author = o.author;
+            }
+        }
+        parts.loading = false; // no parts in PSXR's packs: the page is the Optimize row
+        if (nudge_pack == pack_id) { // answered
+            nudge_pack.clear();
+            nudge_name.clear();
+        }
+    }
+
+    void OptimizeAsk(const std::string& pack_id) {
+        namespace CO = CustomTex::Optimize;
+        const Tex::Pack* pack = PackById(pack_id);
+        if (pack == nullptr || optimize_converter || !optimize_checking.empty() || !OptimizeOffered()) {
+            return;
+        }
+        const CO::Pair pair = CO::PairOf(pack->path, PackPng(pack->id));
+        if (pair.png.empty()) {
+            VR_LOG_WARNING("mods: optimize: %s cannot be converted (not a PNG pack)", pack->path.c_str());
+            optimize_states[Optimize::Canon(pack->path)] = {Menu::OptimizeState::Failed, {}, 0, 0, -1, {},
+                                                            "Not a PNG Pack"};
+            return;
+        }
+        const std::string png = Optimize::Canon(pair.png);
+        optimize_checking = png;
+        // How much there is, from the PNG headers (a second or two for a big pack), off this thread.
+        const std::shared_ptr<OptimizeMail> mail = optimize_mail;
+        std::thread([this, mail, png] {
+            OptimizeMail::Estimated e;
+            e.png = png;
+            e.estimate = CustomTex::Convert::EstimatePack(Optimize::Pcsx2Request(png), &e.error);
+            {
+                std::lock_guard lock{mail->mutex};
+                mail->estimated = std::move(e);
+            }
+            Wake();
+        }).detach();
+    }
+
+    void OptimizeEstimated(const OptimizeMail::Estimated& e) {
+        optimize_checking.clear();
+        if (!e.estimate) {
+            VR_LOG_WARNING("mods: optimize: the estimate of %s failed: %s", e.png.c_str(), e.error.c_str());
+            optimize_states[e.png] = {Menu::OptimizeState::Failed, {}, 0, 0, -1, {}, "Pack Not Readable"};
+            return;
+        }
+        VR_LOG_INFO("mods: optimize: %s has %llu textures, about %llu bytes as ASTC", e.png.c_str(),
+                    static_cast<unsigned long long>(e.estimate->textures),
+                    static_cast<unsigned long long>(e.estimate->total_bytes));
+        pending_optimize = e.png;
+        pending_pack.clear();
+        pending_delete.clear();
+        pending_preload = false;
+        pending_remove.clear();
+        tex_dialog = {Menu::ModsDialogKind::Optimize, Menu::CountWithCommas(e.estimate->textures),
+                      "About " + Menu::SizeText(e.estimate->total_bytes)};
+        tex_dialog.replaces = CustomTex::Optimize::IsStale(CustomTex::Optimize::OptimizedPath(e.png));
+    }
+
+    void OptimizeStart(const std::string& png) {
+        namespace Conv = CustomTex::Convert;
+        const auto place = PlaceOf();
+        if (optimize_converter || !place || OptimizeHolds(png)) {
+            return;
+        }
+        optimize_png = png;
+        optimize_place = *place;
+        optimize_key = cur.key;
+        optimize_stopping = false;
+        optimize_output.clear();
+        optimize_states.erase(png);
+        optimize_progress = {Menu::OptimizeState::Converting};
+        const int jobs = OptimizeJobs();
+        optimize_jobs = jobs;
+        VR_LOG_INFO("mods: optimize: converting %s (%d jobs)", png.c_str(), jobs);
+
+        Conv::Request request = Optimize::Pcsx2Request(png);
+        request.jobs = jobs;
+        request.max_jobs = Conv::JobsFor(Conv::UsableCpus(), false, false);
+        const std::shared_ptr<OptimizeMail> mail = optimize_mail;
+        auto converter = std::make_shared<Conv::Converter>(request, [mail](const Conv::Progress& p) {
+            std::lock_guard lock{mail->mutex};
+            mail->progress = p; // this thread takes the newest every 250 ms (Polling)
+        });
+        optimize_converter = converter;
+        {
+            std::lock_guard lock{mail->mutex};
+            mail->running = converter;
+            mail->finished = false;
+        }
+        static std::once_flag quit_hook;
+        std::call_once(quit_hook, [] { std::atexit([] { OptimizeQuit(); }); });
+        if (optimize_thread.joinable()) {
+            optimize_thread.join(); // the last run's, already finished
+        }
+        optimize_thread = std::thread([this, mail, converter] {
+            Conv::LowerThreadPriority(); // the folders and links it makes too
+            Conv::Result result = converter->Run();
+            {
+                std::lock_guard lock{mail->mutex};
+                mail->result = std::move(result);
+                mail->running.reset();
+                mail->finished = true;
+            }
+            mail->finished_cv.notify_all();
+            Wake();
+        });
+    }
+
+    /// Azahar's ~FrameMods: quitting mid-run stops the converter (its half-written files go; a KTX
+    /// cut off by a kill could look done to the next run) and waits for it. At exit, any thread.
+    static void OptimizeQuit();
+
+    void OptimizeStop() {
+        if (!optimize_converter || optimize_stopping) {
+            return;
+        }
+        VR_LOG_INFO("mods: optimize: Stop");
+        optimize_stopping = true;
+        optimize_progress.phase = "Stopping";
+        optimize_progress.permille = -1;
+        optimize_converter->Stop(); // removes its half-written files and ends with kStopped
+    }
+
+    void OptimizeDone(int code, bool stopped) {
+        namespace CO = CustomTex::Optimize;
+        const std::string png = std::exchange(optimize_png, {});
+        optimize_stopping = false;
+        optimize_progress = {};
+        if (stopped) {
+            VR_LOG_INFO("mods: optimize: %s stopped", png.c_str());
+            optimize_states[png] = {Menu::OptimizeState::Stopped};
+        } else if (code != 0) {
+            VR_LOG_WARNING("mods: optimize: %s failed (exit %d): %s", png.c_str(), code, optimize_output.c_str());
+            optimize_states[png] = {Menu::OptimizeState::Failed, {}, 0, 0, -1, {}, CO::FailureText(code)};
+        } else {
+            const std::string copy = Optimize::Canon(CO::OptimizedPath(png));
+            VR_LOG_INFO("mods: optimize: %s done: %s", png.c_str(), copy.c_str());
+            sizes.clear();
+            // Azahar puts the copy in its pair's place, other packs left on. PSXR has one pack a
+            // game: the copy only takes the place of its PNG pack, or of none; another pack in use
+            // stays (the copy is on its row, to turn on)
+            std::optional<Tex::Pack> active;
+            for (const Tex::Pack& p : Tex::ListPacks(optimize_place, {})) {
+                if (p.active) {
+                    active = p;
+                }
+            }
+            if (!CO::IsOptimized(copy)) {
+            } else if (!active || Optimize::Canon(active->path) == png) {
+                ChoosePack(optimize_place, optimize_key, copy);
+            } else {
+                VR_LOG_INFO("mods: optimize: %s stays in use (not the pack optimized)", active->path.c_str());
+            }
+        }
+        if (optimize_key == cur.key) {
+            RefreshPacks(); // the copy shows in the list, and the row
+        }
+    }
+
+    /// Azahar's ChoosePack and ApplyPendingPack in one: the pack of the pair is the game's now.
+    void ChoosePack(const Tex::Place& place, const std::string& key, const std::string& path) {
+        for (const Tex::Pack& p : Tex::ListPacks(place, downloader.GetCatalog())) {
+            if (p.id != path && Optimize::Canon(p.path) != path) {
+                continue;
+            }
+            const Tex::Result r = Tex::Activate(place, p);
+            VR_LOG_INFO("mods: optimize: %s uses %s%s", key.c_str(), p.path.c_str(),
+                        r.ok ? "" : (" (failed: " + r.error + ")").c_str());
+            if (r.ok && key == cur.key) {
+                packs_changed++; // PCSX2 looks every texture up again (PsxrModsSink)
+                RefreshPacks();
+                PublishWanted();
+            }
+            return;
+        }
+        VR_LOG_WARNING("mods: optimize: %s is gone; the pack stays as it was", path.c_str());
+    }
+
+    void UseOriginal(const std::string& pack_id) {
+        namespace CO = CustomTex::Optimize;
+        const Tex::Pack* pack = PackById(pack_id);
+        const auto place = PlaceOf();
+        if (pack == nullptr || !place) {
+            return;
+        }
+        const CO::Pair pair = CO::PairOf(pack->path, PackPng(pack->id));
+        if (pair.png.empty() || pair.optimized.empty()) {
+            return;
+        }
+        VR_LOG_INFO("mods: optimize: Use Original (%s)", pair.png.c_str());
+        ChoosePack(*place, cur.key, Optimize::Canon(pair.png));
+    }
+
+    void RemoveOriginalAsk(const std::string& pack_id) {
+        namespace CO = CustomTex::Optimize;
+        const Tex::Pack* pack = PackById(pack_id);
+        const auto place = PlaceOf();
+        if (pack == nullptr || !place || removing) {
+            return;
+        }
+        const CO::Pair pair = CO::PairOf(pack->path, PackPng(pack->id));
+        if (pair.png.empty() || pair.optimized.empty()) {
+            return;
+        }
+        const CO::RemoveCheck check = CO::CheckRemoveOriginal(pair.optimized, {place->Library()}, ActiveLink());
+        if (!check.Ok()) {
+            VR_LOG_WARNING("mods: optimize: Remove Original refused for %s: %s", pair.png.c_str(),
+                           check.error.c_str());
+            TheBus().Toast(check.error);
+            return;
+        }
+        pending_remove = Optimize::Canon(pair.optimized);
+        pending_pack.clear();
+        pending_delete.clear();
+        pending_preload = false;
+        pending_optimize.clear();
+        // Azahar's FromCatalog reads its own download marker; PSXR's is Tex::kMarker
+        const auto marker = Tex::ReadMarker(check.original);
+        // PSXR next-optimize: what goes from the drive (Azahar's figure is the original's size; a PCSX2
+        // pack's DDS are hard-linked into the copy and stay)
+        const uint64_t freed = Optimize::FreedBytes(pair.png, pair.optimized);
+        tex_dialog = {Menu::ModsDialogKind::RemoveOriginal,
+                      Menu::RemoveOriginalBody(freed ? Menu::SizeText(freed) : std::string{},
+                                               marker && !marker->id.empty()),
+                      ""};
+    }
+
+    void RemoveOriginalDo(const std::string& optimized) {
+        const auto place = PlaceOf();
+        if (removing || !place) {
+            return;
+        }
+        removing = true;
+        const std::vector<std::string> roots = {place->Library()};
+        const std::string active = ActiveLink();
+        const std::string png = Optimize::Canon(CustomTex::Optimize::PairOf(optimized, false).png);
+        VR_LOG_INFO("mods: optimize: Remove Original of %s", optimized.c_str());
+        const std::shared_ptr<OptimizeMail> mail = optimize_mail;
+        std::thread([this, mail, optimized, png, roots, active, key = cur.key] {
+            std::string error;
+            if (CustomTex::Optimize::RemoveOriginal(optimized, roots, active, &error)) {
+                error.clear();
+            }
+            {
+                std::lock_guard lock{mail->mutex};
+                mail->removed = OptimizeMail::Removed{optimized, png, key, error};
+            }
+            Wake();
+        }).detach();
+    }
+
+    void RemoveOriginalDone(const OptimizeMail::Removed& r) {
+        removing = false;
+        if (!r.error.empty()) {
+            VR_LOG_WARNING("mods: optimize: Remove Original failed: %s", r.error.c_str());
+            TheBus().Toast(r.error);
+        }
+        if (r.key != cur.key) {
+            return;
+        }
+        sizes.clear();
+        RefreshPacks();
+        ListOffers(); // a catalogue pack shows Download again
+        if (r.error.empty() && parts.pack_id == r.png) {
+            OpenParts(r.optimized); // the page was the original's: the copy's now
+        }
+    }
+
+    void PollOptimize() {
+        std::optional<OptimizeMail::Estimated> estimated;
+        std::optional<CustomTex::Convert::Progress> progress;
+        std::optional<CustomTex::Convert::Result> result;
+        std::optional<OptimizeMail::Removed> removed;
+        {
+            std::lock_guard lock{optimize_mail->mutex};
+            estimated = std::exchange(optimize_mail->estimated, std::nullopt);
+            progress = std::exchange(optimize_mail->progress, std::nullopt);
+            result = std::exchange(optimize_mail->result, std::nullopt);
+            removed = std::exchange(optimize_mail->removed, std::nullopt);
+        }
+        if (estimated) {
+            OptimizeEstimated(*estimated);
+        }
+        if (progress && optimize_converter && !optimize_stopping) {
+            Menu::PackOptimize& row = optimize_progress;
+            if (progress->permille / 100 != row.permille / 100) { // the log: every tenth
+                VR_LOG_INFO("mods: optimize: %d of %d textures (%d permille)", progress->done, progress->total,
+                            progress->permille);
+            }
+            row.done = progress->done;
+            row.total = progress->total;
+            row.permille = progress->permille;
+            row.done_bytes = progress->done_bytes; // "3.0 of 6.1 GB · 50%"
+            row.total_bytes = progress->total_bytes;
+        }
+        if (optimize_converter && !result) {
+            const int jobs = OptimizeJobs();
+            if (jobs != optimize_jobs) {
+                VR_LOG_INFO("mods: optimize: %d jobs (%s)", jobs, TheBus().MenuOpen() ? "the menu is open" : "the menu is closed");
+                optimize_jobs = jobs;
+            }
+            optimize_converter->SetJobs(jobs); // Azahar's 500 ms timer
+        }
+        if (result) {
+            optimize_converter.reset();
+            for (const auto& [rel, why] : result->kept_as_png) {
+                VR_LOG_WARNING("mods: optimize: kept as PNG: %s: %s", rel.c_str(), why.c_str());
+            }
+            optimize_output = result->message;
+            OptimizeDone(result->code, optimize_stopping || result->code == CustomTex::Convert::kStopped);
+        }
+        if (removed) {
+            RemoveOriginalDone(*removed);
+        }
+    }
+
+    /// Azahar's UpdateOptimizeRow, from what this thread knows (optimize_packs.h OptimizeRow).
+    Menu::PackOptimize OptimizeRow() const {
+        Optimize::RowInput in;
+        in.page = PackById(parts.pack_id);
+        if (in.page == nullptr) {
+            return {};
+        }
+        in.page_png = PackPng(in.page->id);
+        in.packs = packs;
+        in.converting = optimize_png;
+        in.progress = optimize_progress;
+        in.checking = optimize_checking;
+        in.states = optimize_states;
+        in.active_link = ActiveLink();
+        in.size_of = [this](const std::string& path) { return PackSizeText(path); };
+        return Optimize::OptimizeRow(in);
+    }
+
+    /// Azahar's CheckNudge: "Optimize <Pack> for Frame?" once a pack, for a PNG pack of 1 GB or more
+    /// turned on or downloaded; or the pack in use, when it is too large to preload.
+    void CheckNudge() {
+        namespace CO = CustomTex::Optimize;
+        if (!nudge_pack.empty()) {
+            return;
+        }
+        const auto place = PlaceOf();
+        if (!OptimizeOffered() || !place) {
+            nudge_active = false;
+            nudge_candidates.clear();
+            return;
+        }
+        if (nudge_active && !packs.empty()) {
+            nudge_active = false;
+            for (const Tex::Pack& p : packs) {
+                if (!p.active || !PackPng(p.id) || !Optimize::InLibrary(*place, p) ||
+                    !CO::PairOf(p.path, true).optimized.empty()) {
+                    continue;
+                }
+                VR_LOG_INFO("mods: optimize: asking about %s (too large to preload)", p.path.c_str());
+                nudge_pack = p.id;
+                nudge_name = p.name;
+                return;
+            }
+        }
+        for (const Tex::Pack& p : packs) {
+            if (nudge_candidates.erase(p.id) == 0) {
+                continue;
+            }
+            if (!PackPng(p.id) || !Optimize::InLibrary(*place, p)) {
+                continue;
+            }
+            // PSXR next-optimize: the PNG files' bytes (Azahar's packs are PNG only; a PCSX2 pack's DDS
+            // stay as they are)
+            const uint64_t bytes = Optimize::PngBytes(p.path);
+            // A stale copy (an update): asked about again, it was optimized before
+            const bool stale = CO::IsStale(CO::OptimizedPath(p.path));
+            if (bytes < CO::kNudgeBytes ||
+                (!stale && (CO::AskedBefore(config.data_dir, p.id) || !CO::PairOf(p.path, true).optimized.empty()))) {
+                continue;
+            }
+            CO::MarkAsked(config.data_dir, p.id);
+            VR_LOG_INFO("mods: optimize: asking about %s (%llu bytes)", p.path.c_str(),
+                        static_cast<unsigned long long>(bytes));
+            nudge_pack = p.id;
+            nudge_name = p.name;
+            return;
+        }
+    }
+#else
+    void PollOptimize() {}
+    void OpenParts(const std::string&) {}
+    void OptimizeAsk(const std::string&) {}
+    void OptimizeStart(const std::string&) {}
+    void OptimizeStop() {}
+    void UseOriginal(const std::string&) {}
+    void RemoveOriginalAsk(const std::string&) {}
+    void RemoveOriginalDo(const std::string&) {}
+#endif
 
     // ---- The model ----
     void Publish() {
@@ -1720,6 +2337,43 @@ private:
     }
 
     void FillTextures(Menu::TexturesModel& t) const {
+#ifdef PSXR_OPTIMIZE_PACKS
+        // PSXR next-optimize: Azahar's FillPackRows: one row a pack, a pair one row (the one in
+        // use, else the optimized copy); a PNG pack or an optimized copy has its page (Customize)
+        const auto place = PlaceOf();
+        const bool offered = OptimizeOffered() && place.has_value();
+        for (const Optimize::PackRow& r : Optimize::PackRows(packs)) {
+            const Tex::Pack& p = packs[r.shown];
+            const Tex::Pack* other = r.other ? &packs[*r.other] : nullptr;
+            Menu::TexturePackItem item;
+            item.id = p.id;
+            item.name = p.name;
+            item.active = r.on;
+            item.can_delete = p.managed;
+            for (const Tex::PackInfo& o : offers) {
+                if (o.installed && o.folder == p.path) {
+                    item.verified = o.verified;
+                    item.recommended = o.recommended;
+                    item.update = o.update;
+                    item.detail = Menu::JoinDetail({o.author, o.size_text}); // no size: no " · "
+                } else if (p.optimized && (other ? o.installed && o.folder == other->path
+                                                 : !p.catalog_id.empty() && o.id == p.catalog_id)) {
+                    // the optimized copy of a catalogue pack (with its original, or alone once that is
+                    // removed): its chips, its own size
+                    item.verified = o.verified;
+                    item.recommended = o.recommended;
+                    item.detail = Menu::JoinDetail({o.author, PackSizeText(p.path)});
+                }
+            }
+            item.customize = offered && Optimize::InLibrary(*place, p) && (PackPng(p.id) || p.optimized);
+            t.packs.push_back(std::move(item));
+        }
+        t.parts = parts;
+        t.parts.optimize = OptimizeRow();
+        t.nudge_pack = nudge_pack;
+        t.nudge_name = nudge_name;
+        t.busy = removing;
+#else
         for (const Tex::Pack& p : packs) {
             Menu::TexturePackItem item;
             item.id = p.id;
@@ -1731,11 +2385,12 @@ private:
                     item.verified = o.verified;
                     item.recommended = o.recommended;
                     item.update = o.update;
-                    item.detail = o.author.empty() ? o.size_text : o.author + " · " + o.size_text;
+                    item.detail = Menu::JoinDetail({o.author, o.size_text});
                 }
             }
             t.packs.push_back(std::move(item));
         }
+#endif
         t.custom_textures = state.custom_textures == 1 && !textures_off_for_memory;
         t.preload = state.preload == 1;
         t.needs_restart = tex_needs_restart;
@@ -1893,6 +2548,9 @@ private:
         tex_dialog.rows = t.rows;
         tex_dialog.status = static_cast<int>(t.status);
         tex_dialog.title = t.title;
+        if (t.status == PB::Status::TooLarge) { // PSXR next-optimize: Azahar's integ3
+            NudgeOptimizeActive();
+        }
         std::string rows;
         for (const auto& [label, value] : t.rows) {
             rows += (rows.empty() ? "" : ", ") + label + " " + value;
@@ -2037,6 +2695,27 @@ private:
     std::string pack_failed, pack_error;
     std::string pending_pack, pending_delete;
     Menu::ModsDialog tex_dialog;
+    // PSXR next-optimize: Optimize for Frame (Azahar's FrameMods optimize_* and nudge members)
+    Menu::TexturePartsModel parts; ///< the pack's page (its Optimize row is made as it is published)
+    std::string pending_optimize, pending_remove; ///< the Optimize and Remove Original questions'
+    std::string nudge_pack, nudge_name;
+    std::set<std::string> nudge_candidates; ///< packs turned on or downloaded, by id
+    bool nudge_active = false;              ///< too large to preload: ask about the pack in use
+    std::map<std::string, bool> pack_png;   ///< by pack id: it has a PNG (RefreshPacks)
+    mutable std::map<std::string, uint64_t> sizes; ///< folders' sizes, by canonical path
+#ifdef PSXR_OPTIMIZE_PACKS
+    std::shared_ptr<OptimizeMail> optimize_mail = std::make_shared<OptimizeMail>();
+    std::shared_ptr<CustomTex::Convert::Converter> optimize_converter;
+    std::thread optimize_thread;
+    std::string optimize_png, optimize_checking, optimize_output;
+    std::string optimize_key; ///< the game it was started for
+    Tex::Place optimize_place;
+    bool optimize_stopping = false;
+    int optimize_jobs = 0;
+    Menu::PackOptimize optimize_progress;
+    std::map<std::string, Menu::PackOptimize> optimize_states; ///< Stopped, Failed: by PNG pack
+    bool removing = false; ///< Remove Original runs (Azahar's textures.busy)
+#endif
 
     // Wanted
     std::mutex wanted_mutex;
@@ -2049,6 +2728,24 @@ Service& The() {
     static Service* s = new Service; // lives as long as the process (its thread is detached)
     return *s;
 }
+
+#ifdef PSXR_OPTIMIZE_PACKS
+void Service::OptimizeQuit() {
+    const std::shared_ptr<OptimizeMail> mail = The().optimize_mail; // made once, never replaced
+    std::shared_ptr<CustomTex::Convert::Converter> running;
+    {
+        std::lock_guard lock{mail->mutex};
+        running = mail->running;
+    }
+    if (!running) {
+        return;
+    }
+    VR_LOG_INFO("mods: optimize: quitting: the converter stops");
+    running->Stop();
+    std::unique_lock lock{mail->mutex};
+    mail->finished_cv.wait_for(lock, std::chrono::seconds(10), [&] { return mail->finished; });
+}
+#endif
 
 // ---- Peeks (tests) ----
 struct Peek {
