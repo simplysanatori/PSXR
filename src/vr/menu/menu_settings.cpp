@@ -247,8 +247,8 @@ std::vector<SettingRow> MakeRows() {
                    {"Nearest", 1, "Sharp pixels. Some games may look wrong."},
                    {"Bilinear", 2, "Smooth textures in 3D, with 2D left alone. Some games may look wrong."},
                    {"Anisotropic", 3,
-                    "The game's filter, with sharper floors and walls seen from the side. Needs more "
-                    "of the GPU."}}},
+                    "The game's filter, with less shimmer on floors and walls seen from the side. "
+                    "Needs more of the GPU."}}},
                  {TextureFilterPsp, Keys::kTextureFilterPsp, Consoles::PSP,
                   {{"Game", 0, "The filter the game picks."},
                    {"Nearest", 1, "Sharp pixels."},
