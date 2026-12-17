@@ -62,6 +62,7 @@ bool s_own_device = false; // Flat: StartVulkan without a runtime, ours to stop
 bool s_vr = false;         // the running game shows in the headset
 std::atomic<bool> s_running{false};
 bool s_switching = false;
+bool s_window_holds = false; // WindowHolds()
 std::string s_switch_state; // the state the running game came over with (a VR <-> Flat switch), empty none
 
 void DropSwitchState()
@@ -395,6 +396,12 @@ bool Launch(bool vr, const std::string& state)
 	}
 	s_vr = vr;
 	PsxrVrHost::SetCoreMode(vr);
+	if (vr && s_console == "PS1")
+	{
+		VkPhysicalDeviceProperties gpu{};
+		PSXR::Libretro::s_vk.GetPhysicalDeviceProperties(PSXR::Libretro::s_vk.gpu, &gpu);
+		s_window_holds = s_window_holds || gpu.vendorID == 0x10DE;
+	}
 
 	CoreGameOptions o;
 	o.run.core = CorePath(s_console);
@@ -678,6 +685,11 @@ namespace PsxrCoreHost
 	bool Running()
 	{
 		return s_running;
+	}
+
+	bool WindowHolds()
+	{
+		return s_window_holds;
 	}
 
 	bool Paused()

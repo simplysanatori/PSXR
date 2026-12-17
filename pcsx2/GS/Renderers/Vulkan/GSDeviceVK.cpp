@@ -1915,6 +1915,11 @@ void GSDeviceVK::WaitForFenceCounter(u64 fence_counter)
 
 void GSDeviceVK::WaitForGPUIdle()
 {
+	// Destroy() after a Create() that failed before its device (no window: the game was stopped in a
+	// Flat/VR switch): nothing to wait for, and the device's functions aren't loaded.
+	if (m_device == VK_NULL_HANDLE)
+		return;
+
 	g_perfmon.Put(GSPerfMon::GpuBlockingWaits, 1);
 	vkDeviceWaitIdle(m_device);
 }

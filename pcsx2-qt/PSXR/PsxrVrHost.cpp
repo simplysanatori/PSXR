@@ -942,7 +942,8 @@ void AttachGame()
 }
 
 // Where the picture should go now: the headset, or Flat; Flat goes through the presenter while
-// Flat 3D is on or a pass runs (Super Resolution, a Shader: the game's own values or the global).
+// Flat 3D is on or a pass runs (Super Resolution, a Shader: the game's own values or the global),
+// and where the window's own device would hold the app (PsxrCoreHost::WindowHolds).
 Mode WantedMode()
 {
 	if (!PsxrDesktop::IsFlat())
@@ -956,7 +957,8 @@ Mode WantedMode()
 	};
 	const bool passes = value(PSXR::VR::UI::SettingId::SuperResolution) != 0.0 ||
 	                    value(PSXR::VR::UI::SettingId::Shader) != 0.0;
-	return s_flat_3d != Keys::kFlat3DOff || passes ? Mode::FlatPresented : Mode::FlatDirect;
+	const bool presented = s_flat_3d != Keys::kFlat3DOff || passes || PsxrCoreHost::WindowHolds();
+	return presented ? Mode::FlatPresented : Mode::FlatDirect;
 }
 
 const char* ModeName(Mode m)
@@ -977,15 +979,28 @@ void SwitchGs(Mode m, std::function<void()> then, bool between = false)
 	{
 		s_switching = true;
 		s_gs_mode = m; // the stereo rendering the new device starts with
-		MTGS::RunOnGSThread([m, then = std::move(then)]() mutable {
-			// The old device goes first (its frames leave the headset or the presenter:
-			// NotifyClosing), then the new one is made the other way.
-			const bool ok = GSSwitchDevice([m] { SetGsOn(m); });
-			Console.WriteLn("PSXR: GS for %s (%s)", ModeName(m), ok ? "ok" : "failed");
+		auto done = [then = std::move(then)]() mutable {
 			OnQtThread([then = std::move(then)] {
 				s_switching = false;
 				then();
 				Follow(); // a change while switching
+			});
+		};
+		// By way of the CPU thread: the GS's ring has one writer (MTGS::RunOnGSThread's comment). Put
+		// there from the Qt thread, the switch or a packet of the game's was lost now and then.
+		Host::RunOnCPUThread([m, done = std::move(done)]() mutable {
+			if (!MTGS::IsOpen()) // the game stopped meanwhile
+			{
+				SetGsOn(m);
+				done();
+				return;
+			}
+			MTGS::RunOnGSThread([m, done = std::move(done)]() mutable {
+				// The old device goes first (its frames leave the headset or the presenter:
+				// NotifyClosing), then the new one is made the other way.
+				const bool ok = GSSwitchDevice([m] { SetGsOn(m); });
+				Console.WriteLn("PSXR: GS for %s (%s)", ModeName(m), ok ? "ok" : "failed");
+				done();
 			});
 		});
 		PostApplySettings();
@@ -1108,6 +1123,11 @@ namespace PsxrVrHost
 		Follow(); // before any game starts: the GS opens the right way the first time
 		if (!s_vr)
 			AttachGame(); // Flat from the start: the 3D for Flat 3D (Follow attached it for VR)
+	}
+
+	bool Switching()
+	{
+		return s_switching;
 	}
 
 	bool NoWindow()

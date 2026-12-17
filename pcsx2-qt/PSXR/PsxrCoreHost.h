@@ -48,6 +48,11 @@ namespace PsxrCoreHost
 	void Stop();
 	/// A game of this slot runs (or is starting, or switching between VR and Flat).
 	bool Running();
+	/// A PS1 game drew on the headset's device in this run of the app, on NVIDIA (the Qt thread).
+	/// From then on the driver spins 34 s or more in vkDestroySwapchainKHR for a window of PCSX2's
+	/// own device (seen with 620.85.02 on X11; DuckStation's hardware renderer only, the reason is
+	/// in the driver). PSXR's presenter isn't held, so PS2's Flat goes through it.
+	bool WindowHolds();
 	bool Paused();
 	void SetPaused(bool paused);
 	void Reset();

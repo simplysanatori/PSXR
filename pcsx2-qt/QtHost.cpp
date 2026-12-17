@@ -908,7 +908,15 @@ std::optional<WindowInfo> Host::AcquireRenderWindow(bool recreate_window)
 {
 	if (PsxrVrHost::NoWindow()) // PSXR: the next device takes the window
 		return WindowInfo();
-	return g_emu_thread->acquireRenderWindow(recreate_window);
+	std::optional<WindowInfo> wi = g_emu_thread->acquireRenderWindow(recreate_window);
+	// PSXR: the game was stopped or the app closed during a switch between VR and Flat. The window is
+	// gone and the GS only has to come up to be closed; without a device PCSX2 ends the program.
+	if (!wi.has_value() && PsxrVrHost::Switching())
+	{
+		Console.Warning("PSXR: no window in a switch between VR and Flat, the GS goes without one");
+		return WindowInfo();
+	}
+	return wi;
 }
 
 void Host::ReleaseRenderWindow()

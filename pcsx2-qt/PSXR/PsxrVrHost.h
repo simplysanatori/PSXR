@@ -46,6 +46,8 @@ namespace PsxrVrHost
 	void FollowFlat();
 	/// The GS is between two shared devices and gets no window (the GS thread asks).
 	bool NoWindow();
+	/// The GS is going between VR and Flat (any thread).
+	bool Switching();
 	void GameChanged(const std::string& serial);
 	/// The test driver: a DualShock button pressed for a few frames ("cross", "start", "up"...).
 	bool TestPress(const std::string& button);
