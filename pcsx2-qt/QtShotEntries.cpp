@@ -12,6 +12,6 @@
 #include "CoverDownloadDialog.h"
 #include "SetupWizardDialog.h"
 
-QTSHOT_DIALOG("about", "About ARMSX2", [](const QtShot::Context&) { return new AboutDialog(nullptr); });
+QTSHOT_DIALOG("about", "About PSXR", [](const QtShot::Context&) { return new AboutDialog(nullptr); });
 QTSHOT_DIALOG("cover-downloader", "Tools > Download Covers", [](const QtShot::Context&) { return new CoverDownloadDialog(nullptr); });
 QTSHOT_DIALOG("setup-wizard", "First-run setup wizard", [](const QtShot::Context&) { return new SetupWizardDialog(); });
