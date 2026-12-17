@@ -152,8 +152,11 @@ public:
     /// and place; Distance, Height and Size stay). Any thread.
     void RecentreScreen();
     /// A frame is still on its way to the headset (the core's thread): Fast Forward skips the
-    /// frame instead of waiting for it.
+    /// frame instead of waiting for it, but only while the headset had a picture in the last
+    /// kFastForwardGapNs (a game the GPU holds back showed one picture for seconds with Fast
+    /// Forward on, the owner's Frame test 2026-12-17); after that it waits as without it.
     bool FrameInFlight();
+    static constexpr int64_t kFastForwardGapNs = 50'000'000;
 
     /// host3d: Z-Buffer 3D's settings (vr/stereo/stereo_screen.h sets them, any thread): while
     /// on, a mono frame with depth is made into two eyes (vr/stereo/depth_shift_pass.h).
@@ -339,6 +342,7 @@ private:
     /// release): the screen's layers are left out while false.
     std::atomic<bool> screen_live{false};
     std::atomic<bool> recentre{false};
+    std::atomic<int64_t> last_submit_ns{0}; ///< steady clock, the last SubmitFrame handed over
     /// Where the screen is placed from (LOCAL): the head's yaw and place at the last Reset
     /// Position; LOCAL's origin until then. The XR thread.
     XrPosef anchor{{0, 0, 0, 1}, {0, 0, 0}};

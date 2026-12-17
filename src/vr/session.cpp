@@ -916,6 +916,10 @@ bool Runtime::PresentFrame(const CoreFrame& frame) {
     }
     std::scoped_lock lock{handoff_mutex};
     pending.set = true;
+    last_submit_ns.store(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                             std::chrono::steady_clock::now().time_since_epoch())
+                             .count(),
+                         std::memory_order_relaxed);
     pending.stereo = stereo;
     pending.tracked = frame.tracked && frame.view_valid;
     pending.one_picture = !stereo || (left.x == right.x && left.y == right.y &&
@@ -1788,6 +1792,12 @@ void Runtime::CoreStarting() {
 }
 
 bool Runtime::FrameInFlight() {
+    const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch())
+                            .count();
+    if (now - last_submit_ns.load(std::memory_order_relaxed) >= kFastForwardGapNs) {
+        return false; // too long without a new picture: this one goes (and waits its turn)
+    }
     std::scoped_lock lock{handoff_mutex};
     return pending.set;
 }
