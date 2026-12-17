@@ -154,6 +154,9 @@ static void LibretroLogCallback(void* user, const char* channel, const char* fun
 static const retro_variable s_core_variables[] = {
   {"psxr_ps1_renderer", "Renderer; vulkan|software"},
   {"psxr_ps1_resolution_scale", "Internal Resolution; 1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|16"},
+  // The names are Settings::GetTextureFilterName's. Only the filters that keep hard edges: the others blend their
+  // edges, which needs dual-source blending (gpu_hw.cpp falls back to Nearest without it).
+  {"psxr_ps1_texture_filter", "Texture Filter; Nearest|BilinearBinAlpha|JINC2BinAlpha|xBRBinAlpha"},
   {"psxr_ps1_pgxp", "PGXP Geometry Correction; enabled|disabled"},
   // PSXR Geometry 3D (core/psxr_stereo.h). geometry and zbuffer turn PGXP and its depth buffer on.
   {"psxr_ps1_stereo", "Stereoscopic 3D; disabled|geometry|zbuffer"},
@@ -300,6 +303,17 @@ static bool ApplyCoreOptionsOnly()
   if (si.GetIntValue("GPU", "ResolutionScale", 1) != scale)
   {
     si.SetIntValue("GPU", "ResolutionScale", scale);
+    changed = true;
+  }
+
+  // Sprites follow it: SpriteTextureFilter is left out of the settings, which means the same filter.
+  const char* filter_value = GetCoreVariable("psxr_ps1_texture_filter");
+  const GPUTextureFilter filter =
+    Settings::ParseTextureFilterName(filter_value ? filter_value : "").value_or(Settings::DEFAULT_GPU_TEXTURE_FILTER);
+  if (si.GetStringValue("GPU", "TextureFilter", Settings::GetTextureFilterName(Settings::DEFAULT_GPU_TEXTURE_FILTER)) !=
+      Settings::GetTextureFilterName(filter))
+  {
+    si.SetStringValue("GPU", "TextureFilter", Settings::GetTextureFilterName(filter));
     changed = true;
   }
 
