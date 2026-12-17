@@ -851,6 +851,8 @@ Pack MakePack(const fs::path& folder, const Catalog& catalog, bool managed) {
     p.path = folder.generic_string();
     p.id = Canonical(folder);
     p.managed = managed;
+    std::error_code oec;
+    p.optimized = fs::is_regular_file(folder / kOptimizedMarker, oec); // PSXR next-optimize
     const auto marker = ReadMarker(p.path);
     if (marker) {
         p.catalog_id = marker->id;
@@ -911,6 +913,20 @@ Result ClearLoadPlace(const Place& place, const fs::path& load) {
     return {false, "The texture place is a file, not a folder: " + load.generic_string()};
 }
 
+/// PSXR next-optimize: an Optimize for Frame copy still being made or stopped: "<pack>-astc4x4"
+/// beside <pack>, without the marker the converter writes last.
+bool OptimizingCopy(const fs::path& folder) {
+    const std::string name = folder.filename().string();
+    const std::string suffix = kOptimizedSuffix;
+    if (name.size() <= suffix.size() || !name.ends_with(suffix)) {
+        return false;
+    }
+    std::error_code ec;
+    const fs::path source = folder.parent_path() / name.substr(0, name.size() - suffix.size());
+    return !fs::is_regular_file(folder / kOptimizedMarker, ec) &&
+           (IsDir(source) || IsDir(source.string() + "-original"));
+}
+
 std::optional<Pack> ActivePack(const Place& place, const Catalog& catalog) {
     const fs::path load = place.Load();
     std::error_code ec;
@@ -941,7 +957,8 @@ std::vector<Pack> ListPacks(const Place& place, const Catalog& catalog) {
     std::set<std::string> seen;
     std::error_code ec;
     for (fs::directory_iterator it(place.Library(), ec), end; !ec && it != end; it.increment(ec)) {
-        if (IsDir(it->path()) && !it->path().filename().string().starts_with('.')) {
+        if (IsDir(it->path()) && !it->path().filename().string().starts_with('.') &&
+            !OptimizingCopy(it->path())) {
             Pack p = MakePack(it->path(), catalog, true);
             if (seen.insert(p.id).second) {
                 packs.push_back(std::move(p));
@@ -1109,7 +1126,8 @@ std::vector<PackInfo> Downloader::ListFor(const std::string& serial, const Place
             info.partial = !ec && info.partial_bytes > 0;
         }
         for (const Pack& p : packs) {
-            if (p.catalog_id != e.id) {
+            // PSXR next-optimize: an Optimize for Frame copy has its pack's marker: the pack is it
+            if (p.catalog_id != e.id || (p.optimized && info.installed)) {
                 continue;
             }
             info.installed = true;

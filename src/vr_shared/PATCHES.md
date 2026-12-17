@@ -117,3 +117,20 @@ The memory watch's dialog ("Azahar Is Almost Out of Memory", "...so Azahar isn't
 the name from `common/frame_product.h` (`kShortName`), as 0004 does for the menu's texts; its test
 builds the expected texts the same way. Azahar VR needs `kShortName` (0004's
 `patches/azahar-side/frame_product.h.diff`); its texts stay as they were.
+
+## 0050-ktx-form-for-host-readers.patch (core/custom_tex/ktx_encode.h/.cpp, convert.h/.cpp)
+
+Optimize for Frame's converter writes the KTX Azahar's own reader takes. PCSX2's reader
+(GSTextureKTX.h) wants more, and reads PNGs differently from stb_image. So the patch adds
+`KtxForm` and `AstcEncoder::SetForm`. It also adds `Request::form` and
+`Request::flip_default` (the flip of a pack with no pack.json; Azahar's is true):
+- `orientation`: the key/value entry `KTXorientation` = `S=r,T=d` (`S=r,T=u` when flipped).
+  PCSX2 refuses a KTX without it.
+- `max_levels`: the base and at most that many levels in all. PCSX2 takes 7.
+- `opaque_alpha`: the alpha of an 8-bit RGB PNG's texels. PCSX2's PNG reader gives 0x80, where
+  stb_image gives 255.
+- `rgb_only`: only 8-bit RGB and RGBA PNGs are encoded. Any other PNG fails its encode, so the
+  converter keeps it as PNG (`kept_as_png`), and the host reads it as it did before.
+
+The defaults are Azahar's KTX, so nothing changes for Azahar VR. PSXR sets all four for PS2
+packs, plus `flip_default` false (src/vr/mods/optimize_packs.cpp `Pcsx2Request`).

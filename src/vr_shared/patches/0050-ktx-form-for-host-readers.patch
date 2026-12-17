@@ -1,0 +1,140 @@
+diff -ru a/core/custom_tex/convert.cpp b/core/custom_tex/convert.cpp
+--- a/core/custom_tex/convert.cpp
++++ b/core/custom_tex/convert.cpp
+@@ -585,8 +585,8 @@
+         }
+         config = std::move(value);
+     }
+-    // Azahar's defaults for a pack without pack.json flip PNGs too
+-    bool flip = true;
++    // Azahar's defaults for a pack without pack.json flip PNGs too (the host's may not)
++    bool flip = request_.flip_default;
+     if (config && config->is_object()) {
+         const auto options = config->find("options");
+         if (options != config->end() && options->is_object()) {
+@@ -701,6 +701,7 @@
+             return; // no encoder for a worker that never works
+         }
+         AstcEncoder encoder(plan.block, plan.quality);
++        encoder.SetForm(request_.form);
+         {
+             std::lock_guard lock(encoders_mutex_);
+             encoders_.push_back(&encoder);
+diff -ru a/core/custom_tex/convert.h b/core/custom_tex/convert.h
+--- a/core/custom_tex/convert.h
++++ b/core/custom_tex/convert.h
+@@ -74,6 +74,9 @@
+     int jobs = 0;                   ///< textures at a time at first; <= 0: one less than the CPUs
+     int max_jobs = 0;               ///< the most SetJobs can raise it to; 0: `jobs`
+     bool low_priority = true;       ///< the workers run at nice 19 and idle I/O (Linux)
++    /// The flip of a pack whose pack.json has no flip_png_files (Azahar's default: true).
++    bool flip_default = true;
++    KtxForm form; ///< what the host's reader takes (ktx_encode.h; Azahar's KTX by default)
+ };
+ 
+ struct Progress {
+diff -ru a/core/custom_tex/ktx_encode.cpp b/core/custom_tex/ktx_encode.cpp
+--- a/core/custom_tex/ktx_encode.cpp
++++ b/core/custom_tex/ktx_encode.cpp
+@@ -158,9 +158,20 @@
+     if (flip) {
+         FlipRows(levels[0].pixels, width, height);
+     }
+-    while (levels.back().width > 1 || levels.back().height > 1) {
++    while ((levels.back().width > 1 || levels.back().height > 1) &&
++           (form_.max_levels == 0 || levels.size() < form_.max_levels)) {
+         levels.push_back(Downsample(levels.back()));
+     }
++    std::vector<u8> key_value; // KtxForm::orientation: one entry, padded to 4 bytes
++    if (form_.orientation) {
++        static const char kKey[] = "KTXorientation";
++        const char* value = flip ? "S=r,T=u" : "S=r,T=d";
++        const u32 entry = static_cast<u32>(sizeof(kKey) + std::strlen(value) + 1);
++        Put32(key_value, entry);
++        key_value.insert(key_value.end(), kKey, kKey + sizeof(kKey));
++        key_value.insert(key_value.end(), value, value + std::strlen(value) + 1);
++        key_value.resize((key_value.size() + 3) & ~size_t{3}, 0);
++    }
+ 
+     const astcenc_swizzle swizzle{ASTCENC_SWZ_R, ASTCENC_SWZ_G, ASTCENC_SWZ_B, ASTCENC_SWZ_A};
+     // KTX 1: identifier, then the header in little-endian 32-bit words
+@@ -178,7 +189,8 @@
+     Put32(out, 0); // numberOfArrayElements
+     Put32(out, 1); // numberOfFaces
+     Put32(out, static_cast<u32>(levels.size()));
+-    Put32(out, 0); // bytesOfKeyValueData
++    Put32(out, static_cast<u32>(key_value.size())); // bytesOfKeyValueData
++    out.insert(out.end(), key_value.begin(), key_value.end());
+ 
+     size_t total = out.size();
+     for (const Level& level : levels) {
+@@ -220,6 +232,20 @@
+         *cancelled = true;
+         return {};
+     }
++    // KtxForm: the PNG's bit depth and colour type (IHDR, after the signature and its header)
++    unsigned char ihdr[26] = {};
++    if (form_.rgb_only || form_.opaque_alpha != 0) {
++        if (FILE* head = std::fopen(in_path.c_str(), "rb")) {
++            const size_t got = std::fread(ihdr, 1, sizeof(ihdr), head);
++            std::fclose(head);
++            if (got != sizeof(ihdr)) {
++                std::memset(ihdr, 0, sizeof(ihdr));
++            }
++        }
++        if (form_.rgb_only && (ihdr[24] != 8 || (ihdr[25] != 2 && ihdr[25] != 6))) {
++            return in_path + ": not an 8-bit RGB or RGBA PNG (kept as PNG for the reader)";
++        }
++    }
+     int w = 0, h = 0, channels = 0;
+     stbi_uc* decoded = stbi_load(in_path.c_str(), &w, &h, &channels, 4);
+     if (!decoded) {
+@@ -227,6 +253,11 @@
+     }
+     std::vector<u8> pixels(decoded, decoded + static_cast<size_t>(w) * h * 4);
+     stbi_image_free(decoded);
++    if (form_.opaque_alpha != 0 && ihdr[24] == 8 && ihdr[25] == 2) {
++        for (size_t i = 3; i < pixels.size(); i += 4) {
++            pixels[i] = form_.opaque_alpha;
++        }
++    }
+ 
+     std::string error;
+     const std::vector<u8> ktx =
+diff -ru a/core/custom_tex/ktx_encode.h b/core/custom_tex/ktx_encode.h
+--- a/core/custom_tex/ktx_encode.h
++++ b/core/custom_tex/ktx_encode.h
+@@ -43,6 +43,19 @@
+ /// 2x3/3x2/3x3 at the last row or column of an odd size), so no input texel is dropped.
+ Level Downsample(const Level& src);
+ 
++/// What the host's reader takes, when it is not Azahar (the defaults are Azahar's KTX).
++struct KtxForm {
++    /// KTXorientation in the key/value data: "S=r,T=d" (rows top first), "S=r,T=u" when flipped.
++    bool orientation = false;
++    /// At most this many levels, the base first (0: the full chain).
++    u32 max_levels = 0;
++    /// The alpha of every texel of an 8-bit RGB PNG (0: 255, as stb_image gives it).
++    u8 opaque_alpha = 0;
++    /// Only 8-bit RGB and RGBA PNGs are encoded; any other (palette, grey, 16-bit) fails, so the
++    /// converter keeps it as PNG and the reader reads it as it always has.
++    bool rgb_only = false;
++};
++
+ /// One compression context (not thread safe, except Cancel); reused for every texture.
+ class AstcEncoder {
+ public:
+@@ -65,8 +78,13 @@
+                                std::string* error);
+     /// From any thread: ends the texture in hand and every one after it. Final.
+     void Cancel();
++    /// Before the first texture: the form the files take (KtxForm).
++    void SetForm(const KtxForm& form) {
++        form_ = form;
++    }
+ 
+ private:
++    KtxForm form_;
+     BlockSize block_;
+     astcenc_context* context_ = nullptr;
+     std::string error_;

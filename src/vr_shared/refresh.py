@@ -67,7 +67,17 @@ EXTRA_SOURCES = ["frame_xr/menu/gba_drawing.cpp", "frame_xr/menu/cover_art.cpp",
                  # PSXR next-memory: the memory watch's rules and texts (pcsx2-qt/PSXR/frame_memwarn's
                  # thread reads the launcher's scope with them), its test (Catch2's macros from
                  # src/vr/tests/catch2), and the save states' memory held for a moment (std only).
-                 "frame_xr/mem_watch.h", "tests/frame_xr/mem_watch.cpp", "common/transient_memory.h"]
+                 "frame_xr/mem_watch.h", "tests/frame_xr/mem_watch.cpp", "common/transient_memory.h",
+                 # PSXR next-optimize: Optimize for Frame, Azahar's texture pack converter (a PNG pack
+                 # copied as ASTC KTX files) and the pair's rules (optimize.*), astcenc in 3rdparty;
+                 # parts.h for the Customize choices' file name the pair carries; the folder links
+                 # (a header on Linux, junctions on Windows); Azahar's tests of both. The mods
+                 # service runs it (src/vr/mods/optimize_*), PCSX2 reads the copies.
+                 "core/custom_tex/convert.cpp", "core/custom_tex/convert.h",
+                 "core/custom_tex/ktx_encode.cpp", "core/custom_tex/ktx_encode.h",
+                 "core/custom_tex/optimize.cpp", "core/custom_tex/optimize.h",
+                 "core/custom_tex/parts.h", "common/folder_link.cpp", "common/folder_link.h",
+                 "tests/core/custom_tex_convert.cpp", "tests/core/custom_tex_optimize.cpp"]
 # The host's own versions (they name a host's consoles, product and settings; Azahar's log, its
 # Windows strings and its art folder). Not copied, and their own includes not followed.
 HOST_HEADERS = {
