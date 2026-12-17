@@ -15,6 +15,7 @@
 #include "vr/menu/menu_settings.h"
 #include "vr/settings_keys.h"
 #include "vr/stereo/immersive_resolution.h"
+#include "vr/stereo/texture_filter.h"
 
 namespace PSXR::VR {
 
@@ -27,6 +28,7 @@ constexpr const char* kWatched[] = {
     Keys::kDisplay,          Keys::kImmersiveMode,
     // PSXR picture: Internal Resolution (each console's; a game only reads its own).
     Keys::kInternalResolutionPs1, Keys::kInternalResolutionPs2, Keys::kInternalResolutionPsp,
+    Keys::kTextureFilterPs1, Keys::kTextureFilterPs2, Keys::kTextureFilterPsp,
     // PSXR next-scale: World Scale (<prefix>_world_scale; the eased value goes by
     // PSXR_GET_WORLD_SCALE, vr/stereo/world_scale.h).
     Keys::kWorldScale,
@@ -264,6 +266,10 @@ std::map<std::string, std::string> StereoScreen::OptionsFor(Mode mode, bool imme
         auto [key, value] = InternalResolutionOption(console, scale);
         o[key] = value;
         g_drawn_scale.store(static_cast<uint32_t>(scale), std::memory_order_relaxed); // Stats
+    }
+    for (auto& [key, value] : TextureFilterCoreOptions(
+             console, Number(TextureFilterKey(console), Keys::kTextureFilterDefault))) {
+        o[key] = value;
     }
     // PSXR next-scale: World Scale, the percent as stored (a grip's value is exact, not a stop):
     // what a core uses where the frontend doesn't answer PSXR_GET_WORLD_SCALE.

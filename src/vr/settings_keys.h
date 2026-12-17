@@ -159,6 +159,12 @@ inline constexpr int kInternalResolutionPs2Max = 8;
 inline constexpr const char* kInternalResolutionPsp = "VR/internal_resolution_psp";
 inline constexpr int kInternalResolutionPspDefault = 3;
 inline constexpr int kInternalResolutionPspMax = 10;
+/// Texture Filter, per console and per game: each core's own filters (vr/stereo/texture_filter.h
+/// has the choices and the core options they set). 0 is the core's default.
+inline constexpr const char* kTextureFilterPs1 = "VR/texture_filter_ps1";
+inline constexpr const char* kTextureFilterPs2 = "VR/texture_filter_ps2";
+inline constexpr const char* kTextureFilterPsp = "VR/texture_filter_psp";
+inline constexpr int kTextureFilterDefault = 0;
 /// Convergence, -100..100 (each eye's picture moves up to 1.5% of its width).
 inline constexpr const char* kConvergence = "VR/convergence";
 inline constexpr int kConvergenceDefault = 0;

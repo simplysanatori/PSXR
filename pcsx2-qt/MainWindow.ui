@@ -542,7 +542,7 @@
      <normaloff>:/icons/AppIcon64.png</normaloff>:/icons/AppIcon64.png</iconset>
    </property>
    <property name="text">
-    <string>&amp;About ARMSX2...</string>
+    <string>&amp;About PSXR...</string>
    </property>
   </action>
   <action name="actionToolbarChangeDisc">

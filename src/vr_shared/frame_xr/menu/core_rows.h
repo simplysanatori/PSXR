@@ -64,6 +64,9 @@ struct HostRules {
     /// The first Immersive Mode value that is a Full mode for the host's console: the Settings
     /// rows of the Full modes lock (FullOnly) below it. Azahar's: 2 (Full, and Full's own kinds).
     int full_mode_from = 2;
+    /// Texture Filter's choices for the host's console, the row's index their order (empty or
+    /// null: Azahar's filters).
+    std::vector<std::string> (*texture_filters)(const CoreCaps& core) = nullptr;
 };
 void SetHostRules(const HostRules& rules);
 /// The host's rules leave out an item drawn for every console (a Main tab tile, the Controls
@@ -83,5 +86,6 @@ std::vector<int> HostShaders(const CoreCaps& core);
 bool HostLocksDynamicResolution();
 std::string HostConsoleButton();
 int HostFullModeFrom();
+std::vector<std::string> HostTextureFilters(const CoreCaps& core);
 
 } // namespace FrameXr::Menu

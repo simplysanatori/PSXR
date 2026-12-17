@@ -227,6 +227,40 @@ std::vector<SettingRow> MakeRows() {
             rows.push_back(std::move(row));
         }
     }
+    // Texture Filter (Azahar's row; drafts: the choices and tooltips). vr/stereo/texture_filter.h
+    // has what each choice sets in the core, in this order.
+    {
+        struct Filters {
+            SettingId id;
+            const char* key;
+            uint8_t console;
+            std::vector<SettingOption> options;
+        };
+        for (Filters& f : std::vector<Filters>{
+                 {TextureFilterPs1, Keys::kTextureFilterPs1, Consoles::PS1,
+                  {{"Nearest", 0, "Sharp pixels, the same as on a PlayStation."},
+                   {"Bilinear", 1, "Smooth textures."},
+                   {"JINC2", 2, "Smooth, with sharper edges than Bilinear. Needs more of the GPU."},
+                   {"xBR", 3, "Redraws pixel edges as clean lines. Needs the most of the GPU."}}},
+                 {TextureFilterPs2, Keys::kTextureFilterPs2, Consoles::PS2,
+                  {{"Game", 0, "The filter the game picks."},
+                   {"Nearest", 1, "Sharp pixels. Some games may look wrong."},
+                   {"Bilinear", 2, "Smooth textures in 3D, with 2D left alone. Some games may look wrong."},
+                   {"Anisotropic", 3,
+                    "The game's filter, with sharper floors and walls seen from the side. Needs more "
+                    "of the GPU."}}},
+                 {TextureFilterPsp, Keys::kTextureFilterPsp, Consoles::PSP,
+                  {{"Game", 0, "The filter the game picks."},
+                   {"Nearest", 1, "Sharp pixels."},
+                   {"Bilinear", 2, "Smooth textures."},
+                   {"Max Quality", 3, "The game's filter, with less shimmer in the distance."}}}}) {
+            SettingRow row = Choice(f.id, f.key, MenuSection::Display, RowKind::Segmented,
+                                    "Texture Filter", "How the game's textures are smoothed.",
+                                    Keys::kTextureFilterDefault, Scope::PerGame, std::move(f.options));
+            row.consoles = f.console;
+            rows.push_back(std::move(row));
+        }
+    }
     // Dynamic Resolution (Azahar's vr_dynamic_resolution, global): its controller is Azahar's
     // (vr/dynamic_res.h); it only takes Immersive's steps off, so it is locked for a game without
     // Immersive (GetLock).
@@ -503,8 +537,9 @@ std::vector<SettingRow> MakeRows() {
     }
 
     // PSXR next-picture: Azahar VR's Black Frame Insertion (tab_menu.cpp: the Graphics section's
-    // last row, never locked; the tooltip is a draft: PSXR has no Off and Wide modes nor a Primary
-    // screen, and its Immersive is a projection layer, which Azahar's never flashes).
+    // last row; Azahar never locks it, PSXR does while it can't do anything (BfiLock, owner); the
+    // tooltip is a draft: PSXR has no Off and Wide modes nor a Primary screen, and its Immersive
+    // is a projection layer, which Azahar's never flashes).
     rows.push_back(Row(MotionClarityNormal, Keys::kMotionClarityNormal, MenuSection::Display,
                        RowKind::Switch, "Black Frame Insertion",
                        "Experimental. Adds a black frame after each picture on the screen for "
@@ -627,6 +662,35 @@ Lock DioramaLock(const SettingRow& row, const SettingState& state) {
     return state.Get(SettingId::ThreeDDepth) <= 0.0 ? Lock::No3D : Lock::None;
 }
 
+/// Black Frame Insertion while it can't do anything (session.cpp: not with a projection layer,
+/// Frame Generation, or a display rate it can't flash at). Refresh Rate's Auto goes to 120 Hz
+/// because it is on, so under Auto the rate of the moment is no reason to lock it.
+Lock BfiLock(const SettingState& state) {
+    if (ImmersiveOn(state) && (!state.has_game || !state.three_d.known || state.three_d.immersive_ok)) {
+        return Lock::NoScreen;
+    }
+    if (state.layers_ok && state.Get(SettingId::ThreeDDepth) > 0.0 &&
+        state.Get(SettingId::LayerSeparation) != 0.0 &&
+        state.Get(SettingId::StereoStyle) == Keys::kStereoStyleDiorama) {
+        return Lock::DioramaOn;
+    }
+    if (state.Get(SettingId::FrameGen) != 0.0 &&
+        (state.lossless_dll || FrameGen::LosslessDllFound())) {
+        return Lock::FrameGenOn;
+    }
+    if (state.bfi_uneven_hz > 0) {
+        const unsigned at_120 = 1u << (kRefreshRates.size() - 1);
+        if ((state.refresh_rates & at_120) == 0) {
+            return Lock::No120Hz;
+        }
+        const int rate = static_cast<int>(state.Get(SettingId::RefreshRate));
+        if (rate != 1 && rate != kRefreshRates.back()) { // not Auto, nor 120 Hz on its way
+            return Lock::NotAt120Hz;
+        }
+    }
+    return Lock::None;
+}
+
 } // namespace
 
 MenuTab TabOf(MenuSection section) {
@@ -718,6 +782,20 @@ SettingId InternalResolutionRow(Console console) {
         return SettingId::InternalResolutionPs2;
     case Console::PSP:
         return SettingId::InternalResolutionPsp;
+    case Console::None:
+        break;
+    }
+    return SettingId::None;
+}
+
+SettingId TextureFilterRow(Console console) {
+    switch (console) {
+    case Console::PS1:
+        return SettingId::TextureFilterPs1;
+    case Console::PS2:
+        return SettingId::TextureFilterPs2;
+    case Console::PSP:
+        return SettingId::TextureFilterPsp;
     case Console::None:
         break;
     }
@@ -829,6 +907,9 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
     if (const Lock lock = DioramaLock(row, state); lock != Lock::None) {
         return lock;
     }
+    if (row.id == SettingId::MotionClarityNormal) {
+        return BfiLock(state);
+    }
     if (const Lock lock = Foveation::RowLock(row, state); lock != Lock::None) { // PSXR foveation
         return lock;
     }
@@ -894,6 +975,14 @@ std::string ExplainLock(Lock lock) {
         return "Turn on Immersive Mode to change it.";
     case Lock::NoWorldScale: // PSXR next-scale, draft
         return "This game's Immersive has no world scale yet.";
+    case Lock::DioramaOn: // these four: Black Frame Insertion's, drafts
+        return "Set 3D Style to Stereo Screen to change it.";
+    case Lock::FrameGenOn:
+        return "Turn off Frame Generation to change it.";
+    case Lock::NotAt120Hz:
+        return "Set Refresh Rate to Auto or 120 Hz to change it.";
+    case Lock::No120Hz:
+        return "This headset's display doesn't run at 120 Hz.";
     case Lock::None:
         break;
     }

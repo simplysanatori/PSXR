@@ -91,6 +91,9 @@ enum class SettingId : int {
     InternalResolutionPs1,
     InternalResolutionPs2,
     InternalResolutionPsp,
+    TextureFilterPs1, ///< one row per console too
+    TextureFilterPs2,
+    TextureFilterPsp,
     DynamicResolution,
     RefreshRate,
     // Controls, Buttons (Azahar's: under Face Buttons)
@@ -244,6 +247,9 @@ struct SettingState {
     /// PSXR menu-fix: the refresh rates the runtime offers (bit i: kRefreshRates[i]); Refresh Rate
     /// shows with two or more, as Azahar's (RefreshRate::Shown).
     unsigned refresh_rates = 0;
+    /// The display's rate when Black Frame Insertion can't flash at it (MotionClarity::UnevenHz),
+    /// else 0 (no headset session too).
+    int bfi_uneven_hz = 0;
     /// PSXR next-picture: the session gave fewer CPUs than are online (Use All CPU Cores shows).
     bool cpu_narrowed = false;
 
@@ -260,12 +266,16 @@ struct SettingState {
 /// Why a row can't be changed.
 enum class Lock { None, GlobalOnly, NoGame, CannotCurve, NoImmersive, No3D, Not3DMode, NoLayers,
                   Game3D, NoScreen, NoLosslessDll, CannotFoveate, AtLowest, PadModeLocked,
-                  ImmersiveOff, NoWorldScale };
+                  ImmersiveOff, NoWorldScale,
+                  // Black Frame Insertion
+                  DioramaOn, FrameGenOn, NotAt120Hz, No120Hz };
 
 /// Refresh Rate's choices (Azahar's RefreshRate::kHz).
 inline constexpr std::array<int, 3> kRefreshRates{72, 90, 120};
 /// The Internal Resolution row of a console (none for Console::None).
 SettingId InternalResolutionRow(Console console);
+/// The Texture Filter row of a console (none for Console::None).
+SettingId TextureFilterRow(Console console);
 
 /// Whether the row is on the menu at all (console, controllers, shown_with).
 bool IsShown(const SettingRow& row, const SettingState& state);

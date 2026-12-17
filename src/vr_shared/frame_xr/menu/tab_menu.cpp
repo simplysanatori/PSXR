@@ -2117,6 +2117,9 @@ std::vector<int> TextureFiltersFor(const CoreCaps& core) {
 }
 
 std::vector<std::string> TextureFilterOptions(const CoreCaps& core) {
+    if (std::vector<std::string> own = HostTextureFilters(core); !own.empty()) {
+        return own;
+    }
     const auto& names = OptionsFor(Id::TextureFilter);
     std::vector<std::string> out;
     for (const int f : TextureFiltersFor(core)) {

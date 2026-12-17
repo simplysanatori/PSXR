@@ -7,6 +7,7 @@
 // settings to the sink, the 3D rows' order, locks and choices. PSXR next-scale: World Scale's option,
 // caps, locks and ease.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -18,6 +19,7 @@
 #include "vr/settings_keys.h"
 #include "vr/stereo/immersive_resolution.h"
 #include "vr/stereo/stereo_screen.h"
+#include "vr/stereo/texture_filter.h"
 #include "vr/stereo/world_scale.h"
 
 namespace {
@@ -659,6 +661,111 @@ void WorldScaleRow() {
     WorldScale::Reset();
 }
 
+/// Texture Filter: each console's own choices, each a value its core takes, the game's own over
+/// the global one.
+void TextureFilter() {
+    struct Case {
+        const char* console;
+        const char* game;
+        UI::Console id;
+        std::map<std::string, std::vector<std::string>> core; ///< the core's options and values
+    };
+    const std::vector<Case> cases{
+        {"PS1", "SCUS-94900", UI::Console::PS1,
+         {{"psxr_ps1_texture_filter", {"Nearest", "BilinearBinAlpha", "JINC2BinAlpha", "xBRBinAlpha"}}}},
+        {"PS2", "SLUS-21207", UI::Console::PS2,
+         {{"armsx2_texture_filtering",
+           {"Bilinear (PS2)", "Nearest", "Bilinear (Forced)", "Bilinear (Forced excluding sprites)"}},
+          {"armsx2_anisotropic_filtering", {"0", "2", "4", "8", "16"}}}},
+        {"PSP", "NPUH10125", UI::Console::PSP,
+         {{"ppsspp_texture_filtering", {"Auto", "Nearest", "Linear", "Auto max quality"}}}}};
+    for (const Case& c : cases) {
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        const UI::SettingRow& row = UI::GetSettingRow(UI::TextureFilterRow(c.id));
+        CHECK(row.key == TextureFilterKey(c.console) && row.scope == UI::Scope::PerGame);
+        CHECK(row.options.size() == 4);
+        StereoScreen s(store, c.game, c.console);
+        FakeCore core = std::string(c.console) == "PS1"   ? FakeCore::Ps1()
+                        : std::string(c.console) == "PSP" ? FakeCore::Psp()
+                                                          : FakeCore::Ps2Depth();
+        for (const auto& [key, values] : c.core) {
+            core.options[key] = values;
+        }
+        s.Attach(core.Access());
+        const auto now = [&] {
+            std::string all;
+            for (const auto& [key, values] : c.core) {
+                const std::string& v = core.values[key];
+                CHECK(std::find(values.begin(), values.end(), v) != values.end()); // the core has it
+                all += v + "|";
+            }
+            return all;
+        };
+        const std::string start = now();
+        for (const auto& [key, values] : c.core) {
+            CHECK(core.values[key] == values.front()); // the default is the core's own
+        }
+        std::vector<std::string> seen{start};
+        for (int i = 1; i < 4; i++) {
+            store.Set(row.key, static_cast<int64_t>(i));
+            const std::string v = now();
+            CHECK(std::find(seen.begin(), seen.end(), v) == seen.end()); // each one is different
+            seen.push_back(v);
+        }
+        store.Set(UI::PerGameKey(row.key, c.game), static_cast<int64_t>(0));
+        CHECK(now() == start);
+        s.Attach(StereoScreen::CoreAccess{});
+    }
+}
+
+/// Black Frame Insertion is locked while it can't do anything, and never when turning it on is
+/// what brings 120 Hz (Refresh Rate: Auto).
+void BlackFrameInsertionLock() {
+    const UI::SettingRow& row = UI::GetSettingRow(UI::SettingId::MotionClarityNormal);
+    UI::SettingState st;
+    st.console = UI::Console::PS1;
+    st.refresh_rates = 0b111; // 72, 90, 120
+    const auto lock = [&] { return UI::GetLock(row, st); };
+    CHECK(lock() == UI::Lock::None); // at 120 Hz, or no headset session
+    st.Set(UI::SettingId::RefreshRate, 90);
+    st.bfi_uneven_hz = 90;
+    CHECK(lock() == UI::Lock::NotAt120Hz);
+    st.Set(UI::SettingId::RefreshRate, 0); // Off: the headset's own 90 Hz
+    CHECK(lock() == UI::Lock::NotAt120Hz);
+    st.Set(UI::SettingId::RefreshRate, 1); // Auto
+    CHECK(lock() == UI::Lock::None);
+    st.Set(UI::SettingId::RefreshRate, 120); // asked for, not there yet
+    CHECK(lock() == UI::Lock::None);
+    st.refresh_rates = 0b011;
+    CHECK(lock() == UI::Lock::No120Hz);
+    st.refresh_rates = 0b111;
+    st.bfi_uneven_hz = 0;
+    st.Set(UI::SettingId::ImmersiveMode, 1);
+    CHECK(lock() == UI::Lock::NoScreen);
+    st.has_game = true; // Immersive Mode on, but this game has none: it stays on the screen
+    st.three_d.known = true;
+    CHECK(lock() == UI::Lock::None);
+    st.three_d.immersive_ok = true;
+    CHECK(lock() == UI::Lock::NoScreen);
+    st.Set(UI::SettingId::ImmersiveMode, 0);
+    st.lossless_dll = true;
+    st.Set(UI::SettingId::FrameGen, 1);
+    CHECK(lock() == UI::Lock::FrameGenOn);
+    st.Set(UI::SettingId::FrameGen, 0);
+    st.layers_ok = true;
+    st.Set(UI::SettingId::ThreeDDepth, 50);
+    st.Set(UI::SettingId::LayerSeparation, 3);
+    st.Set(UI::SettingId::StereoStyle, Keys::kStereoStyleDiorama);
+    CHECK(lock() == UI::Lock::DioramaOn);
+    st.Set(UI::SettingId::StereoStyle, Keys::kStereoStyleScreen);
+    CHECK(lock() == UI::Lock::None);
+    for (const UI::Lock l : {UI::Lock::DioramaOn, UI::Lock::FrameGenOn, UI::Lock::NotAt120Hz,
+                             UI::Lock::No120Hz}) {
+        CHECK(!UI::ExplainLock(l).empty());
+    }
+}
+
 int main() {
     DefaultOn();
     OldSwitchRead();
@@ -670,6 +777,8 @@ int main() {
     Separation();
     InternalResolution();
     WorldScaleRow();
+    TextureFilter();
+    BlackFrameInsertionLock();
     std::printf("%s\n", g_failed ? "FAILED" : "all passed");
     return g_failed ? 1 : 0;
 }

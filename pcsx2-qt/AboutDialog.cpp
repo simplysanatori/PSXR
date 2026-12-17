@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2002-2026 PCSX2 Dev Team
 // SPDX-License-Identifier: GPL-3.0+
 
+#include "pcsx2/BuildVersion.h"
 #include "pcsx2/SupportURLs.h"
 
 #include "AboutDialog.h"
@@ -10,6 +11,8 @@
 #include "common/FileSystem.h"
 #include "common/Path.h"
 #include "common/SmallString.h"
+
+#include <algorithm>
 
 #include <QtCore/QFile>
 #include <QtCore/QFileInfo>
@@ -40,18 +43,14 @@ AboutDialog::AboutDialog(QWidget* parent)
 	m_ui.setupUi(this);
 
 	setWindowFlags(windowFlags() & ~Qt::WindowContextHelpButtonHint);
-	setFixedSize(geometry().width(), geometry().height());
+	setFixedSize(geometry().width(), std::max(geometry().height(), sizeHint().height()));
 
 	m_ui.scmversion->setTextInteractionFlags(Qt::TextSelectableByMouse);
-	m_ui.scmversion->setText(QtHost::GetAppNameAndVersion());
+	m_ui.scmversion->setText(QStringLiteral("PSXR %1").arg(BuildVersion::GitRev));
 
 	m_ui.links->setTextInteractionFlags(Qt::TextBrowserInteraction);
 	m_ui.links->setText(QStringLiteral(
-		R"(<a href="%1">%2</a> | <a href="%3">%4</a> | <a href="%5">%6</a> | <a href="%7">%8</a>)")
-			.arg(getWebsiteUrl())
-			.arg(tr("Website"))
-			.arg(getGitHubRepositoryUrl())
-			.arg(tr("GitHub Repository"))
+		R"(<a href="%1">%2</a> | <a href="%3">%4</a>)")
 			.arg(getLicenseUrl())
 			.arg(tr("License"))
 			.arg(getThirdPartyLicensesUrl())

@@ -211,6 +211,9 @@ const std::map<std::string, std::vector<std::string>>& OptionValues()
 		v["psxr_depth"] = {"disabled", "enabled"};       // Z-Buffer 3D: the GS keeps the shown frame's depth
 		for (int i = 1; i <= 8; i++)                     // PSXR picture: Internal Resolution in the headset
 			v["armsx2_upscale"].push_back(std::to_string(i) + "x");
+		// Texture Filter: the libretro core's names (pcsx2-libretro/Main.cpp)
+		v["armsx2_texture_filtering"] = {"Bilinear (PS2)", "Nearest", "Bilinear (Forced excluding sprites)"};
+		v["armsx2_anisotropic_filtering"] = {"0", "8"};
 		return v;
 	}();
 	return values;
@@ -258,6 +261,13 @@ void AdjustConfig(Pcsx2Config& config)
 	{
 		if (const std::string u = Option("armsx2_upscale"); !u.empty())
 			gs.UpscaleMultiplier = static_cast<float>(std::clamp(std::atoi(u.c_str()), 1, 8));
+		// Texture Filter, the same way.
+		if (const std::string f = Option("armsx2_texture_filtering"); !f.empty())
+			gs.TextureFiltering = f == "Nearest"        ? BiFiltering::Nearest :
+			                      f == "Bilinear (PS2)" ? BiFiltering::PS2 :
+			                                              BiFiltering::Forced_But_Sprite;
+		if (const std::string a = Option("armsx2_anisotropic_filtering"); !a.empty())
+			gs.MaxAnisotropy = static_cast<u8>(std::clamp(std::atoi(a.c_str()), 0, 16));
 	}
 	// The headset's and the presenter's eyes are taken in order (VKLibretro's frame says which is
 	// which, the presenter swaps them itself); Swap Eyes is the GS's only without a presenter.

@@ -7,11 +7,11 @@
     <x>0</x>
     <y>0</y>
     <width>580</width>
-    <height>320</height>
+    <height>520</height>
    </rect>
   </property>
   <property name="windowTitle">
-   <string>About ARMSX2</string>
+   <string>About PSXR</string>
   </property>
   <layout class="QVBoxLayout" name="verticalLayout">
    <item>
@@ -38,7 +38,7 @@
         <string/>
        </property>
        <property name="pixmap">
-        <pixmap resource="resources/resources.qrc">:/icons/ARMSX2logo.png</pixmap>
+        <pixmap resource="resources/resources.qrc">:/icons/PSXRicon.png</pixmap>
        </property>
        <property name="scaledContents">
         <bool>false</bool>
@@ -73,12 +73,15 @@
    <item>
     <widget class="QLabel" name="description">
      <property name="text">
-      <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;ARMSX2 is a free and open-source, ARM64-focused PlayStation 2 (PS2) emulator, forked from PCSX2. Its purpose is to emulate the PS2's hardware, using a combination of MIPS CPU Interpreters, Recompilers and a Virtual Machine which manages hardware states and PS2 system memory. This allows you to play PS2 games on ARM devices, with many additional features and benefits.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
+      <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;PSXR plays PlayStation, PlayStation 2 and PSP games in VR, or flat on a screen. It's free and open source, under the GPL-3.0.&lt;/p&gt;&lt;p&gt;&lt;b&gt;Built on&lt;/b&gt;&lt;/p&gt;&lt;ul style=&quot;margin-top:0px;&quot;&gt;&lt;li&gt;&lt;a href=&quot;https://github.com/ARMSX2/ARMSX2&quot;&gt;ARMSX2&lt;/a&gt; team: PS2 emulation, ARM64 recompilers, the desktop app&lt;/li&gt;&lt;li&gt;&lt;a href=&quot;https://pcsx2.net&quot;&gt;PCSX2&lt;/a&gt;: the base of ARMSX2&lt;/li&gt;&lt;li&gt;&lt;a href=&quot;https://github.com/stenzek/duckstation&quot;&gt;DuckStation&lt;/a&gt; by Connor McLaughlin: PS1 emulation, from its last GPL-3.0 code (September 2024)&lt;/li&gt;&lt;li&gt;&lt;a href=&quot;https://github.com/hrydgard/ppsspp&quot;&gt;PPSSPP&lt;/a&gt; by Henrik Rydgård and contributors: PSP emulation and its VR support&lt;/li&gt;&lt;li&gt;&lt;a href=&quot;https://github.com/AndrewGDX/pcsx2-stereoscopic&quot;&gt;pcsx2-stereoscopic&lt;/a&gt; by AndrewGDX: PS2 stereo 3D&lt;/li&gt;&lt;li&gt;&lt;a href=&quot;https://github.com/simplysanatori/AzaharVR&quot;&gt;Azahar VR&lt;/a&gt;: the VR layer and menu&lt;/li&gt;&lt;li&gt;&lt;a href=&quot;https://github.com/google/fonts/tree/main/ofl/exo2&quot;&gt;Exo 2&lt;/a&gt; (SIL OFL 1.1): the PSXR wordmark&lt;/li&gt;&lt;/ul&gt;&lt;/body&gt;&lt;/html&gt;</string>
      </property>
      <property name="alignment">
-      <set>Qt::AlignmentFlag::AlignJustify|Qt::AlignmentFlag::AlignVCenter</set>
+      <set>Qt::AlignmentFlag::AlignLeft|Qt::AlignmentFlag::AlignVCenter</set>
      </property>
      <property name="wordWrap">
+      <bool>true</bool>
+     </property>
+     <property name="openExternalLinks">
       <bool>true</bool>
      </property>
      <property name="textInteractionFlags">
@@ -110,7 +113,7 @@
       </font>
      </property>
      <property name="text">
-      <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;PlayStation 2 and PS2 are registered trademarks of Sony Interactive Entertainment. This application is not affiliated in any way with Sony Interactive Entertainment.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
+      <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;PlayStation, PS2 and PSP are registered trademarks of Sony Interactive Entertainment. PSXR is not affiliated with or endorsed by Sony Interactive Entertainment, or any of the projects above.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
      </property>
      <property name="alignment">
       <set>Qt::AlignmentFlag::AlignJustify|Qt::AlignmentFlag::AlignVCenter</set>

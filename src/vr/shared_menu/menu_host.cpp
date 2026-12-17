@@ -43,6 +43,7 @@ UI::SettingState StateFor(const SettingsStore& store, const HostState& host, int
     s.game_3d = host.game_3d;
     s.lossless_dll = host.lossless_dll;
     s.refresh_rates = host.refresh_rates;
+    s.bfi_uneven_hz = host.bfi_uneven_hz;
     return s;
 }
 
@@ -182,6 +183,9 @@ void Fill(Menu::MenuModel& m, Id id, double stored, const HostState& host) {
         break;
     case Id::InternalResolution:
         m.internal_resolution = v;
+        break;
+    case Id::TextureFilter:
+        m.texture_filter = std::clamp(v, 0, 3);
         break;
     case Id::DynamicResolution:
         m.dynamic_resolution = v != 0;

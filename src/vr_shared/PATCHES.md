@@ -117,3 +117,10 @@ The memory watch's dialog ("Azahar Is Almost Out of Memory", "...so Azahar isn't
 the name from `common/frame_product.h` (`kShortName`), as 0004 does for the menu's texts; its test
 builds the expected texts the same way. Azahar VR needs `kShortName` (0004's
 `patches/azahar-side/frame_product.h.diff`); its texts stay as they were.
+
+## 0050-host-texture-filters.patch (core_rows.h/.cpp, tab_menu.cpp)
+
+`HostRules::texture_filters`: the Texture Filter row's choices for the host's console, by name; the
+row's index is their order. PSXR: the filters DuckStation, PCSX2 and PPSSPP have
+(src/vr/stereo/texture_filter.h). Without host rules the list is empty and the row keeps Azahar's
+filters.

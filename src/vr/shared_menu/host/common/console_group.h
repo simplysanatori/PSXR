@@ -16,7 +16,7 @@ enum class ConsoleGroup {
     PSP,
 };
 
-/// Whether a console's games go without Texture Filter `filter`. PSXR has no Texture Filter row.
+/// Whether a console's games go without Texture Filter `filter`. PSXR's own lists: HostRules::texture_filters.
 constexpr bool LacksTextureFilter(ConsoleGroup, unsigned) {
     return false;
 }

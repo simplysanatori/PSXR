@@ -317,6 +317,11 @@ int HostFullModeFrom() {
     return g_host_rules.full_mode_from;
 }
 
+std::vector<std::string> HostTextureFilters(const CoreCaps& core) {
+    return g_host_rules.texture_filters ? g_host_rules.texture_filters(core)
+                                        : std::vector<std::string>{};
+}
+
 bool RowApplies(Id id, const CoreCaps& core) {
     if (g_host_rules.row) {
         return g_host_rules.row(id, core);

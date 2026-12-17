@@ -157,6 +157,8 @@ const std::vector<RowEntry> kRows = {
     // Settings, Graphics: the picture
     {Id::InternalResolution, SettingId::InternalResolutionPs2, Kind::Menu,
      "stereo_screen.cpp ScaleFor (VR/internal_resolution_ps1, _ps2, _psp)", kGate},
+    {Id::TextureFilter, SettingId::TextureFilterPs2, Kind::Choice,
+     "stereo_screen.cpp TextureFilterCoreOptions (VR/texture_filter_ps1, _ps2, _psp)", kGate},
     {Id::DynamicResolution, SettingId::DynamicResolution, Kind::Switch,
      "dynamic_res.cpp, Azahar's controller: the drop to stereo_screen.cpp ScaleFor (VR/dynamic_resolution)",
      "gate rows-<console> (the write), dynres-<console>: down a step under load, back up after"},
@@ -237,9 +239,6 @@ const std::vector<LeftOut> kLeftOut = {
      "where its sounds come from is the owner's call"},
     {{Id::ReportProblem}, "Settings, General: Report a Problem", "hidden (PLAN-2)"},
     // Settings, Graphics
-    {{Id::TextureFilter}, "Settings, Graphics: Texture Filter",
-     "Azahar's filters are its 3DS renderer's; PCSX2, DuckStation and PPSSPP each have their own "
-     "(the owner's call which to offer)"},
     {{Id::OptimizePreset}, "Settings, Graphics: Optimize",
      "not in PSXR yet: it measures 10 s of the game's GPU time and the XR pass, then sets Internal "
      "Resolution and Dynamic Resolution; PSXR has both and the timers (dynamic_res.h GpuBusyPct, "
@@ -466,6 +465,8 @@ std::string HostExplain(Id id, const Menu::CoreCaps&) {
         return UI::GetSettingRow(SettingId::Size).tooltip;
     case Id::InternalResolution: // Azahar's for the 3DS (its GBA one says "Higher is sharper.")
         return UI::GetSettingRow(SettingId::InternalResolutionPs2).tooltip;
+    case Id::TextureFilter:
+        return UI::GetSettingRow(SettingId::TextureFilterPs2).tooltip;
     case Id::FastForwardSpeed: // Azahar's picks "Menu + Right Trigger" off its own controls; PSXR's
         return UI::GetSettingRow(SettingId::FastForwardSpeed).tooltip; // chord is View + Right Trigger
     case Id::MotionClarityNormal: // PSXR next-picture, draft: Azahar's names its Off and Wide modes
@@ -480,12 +481,13 @@ std::string HostExplain(Id id, const Menu::CoreCaps&) {
 
 // A choice's tooltip where PSXR's settings table has its own (Super Resolution's SGSR 2 says
 // PlayStation games where Azahar's says 3DS games).
-std::string HostExplainOption(Id id, int index, const Menu::CoreCaps&) {
+std::string HostExplainOption(Id id, int index, const Menu::CoreCaps& caps) {
     const RowEntry* row = FindRow(id);
     if (!row || row->setting == SettingId::None || index < 0) {
         return {};
     }
-    const auto& options = UI::GetSettingRow(row->setting).options;
+    const auto& options =
+        UI::GetSettingRow(SettingOf(*row, UI::ConsoleFromName(ConsoleName(caps)))).options;
     return index < static_cast<int>(options.size())
                ? options[static_cast<std::size_t>(index)].tooltip
                : std::string{};
@@ -511,6 +513,17 @@ std::vector<int> HostShaders(const Menu::CoreCaps& caps) {
     return out;
 }
 
+// The console's own texture filters.
+std::vector<std::string> HostTextureFilters(const Menu::CoreCaps& caps) {
+    std::vector<std::string> out;
+    const SettingId id = UI::TextureFilterRow(UI::ConsoleFromName(ConsoleName(caps)));
+    for (const UI::SettingOption& o :
+         UI::GetSettingRow(id == SettingId::None ? SettingId::TextureFilterPs2 : id).options) {
+        out.push_back(o.label);
+    }
+    return out;
+}
+
 bool HostTab(Menu::Tab tab, const Menu::CoreCaps& caps) {
     return TabShownByHost(caps, tab);
 }
@@ -531,6 +544,10 @@ UI::SettingId SettingOf(const RowEntry& row, UI::Console console) {
     if (row.id == Id::InternalResolution) {
         const SettingId own = UI::InternalResolutionRow(console);
         return own == SettingId::None ? SettingId::InternalResolutionPs2 : own;
+    }
+    if (row.id == Id::TextureFilter) {
+        const SettingId own = UI::TextureFilterRow(console);
+        return own == SettingId::None ? SettingId::TextureFilterPs2 : own;
     }
     return row.setting;
 }
@@ -568,6 +585,7 @@ void InstallHostRules() {
     rules.explain_option = &HostExplainOption;
     rules.immersive_choices = &HostImmersiveChoices;
     rules.shaders = &HostShaders;
+    rules.texture_filters = &HostTextureFilters;
     // Dynamic Resolution's floor is the Internal Resolution setting, its ceiling Immersive's two
     // steps over it: at 1x it still has steps (owner, PLAN-2).
     rules.own_dynamic_resolution_lock = true;
