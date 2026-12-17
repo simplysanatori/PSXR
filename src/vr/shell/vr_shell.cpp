@@ -1836,6 +1836,7 @@ void VrShell::SetCore(CoreControl* core, const ShellGame& game) {
         st.world_live = -1.0f;
         st.world_caps_ns = 0;
     }
+    const bool had_core = st.core != nullptr;
     st.core = core;
     st.game = game;
     st.paused_by_menu = false;
@@ -1852,13 +1853,19 @@ void VrShell::SetCore(CoreControl* core, const ShellGame& game) {
     }
     if (core) {
         st.user_stop = st.playing_next = st.open_games = false;
+        if (!had_core) {
+            st.close_menu = true; // started from PSXR's Window over the menu: the game, not the menu
+        }
         st.filter.SetConfig(st.PadConfigFor());
         st.display_check = true;
         VR_LOG_INFO("shell: %s \"%s\", states in %s", core->Console(), game.key.c_str(),
                     game.states_dir.c_str());
     } else {
         // Close Game: the Games tab, to pick the next one (not when one is on its way).
-        st.open_games = st.user_stop && !st.playing_next;
+        // A PS1 or PSP game's end says "no core" twice: the second leaves the first's as it is.
+        if (st.user_stop) {
+            st.open_games = !st.playing_next;
+        }
         st.user_stop = st.playing_next = false;
     }
     Covers::GameRunning(core != nullptr); // PSXR next-files: the new games' question waits
