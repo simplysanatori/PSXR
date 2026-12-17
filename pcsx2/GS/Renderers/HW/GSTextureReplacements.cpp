@@ -688,6 +688,9 @@ void GSTextureReplacements::ReloadReplacementMap()
 	// The back thread's texture cache looks replacements up in these maps while it draws.
 	GSDrainBackQueue();
 
+	// PSXR: a precache under way ends here: its queued loads skip, or the game would stand still until
+	// the whole of the old pack was loaded.
+	s_precache_generation++;
 	SyncWorkerThread();
 	ScopedGuard startup_complete_guard([]() { NotifyStartupCompleteForCurrentGame(); });
 
@@ -849,6 +852,15 @@ void GSTextureReplacements::UpdateConfig(Pcsx2Config::GSOptions& old_config)
 
 	if (GSConfig.LoadTextureReplacements && GSConfig.PrecacheTextureReplacements && !old_config.PrecacheTextureReplacements)
 		PrecacheReplacementTextures();
+	else if (!GSConfig.PrecacheTextureReplacements && old_config.PrecacheTextureReplacements)
+	{
+		// PSXR: Precache turned off part way: what is still queued loads when it's drawn. What it has
+		// loaded stays.
+		std::unique_lock<std::mutex> lock(s_replacement_texture_cache_mutex);
+		s_precache_generation++;
+		s_precache_names.clear();
+		std::erase_if(s_pending_async_load_textures, [](const auto& pending) { return pending.second; });
+	}
 
 	if (GSConfig.TextureUpscale != old_config.TextureUpscale)
 	{
