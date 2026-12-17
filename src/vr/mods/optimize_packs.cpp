@@ -7,6 +7,11 @@
 #include <map>
 #include <set>
 #include <system_error>
+#include <utility>
+
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 #include "core/custom_tex/optimize.h"
 
@@ -24,13 +29,18 @@ std::string Canon(const std::string& path) {
     return (ec ? fs::path(path) : c).generic_string();
 }
 
+namespace {
+/// The converter's rule (convert.cpp: a ".png" name), its own *.part files left out.
+bool IsPngName(const std::string& name) {
+    return name.size() > 4 && name.compare(name.size() - 4, 4, ".png") == 0;
+}
+} // namespace
+
 bool HasPng(const std::string& folder) {
     std::error_code ec;
     for (fs::recursive_directory_iterator it(folder, fs::directory_options::follow_directory_symlink, ec), end;
          !ec && it != end; it.increment(ec)) {
-        const std::string name = it->path().filename().string();
-        // the converter's rule (convert.cpp: a ".png" name), its own *.part files left out
-        if (name.size() > 4 && name.compare(name.size() - 4, 4, ".png") == 0) {
+        if (IsPngName(it->path().filename().string())) {
             std::error_code fec;
             if (it->is_regular_file(fec)) {
                 return true;
@@ -177,6 +187,44 @@ uint64_t FolderBytes(const std::string& folder) {
         }
     }
     return total;
+}
+
+uint64_t PngBytes(const std::string& folder) {
+    uint64_t total = 0;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(folder, fs::directory_options::follow_directory_symlink, ec), end;
+         !ec && it != end; it.increment(ec)) {
+        std::error_code fec;
+        if (IsPngName(it->path().filename().string()) && it->is_regular_file(fec)) {
+            total += it->file_size(fec);
+        }
+    }
+    return total;
+}
+
+uint64_t FreedBytes(const std::string& original, const std::string& copy) {
+#ifdef _WIN32
+    (void)copy;
+    return FolderBytes(original);
+#else
+    std::set<std::pair<dev_t, ino_t>> shared;
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(copy, ec), end; !ec && it != end; it.increment(ec)) {
+        struct stat st {};
+        if (::lstat(it->path().c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_nlink > 1) {
+            shared.insert({st.st_dev, st.st_ino});
+        }
+    }
+    uint64_t total = 0;
+    for (fs::recursive_directory_iterator it(original, ec), end; !ec && it != end; it.increment(ec)) {
+        struct stat st {};
+        if (::lstat(it->path().c_str(), &st) == 0 && S_ISREG(st.st_mode) &&
+            shared.count({st.st_dev, st.st_ino}) == 0) {
+            total += static_cast<uint64_t>(st.st_size);
+        }
+    }
+    return total;
+#endif
 }
 
 } // namespace PSXR::VR::Mods::Optimize

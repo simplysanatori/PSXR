@@ -1141,8 +1141,10 @@ std::vector<PackInfo> Downloader::ListFor(const std::string& serial, const Place
             info.partial = !ec && info.partial_bytes > 0;
         }
         for (const Pack& p : packs) {
-            // PSXR next-optimize: an Optimize for Frame copy has its pack's marker: the pack is it
-            if (p.catalog_id != e.id || (p.optimized && info.installed)) {
+            // PSXR next-optimize: an Optimize for Frame copy has its pack's marker (linked with the DDS),
+            // but it is not the download: once the original is removed the pack can be downloaded again
+            // (Azahar's copy has no marker; Remove Original's question says so)
+            if (p.catalog_id != e.id || p.optimized) {
                 continue;
             }
             info.installed = true;

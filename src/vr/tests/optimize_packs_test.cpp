@@ -315,6 +315,65 @@ TEST_CASE("Delete: an unfinished copy goes with its pack; a finished one stays",
     CHECK(fs::exists(lib / "Other-astc4x4")); // a pair's Delete takes both (the service: PairedWith)
 }
 
+TEST_CASE("The catalogue: a copy is not the download; with its original gone the pack is offered again", "[optimize]") {
+    const fs::path root = Scratch("catalogue");
+    Tex::Place place;
+    place.textures_root = (root / "textures").string();
+    place.folder = "SLUS-21207";
+    place.downloads = (root / "downloads").string();
+    const fs::path lib = place.Library();
+    fs::create_directories(lib / "HD/replacements");
+    std::ofstream(lib / "HD" / Tex::kMarker) << R"({"id": "ps2-hd", "source": "https"})";
+    fs::create_directories(lib / "HD-astc4x4/replacements"); // the copy: the marker linked with the DDS
+    std::ofstream(lib / "HD-astc4x4" / Tex::kMarker) << R"({"id": "ps2-hd", "source": "https"})";
+    std::ofstream(lib / "HD-astc4x4" / Tex::kOptimizedMarker) << R"({"source": "../HD"})";
+    Tex::Catalog catalog;
+    Tex::Entry e;
+    e.id = "ps2-hd";
+    e.console = "ps2";
+    e.name = "HD";
+    e.serials = {"SLUS-21207"};
+    e.source.type = Tex::Source::Type::Https;
+    e.source.url = "https://127.0.0.1/hd.zip";
+    e.format = "zip";
+    catalog.packs.push_back(e);
+    Tex::Downloader downloader;
+    downloader.SetCatalog(catalog);
+    auto list = downloader.ListFor("SLUS-21207", place);
+    REQUIRE(list.size() == 1);
+    CHECK(list[0].installed);
+    CHECK(fs::path(list[0].folder).filename() == "HD"); // the original, not the copy
+    fs::remove_all(lib / "HD"); // Remove Original
+    list = downloader.ListFor("SLUS-21207", place);
+    REQUIRE(list.size() == 1);
+    CHECK_FALSE(list[0].installed); // "you'd need to download it again": its Download is there
+}
+
+TEST_CASE("Sizes: the nudge counts PNG bytes; Remove Original frees what the copy does not share", "[optimize]") {
+    const fs::path root = Scratch("sizes");
+    const fs::path pack = root / "HD", copy = root / "HD-astc4x4";
+    fs::create_directories(pack / "replacements/Font");
+    WritePng(pack / "replacements/a.png", 64, 64, 6, 8, [](uint32_t x, uint32_t y, int c) {
+        return static_cast<uint16_t>((x * 7 + y * 13 + c * 29) & 0xff);
+    });
+    std::ofstream(pack / "replacements/Font/b.dds", std::ios::binary) << std::string(100000, 'd');
+    std::ofstream(pack / "replacements/a.png.part") << "half";
+    const uint64_t png = fs::file_size(pack / "replacements/a.png");
+    CHECK(Opt::PngBytes(pack.string()) == png); // the DDS and the .part left out
+    CHECK(Opt::FolderBytes(pack.string()) == png + 100000 + 4);
+    fs::remove(pack / "replacements/a.png.part");
+
+    Conv::Request request = Opt::Pcsx2Request(pack.string());
+    request.jobs = 1;
+    REQUIRE(Conv::Converter(request).Run().code == Conv::kOk);
+    REQUIRE(fs::exists(copy / "replacements/Font/b.dds"));
+    REQUIRE(fs::hard_link_count(copy / "replacements/Font/b.dds") == 2); // linked, not copied
+    // the PNG goes; the DDS stays with the copy
+    CHECK(Opt::FreedBytes(pack.string(), copy.string()) == png);
+    // a copy that is gone shares nothing
+    CHECK(Opt::FreedBytes(pack.string(), (root / "none").string()) == png + 100000);
+}
+
 TEST_CASE("The pack page's row: PNG, Checking, Converting, Stopped, Failed, in use", "[optimize]") {
     const fs::path root = Scratch("row");
     Tex::Place place;

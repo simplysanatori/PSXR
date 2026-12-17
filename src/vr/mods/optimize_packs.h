@@ -80,4 +80,13 @@ std::string Canon(const std::string& path);
 /// The folder's size, every file (links not followed); 0 when it is gone.
 uint64_t FolderBytes(const std::string& folder);
 
+/// The bytes of the folder's PNG files (a PCSX2 pack mixes them with DDS, which Optimize leaves as
+/// they are): what Azahar's nudge measures, its packs being PNG only.
+uint64_t PngBytes(const std::string& folder);
+
+/// What Remove Original frees: the original's files the copy does not share. The copy hard-links what it
+/// does not convert (a PCSX2 pack's DDS), and those stay on the drive. Where files have no identity to
+/// compare (not POSIX), every file of the original.
+uint64_t FreedBytes(const std::string& original, const std::string& copy);
+
 } // namespace PSXR::VR::Mods::Optimize

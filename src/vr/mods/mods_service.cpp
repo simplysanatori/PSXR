@@ -2067,8 +2067,13 @@ private:
         pending_optimize.clear();
         // Azahar's FromCatalog reads its own download marker; PSXR's is Tex::kMarker
         const auto marker = Tex::ReadMarker(check.original);
+        // PSXR next-optimize: what goes from the drive (Azahar's figure is the original's size; a PCSX2
+        // pack's DDS are hard-linked into the copy and stay)
+        const uint64_t freed = Optimize::FreedBytes(pair.png, pair.optimized);
         tex_dialog = {Menu::ModsDialogKind::RemoveOriginal,
-                      Menu::RemoveOriginalBody(PackSizeText(pair.png), marker && !marker->id.empty()), ""};
+                      Menu::RemoveOriginalBody(freed ? Menu::SizeText(freed) : std::string{},
+                                               marker && !marker->id.empty()),
+                      ""};
     }
 
     void RemoveOriginalDo(const std::string& optimized) {
@@ -2211,7 +2216,9 @@ private:
             if (!PackPng(p.id) || !Optimize::InLibrary(*place, p)) {
                 continue;
             }
-            const uint64_t bytes = PackBytes(p.path);
+            // PSXR next-optimize: the PNG files' bytes (Azahar's packs are PNG only; a PCSX2 pack's DDS
+            // stay as they are)
+            const uint64_t bytes = Optimize::PngBytes(p.path);
             // A stale copy (an update): asked about again, it was optimized before
             const bool stale = CO::IsStale(CO::OptimizedPath(p.path));
             if (bytes < CO::kNudgeBytes ||
