@@ -15,6 +15,8 @@
 #include <cstdio>
 #include <cstring>
 #include <random>
+#include <chrono>
+#include <thread>
 #include <vector>
 
 #include "common/diorama_layers.h"
@@ -289,6 +291,17 @@ bool Compare(const Device& d, Diorama::LayerIntake& intake, const Stack& st, uin
     }
     in.serial = serial;
     CHECK(intake.Submit(in));
+    { // The XR thread shows these layers once their pass is done, and not after Forget (the core's
+      // game turned 3D: Castlevania's prologue kept its title card on the Frame).
+        Diorama::LayerIntake::View v;
+        bool shown = false;
+        for (int i = 0; i < 2000 && !(shown = intake.Acquire(&v)); i++) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(shown);
+        intake.Forget();
+        CHECK(!intake.Acquire(&v));
+    }
     intake.CoreStopped(); // waits for the pass (and lets go of the core's view)
     const VkImage out = intake.NewestImage();
     CHECK(out != VK_NULL_HANDLE);

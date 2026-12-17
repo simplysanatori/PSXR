@@ -196,6 +196,14 @@ bool DioramaHost::Active(const std::string& game, float* aspect) {
     if (!ready || !settings || !LayersShown(ReadConfig(*settings, game))) {
         return false;
     }
+    // Only while the core sends layers: when its game turns 3D (or it says nothing) the screen
+    // shows the game, and the last layers are forgotten so they never come back. On the Frame
+    // they stayed in front of Castlevania from its prologue on, through Restart, until Close
+    // Game (the owner's test 2026-12-17).
+    if (CurrentCoreState() != CoreLayersState::Is2D) {
+        intake.Forget();
+        return false;
+    }
     LayerIntake::View view;
     if (!intake.Acquire(&view)) {
         return false;

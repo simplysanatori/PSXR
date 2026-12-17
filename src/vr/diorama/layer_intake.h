@@ -60,6 +60,9 @@ public:
     /// The core stops: waits for its passes, forgets the views of its images, and the XR thread
     /// shows nothing until new layers come.
     void CoreStopped();
+    /// The core stopped sending layers while it runs (its game turned 3D): as after CoreStopped,
+    /// nothing is shown until newer layers come, without waiting for anything. Any thread.
+    void Forget();
     /// The serial of the last Submit (0: none since the core started).
     uint64_t LastSerial() const;
 

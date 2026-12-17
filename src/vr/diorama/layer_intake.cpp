@@ -525,6 +525,11 @@ void LayerIntake::CoreStopped() {
     serial_at_stop = serial;
 }
 
+void LayerIntake::Forget() {
+    std::scoped_lock lock{mutex};
+    serial_at_stop = serial;
+}
+
 VkImage LayerIntake::NewestImage() const {
     std::scoped_lock lock{mutex};
     return newest >= 0 ? slots[static_cast<std::size_t>(newest)].image : VK_NULL_HANDLE;
