@@ -143,6 +143,9 @@ void StereoScreen::MigrateOldSwitch() {
         migrate_switch(Keys::kGeometry3D, Keys::kThreeDDepth, Keys::kThreeDConversion, false);
     }
     migrate_display(Keys::kDisplay, Keys::kImmersiveMode, false);
+    // Immersive Mode is each game's own: a value for every game (an older build's, or the old
+    // Display's) is dropped, so a game never given it starts on the screen.
+    settings.Erase(Keys::kImmersiveMode);
 }
 
 int StereoScreen::Number(const char* key, int fallback) const {
@@ -180,7 +183,7 @@ StereoScreen::Mode StereoScreen::Chosen() const {
 }
 
 bool StereoScreen::ImmersiveActive() const {
-    if (Number(Keys::kImmersiveMode, Keys::kImmersiveModeDefault ? 1 : 0) == 0) {
+    if (!ImmersiveModeOn(settings, game)) {
         return false;
     }
     std::scoped_lock lock{mutex};
@@ -252,7 +255,7 @@ std::map<std::string, std::string> StereoScreen::OptionsFor(Mode mode, bool imme
     // Geometry 3D's tuning, for the core's own drawing.
     const int depth = Number(Keys::kThreeDDepth, Keys::kThreeDDepthDefault);
     const int convergence = Number(Keys::kConvergence, Keys::kConvergenceDefault);
-    const float max_shift = max_shift_fn ? max_shift_fn() : 1.0f;
+    const float max_shift = max_shift_fn ? TakenMaxShift() : 1.0f;
     o[prefix + "_stereo_separation"] =
         Snap(prefix + "_stereo_separation", GeometrySeparation(depth, convergence, max_shift));
     o[prefix + "_stereo_convergence"] = Snap(prefix + "_stereo_convergence", convergence);
@@ -333,6 +336,14 @@ void StereoScreen::SetZBufferSink(std::function<void(const ZBufferSettings&)> si
     Apply();
 }
 
+float StereoScreen::TakenMaxShift() const {
+    // The value Apply's watch took last (within 2 % of the live one); the live one the first time.
+    if (last_max_shift <= 0.0f) {
+        last_max_shift = max_shift_fn();
+    }
+    return last_max_shift;
+}
+
 int StereoScreen::ResolutionScale(bool immersive) const {
     std::scoped_lock lock{mutex};
     return ScaleFor(immersive);
@@ -343,7 +354,7 @@ int StereoScreen::ScaleFor(bool immersive) const {
     const int base = std::clamp(Number(r.key, r.fallback), 1, r.max);
     const int ceiling = ImmersiveResolution(base, immersive);
     const int drop = drop_fn ? std::max(0, drop_fn()) : 0;
-    return std::max(base, ceiling - drop); // Azahar's kFloorAtSetting: only Immersive's steps come off
+    return std::max(1, ceiling - drop); // down to 1x while the GPU cannot keep up (dynamic_res.cpp)
 }
 
 void StereoScreen::SetResolutionDrop(std::function<int()> drop,
@@ -431,7 +442,9 @@ void StereoScreen::Poll() {
                  core.read_back(prefix + "_immersive_3d");
         }
         const float ms = max_shift_fn ? max_shift_fn() : 1.0f;
-        if (rb != last_read_back || std::abs(ms - last_max_shift) > 1e-4f) {
+        // The headset's measured eye distance wanders a little: a new value only past 2 % (on the
+        // Frame the separation went 190, 200, 190 several times a second, each a new GS setup).
+        if (rb != last_read_back || std::abs(ms - last_max_shift) > 0.02f * std::max(last_max_shift, 0.01f)) {
             last_read_back = rb;
             last_max_shift = ms;
             changed = true;
@@ -515,11 +528,12 @@ StereoScreen::Result StereoScreen::Toggle() {
             return Result::NoStereo;
         }
     }
-    const bool on = Number(Keys::kImmersiveMode, Keys::kImmersiveModeDefault ? 1 : 0) == 0;
+    const bool on = !ImmersiveModeOn(settings, game);
     // Kept as the game's own value (the global one without a game); the subscription applies it.
-    settings.Set(game.empty() ? std::string(Keys::kImmersiveMode)
-                              : UI::PerGameKey(Keys::kImmersiveMode, game),
-                 on);
+    if (game.empty()) {
+        return Result::NoStereo; // no game: nothing to keep it for
+    }
+    settings.Set(UI::PerGameKey(Keys::kImmersiveMode, game), on); // the game's own, never global
     VR_LOG_INFO("3D: toggle, Immersive Mode %s", on ? "On" : "Off");
     return on ? Result::On : Result::Off;
 }

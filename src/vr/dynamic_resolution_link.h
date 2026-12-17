@@ -4,8 +4,8 @@
 // PSXR display: the hand-off between Dynamic Resolution (Azahar VR's dynamic_resolution.h
 // Controller, the display lane, in the session) and the cores' Internal Resolution (the picture
 // lane). The controller decides how many steps the internal resolution is down from its ceiling
-// (the setting plus Immersive's steps), never under the setting (kFloorAtSetting): only the
-// Immersive steps come off. The picture lane applies setting + immersive_steps - Drop() and says
+// (the setting plus Immersive's steps), down to 1x while the GPU cannot keep up. The picture lane
+// applies setting + immersive_steps - Drop(), 1x at the least, and says
 // when a factor took effect (the controller measures a step only from then on).
 //
 // Until the controller runs Drop() is 0 (VR/dynamic_resolution off, or no session).

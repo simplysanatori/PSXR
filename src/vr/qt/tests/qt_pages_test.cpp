@@ -334,7 +334,8 @@ int main(int argc, char** argv)
                                 : !control->isEnabled();
       if (greyed)
       {
-        CHECK(vr_to_qt);
+        // Immersive Mode is a game's own: with no game it is locked and nothing writes it.
+        CHECK(vr_to_qt || id == SettingId::ImmersiveMode);
         both++;
         continue;
       }

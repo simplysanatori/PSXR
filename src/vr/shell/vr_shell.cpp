@@ -462,9 +462,7 @@ struct VrShell::State {
             world_caps = owner->three_d_caps();
             world_caps_ns = now_ns;
         }
-        const bool global = opt.settings->GetBool(Keys::kImmersiveMode, Keys::kImmersiveModeDefault);
-        const bool on = game.key.empty() ? global
-                                         : opt.settings->GetBool(PerGameKey(Keys::kImmersiveMode, game.key), global);
+        const bool on = ImmersiveModeOn(*opt.settings, game.key);
         return on && world_caps.immersive_ok && world_caps.world_scale;
     }
 

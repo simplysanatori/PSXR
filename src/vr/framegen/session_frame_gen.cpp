@@ -42,7 +42,7 @@ void Runtime::StageFrame(const CoreFrame& shown) {
         return game.empty() ? global : settings->GetDouble(PerGameKey(key, game), global);
     };
     if (shown.tracked ||
-        value(Keys::kImmersiveMode, Keys::kImmersiveModeDefault ? 1.0 : 0.0) != 0.0) { // host3d's key
+        ImmersiveModeOn(*settings, game)) { // host3d's key
         return; // drawn for the head's pose, or Immersive: never interpolated
     }
     const auto mode = static_cast<uint32_t>(
@@ -64,7 +64,7 @@ bool Runtime::FrameGenRefresh(const std::string& game, int64_t period, bool shou
         std::max(0L, std::lround(value(Keys::kFrameGen, Keys::kFrameGenDefault))));
     // A tracked frame is never staged (StageFrame); Immersive Mode (host3d's key) and no live
     // screen leave Frame Generation off: a made-up frame would be for a pose the head has left.
-    if (value(Keys::kImmersiveMode, Keys::kImmersiveModeDefault ? 1.0 : 0.0) != 0.0 ||
+    if (ImmersiveModeOn(*settings, game) ||
         !screen_live.load()) {
         mode = 0;
     }

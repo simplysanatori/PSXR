@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // PSXR next-rows: Dynamic Resolution, Azahar VR's controller (vr_shared frame_xr/dynamic_resolution.h
 // and .cpp, unchanged) fed with PSXR's numbers. Its rule is Azahar's: the ceiling is the console's
-// Internal Resolution plus Immersive's two steps, the floor the setting itself, so it only acts
-// while Immersive runs; a step down after kDownAfter seconds with the game's GPU time near the
+// Internal Resolution plus Immersive's two steps, the floor 1x (the owner, 2026-12-17: it was the
+// setting, so it only acted while Immersive ran); a step down after kDownAfter seconds with the game's GPU time near the
 // display period, back up when the next factor's predicted time fits.
 //
 // What feeds it: each game frame's GPU time (NoteGameGpu: Vulkan timestamps around the libretro

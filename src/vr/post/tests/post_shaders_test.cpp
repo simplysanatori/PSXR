@@ -356,8 +356,8 @@ void MenuRows() {
     // Locked in Immersive, with why.
     CHECK(GetLock(GetSettingRow(SettingId::Shader), state) == Lock::None);
     state.Set(SettingId::ImmersiveMode, 1.0); // host3d's Immersive Mode
-    CHECK(GetLock(GetSettingRow(SettingId::Shader), state) == Lock::NoScreen);
-    CHECK(GetLock(GetSettingRow(SettingId::CustomShader), state) == Lock::NoScreen);
+    CHECK(GetLock(GetSettingRow(SettingId::Shader), state) == Lock::None);
+    CHECK(GetLock(GetSettingRow(SettingId::CustomShader), state) == Lock::None);
     CHECK(!ExplainLock(Lock::NoScreen).empty());
 
     g_name = "custom shader store";

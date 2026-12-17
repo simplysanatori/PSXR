@@ -128,7 +128,10 @@ void NoteFactor(bool on, int setting, int ceiling, int drawn) {
     g_on.store(on, std::memory_order_relaxed);
     g_drawn.store(drawn, std::memory_order_relaxed);
     Settings::values.vr_dynamic_resolution.SetValue(on);
-    Settings::RunningGraphics().resolution_factor.SetValue(static_cast<uint32_t>(std::max(setting, 1)));
+    // The floor is 1x (owner, 2026-12-17: Dragon Quest VIII at 4x took 53 ms a picture on the Frame
+    // and nothing came off, the floor being the setting). Azahar's controller takes 0 (its Auto)
+    // for a 1x floor; the setting is only its floor there.
+    Settings::RunningGraphics().resolution_factor.SetValue(0u);
     // Azahar's renderer side (VideoCore::DynamicResolution::Apply): the ceiling the controller
     // steps under, and the factor drawn.
     VideoCore::DynamicResolution::g_base.store(static_cast<uint32_t>(std::max(ceiling, 1)),

@@ -624,9 +624,20 @@ void RunScript(const QString& path)
 			else if (action == QLatin1String("vrset"))
 			{
 				// A VR setting: "vrset VR/3d_conversion 2" (a number, true or false).
-				const QString key = arg.section(QLatin1Char(' '), 0, 0);
+				QString key = arg.section(QLatin1Char(' '), 0, 0);
 				const QString value = arg.section(QLatin1Char(' '), 1);
-				if (value == QLatin1String("true") || value == QLatin1String("false"))
+				// Immersive Mode is a game's own (ImmersiveModeOn): the running game's value.
+				if (key == QLatin1String("VR/immersive_mode"))
+				{
+					const std::string game = PsxrCoreHost::Running() ? PsxrCoreHost::GameKey() :
+					                         VMManager::HasValidVM() ? VMManager::GetDiscSerial() : std::string();
+					key = QString::fromStdString(PSXR::VR::PerGameKey("VR/immersive_mode", game));
+					if (game.empty())
+						key.clear(); // no game: nothing to set
+				}
+				if (key.isEmpty())
+					Console.WriteLn("PSXR script: vrset: Immersive Mode needs a running game");
+				else if (value == QLatin1String("true") || value == QLatin1String("false"))
 					PsxrDesktop::Store()->Set(key.toStdString(), value == QLatin1String("true"));
 				else
 					PsxrDesktop::Store()->Set(key.toStdString(), static_cast<int64_t>(value.toLongLong()));

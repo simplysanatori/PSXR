@@ -123,8 +123,8 @@ void MenuRows() {
     // Locked in Immersive, with the approved hint.
     CHECK(GetLock(row, state) == Lock::None);
     state.Set(SettingId::ImmersiveMode, 1.0); // host3d's Immersive Mode
-    CHECK(GetLock(row, state) == Lock::NoScreen);
-    CHECK(GetLock(GetSettingRow(SettingId::SuperResolutionSharpness), state) == Lock::NoScreen);
+    CHECK(GetLock(row, state) == Lock::None);
+    CHECK(GetLock(GetSettingRow(SettingId::SuperResolutionSharpness), state) == Lock::None);
     CHECK(ExplainLock(Lock::NoScreen) == "Turn off Immersive Mode to change it.");
     // Stored under Azahar's values.
     MemorySettingsStore store;
@@ -169,8 +169,8 @@ void FrameGenRows() {
     CHECK(FormatValue(GetSettingRow(SettingId::FrameGenFlow), 75) == "75%");
     // Immersive: the approved hint.
     state.Set(SettingId::ImmersiveMode, 1.0); // host3d's Immersive Mode
-    CHECK(GetLock(fg, state) == Lock::NoScreen);
-    CHECK(GetLock(GetSettingRow(SettingId::FrameGenFlow), state) == Lock::NoScreen);
+    CHECK(GetLock(fg, state) == Lock::None);
+    CHECK(GetLock(GetSettingRow(SettingId::FrameGenFlow), state) == Lock::None);
     // Per game, Off by default; Import stores nothing.
     MemorySettingsStore store;
     SetDefaults(store);

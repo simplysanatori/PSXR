@@ -1223,6 +1223,14 @@ void Runtime::FrameLoop() {
                 diorama_place = place;
                 diorama_radius = radius;
                 diorama_place_ok = true;
+                // The grip and the beam find the Diorama where the screen would be (owner's Frame
+                // test, 2026-12-17: with Layer Separation on, the screen could no longer be held).
+                screen_shown.visible = true;
+                screen_shown.pose = place.pose;
+                screen_shown.width_m = place.size.width;
+                screen_shown.height_m = place.size.height;
+                screen_shown.curve_radius_m = radius;
+                screen_shown.moved = screen_moved;
             }
         }
         // PSXR next-visuals: the controllers' next picture and the one released last (Azahar

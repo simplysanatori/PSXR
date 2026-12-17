@@ -20,6 +20,7 @@
 #include "vr/frame_hooks.h"
 #include "vr/menu/toast_fit.h"
 #include "vr/shell/screen_rig.h"
+#include "frame_xr/immersive_names.h"
 
 #include <cstdint>
 #include <functional>
@@ -75,6 +76,10 @@ private:
     // Where the screen is (in the anchor's frame, as saved) while held, and its scale (its height in metres: 1 m at 1).
     FrameXr::Input::Posef pose;
     float scale = 1.0f;
+    /// Azahar VR's resize toast (Names::ScreenSizeToast, at the World Scale toast's rate): the
+    /// size at the grab, and when its toast last changed.
+    float grab_scale = 0.0f;
+    FrameXr::Immersive::Names::WorldScaleToastGate size_toast;
     bool moved = false; ///< a grip or the file placed it (else the settings' place)
     FrameXr::Input::ScreenRig::DpadNudger nudger;
     int64_t last_ns = 0;

@@ -125,5 +125,8 @@ std::string ToText(const SettingValue& value);
 /// `game` is the disc's serial, or the file's name where the disc has none (vr/shell/disc_id.h).
 /// The one place this format is made: the menu's settings table and the session read it.
 std::string PerGameKey(const std::string& key, const std::string& game);
+/// Immersive Mode is each game's own choice, never a value for every game (owner, 2026-12-17: a
+/// game never given it starts on the screen). No game: off.
+bool ImmersiveModeOn(const SettingsStore& settings, const std::string& game);
 
 } // namespace PSXR::VR

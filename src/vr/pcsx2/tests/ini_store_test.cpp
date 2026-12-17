@@ -265,10 +265,11 @@ void PageChecks(const fs::path& dir)
   auto* pauses = qobject_cast<QAbstractButton*>(page.FindControl(SettingId::MenuPausesGame));
   CHECK(pauses && !pauses->isChecked());
   CHECK(files.Text({}, "VR", "menu_pauses_game") == "false");
-  // Immersive Mode from the VR side (the L3 chord writes the same row): the Qt choice follows.
+  // Immersive Mode is a game's own: with no game nothing is written, and the Qt choice stays Off.
   WriteSetting(store, SettingId::ImmersiveMode, 1.0, Scope::Global, {});
   Pump();
-  CHECK(page.PageOf(SettingId::ImmersiveMode)->FindChoices(SettingId::ImmersiveMode)->checkedId() == 1);
+  CHECK(page.PageOf(SettingId::ImmersiveMode)->FindChoices(SettingId::ImmersiveMode)->checkedId() == 0);
+  CHECK(files.Text({}, "VR", "immersive_mode") != "true");
   // A slider from the VR side.
   WriteSetting(store, SettingId::Distance, 3.0, Scope::Global, {});
   Pump();

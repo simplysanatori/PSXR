@@ -1230,12 +1230,11 @@ namespace PsxrVrHost
 					break;
 			}
 		}
-		// No game: the global value.
 		std::string game;
 		if (VMManager::HasValidVM())
 			game = VMManager::GetDiscSerial();
-		if (!s_store)
-			return;
+		if (!s_store || game.empty())
+			return; // Immersive Mode is a game's own: nothing to switch without one
 		const PSXR::VR::UI::SettingValues v = PSXR::VR::UI::ReadSettings(*s_store, game);
 		const auto i = static_cast<std::size_t>(PSXR::VR::UI::SettingId::ImmersiveMode);
 		const bool on = (game.empty() ? v.global[i] : v.game[i]) == 0.0;

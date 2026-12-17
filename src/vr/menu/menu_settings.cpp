@@ -666,9 +666,8 @@ Lock DioramaLock(const SettingRow& row, const SettingState& state) {
 /// Frame Generation, or a display rate it can't flash at). Refresh Rate's Auto goes to 120 Hz
 /// because it is on, so under Auto the rate of the moment is no reason to lock it.
 Lock BfiLock(const SettingState& state) {
-    if (ImmersiveOn(state) && (!state.has_game || !state.three_d.known || state.three_d.immersive_ok)) {
-        return Lock::NoScreen;
-    }
+    // Immersive Mode: never locked, as Azahar's Motion Clarity in its Full modes (the owner,
+    // 2026-12-17: Immersive locked too many rows); it takes effect on the screen.
     if (state.layers_ok && state.Get(SettingId::ThreeDDepth) > 0.0 &&
         state.Get(SettingId::LayerSeparation) != 0.0 &&
         state.Get(SettingId::StereoStyle) == Keys::kStereoStyleDiorama) {
@@ -898,12 +897,6 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
     if (row.id == SettingId::ScreenCurve && !state.can_curve) {
         return Lock::CannotCurve;
     }
-    // PSXR next-rows: Dynamic Resolution only takes Immersive's two steps off (its floor is the
-    // Internal Resolution setting): nothing to do in a game without Immersive.
-    if (row.id == SettingId::DynamicResolution && state.has_game && state.three_d.known &&
-        !state.three_d.immersive_ok) {
-        return Lock::NoImmersive;
-    }
     if (const Lock lock = DioramaLock(row, state); lock != Lock::None) {
         return lock;
     }
@@ -912,6 +905,9 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
     }
     if (const Lock lock = Foveation::RowLock(row, state); lock != Lock::None) { // PSXR foveation
         return lock;
+    }
+    if (row.id == SettingId::ImmersiveMode && !state.has_game) {
+        return Lock::NoGame; // a game's own choice: nothing to set without one
     }
     // PSXR next-scale: World Scale is Immersive's (Azahar's FullOnly: its Full modes'): a game
     // without Immersive, one whose Immersive has no scale (a PS2 game without its camera's units
@@ -927,16 +923,10 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
     if (row.id == SettingId::WorldScale && !ImmersiveOn(state)) {
         return Lock::ImmersiveOff;
     }
-    // PSXR shaders: Immersive has no screen; the shader runs on the screen modes only (3D Depth
-    // Off, plain 2D, included). ImmersiveOn is the one place that knows how Immersive is chosen.
-    if ((row.id == SettingId::Shader || row.id == SettingId::CustomShader ||
-         row.id == SettingId::ShaderStrength || row.id == SettingId::CrtCurvature ||
-         row.id == SettingId::SuperResolution || // PSXR super resolution
-         row.id == SettingId::SuperResolutionSharpness || // PSXR frame gen, below
-         row.id == SettingId::FrameGen || row.id == SettingId::FrameGenFlow) &&
-        ImmersiveOn(state)) {
-        return Lock::NoScreen;
-    }
+    // PSXR shaders: the shader, Super Resolution and Frame Generation run on the screen modes
+    // only, but are never locked in Immersive (Azahar's rows that do nothing in its Full modes
+    // aren't either; the owner, 2026-12-17: Immersive locked too many rows). Their values wait for
+    // the screen.
     // PSXR frame gen: nothing to run until the player's Lossless.dll is found (Azahar's note).
     // The state's flag (read when the menu refreshes), else the probe's answer now: a probe that
     // finishes or an import while the menu is open unlocks it at the next layout.
@@ -1160,7 +1150,11 @@ SettingValues ReadSettings(const SettingsStore& store, const std::string& game) 
             continue;
         }
         double global = row.default_value;
-        ReadNumber(store, row.key, &global);
+        if (row.id == SettingId::ImmersiveMode) { // the game's own only: both scopes show it
+            global = ImmersiveModeOn(store, game) ? 1.0 : 0.0;
+        } else {
+            ReadNumber(store, row.key, &global);
+        }
         out.global[i] = global;
         out.game[i] = global;
         double own = 0.0;
@@ -1184,7 +1178,13 @@ void WriteSetting(SettingsStore& store, SettingId id, double value, Scope scope,
         row.id == SettingId::CustomShader
             ? SettingValue{Post::CustomShaderName(static_cast<int>(std::lround(value)))}
             : ToStored(row, value);
-    if (scope == Scope::PerGame && row.scope == Scope::PerGame && !game.empty()) {
+    if (row.id == SettingId::ImmersiveMode) {
+        // Immersive Mode is a game's own choice, never a value for every game: a game that was
+        // never given it starts on the screen (owner, 2026-12-17). Global scope writes the game's too.
+        if (!game.empty()) {
+            store.Set(PerGameKey(row.key, game), stored);
+        }
+    } else if (scope == Scope::PerGame && row.scope == Scope::PerGame && !game.empty()) {
         store.Set(PerGameKey(row.key, game), stored);
     } else if (scope == Scope::Global) {
         store.Set(row.key, stored);

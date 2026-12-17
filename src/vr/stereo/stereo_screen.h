@@ -123,6 +123,7 @@ private:
     void Apply();
     void MigrateOldSwitch();
     int ScaleFor(bool immersive) const; ///< ResolutionScale, `mutex` held
+    float TakenMaxShift() const; ///< `mutex` held
     int Number(const char* key, int fallback) const;
     std::string Snap(const std::string& key, int value) const;
     bool CoreHas(const std::string& key, const std::string& value) const;
@@ -144,7 +145,7 @@ private:
     std::map<std::string, std::string> sent;
     std::string last_read_back;
     bool seen_3d = false; ///< this game was drawn in 3D once (Keys::kSeen3D), `mutex` held
-    float last_max_shift = -1.0f;
+    mutable float last_max_shift = -1.0f; ///< the largest shift as taken (2 % dead band)
     bool dynamic_res = false; ///< AttachDynamicResolution
     int last_drop = 0;        ///< the drop Poll saw last, `mutex` held
     std::vector<int> subs;

@@ -367,4 +367,8 @@ std::string PerGameKey(const std::string& key, const std::string& game) {
     return "Game/" + game + "/" + key;
 }
 
+bool ImmersiveModeOn(const SettingsStore& settings, const std::string& game) {
+    return !game.empty() && settings.GetBool(PerGameKey("VR/immersive_mode", game), false);
+}
+
 } // namespace PSXR::VR

@@ -98,7 +98,7 @@ bool FramePasses::Shade(const CoreFrame& in, SettingsStore* settings, const std:
         const double global = settings->GetDouble(key, fallback);
         return game.empty() ? global : settings->GetDouble(PerGameKey(key, game), global);
     };
-    if (value(Keys::kImmersiveMode, Keys::kImmersiveModeDefault ? 1.0 : 0.0) != 0.0) {
+    if (ImmersiveModeOn(*settings, game)) {
         return false; // Immersive Mode (host3d's key): no screen
     }
     // ==== PSXR super resolution: before the Shader, as in Azahar ====

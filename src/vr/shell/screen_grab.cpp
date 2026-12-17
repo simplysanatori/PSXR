@@ -182,13 +182,42 @@ void ScreenGrab::Update(const FrameInput& in, bool holding_allowed, FrameOverlay
                     in.screen.height_m);
         Save("moved"); // per game
         drag_hand = -1;
+        // Azahar's: the final size, when the grip changed it.
+        if (grab_scale > 0.0f && std::abs(scale / grab_scale - 1.0f) > 0.02f) {
+            toast(FrameXr::Immersive::Names::ScreenSizeToast(scale, false, false),
+                  FrameXr::ToastTime::Short);
+        }
+        grab_scale = 0.0f;
+    }
+    // A grip pressed that took nothing says why (the Frame's log, 2026-12-17: no way to tell a
+    // refused grab from one never tried).
+    if (!dragging && !(holding_allowed && screen.visible)) {
+        for (int h = 0; h < 2; h++) {
+            if (grip_down[h] && !grip_was_down[h]) {
+                VR_LOG_INFO("xr: the %s grip took nothing: %s", h == 0 ? "left" : "right",
+                            !holding_allowed ? "not the screen's now (the menu, Immersive or no game)"
+                                             : "no screen on view");
+            }
+        }
     }
     if (!dragging && holding_allowed && screen.visible) {
         for (int h = 0; h < 2 && !dragging; h++) {
             if (!grip_down[h] || grip_was_down[h] || !input->hand[h].active) {
+                if (grip_down[h] && !grip_was_down[h]) {
+                    VR_LOG_INFO("xr: the %s grip took nothing: its aim isn't tracked",
+                                h == 0 ? "left" : "right");
+                }
                 continue;
             }
             const Fx::QuadHit hit = Fx::IntersectQuad(ray_of(h), screen);
+            if (!(hit.on_plane && hit.in_bounds)) {
+                VR_LOG_INFO("xr: the %s grip took nothing: its beam misses the screen (%s, at %.2f, "
+                            "%.2f, %.2f; screen %.2f x %.2f m at %.2f, %.2f, %.2f)",
+                            h == 0 ? "left" : "right", hit.on_plane ? "outside it" : "not toward it",
+                            hit.point_world.x, hit.point_world.y, hit.point_world.z, screen.width_m,
+                            screen.height_m, screen.pose.position.x, screen.pose.position.y,
+                            screen.pose.position.z);
+            }
             if (hit.on_plane && hit.in_bounds) {
                 dragging = true;
                 drag_hand = h;
@@ -196,6 +225,8 @@ void ScreenGrab::Update(const FrameInput& in, bool holding_allowed, FrameOverlay
                 scale = Rig::ClampScale(in.screen.height_m);
                 grab_offset = hit.point_world - pose.position;
                 reanchor = false;
+                grab_scale = scale;
+                size_toast.Reset();
                 VR_LOG_INFO("xr: the %s grip holds the screen", h == 0 ? "left" : "right");
             }
         }
@@ -237,6 +268,12 @@ void ScreenGrab::Update(const FrameInput& in, bool holding_allowed, FrameOverlay
     }
     if (std::abs(hand.stick.x) > kDepthThreshold) {
         scale = Rig::ScaleWithStick(scale, hand.stick.x, dt, 0.0f);
+    }
+    // Azahar's: the size while the stick changes it ("Screen Size: 137%").
+    if (grab_scale > 0.0f && std::abs(scale / grab_scale - 1.0f) > 0.005f &&
+        size_toast.Due(FrameXr::Immersive::Names::ScreenSizeWhole(scale), input->time_ns)) {
+        toast(FrameXr::Immersive::Names::ScreenSizeToast(scale, false, false),
+              FrameXr::ToastTime::Short);
     }
     if (nudge.right != 0) {
         if (const auto n = Rig::NudgeTop(rel, nudge.right, 0)) {

@@ -189,7 +189,7 @@ void OldSwitchRead() {
         store.Set(Keys::kDisplay, static_cast<int64_t>(Keys::kDisplayImmersive));
         StereoScreen s(store, kCrash, "PS1");
         CHECK(store.GetBool(UI::PerGameKey(Keys::kImmersiveMode, kCrash), false));
-        CHECK(store.GetBool(Keys::kImmersiveMode, false));
+        CHECK(!store.GetBool(Keys::kImmersiveMode, false)); // never a value for every game
         CHECK(store.GetInt(Keys::kDisplay, -1) == Keys::kDisplayStereoScreen);
     }
 }
@@ -324,7 +324,7 @@ void ToggleImmersive() {
     s.Attach(core.Access());
     CHECK(s.Toggle() == StereoScreen::Result::On);
     CHECK(store.GetBool(UI::PerGameKey(Keys::kImmersiveMode, kCrash), false));
-    CHECK(!store.GetBool(Keys::kImmersiveMode, true)); // the global one stays Off
+    CHECK(!store.GetBool(Keys::kImmersiveMode, false)); // the global one stays Off
     CHECK(core.values["psxr_ps1_immersive"] == "enabled");
     CHECK(s.Toggle() == StereoScreen::Result::Off);
     CHECK(core.values["psxr_ps1_immersive"] == "disabled");
@@ -562,9 +562,9 @@ void InternalResolution() {
         CHECK(core.values["psxr_ps1_resolution_scale"] == "3");
         drop = 5;
         s.ResolutionDropChanged();
-        CHECK(core.values["psxr_ps1_resolution_scale"] == "2"); // the floor is the setting
-        CHECK(s.ResolutionScale(true) == 2);
-        CHECK(took.size() >= 4 && took.back() == 2);
+        CHECK(core.values["psxr_ps1_resolution_scale"] == "1"); // the floor is 1x
+        CHECK(s.ResolutionScale(true) == 1);
+        CHECK(took.size() >= 4 && took.back() == 1);
         s.Attach(StereoScreen::CoreAccess{});
     }
     // PS2 (pcsx2-qt's native GS takes armsx2_upscale): 2x, 4x in Immersive.
@@ -741,13 +741,13 @@ void BlackFrameInsertionLock() {
     CHECK(lock() == UI::Lock::No120Hz);
     st.refresh_rates = 0b111;
     st.bfi_uneven_hz = 0;
-    st.Set(UI::SettingId::ImmersiveMode, 1);
-    CHECK(lock() == UI::Lock::NoScreen);
+    st.Set(UI::SettingId::ImmersiveMode, 1); // never locked in Immersive (Azahar's Full modes)
+    CHECK(lock() == UI::Lock::None);
     st.has_game = true; // Immersive Mode on, but this game has none: it stays on the screen
     st.three_d.known = true;
     CHECK(lock() == UI::Lock::None);
     st.three_d.immersive_ok = true;
-    CHECK(lock() == UI::Lock::NoScreen);
+    CHECK(lock() == UI::Lock::None);
     st.Set(UI::SettingId::ImmersiveMode, 0);
     st.lossless_dll = true;
     st.Set(UI::SettingId::FrameGen, 1);
