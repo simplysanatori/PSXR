@@ -14318,10 +14318,11 @@ GSVector4 GSRendererHW::StereoEdgeFade(float separation) const
 	// Geometry 3D moves each eye's picture sideways by its depth, but a game clips what it draws at
 	// the screen's edge (DQ8's world ends exactly on the scissor), so the eye moved away from an edge
 	// would show a strip nothing was drawn in: the target's clear colour, DQ8's blue bars, wider for
-	// the far ground at one side and the near ground at the other. The shift fades to nothing over a
-	// band at the scissor's left and right edges instead, so what the game clipped there stays put in
-	// both eyes and covers the edge as it does in 2D. The band is five times the shift at screen
-	// depth; tfx.glsl widens it for a vertex moved further, so no triangle folds over.
+	// the far ground at one side and the near ground at the other. A shift away from the scissor's
+	// left or right edge fades to nothing over a band at that edge instead, so what the game clipped
+	// there stays put and covers the edge as it does in 2D; a shift toward an edge is cropped by the
+	// eye's scissor and stays whole. The band is five times the shift at screen depth; tfx.glsl
+	// widens it for a vertex moved further, so nothing stretches past twice its width.
 	// The edges go through the vertices' own transform (tfx.glsl): x = (X - 0.05) * scale - offset.
 	const GSVector4i& scissor = m_context->scissor.in;
 	const float ofx = static_cast<float>(static_cast<int>(m_context->XYOFFSET.OFX));

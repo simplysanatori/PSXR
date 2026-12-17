@@ -47,15 +47,16 @@ layout(location = 0) out VSOutput
 	flat uint interior; // 1 for triangle interior; 0 for edge;
 } vsOut;
 
-// Geometry 3D's shift, faded to nothing at the scissor's left and right edges (StereoEdge.x and .y,
-// over StereoEdge.z): the game clips its geometry there, so an edge that moved would uncover a strip
-// nothing was drawn in. The band is at least 1.5 times the shift, so no triangle folds over.
+// Geometry 3D's shift, faded to nothing at the scissor edge it pulls away from (StereoEdge.x on the
+// left, .y on the right, over StereoEdge.z): the game clips its geometry there, so that edge would
+// uncover a strip nothing was drawn in. Toward an edge the eye's scissor crops and the shift stays.
+// The band is at least 1.5 times the shift, so nothing stretches past twice its width.
 float stereo_edge_shift(float x, float shift)
 {
 	if (StereoEdge.z <= 0.0f)
 		return shift;
 	float band = max(StereoEdge.z, 1.5f * abs(shift));
-	return shift * smoothstep(0.0f, band, min(x - StereoEdge.x, StereoEdge.y - x));
+	return shift * smoothstep(0.0f, band, shift > 0.0f ? x - StereoEdge.x : StereoEdge.y - x);
 }
 
 #if VS_EXPAND == VS_EXPAND_NONE

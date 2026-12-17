@@ -20,13 +20,13 @@ layout(std140, binding = 1) uniform cb20
 	vec4 StereoEdge;
 };
 
-// Geometry 3D's shift, faded to nothing at the scissor's left and right edges (the Vulkan tfx.glsl's).
+// Geometry 3D's shift, faded to nothing at the scissor edge it pulls away from (the Vulkan tfx.glsl's).
 float stereo_edge_shift(float x, float shift)
 {
 	if (StereoEdge.z <= 0.0f)
 		return shift;
 	float band = max(StereoEdge.z, 1.5f * abs(shift));
-	return shift * smoothstep(0.0f, band, min(x - StereoEdge.x, StereoEdge.y - x));
+	return shift * smoothstep(0.0f, band, shift > 0.0f ? x - StereoEdge.x : StereoEdge.y - x);
 }
 
 #ifdef VERTEX_SHADER
