@@ -364,6 +364,9 @@ void CapsAndRows() {
     ThreeDCaps c = s.Caps();
     CHECK(c.known && c.geometry && c.zbuffer && c.has_3d && c.immersive && !c.immersive_ok);
     CHECK(c.geometry_hud_depth && c.geometry_fov && !c.geometry_dominant_eye);
+    CHECK(!c.geometry_parallax);
+    core.options["psxr_ps1_window_parallax"] = {"disabled", "enabled"};
+    CHECK(s.Caps().geometry_parallax);
     core.read_back["psxr_ps1_has_3d"] = "false";
     CHECK(!s.Caps().has_3d);
     // A 2D game gets no core 3D at 3D Depth 50 (the default): its layers have the Diorama.
@@ -420,11 +423,14 @@ void CapsAndRows() {
     CHECK(lock(UI::SettingId::HudDepth) == UI::Lock::None);
     CHECK(lock(UI::SettingId::WindowParallax) == UI::Lock::None);
     CHECK(lock(UI::SettingId::ThreeDFov) == UI::Lock::Not3DMode);
-    // Geometry 3D: what the core has (PS1: no Dominant Eye; nobody takes Window Parallax).
+    // Geometry 3D: what the core has (this PS1: no Dominant Eye).
     st.Set(UI::SettingId::ThreeDConversion, Keys::kThreeDGeometry);
     CHECK(lock(UI::SettingId::ThreeDFov) == UI::Lock::None);
     CHECK(lock(UI::SettingId::DominantEye) == UI::Lock::Not3DMode);
+    st.three_d.geometry_parallax = false; // a core from before it
     CHECK(lock(UI::SettingId::WindowParallax) == UI::Lock::Not3DMode);
+    st.three_d.geometry_parallax = true;
+    CHECK(lock(UI::SettingId::WindowParallax) == UI::Lock::None);
     CHECK(!UI::ExplainLock(UI::Lock::No3D).empty());
     // One kind only (a PS2 core without psxr_depth): no 3D Conversion row, 3D Depth is the switch.
     const auto has_conversion = [&] {

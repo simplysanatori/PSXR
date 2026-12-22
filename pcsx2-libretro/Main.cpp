@@ -100,7 +100,18 @@ struct retro_psxr_depth_image {
    unsigned flags;
 };
 #endif
+/* PSXR window parallax: the head's sideways move from in front of the screen, for Window Parallax in the
+ * core's own stereo 3D (Azahar VR's g_holo_x; notes/WAVE2-CONTRACT.md "Window Parallax"). Copied verbatim
+ * into each core. data: float *, -1..1 in half eye distances, right positive, smoothed by the host. An
+ * eye's shift at a depth is then (its side + this) * the shift of that depth, for the 3D draws only (not
+ * the HUD, not the Convergence move). Ask once per retro_run while <prefix>_window_parallax is enabled and
+ * use one value for a whole game picture. false: no headset, 0. */
+#ifndef RETRO_ENVIRONMENT_PSXR_GET_HEAD_OFFSET
+#define RETRO_ENVIRONMENT_PSXR_GET_HEAD_OFFSET (0x505D | RETRO_ENVIRONMENT_PRIVATE)
+#endif
+
 #include "pcsx2/GS/Renderers/Common/GSPsxrDepth.h"
+#include "pcsx2/GS/Renderers/Common/GSPsxrEyes.h"
 // ---- end PSXR depth ----
 #include "pcsx2/GS/Renderers/Vulkan/GSFoveationVK.h" // PSXR foveation
 #include "pcsx2/VR/PsxrFrameCalls.h" // PSXR: views, depth, foveation (shared with pcsx2-qt)
@@ -1166,6 +1177,9 @@ static struct retro_core_option_v2_definition kOptionDefinitions[] = {
 	{"armsx2_dominant_eye", "Stereo 3D Dominant Eye", "Stereo 3D Dominant Eye",
 		"The eye that sees the picture unshifted.", nullptr, "video",
 		{{"both", nullptr}, {"left", nullptr}, {"right", nullptr}, {nullptr, nullptr}}, "both"},
+	{"armsx2_window_parallax", "Stereo 3D Window Parallax", "Stereo 3D Window Parallax",
+		"Moving your head sideways slides near things against far ones.", nullptr, "video",
+		{{"disabled", nullptr}, {"enabled", nullptr}, {nullptr, nullptr}}, "disabled"},
 	// PSXR Immersive: the head moves the game's camera (games with a VR camera profile).
 	{"armsx2_immersive", "Immersive", "Immersive",
 		"The headset turns the game's own camera, for games with a VR camera profile.",
@@ -1294,6 +1308,7 @@ static struct retro_variable kCoreVariables[] = {
 	{"armsx2_stereo_separation", "Stereo 3D separation (percent of the default); 100|0|10|20|30|40|50|60|70|80|90|110|120|130|140|150|160|170|180|190|200"},
 	{"armsx2_stereo_convergence", "Stereo 3D convergence; 0|-100|-90|-80|-70|-60|-50|-40|-30|-20|-10|10|20|30|40|50|60|70|80|90|100"},
 	{"armsx2_dominant_eye", "Stereo 3D dominant eye; both|left|right"},
+	{"armsx2_window_parallax", "Stereo 3D window parallax; disabled|enabled"},
 	{"armsx2_immersive", "Immersive; disabled|enabled"},                       // PSXR Immersive
 	{"armsx2_world_scale", "Immersive World Scale (%); 100|10|11|12|14|16|18|20|22|25|28|32|36|40|45|50|56|63|71|80|90|112|125|140|160|180|200|224|250|280|315|355|400"}, // PSXR next-scale
 	{"armsx2_immersive_ok", "Immersive Available (read only); false|true"},    // PSXR: read back
@@ -1430,6 +1445,8 @@ static void SetIniPairs(const std::string& value)
 	}
 	s_ini_value = value;
 }
+
+static bool s_window_parallax = false; // armsx2_window_parallax
 
 static void ApplyCoreOptions(bool startup)
 {
@@ -1584,6 +1601,9 @@ static void ApplyCoreOptions(bool startup)
 			s_base_settings->SetStringValue("EmuCore/GS", "StereoDominantEye",
 				Pcsx2Config::GSOptions::StereoDominantEyeNames[static_cast<int>(eye)]);
 		}
+
+		var = {"armsx2_window_parallax", nullptr};
+		s_window_parallax = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && !std::strcmp(var.value, "enabled");
 
 		PSXRImmersive::ApplyOptions(environ_cb); // PSXR Immersive
 
@@ -2520,6 +2540,12 @@ RETRO_API void retro_run(void)
 		ApplyCoreOptions(false);
 
 	PSXRImmersive::BeforeFrame(environ_cb); // PSXR Immersive: the head for the EE's next vsync
+	{
+		// Window Parallax: where the head is, for the next game picture (GSRendererHW::LatchHeadMove).
+		float head = 0.0f;
+		const bool have = s_window_parallax && environ_cb(RETRO_ENVIRONMENT_PSXR_GET_HEAD_OFFSET, &head) && std::isfinite(head);
+		GSPsxrEyes::s_head.store(have ? std::clamp(head, -1.0f, 1.0f) : 0.0f, std::memory_order_relaxed);
+	}
 #ifdef ENABLE_VULKAN
 	if (GSFoveation::FrontendCan())
 		AskFoveation(environ_cb); // PSXR foveation: this frame's rings and centres

@@ -6,6 +6,7 @@
 #include "vr_calls.h"
 
 #include "vr/foveation/foveation_state.h" // PSXR foveation
+#include "vr/stereo/window_parallax.h"
 #include "vr/stereo/world_scale.h"         // PSXR next-scale
 #include "vr/mods/mods_bus.h"        // PSXR next-memory: the preload stop's toast
 #include "vr/mods/preload_budget.h"  // PSXR next-memory
@@ -237,6 +238,23 @@ bool VrEnvironment(VrSide& v, unsigned cmd, void* data, unsigned frame, VR::Runt
         {
           Log("frame %u: PSXR_GET_WORLD_SCALE: %.2f%%%s", frame, now, settled ? " (settled)" : "");
           v.world_scale_logged = now;
+        }
+      }
+      return true;
+    }
+
+    case RETRO_ENVIRONMENT_PSXR_GET_HEAD_OFFSET:
+    {
+      auto* out = static_cast<float*>(data);
+      *result = out != nullptr;
+      if (out)
+      {
+        *out = PSXR::VR::WindowParallax::Now();
+        // The first one, and each quarter of an eye's shift the head moved.
+        if (!v.head_offset_logged || std::abs(*out - *v.head_offset_logged) >= 0.25f)
+        {
+          Log("frame %u: PSXR_GET_HEAD_OFFSET: %.2f", frame, *out);
+          v.head_offset_logged = *out;
         }
       }
       return true;

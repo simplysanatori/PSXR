@@ -1141,7 +1141,7 @@ struct alignas(16) GSHWDrawConfig
 		GSVector4 stereo_depth;
 		/// The fade of an eye shift that pulls away from the scissor's left or right edge, in the vertex
 		/// shader's x before the eyes are packed: x = left edge, y = right edge, z = width of the fade
-		/// (0: no fade).
+		/// (0: no fade); w = Window Parallax, the head's move added to each eye's side.
 		GSVector4 stereo_edge;
 		__fi VSConstantBuffer()
 		{

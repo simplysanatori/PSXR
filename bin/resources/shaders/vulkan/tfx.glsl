@@ -97,7 +97,7 @@ void main()
 			eye_scale = (eye_sign < 0.0f) ? 0.0f : 2.0f;
 		else if (dominant_mode == 2)
 			eye_scale = (eye_sign > 0.0f) ? 0.0f : 2.0f;
-		float eye_sep = abs(StereoParams.x) * eye_scale * eye_sign;
+		float eye_sep = abs(StereoParams.x) * (eye_scale * eye_sign + StereoEdge.w); // .w: Window Parallax
 		float stereo_z = StereoDepth.z > 0.5f ?
 			(StereoDepth.z > 1.5f ? a_q : float(a_z)) * StereoDepth.x + StereoDepth.y : float(z);
 		float depth = 1.0f - (stereo_z * 0.00000000006f - StereoParams.z * 0.0005f) * StereoParams.y;
@@ -231,7 +231,7 @@ ProcessedVertex load_vertex(uint index)
 			eye_scale = (eye_sign < 0.0f) ? 0.0f : 2.0f;
 		else if (dominant_mode == 2)
 			eye_scale = (eye_sign > 0.0f) ? 0.0f : 2.0f;
-		float eye_sep = abs(StereoParams.x) * eye_scale * eye_sign;
+		float eye_sep = abs(StereoParams.x) * (eye_scale * eye_sign + StereoEdge.w); // .w: Window Parallax
 		float stereo_z = StereoDepth.z > 0.5f ?
 			(StereoDepth.z > 1.5f ? a_q : float(a_z)) * StereoDepth.x + StereoDepth.y : float(z);
 		float depth = 1.0f - (stereo_z * 0.00000000006f - StereoParams.z * 0.0005f) * StereoParams.y;

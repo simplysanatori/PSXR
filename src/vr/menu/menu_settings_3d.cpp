@@ -173,7 +173,7 @@ Lock ThreeDLock(const SettingRow& row, const SettingState& state) {
         ok = caps.geometry_fov;
         break;
     case SettingId::WindowParallax:
-        ok = false; // no core takes the head's move yet
+        ok = caps.geometry_parallax;
         break;
     default:
         break;

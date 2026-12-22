@@ -282,6 +282,9 @@ std::map<std::string, std::string> StereoScreen::OptionsFor(Mode mode, bool imme
     o[prefix + "_dominant_eye"] = dominant == Keys::kDominantLeft    ? "left"
                                   : dominant == Keys::kDominantRight ? "right"
                                                                      : "both";
+    // On, the core asks where the head is each frame (PSXR_GET_HEAD_OFFSET; PS2: PsxrVrHost.cpp).
+    o[prefix + "_window_parallax"] =
+        geometry && Number(Keys::kWindowParallax, Keys::kWindowParallaxDefault ? 1 : 0) != 0 ? kOn : kOff;
     // A running core only gets the options it has.
     if (core.values) {
         std::erase_if(o, [&](const auto& kv) { return !CoreHas(kv.first, {}); });
@@ -511,6 +514,7 @@ ThreeDCaps StereoScreen::Caps() const {
     c.geometry_hud_depth = CoreHas(prefix + "_hud_depth", {});
     c.geometry_dominant_eye = CoreHas(prefix + "_dominant_eye", {});
     c.geometry_fov = CoreHas(prefix + "_3d_fov", {});
+    c.geometry_parallax = CoreHas(prefix + "_window_parallax", {});
     return c;
 }
 

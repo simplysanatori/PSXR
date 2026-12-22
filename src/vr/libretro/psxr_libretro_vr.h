@@ -153,6 +153,16 @@ struct retro_psxr_foveation {
 #define RETRO_ENVIRONMENT_PSXR_GET_WORLD_SCALE (0x505C | RETRO_ENVIRONMENT_PRIVATE)
 #endif
 
+/* PSXR window parallax: the head's sideways move from in front of the screen, for Window Parallax in the
+ * core's own stereo 3D (Azahar VR's g_holo_x; notes/WAVE2-CONTRACT.md "Window Parallax"). Copied verbatim
+ * into each core. data: float *, -1..1 in half eye distances, right positive, smoothed by the host. An
+ * eye's shift at a depth is then (its side + this) * the shift of that depth, for the 3D draws only (not
+ * the HUD, not the Convergence move). Ask once per retro_run while <prefix>_window_parallax is enabled and
+ * use one value for a whole game picture. false: no headset, 0. */
+#ifndef RETRO_ENVIRONMENT_PSXR_GET_HEAD_OFFSET
+#define RETRO_ENVIRONMENT_PSXR_GET_HEAD_OFFSET (0x505D | RETRO_ENVIRONMENT_PRIVATE)
+#endif
+
 /* PSXR next-memory: the memory check of a core's texture preload (Azahar VR's preload stop). Copied
  * verbatim into each core that preloads (PS1: psxr-libretro/psxr_libretro_memory.h). A core preloading
  * its texture pack asks every 8 textures or 64 MiB whether memory runs too low to go on (data: struct

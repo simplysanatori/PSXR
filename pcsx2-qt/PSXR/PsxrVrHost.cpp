@@ -24,6 +24,7 @@
 #include "pcsx2/VR/PsxrFrameCalls.h" // before any other libretro header (its include order)
 #include "pcsx2/VR/PSXRImmersive.h"
 #include "pcsx2/GS/Renderers/Common/GSPsxrDepth.h"
+#include "pcsx2/GS/Renderers/Common/GSPsxrEyes.h"
 #include "pcsx2/GS/Renderers/Vulkan/GSFoveationVK.h"
 
 #include "common/Console.h"
@@ -54,6 +55,7 @@
 #include "vr/shell/game_scan.h"
 #include "vr/shell/vr_shell.h"
 #include "vr/stereo/stereo_screen.h"
+#include "vr/stereo/window_parallax.h"
 
 #include <QtCore/QCoreApplication>
 #include <QtCore/QMetaObject>
@@ -205,6 +207,7 @@ const std::map<std::string, std::vector<std::string>>& OptionValues()
 		for (int i = -100; i <= 100; i += 10)
 			v["armsx2_stereo_convergence"].push_back(std::to_string(i));
 		v["armsx2_dominant_eye"] = {"both", "left", "right"};
+		v["armsx2_window_parallax"] = {"disabled", "enabled"};
 		v["armsx2_immersive"] = {"disabled", "enabled"}; // PSXR Immersive (pcsx2/VR/PSXRImmersive.h)
 		for (const float stop : FrameXr::Immersive::Names::kWorldScaleStops) // PSXR next-scale
 			v["armsx2_world_scale"].push_back(std::to_string(static_cast<int>(stop)));
@@ -665,6 +668,8 @@ void OnGsFrame(const VKLibretro::Frame& f, void*)
 	c.color.height = f.height;
 	c.aspect = f.height ? static_cast<float>(f.width) / static_cast<float>(f.height) : 4.0f / 3.0f; // the canvas, 1:1
 	c.picture = ++s_picture;
+	GSPsxrEyes::s_head.store(xr && Option("armsx2_window_parallax") == "enabled" ? VR::WindowParallax::Now() : 0.0f,
+		std::memory_order_relaxed);
 	{ // PSXR next-rows: Stats. The game's picture rate: the vsync rate over a whole number of vsyncs.
 		const float vsync = VMManager::GetFrameRate(), fps = PerformanceMetrics::GetInternalFPS();
 		const float per = fps > 1.0f ? std::max(1.0f, std::round(vsync / fps)) : 1.0f;

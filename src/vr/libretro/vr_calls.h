@@ -11,6 +11,7 @@
 #include "libretro_frontend.h"
 
 #include <map>
+#include <optional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -42,6 +43,7 @@ struct VrSide
   unsigned foveation_calls = 0; ///< PSXR foveation: PSXR_GET_FOVEATION
   float world_scale_logged = 0.0f;
   bool world_scale_near = false; ///< PSXR next-scale: PSXR_GET_WORLD_SCALE's log
+  std::optional<float> head_offset_logged; ///< PSXR_GET_HEAD_OFFSET's log
   /// RETRO_ENVIRONMENT_SHUTDOWN: the core asked to stop (a boot that failed after load); the host
   /// ends the run and goes back to the game list.
   bool shutdown_asked = false;

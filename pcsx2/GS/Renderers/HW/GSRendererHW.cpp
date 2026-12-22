@@ -256,6 +256,7 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
 
 void GSRendererHW::VSync(u32 field, bool registers_written, bool idle_frame)
 {
+	LatchHeadMove(registers_written || g_perfmon.GetDisplayFramebufferSpriteBlits() > 0);
 	m_row_run.open = false;
 	CopyRunDisarm();
 	BurstMemoEndFrame(idle_frame);
@@ -14199,6 +14200,9 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 				// The HUD keeps one depth across the screen; Immersive moves each eye's camera itself.
 				if (!ui_detect && !psxr_eyes && separation > 0.000001f)
 					m_conf.cb_vs.stereo_edge = StereoEdgeFade(separation);
+				// Window Parallax: everything in the world, the sky too; not the HUD.
+				if (!psxr_eyes && separation > 0.000001f && m_conf.cb_vs.stereo_depth.w <= 0.5f)
+					m_conf.cb_vs.stereo_edge.w = GSPsxrEyes::s_head_frame;
 				NoteStereoPieceShift(separation, convergence, screen_depth);
 				if (IsPackedStereoEnabled())
 					SubmitPackedDraw(tex, separation, convergence, screen_depth);
@@ -14313,6 +14317,16 @@ GSVector4 GSRendererHW::GetStereoProjectionDepth(GSTextureCache::Source* tex)
 	return transform ? GSVector4(transform->scale, transform->bias, transform->use_q ? 2.0f : 1.0f, 0.0f) : GSVector4::zero();
 }
 
+void GSRendererHW::LatchHeadMove(bool new_picture)
+{
+	// A game at 30 or 20 pictures a second draws one over several vsyncs, and its pieces have to agree. One that
+	// never shows a flip here still follows, every fourth vsync.
+	if (!new_picture && ++m_head_vsyncs < 4)
+		return;
+	m_head_vsyncs = 0;
+	GSPsxrEyes::s_head_frame = GSPsxrEyes::s_head.load(std::memory_order_relaxed);
+}
+
 GSVector4 GSRendererHW::StereoEdgeFade(float separation) const
 {
 	// Geometry 3D moves each eye's picture sideways by its depth, but a game clips what it draws at
@@ -14394,8 +14408,11 @@ void GSRendererHW::NoteStereoPieceShift(float separation, float convergence, flo
 {
 	if (m_cached_ctx.FRAME.Block() != m_stereo_piece.fbp || m_vt.m_primclass == GS_SPRITE_CLASS)
 		return;
-	// tfx.glsl's offset at the draw's nearest and furthest depth, in pixels of this target.
+	// tfx.glsl's offset at the draw's nearest and furthest depth, in pixels of this target: the eye that moves
+	// the most (Dominant Eye gives one eye both shifts, Window Parallax adds the head's move).
 	const GSVector4& d = m_conf.cb_vs.stereo_depth;
+	const bool one_eye = GSConfig.StereoDominantEye != GSStereoDominantEye::None && !GSPsxrEyes::Active();
+	separation *= (one_eye ? 2.0f : 1.0f) + std::abs(m_conf.cb_vs.stereo_edge.w);
 	for (const float z : {m_vt.m_min.p.z, m_vt.m_max.p.z})
 	{
 		// By Q (z 2) the mapping is the same one, so the raw Z stands in closely enough for a margin.

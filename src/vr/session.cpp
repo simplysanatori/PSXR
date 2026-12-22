@@ -18,6 +18,7 @@
 #include "vr/vis/controller_pass.h" // PSXR next-visuals
 #include "vr/foveation/foveation_xr.h" // PSXR foveation
 #include "vr/layer_plan.h"
+#include "vr/stereo/window_parallax.h"
 #include "vr/log.h"
 #include "vr/platform.h"
 #include "vr/post/shader_files.h"
@@ -1822,6 +1823,7 @@ void Runtime::UpdateWindowParallax(const Screen::Placement& place, const XrView 
     if (!ok) {
         holo_follow.Reset();
         holo = 0.0f;
+        WindowParallax::g_head = 0.0f;
         return;
     }
     // Azahar's holo (app.cpp): the head's sideways move against the screen, along its right axis.
@@ -1837,6 +1839,7 @@ void Runtime::UpdateWindowParallax(const Screen::Placement& place, const XrView 
     const float ex = b.x - a.x, ey = b.y - a.y, ez = b.z - a.z;
     const float ipd = DepthShift::UsableIpd(std::sqrt(ex * ex + ey * ey + ez * ez));
     holo = holo_follow.Step(dx, 0.5f * ipd);
+    WindowParallax::g_head = holo.load();
     max_shift = DepthShift::MaxShift(ipd, place.size.width);
 }
 

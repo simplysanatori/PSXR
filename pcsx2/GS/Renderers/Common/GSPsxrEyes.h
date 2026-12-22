@@ -24,6 +24,12 @@ namespace GSPsxrEyes
 	/// 1 / distance (game units) the HUD is put at.
 	inline std::atomic<float> s_hud_q{0.0f};
 
+	/// Window Parallax in Geometry 3D (Azahar VR's g_holo_x and g_holo_frame): the head's sideways move from in
+	/// front of the screen, half eye distances, right positive; 0 with the row off or no headset. s_head is the
+	/// host's, any thread; s_head_frame is the GS thread's copy, one value for a whole game picture.
+	inline std::atomic<float> s_head{0.0f};
+	inline float s_head_frame = 0.0f;
+
 	inline bool Active()
 	{
 		return s_shift.load(std::memory_order_relaxed) >= 0.0f;

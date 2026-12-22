@@ -253,6 +253,9 @@ private:
 	StereoPiece m_stereo_piece;
 	/// Geometry 3D: where the eye shift fades out (VSConstantBuffer::stereo_edge), for this draw's scissor.
 	GSVector4 StereoEdgeFade(float separation) const;
+	/// Window Parallax: GSPsxrEyes::s_head_frame follows the head from one game picture to the next.
+	void LatchHeadMove(bool new_picture);
+	u32 m_head_vsyncs = 0;
 	void WidenStereoPieceCopy();
 	void NoteStereoPieceShift(float separation, float convergence, float screen_depth);
 	bool IsPackedScreenVisibilityMask() const;

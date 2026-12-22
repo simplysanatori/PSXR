@@ -25,12 +25,14 @@ struct ThreeDCaps {
     /// whose camera profile has no units a metre).
     bool world_scale = true;
     /// In Geometry 3D the core draws the 3D, so a row works only where the core has its option:
-    /// <prefix>_stereo_separation, _stereo_convergence, _hud_depth, _dominant_eye, _3d_fov.
+    /// <prefix>_stereo_separation, _stereo_convergence, _hud_depth, _dominant_eye, _3d_fov,
+    /// _window_parallax.
     bool geometry_depth = true;
     bool geometry_convergence = true;
     bool geometry_hud_depth = true;
     bool geometry_dominant_eye = true;
     bool geometry_fov = true;
+    bool geometry_parallax = true;
 
     bool operator==(const ThreeDCaps&) const = default;
 };
