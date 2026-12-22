@@ -68,7 +68,8 @@
 //                             comma list n1,n2,... dumps once after each
 //   MOCK_XR_DUMP_SHOWN=t1,t2,...  at the first endFrame at or after each time
 //                             (s since the session began), the image each
-//                             submitted quad shows
+//                             submitted quad shows, and (PSXR) each projection
+//                             layer's, as sc<id>_proj_f<frame>.png
 //
 // Checks (ERROR lines in the trace, and a summary on stderr when the session
 // ends): acquire / wait / release order per swapchain; frame call order; a
@@ -1844,6 +1845,7 @@ static XrResult XRAPI_CALL mEndFrame(XrSession s, const XrFrameEndInfo* ei) {
     gBegun = 0;
     int quads = 0, projs = 0, cyls = 0;
     int shown[32];
+    int pshown[32], npshown = 0; // PSXR: the projection layers' swapchains
     int nshown = 0;
     XrResult res = XR_SUCCESS;
     // PSXR next-picture: the blend mode, as a runtime checks it: only the ones mEnumBlend offers
@@ -1865,6 +1867,11 @@ static XrResult XRAPI_CALL mEndFrame(XrSession s, const XrFrameEndInfo* ei) {
             const XrCompositionLayerProjection* p = (const XrCompositionLayerProjection*)l;
             projs++;
             checkPoses(p, ei->displayTime);
+            for (uint32_t v = 0; v < p->viewCount; v++) { // PSXR: MOCK_XR_DUMP_SHOWN dumps these too
+                int id = chainId(p->views[v].subImage.swapchain), dup = 0;
+                for (int k = 0; k < npshown; k++) dup |= pshown[k] == id;
+                if (!dup && npshown < 32 && chainOf(p->views[v].subImage.swapchain)) pshown[npshown++] = id;
+            }
             snprintf(t, sizeof(t), " proj[flags=%llx", (unsigned long long)p->layerFlags);
             strcat(buf, t);
             for (uint32_t v = 0; v < p->viewCount; v++) {
@@ -2038,6 +2045,11 @@ static XrResult XRAPI_CALL mEndFrame(XrSession s, const XrFrameEndInfo* ei) {
             int idx = -1;
             shownRel(&gChains[shown[k]], &idx); // AzaharFrame imglag: the image on view
             dumpImage(shown[k], idx, tag);
+        }
+        for (int k = 0; k < npshown; k++) {
+            char tag[32];
+            snprintf(tag, sizeof(tag), "proj_f%d", gFrame);
+            if (gChains[pshown[k]].lastRel >= 0) dumpImage(pshown[k], gChains[pshown[k]].lastRel, tag);
         }
         while (gShownNext < gShownCount && since >= gShownTimes[gShownNext]) gShownNext++;
     }
