@@ -39,7 +39,11 @@
 //   3D Depth percentage, the convergence probe and offset, 3D Field of View and the flat-near HUD rule don't apply
 //   then; 2D stays where the game put it (or moves by HUD Depth), as in Immersive without Geometry 3D.
 //
-// Not done here: Dominant Eye, Window Parallax, interlaced (480i) and 24-bit display in stereo (both halves then
+// Window Parallax (psxr_ps1_window_parallax): the head's sideways move from in front of the screen, in half eye
+// distances, is added to each eye's side: x += (eye + head) * shift * ..., 3D batches only, one value a game picture
+// (Azahar VR's g_holo_frame, vk_rasterizer.cpp SyncLeftEyeShift). Not with Immersive.
+//
+// Not done here: Dominant Eye, interlaced (480i) and 24-bit display in stereo (both halves then
 // show the left eye), downsampling, texture replacements (only the left eye gets them).
 
 #pragma once
@@ -65,6 +69,7 @@ struct Config
   s32 convergence = 0;       // psxr_ps1_stereo_convergence, -100..100: the eye pictures' sideways move
   s32 hud_depth = 0;         // psxr_ps1_hud_depth, -50..50: 2D pieces moved as a whole (-50 out, +50 deeper)
   u32 fov_pct = 100;         // psxr_ps1_3d_fov, 100..160: 3D drawn smaller by this much (3D Field of View)
+  float head = 0.0f;         // PSXR_GET_HEAD_OFFSET, -1..1, with psxr_ps1_window_parallax on (else 0)
   bool depth = false;        // psxr_depth or zbuffer: keep the shown frame's depth for the host
   bool layers = false;       // psxr_layers: split a 2D game's frame into Diorama layers (PSXR layers below)
 };

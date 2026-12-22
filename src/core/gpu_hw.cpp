@@ -4519,7 +4519,7 @@ void GPU_HW::PSXRSetEyeUniforms(int eye)
   const GTE::ImmersiveView& immersive = GTE::GetImmersiveView();
   const bool is_3d = (eye != 0 && m_batch.use_depth_buffer && !m_batch.psxr_flat_near);
   const float eye_f = static_cast<float>(eye);
-  const float shift = (is_3d && !immersive.camera) ? eye_f * m_eye_shift_ndc : 0.0f;
+  const float shift = (is_3d && !immersive.camera) ? (eye_f + m_head_frame) * m_eye_shift_ndc : 0.0f;
   const float parallax = (is_3d && immersive.camera) ? -eye_f * immersive.eye_parallax : 0.0f;
   // HUD Depth with Immersive: 2D at zero shift is at infinity (no screen plane), so it can only come nearer.
   const float hud_ndc = immersive.camera ? std::min(m_hud_shift_ndc, 0.0f) : m_hud_shift_ndc;
@@ -4651,6 +4651,15 @@ void GPU_HW::PSXRBeginFrame()
   // Per eye: a share of the picture's width (display_vram_width native pixels) in VRAM NDC (1024 pixels = 2).
   const float picture_ndc = static_cast<float>(std::max<u16>(m_crtc_state.display_vram_width, 1)) / 512.0f;
   m_eye_shift_ndc = PSXRStereo::ShiftPerEye(cfg.separation_pct) * picture_ndc;
+  // A picture can take more than one v-blank (30 a second) and its batches have to agree, so the head's move is
+  // taken as the display area moves on; a game that draws where it shows gets it every fourth v-blank.
+  const u32 shown_at = (static_cast<u32>(m_crtc_state.display_vram_top) << 16) | m_crtc_state.display_vram_left;
+  if (shown_at != m_head_shown_at || ++m_head_frames >= 4)
+  {
+    m_head_shown_at = shown_at;
+    m_head_frames = 0;
+    m_head_frame = cfg.head;
+  }
   m_hud_shift_ndc = PSXRStereo::HudDepthNdc(cfg.hud_depth) * 0.5f * picture_ndc;
   m_camera_zoom = static_cast<float>(std::clamp<u32>(cfg.fov_pct, 100, 160)) / 100.0f;
   // Azahar's balanced convergence: 1 / mix(mean of 1/w, largest 1/w, 0.25) over the points that hit 3D; a frame

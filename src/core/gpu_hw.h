@@ -419,6 +419,9 @@ private:
   bool m_psxr_want_depth = false;    // keep the shown frame's depth for the host
   bool m_right_display_valid = false;
   float m_eye_shift_ndc = 0.0f;      // per eye, VRAM NDC
+  float m_head_frame = 0.0f;         // Window Parallax: the head's move for the picture being drawn
+  u32 m_head_shown_at = 0;           // the display area's place in VRAM then: another one is a new picture
+  u32 m_head_frames = 0;
   float m_hud_shift_ndc = 0.0f;
   float m_camera_zoom = 1.0f;
   float m_eye_view_rect[4] = {};

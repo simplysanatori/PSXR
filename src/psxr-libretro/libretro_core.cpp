@@ -11,6 +11,8 @@
 #include "core/texture_replacements.h"
 #include "core/achievements.h"
 #include "core/analog_controller.h"
+#include "psxr_libretro_world_scale.h" // PSXR_GET_HEAD_OFFSET
+
 #include "core/bus.h"
 #include "core/cheats.h"
 #include "core/controller.h"
@@ -166,6 +168,7 @@ static const retro_variable s_core_variables[] = {
                                   "90|100"},
   {"psxr_ps1_hud_depth", "HUD Depth; 0|-50|-40|-30|-20|-10|10|20|30|40|50"},
   {"psxr_ps1_3d_fov", "3D Field of View; 100|110|120|130|140|150|160"},
+  {"psxr_ps1_window_parallax", "Window Parallax; disabled|enabled"},
   {"psxr_depth", "Depth Layer; disabled|enabled"},
   // Read back: the core sets it (SET_VARIABLE) once the game draws 3D, so the frontend can offer 2D modes instead.
   {"psxr_ps1_has_3d", "Game Has 3D (set by the core); false|true"},
@@ -236,6 +239,8 @@ static std::optional<std::string> ReadSetting(SettingsInterface& si, const std::
 static bool ApplyCoreOptionsOnly();
 
 /// Core options -> DuckStation settings, then psxr_ps1_ini's pairs over them. Returns true if anything changed.
+static bool s_window_parallax = false; // psxr_ps1_window_parallax
+
 static bool ApplyCoreOptions()
 {
   SettingsInterface& si = *s_core.settings;
@@ -333,6 +338,8 @@ static bool ApplyCoreOptionsOnly()
   cfg.convergence = int_option("psxr_ps1_stereo_convergence", 0, -100, 100);
   cfg.hud_depth = int_option("psxr_ps1_hud_depth", 0, -50, 50);
   cfg.fov_pct = static_cast<u32>(int_option("psxr_ps1_3d_fov", 100, 100, 160));
+  const char* parallax_value = GetCoreVariable("psxr_ps1_window_parallax");
+  s_window_parallax = (parallax_value && std::strcmp(parallax_value, "enabled") == 0);
   const char* depth_value = GetCoreVariable("psxr_depth");
   cfg.depth = (depth_value && std::strcmp(depth_value, "enabled") == 0);
   const bool needs_depth_buffer = (cfg.mode != PSXRStereo::Mode::Disabled || cfg.depth);
@@ -1066,6 +1073,12 @@ RETRO_EXPORT void retro_run(void)
     AskFoveation(); // PSXR foveation: this frame's rings and centres
 
   PSXRCheats::Install(); // PSXR cheats: after a boot or a game change, the frontend's codes again
+  {
+    // Window Parallax: where the head is, for the next game picture (GPU_HW::PSXRBeginFrame).
+    float head = 0.0f;
+    const bool have = s_window_parallax && s_core.environment(RETRO_ENVIRONMENT_PSXR_GET_HEAD_OFFSET, &head);
+    PSXRStereo::GetConfig().head = (have && std::isfinite(head)) ? std::clamp(head, -1.0f, 1.0f) : 0.0f;
+  }
   PSXRImmersive::BeforeFrame(s_core.environment); // PSXR Immersive: head pose for this frame
   System::ExecuteFrame();
 
