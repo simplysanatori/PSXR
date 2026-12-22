@@ -87,20 +87,17 @@ CoreFrame FramePasses::MakeEyes(const CoreFrame& core_frame, float holo, float m
     return shifted;
 }
 
-// PSXR shaders: the Shader rows (the game's own values, else the global ones). Off, a tracked frame
-// (shown as a projection layer, no screen) and Immersive show the core's picture as it is.
+// PSXR shaders: the Shader rows (the game's own values, else the global ones). Off shows the core's
+// picture as it is. Immersive too, as Azahar's in its Full modes: the passes keep the frame's eyes
+// and poses, so a tracked frame stays one.
 bool FramePasses::Shade(const CoreFrame& in, SettingsStore* settings, const std::string& game,
                         CoreFrame* out) {
-    if (!settings || in.tracked) {
+    if (!settings) {
         return false;
     }
     const auto value = [&](const char* key, double fallback) {
-        const double global = settings->GetDouble(key, fallback);
-        return game.empty() ? global : settings->GetDouble(PerGameKey(key, game), global);
+        return DoubleFor(*settings, game, key, fallback);
     };
-    if (ImmersiveModeOn(*settings, game)) {
-        return false; // Immersive Mode (host3d's key): no screen
-    }
     // ==== PSXR super resolution: before the Shader, as in Azahar ====
     CoreFrame upscaled;
     const bool up = Upscale(in, settings, game, &upscaled);
@@ -117,12 +114,13 @@ bool FramePasses::Shade(const CoreFrame& in, SettingsStore* settings, const std:
     }
     params.strength =
         static_cast<float>(value(Keys::kShaderStrength, Keys::kShaderStrengthDefault) / 100.0);
+    // No screen to curve in a tracked frame: bent, the world would swim as the head turns.
+    params.flat = in.tracked;
     params.curvature =
         static_cast<float>(value(Keys::kCrtCurvature, Keys::kCrtCurvatureDefault) / 100.0);
     if (params.shader == Post::PostShaderId::Custom) {
-        const std::string global = settings->GetString(Keys::kCustomShader, "");
-        params.custom = Post::ResolveCustomShader(
-            game.empty() ? global : settings->GetString(PerGameKey(Keys::kCustomShader, game), global));
+        params.custom =
+            Post::ResolveCustomShader(StringFor(*settings, game, Keys::kCustomShader, ""));
     }
     const bool drawn = post.Apply(shade_in, params, out); // PSXR super resolution: shade_in
     const auto now = std::chrono::steady_clock::now();
@@ -130,11 +128,11 @@ bool FramePasses::Shade(const CoreFrame& in, SettingsStore* settings, const std:
         post_log_at = now;
         const double ms = post.TakeGpuMs();
         if (ms >= 0.0) {
-            VR_LOG_INFO("post: %s %ux%u per eye (%s), strength %.0f%%, curvature %.0f%%, GPU %.3f ms "
+            VR_LOG_INFO("post: %s %ux%u per eye (%s%s), strength %.0f%%, curvature %.0f%%, GPU %.3f ms "
                         "a frame",
                         Post::ShaderLabel(params.shader), out->eye_rect[0].width,
                         out->eye_rect[0].height, in.stereo ? "stereo" : "mono",
-                        params.strength * 100.0f, params.curvature * 100.0f, ms);
+                        in.tracked ? ", flat" : "", params.strength * 100.0f, params.curvature * 100.0f, ms);
         }
     }
     if (!drawn && up) { // PSXR super resolution: a Shader not ready yet shows the upscaled frame
@@ -144,17 +142,14 @@ bool FramePasses::Shade(const CoreFrame& in, SettingsStore* settings, const std:
     return drawn;
 }
 
-// PSXR super resolution: the rows' values, the game's own, else the global ones. Shade has
-// already left out a tracked frame and Immersive (Super Resolution is a screen pass, like the
-// Shader).
+// PSXR super resolution: the rows' values, the game's own, else the global ones.
 bool FramePasses::Upscale(const CoreFrame& in, SettingsStore* settings, const std::string& game,
                           CoreFrame* out) {
     if (!settings) {
         return false;
     }
     const auto value = [&](const char* key, double fallback) {
-        const double global = settings->GetDouble(key, fallback);
-        return game.empty() ? global : settings->GetDouble(PerGameKey(key, game), global);
+        return DoubleFor(*settings, game, key, fallback);
     };
     Post::SuperResParams params;
     const long mode = std::lround(value(Keys::kSuperResolution, Keys::kSuperResolutionDefault));
@@ -164,6 +159,9 @@ bool FramePasses::Upscale(const CoreFrame& in, SettingsStore* settings, const st
     params.mode = static_cast<Post::SuperResMode>(mode);
     params.sharpness = static_cast<float>(
         value(Keys::kSuperResolutionSharpness, Keys::kSuperResolutionSharpnessDefault) / 100.0);
+    if (in.tracked) {
+        super_res.ResetHistory(); // SGSR 2's last picture was for another head pose: it would smear
+    }
     const bool drawn = super_res.Apply(in, params, out);
     const auto now = std::chrono::steady_clock::now();
     if (now - super_res_log_at >= std::chrono::seconds(1)) {

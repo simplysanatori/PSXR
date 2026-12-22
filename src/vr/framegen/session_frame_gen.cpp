@@ -29,8 +29,12 @@ uint32_t RoundUp64(uint32_t v) {
 
 void Runtime::StageFrame(const CoreFrame& shown) {
     SettingsStore* settings = options.settings;
-    if (!settings || shown.tracked) {
-        return; // a tracked frame is drawn for the head's pose: no made-up frames for it
+    if (!settings) {
+        return;
+    }
+    if (shown.tracked) {
+        fg_tracked.store(true); // drawn for the head's pose: no made-up frames (FrameGenRefresh)
+        return;
     }
     std::string game;
     {
@@ -38,16 +42,12 @@ void Runtime::StageFrame(const CoreFrame& shown) {
         game = game_key;
     }
     const auto value = [&](const char* key, double fallback) {
-        const double global = settings->GetDouble(key, fallback);
-        return game.empty() ? global : settings->GetDouble(PerGameKey(key, game), global);
+        return DoubleFor(*settings, game, key, fallback);
     };
-    if (shown.tracked ||
-        ImmersiveModeOn(*settings, game)) { // host3d's key
-        return; // drawn for the head's pose, or Immersive: never interpolated
-    }
     const auto mode = static_cast<uint32_t>(
         std::max(0L, std::lround(value(Keys::kFrameGen, Keys::kFrameGenDefault))));
     frame_gen.Stage(shown, mode);
+    fg_tracked.store(false); // after Stage: the refresh finds this picture, not one from before
 }
 
 bool Runtime::FrameGenRefresh(const std::string& game, int64_t period, bool should_render) {
@@ -57,15 +57,11 @@ bool Runtime::FrameGenRefresh(const std::string& game, int64_t period, bool shou
     }
     std::scoped_lock fg_lock{fg_mutex}; // CoreStopped resets the runner: not mid-draw
     const auto value = [&](const char* key, double fallback) {
-        const double global = settings->GetDouble(key, fallback);
-        return game.empty() ? global : settings->GetDouble(PerGameKey(key, game), global);
+        return DoubleFor(*settings, game, key, fallback);
     };
     uint32_t mode = static_cast<uint32_t>(
         std::max(0L, std::lround(value(Keys::kFrameGen, Keys::kFrameGenDefault))));
-    // A tracked frame is never staged (StageFrame); Immersive Mode (host3d's key) and no live
-    // screen leave Frame Generation off: a made-up frame would be for a pose the head has left.
-    if (ImmersiveModeOn(*settings, game) ||
-        !screen_live.load()) {
+    if (!screen_live.load()) {
         mode = 0;
     }
     const auto flow = static_cast<uint32_t>(
@@ -80,6 +76,12 @@ bool Runtime::FrameGenRefresh(const std::string& game, int64_t period, bool shou
         queue_lock.With([&] { return xr.xrReleaseSwapchainImage(fg_chain.handle, &ri); });
         fg_chain.waited = false;
         fg_chain.has_image = fg_chain.has_image || fg_chain.serial > 0;
+    }
+    // A tracked frame on view: a made-up one would be for a pose the head has left. Frame Generation
+    // waits as it is (off, it would build its chains again after each menu or video, on this thread).
+    if (fg_tracked.load()) {
+        fg_chain.has_image = false; // a picture from before: not shown when the screen is back
+        return false;
     }
     const float display_hz = period > 0 ? static_cast<float>(1e9 / static_cast<double>(period)) : 0.0f;
     const int64_t now = std::chrono::duration_cast<std::chrono::nanoseconds>(

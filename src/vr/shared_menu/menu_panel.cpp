@@ -278,10 +278,7 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
         view.scroll[static_cast<std::size_t>(view.tab)] = 0.0f;
         std::string current;
         if (t.id == Id::BrowseShader) {
-            const std::string global = store.GetString(Keys::kCustomShader, "");
-            current = scope != 0 && !host.game.empty()
-                          ? store.GetString(PerGameKey(Keys::kCustomShader, host.game), global)
-                          : global;
+            current = StringFor(store, scope != 0 ? host.game : "", Keys::kCustomShader, "");
         }
         OpenFileBrowser(t.id == Id::ImportLosslessDll ? Menu::ZipTarget::LosslessDll : Menu::ZipTarget::Shaders,
                         scope != 0, current);

@@ -52,6 +52,7 @@ layout(push_constant) uniform PC {
     vec4 size_io;   // xy: src size, zw: dst size
     vec4 size_base; // xy: native console pixel size, z: unused (cc_mode), w: frame_count
     vec4 params;    // x: strength (0..1), y: curvature (0..1), z: preserve_alpha (0 or 1)
+                    // w: 1 no glass at all (PSXR: an Immersive picture, drawn for the head)
     vec4 uv_rect;   // xy: (left, top), zw: (right, bottom)
 } pc;
 
@@ -241,7 +242,8 @@ void main() {
 
     // Barrel CRT tube warp around screen center
     vec2 c = v_uv * 2.0 - 1.0;
-    float k = 0.04 + curv_amt * 0.24;
+    float glass = 1.0 - pc.params.w; // PSXR: 0 flat to the edges
+    float k = (0.04 + curv_amt * 0.24) * glass;
     vec2 warped = c * (1.0 + vec2(c.y * c.y, c.x * c.x) * k);
     vec2 uv = warped * 0.5 + 0.5;
 
@@ -250,7 +252,7 @@ void main() {
     float radius = 0.04 + curv_amt * 0.10;
     vec2 q = max(corner_box - (1.0 - radius), vec2(0.0));
     float corner_dist = length(q) - radius;
-    float edge_mask = 1.0 - smoothstep(-0.012, 0.004, corner_dist);
+    float edge_mask = mix(1.0, 1.0 - smoothstep(-0.012, 0.004, corner_dist), glass);
     if (edge_mask <= 0.001 || any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) {
         fragColor = vec4(0.0, 0.0, 0.0, 0.0);
         return;
@@ -283,7 +285,7 @@ void main() {
                          : vec3(0.93, 0.93, 1.08);
 
     // Gentle glass corner vignette
-    float vig = 1.0 - dot(warped * warped, vec2(0.11 + curv_amt * 0.08));
+    float vig = 1.0 - dot(warped * warped, vec2(0.11 + curv_amt * 0.08)) * glass;
     vec3 crt = pow(clamp(lin * scan * mask * clamp(vig, 0.65, 1.05), 0.0, 1.0), vec3(1.0 / 2.2));
     vec3 out_rgb = mix(raw, crt, strength);
     float out_a = s.a * edge_mask;

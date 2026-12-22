@@ -367,6 +367,30 @@ std::string PerGameKey(const std::string& key, const std::string& game) {
     return "Game/" + game + "/" + key;
 }
 
+double DoubleFor(const SettingsStore& settings, const std::string& game, const std::string& key,
+                 double fallback) {
+    const double global = settings.GetDouble(key, fallback);
+    return game.empty() ? global : settings.GetDouble(PerGameKey(key, game), global);
+}
+
+int64_t IntFor(const SettingsStore& settings, const std::string& game, const std::string& key,
+               int64_t fallback) {
+    const int64_t global = settings.GetInt(key, fallback);
+    return game.empty() ? global : settings.GetInt(PerGameKey(key, game), global);
+}
+
+bool BoolFor(const SettingsStore& settings, const std::string& game, const std::string& key,
+             bool fallback) {
+    const bool global = settings.GetBool(key, fallback);
+    return game.empty() ? global : settings.GetBool(PerGameKey(key, game), global);
+}
+
+std::string StringFor(const SettingsStore& settings, const std::string& game,
+                      const std::string& key, const std::string& fallback) {
+    const std::string global = settings.GetString(key, fallback);
+    return game.empty() ? global : settings.GetString(PerGameKey(key, game), global);
+}
+
 bool ImmersiveModeOn(const SettingsStore& settings, const std::string& game) {
     return !game.empty() && settings.GetBool(PerGameKey("VR/immersive_mode", game), false);
 }

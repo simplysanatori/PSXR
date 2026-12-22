@@ -129,6 +129,8 @@ private:
     bool CoreHas(const std::string& key, const std::string& value) const;
     bool HasGeometry() const;
     bool HasZBuffer() const;
+    bool HasImmersive() const;
+    int BaseScale() const; ///< Internal Resolution's setting, in the console's range
     ZBufferSettings ZBufferFor(Mode mode, bool immersive) const;
 
     SettingsStore& settings;

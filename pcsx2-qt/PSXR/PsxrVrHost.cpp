@@ -559,10 +559,8 @@ public:
 		// Normal Speed plays it as it comes, without stretching; Sped Up has no resampler in SPU2
 		// and plays as Normal Pitch. Off again: PCSX2's own values back.
 		VR::SettingsStore* store = PsxrDesktop::Store();
-		const std::string global = store->GetString(VR::Keys::kFastForwardAudio, VR::Keys::kFastForwardAudioDefault);
-		const std::string game = s_game; // the running PS2 game's serial, its per-game key
-		const std::string audio =
-			game.empty() ? global : store->GetString(VR::PerGameKey(VR::Keys::kFastForwardAudio, game), global);
+		// s_game: the running PS2 game's serial, its per-game key
+		const std::string audio = VR::StringFor(*store, s_game, VR::Keys::kFastForwardAudio, VR::Keys::kFastForwardAudioDefault);
 		Host::RunOnCPUThread([this, on, speed, audio] {
 			const Pcsx2Config old = EmuConfig;
 			if (on && !m_ff_saved)

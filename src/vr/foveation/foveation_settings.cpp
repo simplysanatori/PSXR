@@ -7,20 +7,11 @@
 #include <cmath>
 
 namespace PSXR::VR::Foveation {
-namespace {
-
-double Number(const SettingsStore& store, const char* key, const std::string& game,
-              double fallback) {
-    const double global = store.GetDouble(key, fallback);
-    return game.empty() ? global : store.GetDouble(PerGameKey(key, game), global);
-}
-
-} // namespace
 
 Params ReadParams(const SettingsStore& store, const std::string& game, bool can_foveate) {
     const Params& medium = kRingDefaults;
     const auto u = [&](const char* key, double fallback) {
-        const double v = Number(store, key, game, fallback);
+        const double v = DoubleFor(store, game, key, fallback);
         return v > 0.0 ? static_cast<std::uint32_t>(std::lround(v)) : 0u;
     };
     return EffectiveParams(u(kLevelKey, kLevelDefault), can_foveate, u(kInnerKey, medium.inner_pct),

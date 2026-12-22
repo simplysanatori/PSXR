@@ -47,6 +47,25 @@ int main(int, char** argv) {
     const auto back = IniFileSettingsStore::Parse(IniFileSettingsStore::Format(values));
     CHECK(back == values);
 
+    { // A game's own value, else the global one, else the fallback; no game: the global one.
+        MemorySettingsStore s;
+        CHECK(DoubleFor(s, "G", "VR/a", 1.5) == 1.5);
+        s.Set("VR/a", 2.5);
+        s.Set("VR/b", int64_t{3});
+        s.Set("VR/c", true);
+        s.Set("VR/d", std::string{"all"});
+        CHECK(DoubleFor(s, "G", "VR/a", 1.5) == 2.5);
+        CHECK(StringFor(s, "G", "VR/d", "") == "all");
+        s.Set(PerGameKey("VR/a", "G"), 0.0);
+        s.Set(PerGameKey("VR/b", "G"), int64_t{4});
+        s.Set(PerGameKey("VR/c", "G"), false);
+        s.Set(PerGameKey("VR/d", "G"), std::string{"own"});
+        CHECK(DoubleFor(s, "G", "VR/a", 1.5) == 0.0 && DoubleFor(s, "", "VR/a", 1.5) == 2.5);
+        CHECK(IntFor(s, "G", "VR/b", 0) == 4 && IntFor(s, "H", "VR/b", 0) == 3);
+        CHECK(!BoolFor(s, "G", "VR/c", true) && BoolFor(s, "", "VR/c", false));
+        CHECK(StringFor(s, "G", "VR/d", "") == "own" && StringFor(s, "", "VR/d", "") == "all");
+    }
+
     {
         IniFileSettingsStore store;
         store.Set("VR/before_open", int64_t{1}); // the command line, before Open

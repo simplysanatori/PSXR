@@ -99,7 +99,7 @@ struct BuiltinPush {
     float strength;
     float curvature;
     float preserve_alpha;
-    float pad1;
+    float flat;
     float uv_left;
     float uv_top;
     float uv_right;
@@ -993,7 +993,8 @@ bool PostProcess::Apply(const CoreFrame& in, const PostParams& params, CoreFrame
         push.base_h = static_cast<float>(base_h);
         push.frame_count = static_cast<float>(frame_count);
         push.strength = std::clamp(params.strength, 0.0f, 1.0f);
-        push.curvature = std::clamp(params.curvature, 0.0f, 1.0f);
+        push.curvature = params.flat ? 0.0f : std::clamp(params.curvature, 0.0f, 1.0f);
+        push.flat = params.flat ? 1.0f : 0.0f;
         push.uv_left = static_cast<float>(r.x);
         push.uv_top = static_cast<float>(r.y);
         push.uv_right = static_cast<float>(r.x + static_cast<int32_t>(r.width));

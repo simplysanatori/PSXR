@@ -125,6 +125,16 @@ std::string ToText(const SettingValue& value);
 /// `game` is the disc's serial, or the file's name where the disc has none (vr/shell/disc_id.h).
 /// The one place this format is made: the menu's settings table and the session read it.
 std::string PerGameKey(const std::string& key, const std::string& game);
+/// What a setting is for a game: its own value, else the global one, else `fallback`. No game
+/// (empty): the global one. The one place this order is made.
+double DoubleFor(const SettingsStore& settings, const std::string& game, const std::string& key,
+                 double fallback);
+int64_t IntFor(const SettingsStore& settings, const std::string& game, const std::string& key,
+               int64_t fallback);
+bool BoolFor(const SettingsStore& settings, const std::string& game, const std::string& key,
+             bool fallback);
+std::string StringFor(const SettingsStore& settings, const std::string& game,
+                      const std::string& key, const std::string& fallback);
 /// Immersive Mode is each game's own choice, never a value for every game (owner, 2026-12-17: a
 /// game never given it starts on the screen). No game: off.
 bool ImmersiveModeOn(const SettingsStore& settings, const std::string& game);

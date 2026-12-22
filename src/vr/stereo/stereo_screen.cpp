@@ -50,8 +50,7 @@ std::string PrefixOf(const std::string& console) {
 } // namespace
 
 std::string WorldScaleOption(const SettingsStore& settings, const std::string& game) {
-    const double global = settings.GetDouble(Keys::kWorldScale, Keys::kWorldScaleDefault);
-    const double v = game.empty() ? global : settings.GetDouble(UI::PerGameKey(Keys::kWorldScale, game), global);
+    const double v = DoubleFor(settings, game, Keys::kWorldScale, Keys::kWorldScaleDefault);
     const double p = std::isfinite(v) ? std::clamp(v, 10.0, 400.0) : Keys::kWorldScaleDefault;
     char text[16];
     std::snprintf(text, sizeof text, "%g", std::round(p * 10.0) / 10.0); // "100", "87.3"
@@ -149,11 +148,7 @@ void StereoScreen::MigrateOldSwitch() {
 }
 
 int StereoScreen::Number(const char* key, int fallback) const {
-    const int64_t global = settings.GetInt(key, fallback);
-    if (game.empty()) {
-        return static_cast<int>(global);
-    }
-    return static_cast<int>(settings.GetInt(UI::PerGameKey(key, game), global));
+    return static_cast<int>(IntFor(settings, game, key, fallback));
 }
 
 StereoScreen::Mode StereoScreen::Chosen() const {
@@ -200,6 +195,12 @@ bool StereoScreen::HasGeometry() const {
     return console == "PS1"   ? CoreHas(kPs1Option, "geometry")
            : console == "PSP" ? CoreHas(kPspOption, "stereo")
                               : CoreHas(kPs2Option, kOn);
+}
+
+bool StereoScreen::HasImmersive() const {
+    return console == "PS1"   ? CoreHas(kPs1Immersive, kOn)
+           : console == "PSP" ? CoreHas(kPspOption, "immersive")
+                              : CoreHas(kPs2Immersive, kOn);
 }
 
 bool StereoScreen::CoreHas(const std::string& key, const std::string& value) const {
@@ -349,10 +350,13 @@ int StereoScreen::ResolutionScale(bool immersive) const {
     return ScaleFor(immersive);
 }
 
-int StereoScreen::ScaleFor(bool immersive) const {
+int StereoScreen::BaseScale() const {
     const InternalResolutionKey r = InternalResolutionFor(console);
-    const int base = std::clamp(Number(r.key, r.fallback), 1, r.max);
-    const int ceiling = ImmersiveResolution(base, immersive);
+    return std::clamp(Number(r.key, r.fallback), 1, r.max);
+}
+
+int StereoScreen::ScaleFor(bool immersive) const {
+    const int ceiling = ImmersiveResolution(BaseScale(), immersive);
     const int drop = drop_fn ? std::max(0, drop_fn()) : 0;
     return std::max(1, ceiling - drop); // down to 1x while the GPU cannot keep up (dynamic_res.cpp)
 }
@@ -461,8 +465,7 @@ void StereoScreen::Poll() {
         // PSXR next-rows: Dynamic Resolution's ceiling and floor are this game's (the setting, two
         // more in Immersive), and the factor the core was told.
         const bool immersive = ImmersiveActive();
-        const InternalResolutionKey r = InternalResolutionFor(console);
-        const int base = std::clamp(Number(r.key, r.fallback), 1, r.max);
+        const int base = BaseScale();
         DynamicRes::NoteFactor(settings.GetBool(Keys::kDynamicResolution, Keys::kDynamicResolutionDefault),
                                base, ImmersiveResolution(base, immersive),
                                static_cast<int>(g_drawn_scale.load(std::memory_order_relaxed)));
@@ -492,9 +495,7 @@ ThreeDCaps StereoScreen::Caps() const {
     c.known = true;
     c.geometry = HasGeometry();
     c.zbuffer = HasZBuffer();
-    c.immersive = console == "PS1"   ? CoreHas(kPs1Immersive, kOn)
-                  : console == "PSP" ? CoreHas(kPspOption, "immersive")
-                                     : CoreHas(kPs2Immersive, kOn);
+    c.immersive = HasImmersive();
     if (core.read_back) {
         // What the game can do, not the scene on screen: a 3D game's videos and title screens are 2D
         // too. A core without layers (PS2) has no Diorama to offer instead, so it keeps the rows.
@@ -520,20 +521,16 @@ StereoScreen::Result StereoScreen::Toggle() {
         if (!core.set) {
             return Result::NoCore;
         }
-        const bool has = console == "PS1"   ? CoreHas(kPs1Immersive, kOn)
-                         : console == "PSP" ? CoreHas(kPspOption, "immersive")
-                                            : CoreHas(kPs2Immersive, kOn);
-        if (!has) {
+        if (!HasImmersive()) {
             VR_LOG_INFO("3D: this core has no Immersive");
             return Result::NoStereo;
         }
     }
-    const bool on = !ImmersiveModeOn(settings, game);
-    // Kept as the game's own value (the global one without a game); the subscription applies it.
     if (game.empty()) {
         return Result::NoStereo; // no game: nothing to keep it for
     }
-    settings.Set(UI::PerGameKey(Keys::kImmersiveMode, game), on); // the game's own, never global
+    const bool on = !ImmersiveModeOn(settings, game);
+    settings.Set(UI::PerGameKey(Keys::kImmersiveMode, game), on); // the subscription applies it
     VR_LOG_INFO("3D: toggle, Immersive Mode %s", on ? "On" : "Off");
     return on ? Result::On : Result::Off;
 }

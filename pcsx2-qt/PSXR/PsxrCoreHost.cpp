@@ -436,12 +436,8 @@ bool Launch(bool vr, const std::string& state)
 		// Fast Forward goes on, and twice a second while it runs).
 		if (ff && (!s_audio.fast_forward || frame % 30 == 0))
 		{
-			PSXR::VR::SettingsStore* store = PsxrDesktop::Store();
-			const std::string global =
-				store->GetString(PSXR::VR::Keys::kFastForwardAudio, PSXR::VR::Keys::kFastForwardAudioDefault);
-			const std::string key = PsxrCoreHost::GameKey();
-			const std::string name =
-				key.empty() ? global : store->GetString(PSXR::VR::PerGameKey(PSXR::VR::Keys::kFastForwardAudio, key), global);
+			const std::string name = PSXR::VR::StringFor(*PsxrDesktop::Store(), PsxrCoreHost::GameKey(),
+				PSXR::VR::Keys::kFastForwardAudio, PSXR::VR::Keys::kFastForwardAudioDefault);
 			s_audio.ff_mode = name == "sped_up" ? CoreAudio::kSpedUp : name == "normal_speed" ? CoreAudio::kNormalSpeed :
 			                  name == "muted"   ? CoreAudio::kMuted  : CoreAudio::kNormalPitch;
 		}

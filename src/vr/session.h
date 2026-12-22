@@ -278,6 +278,7 @@ private:
     ScreenPresenter fg_presenter;  ///< PSXR frame gen: the XR thread's draws into fg_chain
     bool fg_presenter_ok = false;
     std::mutex fg_mutex; ///< PSXR frame gen: a refresh's pick and draw against the game's stop
+    std::atomic<bool> fg_tracked{false}; ///< PSXR frame gen: the last picture shown was tracked
     float fg_asked_hz = 0.0f;      ///< PSXR frame gen: the refresh rate it asked for (0: none)
     XrActions actions;    ///< the XR thread, after CreateInstance
     bool actions_ok = false;

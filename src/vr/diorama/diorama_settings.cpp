@@ -14,16 +14,6 @@
 namespace PSXR::VR::Diorama {
 namespace {
 
-/// menu_settings.h PerGameKey (not linked here: the menu library is above this one).
-std::string GameKey(const std::string& key, const std::string& game) {
-    return "Game/" + game + "/" + key;
-}
-
-double Number(const SettingsStore& s, const std::string& game, const char* key, double fallback) {
-    const double global = s.GetDouble(key, fallback);
-    return game.empty() ? global : s.GetDouble(GameKey(key, game), global);
-}
-
 bool IsFalse(const std::string& v) {
     return v == "false" || v == "disabled" || v == "no" || v == "0" || v == "off";
 }
@@ -34,38 +24,35 @@ Common::Diorama::Config ReadConfig(const SettingsStore& s, const std::string& ga
     using namespace Common::Diorama;
     Config c{};
     const auto level = static_cast<long>(
-        std::lround(Number(s, game, Keys::kLayerSeparation, Keys::kLayerSeparationDefault)));
+        std::lround(DoubleFor(s, game, Keys::kLayerSeparation, Keys::kLayerSeparationDefault)));
     c.depth_level = static_cast<uint32_t>(
         std::clamp<long>(level, 0, static_cast<long>(Common::LayerDepth::kMaxLevel)));
     // 3D Depth Off (host3d's switch for all 3D, 0 by default): no layers either, as the menu
     // greys their rows out.
-    if (Number(s, game, Keys::kThreeDDepth, Keys::kThreeDDepthDefault) <= 0.0) {
+    if (DoubleFor(s, game, Keys::kThreeDDepth, Keys::kThreeDDepthDefault) <= 0.0) {
         c.depth_level = 0;
     }
-    c.style = std::lround(Number(s, game, Keys::kStereoStyle, Keys::kStereoStyleDefault)) ==
+    c.style = std::lround(DoubleFor(s, game, Keys::kStereoStyle, Keys::kStereoStyleDefault)) ==
                       Keys::kStereoStyleDiorama
                   ? StereoStyle::Diorama3D
                   : StereoStyle::FlatStereo;
     c.volume = static_cast<VolumeMode>(std::clamp<long>(
-        std::lround(Number(s, game, Keys::kLayerThickness, Keys::kLayerThicknessDefault)), 0, 3));
+        std::lround(DoubleFor(s, game, Keys::kLayerThickness, Keys::kLayerThicknessDefault)), 0, 3));
     c.shadow_mode = static_cast<uint32_t>(std::clamp<long>(
-        std::lround(Number(s, game, Keys::kDioramaShadows, Keys::kDioramaShadowsDefault)), 0, 2));
-    c.auto_depth = std::lround(Number(s, game, Keys::kAutoDepth, Keys::kAutoDepthDefault)) == 1
+        std::lround(DoubleFor(s, game, Keys::kDioramaShadows, Keys::kDioramaShadowsDefault)), 0, 2));
+    c.auto_depth = std::lround(DoubleFor(s, game, Keys::kAutoDepth, Keys::kAutoDepthDefault)) == 1
                        ? AutoDepthMode::Dynamic
                        : AutoDepthMode::Off;
-    c.invert_depth = s.GetBool(Keys::kInvertDepth, Keys::kInvertDepthDefault);
-    if (!game.empty()) {
-        c.invert_depth = s.GetBool(GameKey(Keys::kInvertDepth, game), c.invert_depth);
-    }
+    c.invert_depth = BoolFor(s, game, Keys::kInvertDepth, Keys::kInvertDepthDefault);
     return c;
 }
 
 StereoScreenRows ReadStereoScreen(const SettingsStore& s, const std::string& game) {
     StereoScreenRows r;
     r.dominant_eye = static_cast<uint32_t>(std::clamp<long>(
-        std::lround(Number(s, game, Keys::kDominantEye, Keys::kDominantEyeDefault)), 0, 2));
+        std::lround(DoubleFor(s, game, Keys::kDominantEye, Keys::kDominantEyeDefault)), 0, 2));
     r.edge_fill = static_cast<uint32_t>(std::clamp<long>(
-        std::lround(Number(s, game, Keys::kEdgeFill, Keys::kEdgeFillDefault)), 0, 3));
+        std::lround(DoubleFor(s, game, Keys::kEdgeFill, Keys::kEdgeFillDefault)), 0, 3));
     if (r.edge_fill == 2) {
         r.edge_fill = Keys::kEdgeFillBlack; // Overscan: nothing beyond the picture here
     }
@@ -100,7 +87,7 @@ DioramaOptions::DioramaOptions(SettingsStore& settings_, std::string game_)
         auto changed = [this](const std::string&, const SettingValue&) { Apply(); };
         subscriptions.push_back(settings.Subscribe(key, changed));
         if (!game.empty()) {
-            subscriptions.push_back(settings.Subscribe(GameKey(key, game), changed));
+            subscriptions.push_back(settings.Subscribe(PerGameKey(key, game), changed));
         }
     }
 }

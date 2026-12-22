@@ -545,10 +545,7 @@ int Runtime::ReadRefreshSetting() {
     }
     int setting = Keys::kRefreshRateDefault;
     if (SettingsStore* st = options.settings) {
-        setting = static_cast<int>(st->GetInt(Keys::kRefreshRate, setting));
-        if (!game.empty()) {
-            setting = static_cast<int>(st->GetInt(PerGameKey(Keys::kRefreshRate, game), setting));
-        }
+        setting = static_cast<int>(IntFor(*st, game, Keys::kRefreshRate, setting));
     }
     return setting;
 }
@@ -1182,8 +1179,7 @@ void Runtime::FrameLoop() {
             if (!settings) {
                 return fallback;
             }
-            const double global = settings->GetDouble(key, fallback);
-            return game.empty() ? global : settings->GetDouble(PerGameKey(key, game), global);
+            return DoubleFor(*settings, game, key, fallback);
         };
         const float distance =
             static_cast<float>(number(Keys::kScreenDistance, Keys::kScreenDistanceDefault));
@@ -1531,12 +1527,7 @@ void Runtime::FrameLoop() {
             // PSXR next-picture: the Background, the game's own or the global one (Azahar VR's
             // per-game vr_background and vr_chroma_key_color).
             const auto whole = [&](const char* key, int fallback) {
-                if (!settings) {
-                    return fallback;
-                }
-                const int global = static_cast<int>(settings->GetInt(key, fallback));
-                return game.empty() ? global
-                                    : static_cast<int>(settings->GetInt(PerGameKey(key, game), global));
+                return settings ? static_cast<int>(IntFor(*settings, game, key, fallback)) : fallback;
             };
             const int background = std::clamp(whole(Keys::kBackground, Keys::kBackgroundBlack), 0, 2);
             const int key_color = std::clamp(whole(Keys::kKeyColor, Keys::kKeyColorGreen), 0, 2);
@@ -1746,8 +1737,7 @@ bool Runtime::BfiSetting(const std::string& game) const {
     if (!st) {
         return Keys::kMotionClarityNormalDefault;
     }
-    const bool global = st->GetBool(Keys::kMotionClarityNormal, Keys::kMotionClarityNormalDefault);
-    return game.empty() ? global : st->GetBool(PerGameKey(Keys::kMotionClarityNormal, game), global);
+    return BoolFor(*st, game, Keys::kMotionClarityNormal, Keys::kMotionClarityNormalDefault);
 }
 
 bool PassthroughOffered() {

@@ -25,9 +25,7 @@ std::atomic<float> g_target{0.0f};
 } // namespace
 
 float Setting(const SettingsStore& settings, const std::string& game) {
-    const double global = settings.GetDouble(Keys::kWorldScale, Keys::kWorldScaleDefault);
-    const double v =
-        game.empty() ? global : settings.GetDouble(PerGameKey(Keys::kWorldScale, game), global);
+    const double v = DoubleFor(settings, game, Keys::kWorldScale, Keys::kWorldScaleDefault);
     return FrameXr::Immersive::Names::ClampWorldScale(static_cast<float>(v));
 }
 

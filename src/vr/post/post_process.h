@@ -40,6 +40,7 @@ struct PostParams {
     PostShaderId shader = PostShaderId::Off;
     float strength = 1.0f;  ///< Shader Strength, 0..1
     float curvature = 0.5f; ///< CRT Curvature, 0..1
+    bool flat = false;      ///< no curve, corners or vignette (CRT Geom has some at 0 too)
     std::filesystem::path custom; ///< Custom: the .slang / .slangp file
 };
 

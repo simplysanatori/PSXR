@@ -392,10 +392,7 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     m.refresh_rates = host.refresh_rates;
     // PSXR next-files: Custom Shader's file, by its name (Azahar's custom_shader, the path's name)
     {
-        const std::string global = store.GetString(Keys::kCustomShader, "");
-        const std::string own = m.scope == 1 && !host.game.empty()
-                                    ? store.GetString(PerGameKey(Keys::kCustomShader, host.game), global)
-                                    : global;
+        const std::string own = StringFor(store, m.scope == 1 ? host.game : "", Keys::kCustomShader, "");
         m.custom_shader = own.empty() ? std::string() : std::filesystem::path(own).filename().string();
     }
     // Which rows show and their locks: the table's, each by PSXR's own rules (a row the game or
