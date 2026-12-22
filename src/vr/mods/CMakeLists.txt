@@ -114,7 +114,8 @@ if(NOT ANDROID)
 	endif()
 	set(PSXR_CUSTOM_TEX "${PSXR_ROOT}/src/vr_shared/core/custom_tex")
 	add_library(vr_shared_custom_tex STATIC "${PSXR_CUSTOM_TEX}/convert.cpp"
-		"${PSXR_CUSTOM_TEX}/ktx_encode.cpp" "${PSXR_CUSTOM_TEX}/optimize.cpp")
+		"${PSXR_CUSTOM_TEX}/ktx_encode.cpp" "${PSXR_CUSTOM_TEX}/optimize.cpp"
+		"${PSXR_CUSTOM_TEX}/parts.cpp")
 	# The host's common/ first (frame_product.h, atomic_file.h), then Azahar's paths. json.hpp is
 	# nlohmann's here, never src/vr/vis/host's little one.
 	target_include_directories(vr_shared_custom_tex PUBLIC "${PSXR_ROOT}/src/vr/shared_menu/host"
@@ -124,13 +125,14 @@ if(NOT ANDROID)
 	if(NOT MSVC)
 		target_compile_options(vr_shared_custom_tex PRIVATE -w) # Azahar's files as they are
 	endif()
-	add_library(psxr_vr_optimize STATIC optimize_packs.cpp optimize_packs.h)
-	target_include_directories(psxr_vr_optimize PUBLIC "${PSXR_ROOT}/src")
-	target_link_libraries(psxr_vr_optimize PUBLIC vr_shared_custom_tex psxr_vr_mods_backend)
+	# pack_parts: a pack's parts and their order (Azahar's parts.*, the list the cores read)
+	add_library(psxr_vr_optimize STATIC optimize_packs.cpp optimize_packs.h pack_parts.cpp pack_parts.h)
+	target_include_directories(psxr_vr_optimize PUBLIC "${PSXR_ROOT}/src" PRIVATE "${PSXR_ROOT}")
+	target_link_libraries(psxr_vr_optimize PUBLIC vr_shared_custom_tex psxr_vr_mods_backend PRIVATE psxr_vr_covers)
 	if(NOT MSVC)
 		target_compile_options(psxr_vr_optimize PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 	endif()
-	foreach(t custom_tex_convert custom_tex_optimize)
+	foreach(t custom_tex_convert custom_tex_optimize custom_tex_parts)
 		add_executable(${t}_test "${PSXR_ROOT}/src/vr_shared/tests/core/${t}.cpp"
 			"${PSXR_ROOT}/src/vr/tests/catch2/catch_main.cpp")
 		target_include_directories(${t}_test PRIVATE "${PSXR_ROOT}/src/vr/tests/catch2"
@@ -146,11 +148,16 @@ if(NOT ANDROID)
 	target_include_directories(optimize_packs_test PRIVATE "${PSXR_ROOT}/src/vr/tests/catch2")
 	target_link_libraries(optimize_packs_test PRIVATE psxr_vr_optimize astcenc ZLIB::ZLIB)
 	add_test(NAME optimize_packs COMMAND optimize_packs_test)
+	add_executable(pack_parts_test "${CMAKE_CURRENT_SOURCE_DIR}/../tests/pack_parts_test.cpp"
+		"${PSXR_ROOT}/src/vr/tests/catch2/catch_main.cpp")
+	target_include_directories(pack_parts_test PRIVATE "${PSXR_ROOT}/src/vr/tests/catch2" "${PSXR_ROOT}")
+	target_link_libraries(pack_parts_test PRIVATE psxr_vr_optimize astcenc ZLIB::ZLIB)
+	add_test(NAME pack_parts COMMAND pack_parts_test)
 endif()
 
 # The service (mods_service.h): the running game's Mods tab, and what reaches its core.
 add_library(psxr_vr_mods STATIC mods_service.cpp mods_service.h)
-target_include_directories(psxr_vr_mods PRIVATE "${PSXR_ROOT}/3rdparty/rapidjson/include")
+target_include_directories(psxr_vr_mods PRIVATE "${PSXR_ROOT}/3rdparty/rapidjson/include" "${PSXR_ROOT}")
 # PSXR next-files: Install from Zip's Custom Shader (shader_files) and Import Lossless.dll (dll_files)
 target_link_libraries(psxr_vr_mods PUBLIC psxr_vr_mods_backend psxr_vr_mods_bus PRIVATE psxr_libretro
 	psxr_vr_framegen_cpu psxr_vr_post_cpu)

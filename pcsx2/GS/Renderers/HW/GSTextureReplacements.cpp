@@ -21,6 +21,7 @@
 #include "GS/Renderers/HW/GSTextureReplacements.h"
 #include "GS/Renderers/HW/GSTextureUpscaleSupport.h"
 #include "GS/Renderers/HW/GSTextureUpscaler.h"
+#include "GS/Renderers/HW/PsxrTextureParts.h"
 #include "VMManager.h"
 
 #include <algorithm>
@@ -664,25 +665,6 @@ static bool GetWrongCasePath(std::string* output, const char* dir, std::string_v
 	return false;
 }
 
-/// PSXR next-optimize: Windows' order of a recursive FindFiles: each folder's entries by name, case
-/// ignored (NTFS compares upper case), a folder's contents straight after its name. A path compared with
-/// its separators below every other character, in upper case, falls in that order.
-static bool InWindowsOrder(const std::string& a, const std::string& b)
-{
-	const auto key = [](char c) {
-		const unsigned char u = static_cast<unsigned char>(c);
-		return (c == '/' || c == '\\') ? 0 : ((u >= 'a' && u <= 'z') ? u - 'a' + 'A' : u) + 1;
-	};
-	const size_t n = std::min(a.size(), b.size());
-	for (size_t i = 0; i < n; i++)
-	{
-		const int ka = key(a[i]), kb = key(b[i]);
-		if (ka != kb)
-			return ka < kb;
-	}
-	return a.size() < b.size();
-}
-
 void GSTextureReplacements::ReloadReplacementMap()
 {
 	// The back thread's texture cache looks replacements up in these maps while it draws.
@@ -750,7 +732,15 @@ void GSTextureReplacements::ReloadReplacementMap()
 	// drives, could pick different files. In Windows' order the pick is the one PCSX2 makes there,
 	// whatever wrote the folders.
 	std::sort(files.begin(), files.end(),
-		[](const FILESYSTEM_FIND_DATA& a, const FILESYSTEM_FIND_DATA& b) { return InWindowsOrder(a.FileName, b.FileName); });
+		[](const FILESYSTEM_FIND_DATA& a, const FILESYSTEM_FIND_DATA& b) {
+			return PsxrTextureParts::InWindowsOrder(a.FileName, b.FileName);
+		});
+	// PSXR: the pack's parts as the VR menu's Customize page left them (no list: every file, as sorted)
+	const size_t files_found = files.size();
+	const PsxrTextureParts::List parts = PsxrTextureParts::List::Read(texture_dir);
+	parts.Apply(texture_dir, files, [](const FILESYSTEM_FIND_DATA& fd) { return std::string_view(fd.FileName); });
+	if (!parts.Empty())
+		Console.WriteLnFmt("Texture replacements: the pack's parts: {} of {} files", files.size(), files_found);
 
 	std::string filename;
 	for (FILESYSTEM_FIND_DATA& fd : files)

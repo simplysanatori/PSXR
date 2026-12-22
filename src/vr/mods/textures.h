@@ -181,6 +181,8 @@ struct Pack {
 /// still being made (or stopped): ListPacks leaves it out.
 constexpr const char* kOptimizedMarker = ".azaharframe-ktx.json";
 constexpr const char* kOptimizedSuffix = "-astc4x4";
+/// A pack's parts as the player chose them (CustomTex::Parts::kStateFile): an update keeps them.
+constexpr const char* kPartsFile = ".azaharframe-parts.json";
 std::vector<Pack> ListPacks(const Place& place, const Catalog& catalog);
 struct Result {
     bool ok = false;

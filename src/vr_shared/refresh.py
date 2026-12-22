@@ -77,13 +77,15 @@ EXTRA_SOURCES = ["frame_xr/menu/gba_drawing.cpp", "frame_xr/menu/cover_art.cpp",
                  "frame_xr/mem_watch.h", "tests/frame_xr/mem_watch.cpp", "common/transient_memory.h",
                  # PSXR next-optimize: Optimize for Frame, Azahar's texture pack converter (a PNG pack
                  # copied as ASTC KTX files) and the pair's rules (optimize.*), astcenc in 3rdparty;
-                 # parts.h for the Customize choices' file name the pair carries; the folder links
+                 # parts.* (a pack's parts and their order, the Customize page; src/vr/mods/pack_parts),
+                 # whose choices' file the pair carries; the folder links
                  # (a header on Linux, junctions on Windows); Azahar's tests of both. The mods
                  # service runs it (src/vr/mods/optimize_*), PCSX2 reads the copies.
                  "core/custom_tex/convert.cpp", "core/custom_tex/convert.h",
                  "core/custom_tex/ktx_encode.cpp", "core/custom_tex/ktx_encode.h",
                  "core/custom_tex/optimize.cpp", "core/custom_tex/optimize.h",
-                 "core/custom_tex/parts.h", "common/folder_link.cpp", "common/folder_link.h",
+                 "core/custom_tex/parts.h", "core/custom_tex/parts.cpp",
+                 "tests/core/custom_tex_parts.cpp", "common/folder_link.cpp", "common/folder_link.h",
                  "tests/core/custom_tex_convert.cpp", "tests/core/custom_tex_optimize.cpp"]
 # The host's own versions (they name a host's consoles, product and settings; Azahar's log, its
 # Windows strings and its art folder). Not copied, and their own includes not followed.

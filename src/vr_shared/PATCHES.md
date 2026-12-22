@@ -147,3 +147,11 @@ packs, plus `flip_default` false (src/vr/mods/optimize_packs.cpp `Pcsx2Request`)
 Optimize never set more than 8x, Azahar's highest Internal Resolution. DuckStation goes to 16x and
 PPSSPP to 10x, so the cap is now `most` alone, which the host gives; above 8x the immersive modes add
 no steps, so the setting is the factor. Azahar VR gives 8 at most, so nothing changes there.
+
+## 0080-parts-host-names.patch (core/custom_tex/parts.h/.cpp)
+
+A texture pack's parts were found by the 3DS's file names (`tex1_*`). `SetHostNames` gives a host's
+own: which files are textures, the number two files for one texture share, and the default order.
+PSXR's are PCSX2's and DuckStation's names, and the order PCSX2 finds folders in
+(src/vr/mods/pack_parts.cpp), so an untouched pack's page shows what it loads. Without it nothing
+changes for Azahar VR.

@@ -59,6 +59,10 @@ enum class Command : uint8_t {
     OptimizeStop,       ///< text: the page's pack
     UseOriginalPack,    ///< text: the page's pack
     RemoveOriginalPack, ///< text: the page's pack (the service asks first)
+    // Azahar's texparts: the page's rows
+    TexturePart,      ///< value: the row clicked (a checkbox or a radio button)
+    MoveTexturePart,  ///< value: the row; text: "up" or "down"
+    TexturePartsAll,  ///< value: 1 All On, 0 All Off
 };
 
 /// InstallFromZip's value: the shader picked for the game (Azahar's MenuRequest per_game).

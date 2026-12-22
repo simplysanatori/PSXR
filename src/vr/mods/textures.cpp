@@ -1580,6 +1580,9 @@ void Downloader::Run(Entry entry, Place place, std::string update_folder) {
         for (const Pack& p : ListPacks(place, GetCatalog())) {
             if (p.catalog_id == entry.id && p.managed && !p.active) {
                 dst = p.path;
+                if (fs::exists(dst / kPartsFile, ec)) {
+                    fs::copy_file(dst / kPartsFile, staged / kPartsFile, fs::copy_options::overwrite_existing, ec);
+                }
                 fs::remove_all(dst, ec);
             }
         }

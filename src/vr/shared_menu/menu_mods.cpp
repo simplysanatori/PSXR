@@ -374,6 +374,22 @@ bool ModsClick(Target t, const Menu::MenuModel& model, Menu::MenuView& view,
     case Id::RemoveOriginal:
         Ask(Command::RemoveOriginalPack, model.mods.textures.parts.pack_id);
         return true;
+    // Azahar's texparts: the page's rows (menu_panel.cpp 3457-3472)
+    case Id::PartsAllOn:
+    case Id::PartsAllOff:
+        Ask(Command::TexturePartsAll, {}, t.id == Id::PartsAllOn ? 1 : 0);
+        return true;
+    case Id::TexturePart:
+        if (t.index >= 0 && t.index < static_cast<int>(model.mods.textures.parts.rows.size())) {
+            Ask(Command::TexturePart, {}, t.index);
+        }
+        return true;
+    case Id::PartUp:
+    case Id::PartDown:
+        if (t.index >= 0 && t.index < static_cast<int>(model.mods.textures.parts.rows.size())) {
+            Ask(Command::MoveTexturePart, t.id == Id::PartUp ? "up" : "down", t.index);
+        }
+        return true;
     case Id::OptimizeNudge:
         if (!model.mods.textures.nudge_pack.empty()) {
             view.textures_page = Menu::TexturesPage::Parts;

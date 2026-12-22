@@ -101,6 +101,16 @@ struct State {
     bool operator==(const State&) const = default;
 };
 
+/// A host whose texture files are not the 3DS's tex1_*: which file names are textures, the number two
+/// files for one texture share (0 none), and the default order (folder keys; null: by name, Main,
+/// Base, Original and Core last). Without it everything is Azahar's.
+struct HostNames {
+    bool (*is_texture)(std::string_view file_name) = nullptr;
+    u64 (*hash)(std::string_view file_name) = nullptr;
+    bool (*before)(std::string_view key_a, std::string_view key_b) = nullptr;
+};
+void SetHostNames(const HostNames& names);
+
 /// The parts of a pack from its file list.
 Layout Build(const std::vector<File>& files, const Hints& hints = {});
 

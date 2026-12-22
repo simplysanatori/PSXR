@@ -284,11 +284,9 @@ const std::vector<LeftOut> kLeftOut = {
     // Mods tab
     {{Id::CheatsWindow}, "Mods tab: Azahar's cheat editor in its window",
      "Add Cheat and Install from File do it in the menu; pcsx2-qt's cheats are its own page"},
-    {{Id::PartsAllOn, Id::PartsAllOff, Id::TexturePart, Id::PartUp, Id::PartDown, Id::TextureLayer,
-      Id::LayerUp, Id::LayerDown},
-     "Mods tab: a texture pack's parts, Enabled Textures' order",
-     "not in PSXR yet: the cores read one folder a game and know no parts or order (a pack's page "
-     "has only its Optimize for Frame row)"},
+    {{Id::TextureLayer, Id::LayerUp, Id::LayerDown},
+     "Mods tab: Enabled Textures' order",
+     "not in PSXR yet: one texture pack a game is on at a time"},
     {{Id::TurnBackOn, Id::DialogCheck},
      "Mods tab: the Turned Off snackbar's Turn Back On, a dialog's checkbox",
      "not wired in menu_mods.cpp ModsClick"},
@@ -374,6 +372,11 @@ const std::vector<OtherPlace> kOtherPlaces = {
     // PSXR next-optimize: Optimize for Frame (PS2 only: PCSX2 reads the KTX copies), each run in xrmock
     // on Dragon Quest VIII with a 15 GB pack and its PNG version (beam and trigger, beam and A, B back)
     {Id::PackCustomize, "menu_mods.cpp ModsClick: the pack's page (OpenTextureParts)"},
+    {Id::PartsAllOn, "mods_service.cpp AllParts"},
+    {Id::PartsAllOff, "mods_service.cpp AllParts"},
+    {Id::TexturePart, "mods_service.cpp PartClicked"},
+    {Id::PartUp, "mods_service.cpp MovePart"},
+    {Id::PartDown, "mods_service.cpp MovePart"},
     {Id::PartsBack, "menu_mods.cpp ModsClick, ModsBack: the page's back arrow, B"},
     {Id::OptimizePack, "menu_mods.cpp ModsClick: the estimate, its question, the converter (mods_service.cpp)"},
     {Id::OptimizeStop, "menu_mods.cpp ModsClick: the converter stops; Optimize again carries on"},

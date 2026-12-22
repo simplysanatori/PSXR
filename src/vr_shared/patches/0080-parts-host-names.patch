@@ -1,0 +1,74 @@
+--- a/core/custom_tex/parts.h
++++ b/core/custom_tex/parts.h
+@@ -101,6 +101,16 @@
+     bool operator==(const State&) const = default;
+ };
+ 
++/// A host whose texture files are not the 3DS's tex1_*: which file names are textures, the number two
++/// files for one texture share (0 none), and the default order (folder keys; null: by name, Main,
++/// Base, Original and Core last). Without it everything is Azahar's.
++struct HostNames {
++    bool (*is_texture)(std::string_view file_name) = nullptr;
++    u64 (*hash)(std::string_view file_name) = nullptr;
++    bool (*before)(std::string_view key_a, std::string_view key_b) = nullptr;
++};
++void SetHostNames(const HostNames& names);
++
+ /// The parts of a pack from its file list.
+ Layout Build(const std::vector<File>& files, const Hints& hints = {});
+ 
+--- a/core/custom_tex/parts.cpp
++++ b/core/custom_tex/parts.cpp
+@@ -28,6 +28,8 @@
+ constexpr std::size_t kPreviewCandidates = 64;
+ constexpr const char* kKtxMarker =
+     ".azaharframe-ktx.json"; // core/custom_tex/convert.h
++
++HostNames g_host_names;
+ 
+ std::string Lower(std::string_view s) {
+     std::string out(s);
+@@ -360,7 +362,14 @@
+     return nullptr;
+ }
+ 
++void SetHostNames(const HostNames& names) {
++    g_host_names = names;
++}
++
+ bool IsTextureFile(std::string_view file_name) {
++    if (g_host_names.is_texture) {
++        return g_host_names.is_texture(file_name);
++    }
+     const std::string l = Lower(file_name);
+     if (l.rfind("tex1_", 0) != 0) {
+         return false;
+@@ -374,6 +383,9 @@
+ }
+ 
+ u64 TextureHash(std::string_view file_name) {
++    if (g_host_names.hash) {
++        return g_host_names.hash(file_name);
++    }
+     // tex1_<w>x<h>_<hash>_<format>[_mip0].<ext>
+     if (!IsTextureFile(file_name)) {
+         return 0;
+@@ -600,12 +612,18 @@
+         }
+         if (g.kind != Kind::Single) {
+             std::stable_sort(g.parts.begin(), g.parts.end(), [](const Part& a, const Part& b) {
++                if (g_host_names.before) {
++                    return g_host_names.before(a.key, b.key);
++                }
+                 return Lower(a.name) < Lower(b.name);
+             });
+         }
+     }
+     std::stable_sort(layout.groups.begin(), layout.groups.end(),
+                      [](const Group& a, const Group& b) {
++                         if (g_host_names.before && !a.parts.empty() && !b.parts.empty()) {
++                             return g_host_names.before(a.parts[0].key, b.parts[0].key);
++                         }
+                          if (a.base != b.base) {
+                              return !a.base;
+                          }

@@ -35,17 +35,22 @@
 #include "vr/mods/mods_bus.h"
 #include "vr/mods/mods_util.h"
 #include "vr/mods/preload_budget.h"
+#include "pcsx2/GS/Renderers/HW/PsxrTextureParts.h"
 #include "vr/mods/textures.h"
 #ifdef PSXR_OPTIMIZE_PACKS // PSXR next-optimize: Optimize for Frame (not on Android)
 #include "core/custom_tex/convert.h"
 #include "core/custom_tex/optimize.h"
 #include "vr/mods/optimize_packs.h"
+#include "vr/mods/pack_parts.h"
 #endif
 
 namespace PSXR::VR::Mods {
 
 namespace fs = std::filesystem;
 namespace Menu = FrameXr::Menu;
+#ifdef PSXR_OPTIMIZE_PACKS
+namespace P = CustomTex::Parts;
+#endif
 
 namespace {
 
@@ -633,6 +638,9 @@ private:
         pending_optimize.clear();
         pending_remove.clear();
         pack_png.clear();
+#ifdef PSXR_OPTIMIZE_PACKS
+        pack_parts.clear();
+#endif
         if (zip.target != Menu::ZipTarget::Shaders && zip.target != Menu::ZipTarget::LosslessDll) {
             zip = {}; // PSXR next-files: another game: its page goes (Azahar's tid checks)
             zip_question = ZipQuestion::None;
@@ -1089,8 +1097,32 @@ private:
             png[p.id] = it != pack_png.end() ? it->second : Optimize::HasPng(p.path);
         }
         pack_png = std::move(png);
+        // Azahar's pack_parts: two or more parts have the page (looked at once a pack, as above), and the
+        // list its core reads follows the choices saved in it (an update, a new optimized copy)
+        std::map<std::string, PartsInfo> seen;
+        for (const Tex::Pack& p : packs) {
+            if (!PackParts::OfferedFor(cur.console)) {
+                break;
+            }
+            const auto it = pack_parts.find(p.id);
+            if (it != pack_parts.end()) {
+                seen[p.id] = it->second;
+                continue;
+            }
+            const PackParts::Pack read = PackParts::Read(p.path, {}, false, false);
+            PackParts::SyncList(p.path, read.layout, read.state);
+            seen[p.id] = {read.layout.PartCount(), PackParts::P::PartsOnText(read.layout, read.state)};
+        }
+        pack_parts = std::move(seen);
         sizes.clear();
         CheckNudge();
+#endif
+    }
+
+    /// A pack's files changed (an update, a zip): RefreshPacks looks at its parts again.
+    void ForgetParts() {
+#ifdef PSXR_OPTIMIZE_PACKS
+        pack_parts.clear();
 #endif
     }
 
@@ -1180,6 +1212,7 @@ private:
             VR_LOG_INFO("mods: texture packs: %s downloaded (%s)", st.pack_id.c_str(),
                         st.installed.c_str());
             PackDownloaded(st.installed); // PSXR next-optimize
+            ForgetParts();
         } else if (st.phase == Tex::State::Phase::Failed) {
             VR_LOG_WARNING("mods: texture packs: download %s failed: %s", st.pack_id.c_str(),
                            st.error.c_str());
@@ -1343,6 +1376,7 @@ private:
             VR_LOG_INFO("mods: zip: installed %s", out.folder.c_str());
             ZipDoneClose();
             packs_changed++;
+            ForgetParts();
             RefreshPacks();
             TheBus().Toast("Texture Pack Installed");
             return;
@@ -1677,6 +1711,15 @@ private:
         case Command::RemoveOriginalPack:
             RemoveOriginalAsk(r.text);
             break;
+        case Command::TexturePart:
+            PartClicked(r.value);
+            break;
+        case Command::MoveTexturePart:
+            MovePart(r.value, r.text == "up" ? -1 : 1);
+            break;
+        case Command::TexturePartsAll:
+            AllParts(r.value != 0);
+            break;
         default:
             break;
         }
@@ -1835,6 +1878,179 @@ private:
         return place ? place->Load() : std::string{};
     }
 
+    // ---- A pack's parts: Azahar's Customize page (citra_qt/frame_mods.cpp 1370-1600; pack_parts.h) ----
+
+    void BuildPartRows() {
+        const P::Layout& l = parts_layout;
+        const P::State& st = parts_state;
+        Menu::TexturePartsModel& m = parts;
+        m.loading = false;
+        m.rows.clear();
+        part_actions.clear();
+        m.note = P::AnyConflicts(l);
+        m.all_buttons = std::any_of(l.groups.begin(), l.groups.end(),
+                                    [](const P::Group& g) { return g.kind != P::Kind::Choice; });
+        const auto [on_textures, on_bytes] = P::TotalsOn(l, st);
+        m.rest = Menu::JoinDetail({P::CountText(on_textures, "Texture On", "Textures On"),
+                                   P::SizeText(on_bytes)});
+        const auto preview = [this](Menu::TexturePartRow& row, const std::string& key) {
+            if (const auto it = part_previews.find(key); it != part_previews.end()) {
+                row.preview = it->second;
+                row.preview_px = PackParts::kPreviewPx;
+            }
+        };
+        const std::vector<std::size_t> order = P::Order(l, st);
+        for (std::size_t pos = 0; pos < order.size(); pos++) {
+            const std::size_t gi = order[pos];
+            const P::Group& g = l.groups[gi];
+            const bool arrows = P::CanMove(l, g);
+            const auto with_arrows = [&](Menu::TexturePartRow& row) {
+                row.arrows = arrows;
+                row.up = arrows && pos > 0;
+                row.down = arrows && pos + 1 < order.size();
+            };
+            Menu::TexturePartRow row;
+            switch (g.kind) {
+            case P::Kind::Single:
+                row.kind = Menu::PartRowKind::Check;
+                row.name = g.name;
+                row.detail = P::PartDetail(l, g.parts[0]);
+                row.value = P::IsOn(l, st, g, g.parts[0]) ? 2 : 0;
+                preview(row, g.parts[0].key);
+                with_arrows(row);
+                m.rows.push_back(std::move(row));
+                part_actions.push_back({PartAction::Kind::Part, gi, g.parts[0].key});
+                break;
+            case P::Kind::Folder:
+                row.kind = Menu::PartRowKind::Folder;
+                row.name = g.name;
+                row.detail = P::GroupDetail(l, g);
+                row.value = P::GroupValue(l, st, g);
+                with_arrows(row);
+                m.rows.push_back(std::move(row));
+                part_actions.push_back({PartAction::Kind::Folder, gi, {}});
+                for (const P::Part& p : g.parts) {
+                    Menu::TexturePartRow child;
+                    child.kind = Menu::PartRowKind::Check;
+                    child.name = p.name;
+                    child.detail = P::PartDetail(l, p);
+                    child.value = P::IsOn(l, st, g, p) ? 2 : 0;
+                    child.child = true;
+                    preview(child, p.key);
+                    m.rows.push_back(std::move(child));
+                    part_actions.push_back({PartAction::Kind::Part, gi, p.key});
+                }
+                break;
+            case P::Kind::Choice: {
+                row.kind = Menu::PartRowKind::ChoiceTitle;
+                row.name = g.name;
+                with_arrows(row);
+                m.rows.push_back(std::move(row));
+                part_actions.push_back({});
+                const std::string chosen = P::Chosen(l, st, g);
+                Menu::TexturePartRow off;
+                off.kind = Menu::PartRowKind::ChoiceOff;
+                off.name = "Off";
+                off.value = chosen.empty() ? 2 : 0;
+                m.rows.push_back(std::move(off));
+                part_actions.push_back({PartAction::Kind::Choose, gi, {}});
+                for (const P::Part& p : g.parts) {
+                    Menu::TexturePartRow choice;
+                    choice.kind = Menu::PartRowKind::Choice;
+                    choice.name = p.name;
+                    choice.detail = P::PartDetail(l, p);
+                    choice.value = p.key == chosen ? 2 : 0;
+                    preview(choice, p.key);
+                    m.rows.push_back(std::move(choice));
+                    part_actions.push_back({PartAction::Kind::Choose, gi, p.key});
+                }
+                break;
+            }
+            }
+        }
+    }
+
+    void PartClicked(int row) {
+        if (row < 0 || row >= static_cast<int>(part_actions.size()) || parts.loading) {
+            return;
+        }
+        const PartAction a = part_actions[static_cast<std::size_t>(row)];
+        if (a.group >= parts_layout.groups.size()) {
+            return;
+        }
+        const P::Group& g = parts_layout.groups[a.group];
+        switch (a.kind) {
+        case PartAction::Kind::Part: {
+            const P::Part* p = parts_layout.FindPart(a.key);
+            if (!p) {
+                return;
+            }
+            P::SetPart(parts_state, parts_layout, a.key, !P::IsOn(parts_layout, parts_state, g, *p));
+            break;
+        }
+        case PartAction::Kind::Folder:
+            P::SetGroup(parts_state, parts_layout, g, P::GroupValue(parts_layout, parts_state, g) != 2);
+            break;
+        case PartAction::Kind::Choose:
+            P::Choose(parts_state, parts_layout, g, a.key);
+            break;
+        case PartAction::Kind::None:
+            return;
+        }
+        PartsChanged();
+    }
+
+    void MovePart(int row, int delta) {
+        if (row < 0 || row >= static_cast<int>(part_actions.size()) || parts.loading) {
+            return;
+        }
+        // The row's group: a choice's title row has no action of its own, the next row does.
+        std::size_t at = static_cast<std::size_t>(row);
+        while (at < part_actions.size() && part_actions[at].kind == PartAction::Kind::None) {
+            at++;
+        }
+        if (at >= part_actions.size() || part_actions[at].group >= parts_layout.groups.size()) {
+            return;
+        }
+        P::Move(parts_state, parts_layout,
+                               parts_layout.groups[part_actions[at].group].key, delta);
+        PartsChanged();
+    }
+
+    void AllParts(bool on) {
+        if (parts.loading || parts_layout.groups.empty()) {
+            return;
+        }
+        P::SetAll(parts_state, parts_layout, on);
+        PartsChanged();
+    }
+
+    /// Azahar's PartsChanged: saved in the pack (its optimized copy or original too), read by the core now
+    /// (PCSX2) or at the next start.
+    void PartsChanged() {
+        const Tex::Pack* pack = PackById(parts.pack_id);
+        const std::string path = pack ? pack->path : std::string{};
+        if (path.empty() || !PackParts::Write(path, parts_layout, parts_state)) {
+            VR_LOG_WARNING("mods: texture parts: cannot save %s", path.c_str());
+            TheBus().Toast("Texture Pack Not Changed");
+            return;
+        }
+        const std::string other = PairedWith(parts.pack_id);
+        const Tex::Pack* partner = other.empty() ? nullptr : PackById(other);
+        if (partner != nullptr) {
+            PackParts::Write(partner->path, parts_layout, parts_state);
+        }
+        const auto [on, all] = P::CountOn(parts_layout, parts_state);
+        VR_LOG_INFO("mods: texture parts: %d of %d parts on in %s", on, all, path.c_str());
+        BuildPartRows();
+        pack_parts[parts.pack_id].on_text = P::PartsOnText(parts_layout, parts_state);
+        if (pack->active || (partner != nullptr && partner->active)) {
+            tex_needs_restart = cur.console != "PS2"; // as SelectPack
+            packs_changed++;
+            PublishWanted();
+        }
+    }
+
     void OpenParts(const std::string& pack_id) {
         const Tex::Pack* pack = PackById(pack_id);
         if (pack == nullptr) {
@@ -1851,7 +2067,22 @@ private:
                 parts.author = o.author;
             }
         }
-        parts.loading = false; // no parts in PSXR's packs: the page is the Optimize row
+        part_actions.clear();
+        parts_layout = {};
+        parts_state = {};
+        part_previews.clear();
+        if (const auto it = pack_parts.find(pack_id); it != pack_parts.end() && it->second.count >= 2) {
+            parts.loading = true;
+            Publish(); // a big pack's folders and pictures take a moment
+            PackParts::Pack read = PackParts::Read(
+                pack->path, pack->optimized && partner ? partner->path : std::string{}, true, cur.console == "PS2");
+            parts_layout = std::move(read.layout);
+            parts_state = std::move(read.state);
+            part_previews = std::move(read.previews);
+            VR_LOG_INFO("mods: texture parts: %s has %zu parts in %zu groups", pack->path.c_str(),
+                        parts_layout.PartCount(), parts_layout.groups.size());
+            BuildPartRows();
+        }
         if (nudge_pack == pack_id) { // answered
             nudge_pack.clear();
             nudge_name.clear();
@@ -2169,7 +2400,7 @@ private:
     Menu::PackOptimize OptimizeRow() const {
         Optimize::RowInput in;
         in.page = PackById(parts.pack_id);
-        if (in.page == nullptr) {
+        if (in.page == nullptr || !OptimizeOffered()) { // PS1: a page of parts alone
             return {};
         }
         in.page_png = PackPng(in.page->id);
@@ -2236,6 +2467,9 @@ private:
 #else
     void PollOptimize() {}
     void OpenParts(const std::string&) {}
+    void PartClicked(int) {}
+    void MovePart(int, int) {}
+    void AllParts(bool) {}
     void OptimizeAsk(const std::string&) {}
     void OptimizeStart(const std::string&) {}
     void OptimizeStop() {}
@@ -2366,6 +2600,10 @@ private:
                 }
             }
             item.customize = offered && Optimize::InLibrary(*place, p) && (PackPng(p.id) || p.optimized);
+            if (const auto it = pack_parts.find(p.id); it != pack_parts.end()) {
+                item.customize |= it->second.count >= 2;
+                item.detail = Menu::JoinDetail({item.detail, it->second.on_text});
+            }
             t.packs.push_back(std::move(item));
         }
         t.parts = parts;
@@ -2461,6 +2699,7 @@ private:
         size_t files = 0;
         const auto opts = fs::directory_options::follow_directory_symlink |
                           fs::directory_options::skip_permission_denied;
+        const PsxrTextureParts::List pack_list = PsxrTextureParts::List::Read(place->Load());
         fs::recursive_directory_iterator it(place->Load(), opts, ec);
         for (const fs::recursive_directory_iterator end; !ec && it != end; it.increment(ec)) {
             const fs::path& p = it->path();
@@ -2478,6 +2717,9 @@ private:
                                 ext == ".zim";
             if (!decoded && !packed) {
                 continue;
+            }
+            if (!pack_list.Empty() && !pack_list.Rank(p.lexically_relative(place->Load()).generic_string())) {
+                continue; // its part is off
             }
             std::error_code size_ec;
             const uint64_t size = it->file_size(size_ec);
@@ -2704,6 +2946,21 @@ private:
     std::map<std::string, bool> pack_png;   ///< by pack id: it has a PNG (RefreshPacks)
     mutable std::map<std::string, uint64_t> sizes; ///< folders' sizes, by canonical path
 #ifdef PSXR_OPTIMIZE_PACKS
+    /// Azahar's PartInfo and the open page's parts (FrameMods)
+    struct PartsInfo {
+        std::size_t count = 0;
+        std::string on_text; ///< "6 of 7 Parts"
+    };
+    std::map<std::string, PartsInfo> pack_parts; ///< by pack id
+    struct PartAction {
+        enum class Kind { None, Part, Folder, Choose } kind = Kind::None;
+        std::size_t group = 0;
+        std::string key;
+    };
+    std::vector<PartAction> part_actions; ///< parts.rows'
+    CustomTex::Parts::Layout parts_layout;
+    CustomTex::Parts::State parts_state;
+    std::map<std::string, PackParts::Pack::Preview> part_previews;
     std::shared_ptr<OptimizeMail> optimize_mail = std::make_shared<OptimizeMail>();
     std::shared_ptr<CustomTex::Convert::Converter> optimize_converter;
     std::thread optimize_thread;

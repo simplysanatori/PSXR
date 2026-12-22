@@ -40,6 +40,9 @@ const char* CommandName(Command c) {
     case Command::OptimizeStop: return "OptimizeStop";
     case Command::UseOriginalPack: return "UseOriginalPack";
     case Command::RemoveOriginalPack: return "RemoveOriginalPack";
+    case Command::TexturePart: return "TexturePart";
+    case Command::MoveTexturePart: return "MoveTexturePart";
+    case Command::TexturePartsAll: return "TexturePartsAll";
     }
     return "?";
 }
