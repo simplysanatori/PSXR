@@ -166,6 +166,7 @@ struct FrameGen::Impl {
     int64_t next_dll_probe_ns = 0;
     lsfg_modules mods{};
     std::array<EyeChain, 2> eyes{};
+    int mono_frames = 0; // PSXR: one-eyed pictures in a row, the right eye's chain still there
     FrameGenPacer pacer{}; ///< PSXR: one for both eyes (the same slot in each)
     // PSXR (extends Azahar): frames placed at the refreshes when the cadence is uneven
     // (frame_gen_place.h, Azahar's FrameGenPlacement). The even cases keep the pacer and PickSlot.
@@ -1118,8 +1119,17 @@ bool FrameGen::Refresh(int64_t now_ns, uint32_t mode, uint32_t flow_pct, float d
     }
     Slot& slot = m.ring[static_cast<std::size_t>(m.in_use)];
     const int n_eyes = slot.stereo ? 2 : 1;
-    if (n_eyes == 1 && m.eyes[1].chain) {
-        m.DestroyEye(m.eyes[1]);
+    // PSXR: the first pictures after Immersive are for one eye. The right eye's chain is kept through
+    // those (building it again holds this thread for a third of a second), its history dropped.
+    if (n_eyes == 2) {
+        if (std::exchange(m.mono_frames, 0) > 0) {
+            m.eyes[0].count = 0; // both eyes start their history again together
+        }
+    } else if (new_frame && m.eyes[1].chain) {
+        m.eyes[1].count = 0;
+        if (++m.mono_frames >= kRebuildSettleFrames) {
+            m.DestroyEye(m.eyes[1]);
+        }
     }
     bool ready_chains = true;
     for (int e = 0; e < n_eyes && new_frame; e++) {

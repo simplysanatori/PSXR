@@ -91,7 +91,7 @@ bool Runtime::FrameGenRefresh(const std::string& game, int64_t period, bool shou
     if (!frame_gen.Refresh(now, mode, flow, display_hz, &pick) || !should_render) {
         return false;
     }
-    const bool on_view = fg_chain.has_image; // what this refresh shows: the one just released
+    bool on_view = fg_chain.has_image; // what this refresh shows: the one just released
 
     // fg_chain: grown only, rounded (as the screen's), changed only while FOCUSED once it exists.
     const uint32_t want_w = pick.width;
@@ -116,6 +116,7 @@ bool Runtime::FrameGenRefresh(const std::string& game, int64_t period, bool shou
             return on_view;
         }
         DestroyFgChain();
+        on_view = false; // the new one has no picture yet: a layer of it fails the whole frame
         uint32_t count = 0;
         xr.xrEnumerateSwapchainImages(made, 0, &count, nullptr);
         std::vector<XrSwapchainImageVulkan2KHR> images(count, {XR_TYPE_SWAPCHAIN_IMAGE_VULKAN2_KHR});
