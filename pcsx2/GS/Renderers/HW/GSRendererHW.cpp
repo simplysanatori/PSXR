@@ -256,7 +256,7 @@ void GSRendererHW::UpdateSettings(const Pcsx2Config::GSOptions& old_config)
 
 void GSRendererHW::VSync(u32 field, bool registers_written, bool idle_frame)
 {
-	LatchHeadMove(registers_written || g_perfmon.GetDisplayFramebufferSpriteBlits() > 0);
+	LatchHeadMove(registers_written || g_perfmon.HasDisplayFramebufferSpriteBlits());
 	m_row_run.open = false;
 	CopyRunDisarm();
 	BurstMemoEndFrame(idle_frame);

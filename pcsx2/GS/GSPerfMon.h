@@ -108,6 +108,8 @@ public:
 	void Update();
 
 	__fi void AddDisplayFramebufferSpriteBlit() { m_disp_fb_sprite_blits++; }
+	/// PSXR: GSRenderer::VSync's own read below clears the count; this one leaves it.
+	__fi bool HasDisplayFramebufferSpriteBlits() const { return m_disp_fb_sprite_blits > 0; }
 	__fi int GetDisplayFramebufferSpriteBlits()
 	{
 		const int blits = m_disp_fb_sprite_blits;
