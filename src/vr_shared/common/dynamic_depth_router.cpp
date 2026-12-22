@@ -1,7 +1,6 @@
 // Copyright 2026 AzaharVR contributors
 // Licensed under GPLv3 or any later version
 // Refer to the license.txt file included.
-// PSXR diorama: copied from Azahar VR src/common/dynamic_depth_router.cpp (fix/super-res-stabilise db2951904), unchanged.
 
 #include "common/dynamic_depth_router.h"
 

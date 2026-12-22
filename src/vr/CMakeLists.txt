@@ -58,7 +58,7 @@ add_library(psxr_vr STATIC
 	xr_actions.cpp
 	xr_loader.cpp
 	# PSXR diorama: 2D games' layers (Azahar VR's Diorama)
-	diorama/common/dynamic_depth_router.cpp
+	"${PSXR_ROOT}/src/vr_shared/common/dynamic_depth_router.cpp"
 	diorama/diorama_host.cpp
 	diorama/diorama_renderer.cpp
 	diorama/diorama_settings.cpp
@@ -72,8 +72,6 @@ target_link_libraries(psxr_vr PUBLIC psxr_vr_headers psxr_vr_settings psxr_vr_lo
 # PSXR next-rows: Dynamic Resolution's controller is Azahar's (vr_shared, in the shared menu's library).
 target_link_libraries(psxr_vr PUBLIC vr_shared_menu)
 target_link_libraries(psxr_vr PUBLIC psxr_vr_foveation) # PSXR foveation
-# Azahar's own include paths for the ported files ("common/diorama_layers.h").
-target_include_directories(psxr_vr PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/diorama")
 if(NOT MSVC)
 	target_compile_options(psxr_vr PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 endif()

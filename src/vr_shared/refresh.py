@@ -56,6 +56,9 @@ EXTRA_SOURCES = ["frame_xr/menu/gba_drawing.cpp", "frame_xr/menu/cover_art.cpp",
                  "core/frame_controller_models.cpp", "core/frame_controller_models.h",
                  "common/common_types.h", "frame_xr/vis/model_file.cpp",
                  "frame_xr/dynamic_resolution.cpp",
+                 # PSXR diorama: the layer stack and Auto Depth's router (src/vr/diorama).
+                 "common/diorama_layers.h", "common/dynamic_depth_router.cpp",
+                 "common/dynamic_depth_router.h",
                  "frame_xr/vis/model_plane.h", "frame_xr/vis/model_shaders.h",
                  # PSXR next-picture: Use All CPU Cores (the host widens at start, applies the
                  # setting on change; menu_settings.cpp's row, pcsx2-qt QtHost.cpp and PsxrDesktop).

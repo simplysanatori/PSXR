@@ -1,7 +1,6 @@
 // Copyright 2026 AzaharVR contributors
 // Licensed under GPLv3 or any later version
 // Refer to the license.txt file included.
-// PSXR diorama: copied from Azahar VR src/common/diorama_layers.h (fix/super-res-stabilise db2951904), unchanged.
 
 // Multi-layer 3D Diorama interchange types, concentric curved-plane math, and lock-free
 // emulation-to-XR double-buffered layer mailbox.

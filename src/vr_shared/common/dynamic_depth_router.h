@@ -1,7 +1,6 @@
 // Copyright 2026 AzaharVR contributors
 // Licensed under GPLv3 or any later version
 // Refer to the license.txt file included.
-// PSXR diorama: copied from Azahar VR src/common/dynamic_depth_router.h (fix/super-res-stabilise db2951904), unchanged.
 
 // Automatic dynamic depth router for 2D retro diorama layers (inspired by RetroDepth's
 // spatial spread, density, motion EMA, and stability hysteresis) plus Top-Down RPG Sprite Y-Sort
