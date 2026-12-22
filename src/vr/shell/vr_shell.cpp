@@ -21,6 +21,7 @@
 #include "frame_xr/input/geometry.h"
 #include "frame_xr/immersive_layout.h" // PSXR next-scale: World Scale's grip (Adjuster)
 #include "frame_xr/immersive_names.h" // PSXR next-picture: Black Frame Insertion's toast
+#include "frame_xr/optimize_probe.h"
 #include "frame_xr/motion_clarity.h" // PSXR next-picture: Black Frame Insertion's note (UnevenHz)
 #include "frame_xr/menu/md3.h"
 #include "vr/controls/controls_page.h"
@@ -450,6 +451,35 @@ struct VrShell::State {
     }
     void HideToastText(const std::string& text) {
         hud.Hide(text);
+    }
+
+    /// Azahar VR's MenuPanel::ApplyOptimize: the game's remembered level, Dynamic Resolution on and
+    /// Internal Resolution, for this game in the menu's Per-Game scope or where the game has its own
+    /// value already (a global one would change nothing for it), else global.
+    void ApplyOptimize(const FrameXr::Optimize::Plan& plan) {
+        const UI::SettingId resolution = UI::InternalResolutionRow(GameConsole());
+        if (!core || !opt.settings || game.key.empty() || resolution == UI::SettingId::None) {
+            return;
+        }
+        DynamicRes::SetGameLevel(plan.seed ? plan.factor : 0);
+        const auto write = [&](UI::SettingId id, double value) {
+            SettingValue own;
+            const UI::SettingRow& row = UI::GetSettingRow(id);
+            const std::string& key = row.key;
+            // Dynamic Resolution is one value for every game (Azahar's PerGameSetting): a per-game
+            // write of it would be dropped.
+            const bool per_game = row.scope == UI::Scope::PerGame &&
+                                  (menu.Scope() == 1 || opt.settings->Get(PerGameKey(key, game.key), &own));
+            UI::WriteSetting(*opt.settings, id, value,
+                             per_game ? UI::Scope::PerGame : UI::Scope::Global, game.key);
+            VR_LOG_INFO("shell: Optimize: %s = %g (%s)", key.c_str(), value,
+                        per_game ? "this game" : "global");
+        };
+        write(UI::SettingId::DynamicResolution, 1.0);
+        write(resolution, plan.setting);
+        const std::string toast = FrameXr::Optimize::ResultToast(plan, true);
+        VR_LOG_INFO("shell: toast \"%s\"", toast.c_str());
+        owner->ShowToast(toast, FrameXr::ToastTime::Long);
     }
 
     /// PSXR next-scale: Immersive runs for the game now (the setting, and the core says the game
@@ -1340,6 +1370,11 @@ struct VrShell::State {
             case Action::PlayGame:
                 Play(e.path);
                 break;
+            case Action::Optimize: // Azahar's: from the next second of play
+                VR_LOG_INFO("shell: Optimize");
+                Close();
+                FrameXr::Optimize::Ask();
+                break;
             case Action::ConsoleButton: // Settings, Console: the DualShock's Analog (PS2)
                 VR_LOG_INFO("shell: Analog");
                 Analog();
@@ -1911,6 +1946,15 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     std::scoped_lock lock{core_mutex};
     State& st = *s;
     // PSXR next-files: the mods service's toasts and Install from Zip's Custom Shader pick
+    std::string text;
+    bool stays = false;
+    if (DynamicRes::TakeToast(&text, &stays)) { // Optimize's progress
+        VR_LOG_INFO("shell: toast \"%s\"", text.c_str());
+        ShowToast(text, stays ? FrameXr::ToastTime::Long : FrameXr::ToastTime::Short);
+    }
+    if (const auto plan = FrameXr::Optimize::TakePlan()) {
+        st.ApplyOptimize(*plan);
+    }
     for (const Mods::Bus::ToastText& t : Mods::TheBus().TakeToasts()) {
         st.owner->ShowToast(t.text, t.long_time ? FrameXr::ToastTime::Long : FrameXr::ToastTime::Short);
     }

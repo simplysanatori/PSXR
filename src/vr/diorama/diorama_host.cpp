@@ -11,6 +11,7 @@
 
 #include "common/layer_depth.h"
 #include "vr/diorama/diorama_settings.h"
+#include "vr/dynamic_res.h"
 #include "vr/log.h"
 #include "vr/xr_loader.h"
 
@@ -609,6 +610,7 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
                                      VK_QUERY_RESULT_64_BIT) == VK_SUCCESS &&
             t[1] >= t[0]) {
             const double ms = static_cast<double>(t[1] - t[0]) * vk.timestamp_ns / 1e6;
+            DynamicRes::NotePassGpu(ms);
             s_gpu_sum += ms;
             s_gpu_max = std::max(s_gpu_max, ms);
             s_gpu_count++;

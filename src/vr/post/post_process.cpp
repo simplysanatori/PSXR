@@ -22,6 +22,7 @@
 #include <sstream>
 #include <utility>
 
+#include "vr/dynamic_res.h"
 #include "vr/log.h"
 #include "vr/post/glsl_compile.h"
 
@@ -817,7 +818,9 @@ bool PostProcess::Wait() {
         if (vk->vkGetQueryPoolResults(device, timestamps, 0, 2, sizeof(ts), ts, sizeof(uint64_t),
                                       VK_QUERY_RESULT_64_BIT) == VK_SUCCESS &&
             ts[1] >= ts[0]) {
-            gpu_ms_sum += static_cast<double>(ts[1] - ts[0]) * timestamp_period * 1e-6;
+            const double ms = static_cast<double>(ts[1] - ts[0]) * timestamp_period * 1e-6;
+            DynamicRes::NotePicturePassGpu(ms);
+            gpu_ms_sum += ms;
             gpu_ms_count++;
         }
         timed = false;

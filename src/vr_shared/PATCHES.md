@@ -141,3 +141,9 @@ Optimize for Frame's converter writes the KTX Azahar's own reader takes. PCSX2's
 
 The defaults are Azahar's KTX, so nothing changes for Azahar VR. PSXR sets all four for PS2
 packs, plus `flip_default` false (src/vr/mods/optimize_packs.cpp `Pcsx2Request`).
+
+## 0070-optimize-host-maximum.patch (frame_xr/optimize_probe.h/.cpp)
+
+Optimize never set more than 8x, Azahar's highest Internal Resolution. DuckStation goes to 16x and
+PPSSPP to 10x, so the cap is now `most` alone, which the host gives; above 8x the immersive modes add
+no steps, so the setting is the factor. Azahar VR gives 8 at most, so nothing changes there.

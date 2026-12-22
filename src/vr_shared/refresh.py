@@ -56,6 +56,10 @@ EXTRA_SOURCES = ["frame_xr/menu/gba_drawing.cpp", "frame_xr/menu/cover_art.cpp",
                  "core/frame_controller_models.cpp", "core/frame_controller_models.h",
                  "common/common_types.h", "frame_xr/vis/model_file.cpp",
                  "frame_xr/dynamic_resolution.cpp",
+                 # PSXR next-optimize-run: the Graphics tab's Optimize (its probe, the running app's
+                 # half and its test); src/vr/dynamic_res feeds it.
+                 "frame_xr/optimize_probe.cpp", "frame_xr/optimize_run.cpp",
+                 "tests/frame_xr/optimize_probe.cpp",
                  # PSXR diorama: the layer stack and Auto Depth's router (src/vr/diorama).
                  "common/diorama_layers.h", "common/dynamic_depth_router.cpp",
                  "common/dynamic_depth_router.h",
@@ -91,6 +95,8 @@ HOST_HEADERS = {
     "common/logging/log.h",
     "common/string_util.h",
     "frame_xr/picker/logo_loader.h",
+    # PSXR next-optimize-run: what optimize_run.cpp reads of it (the toasts).
+    "frame_xr/frame_xr.h",
     # PSXR next-rows: what dynamic_resolution.cpp reads of Azahar's common/ (host/common: the
     # setting, the user folder, an atomic write; the log above).
     "common/atomic_file.h",

@@ -127,6 +127,8 @@ private:
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
     bool in_flight = false;
+    VkQueryPool timestamps = VK_NULL_HANDLE; ///< the pass's GPU time (DynamicRes, Optimize)
+    float timestamp_period = 0.0f;           ///< 0: the queue has no timestamps
 
     std::map<VkFormat, VkRenderPass> render_passes;
     std::map<std::pair<VkFormat, VkShaderModule>, VkPipeline> pipelines;

@@ -159,6 +159,10 @@ const std::vector<RowEntry> kRows = {
      "stereo_screen.cpp ScaleFor (VR/internal_resolution_ps1, _ps2, _psp)", kGate},
     {Id::TextureFilter, SettingId::TextureFilterPs2, Kind::Choice,
      "stereo_screen.cpp TextureFilterCoreOptions (VR/texture_filter_ps1, _ps2, _psp)", kGate},
+    {Id::OptimizePreset, SettingId::None, Kind::Action,
+     "vr_shell.cpp Optimize: Azahar's probe over 10 judged seconds (dynamic_res.cpp NoteSecond), then "
+     "VR/internal_resolution_* and VR/dynamic_resolution",
+     "gate optimize-<console>: beam, the measuring, both writes, the size the game draws at"},
     {Id::DynamicResolution, SettingId::DynamicResolution, Kind::Switch,
      "dynamic_res.cpp, Azahar's controller: the drop to stereo_screen.cpp ScaleFor (VR/dynamic_resolution)",
      "gate rows-<console> (the write), dynres-<console>: down a step under load, back up after"},
@@ -239,10 +243,6 @@ const std::vector<LeftOut> kLeftOut = {
      "where its sounds come from is the owner's call"},
     {{Id::ReportProblem}, "Settings, General: Report a Problem", "hidden (PLAN-2)"},
     // Settings, Graphics
-    {{Id::OptimizePreset}, "Settings, Graphics: Optimize",
-     "not in PSXR yet: it measures 10 s of the game's GPU time and the XR pass, then sets Internal "
-     "Resolution and Dynamic Resolution; PSXR has both and the timers (dynamic_res.h GpuBusyPct, "
-     "on with Dynamic Resolution or Show Stats), but no probe that turns them on for those 10 s"},
     {{Id::MetaSuperResolution}, "Settings, Graphics: Meta Super Resolution",
      "Quest's XR_FB_composition_layer_settings; PSXR's Android host doesn't ask for it"},
     // A choice or a stat, not a row (the row is in): no id.

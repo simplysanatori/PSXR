@@ -347,6 +347,9 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
     case Id::Restart:
         ask(Action::Restart);
         break;
+    case Id::OptimizePreset: // Azahar's: the menu closes, then it measures
+        ask(Action::Optimize);
+        break;
     case Id::SwitchToFlat:
         ask(Action::SwitchToFlat);
         break;

@@ -10,10 +10,13 @@
 #include <cstdlib>
 #include <cstdio>
 #include <mutex>
+#include <utility>
 
 #include "common/file_util.h"
 #include "common/settings.h"
 #include "frame_xr/dynamic_resolution.h"
+#include "frame_xr/frame_xr.h"
+#include "frame_xr/optimize_probe.h"
 #include "video_core/vr_dynamic_resolution.h"
 #include "vr/dynamic_resolution_link.h"
 #include "vr/log.h"
@@ -33,7 +36,14 @@ std::atomic<bool> g_stats{false};                 // PSXR next-scale: Show Stats
 std::atomic<uint64_t> g_pass_us_sum{0};           // the XR pass's GPU time this second
 std::atomic<uint32_t> g_pass_images{0};
 std::atomic<float> g_busy_pct{-1.0f};             // Azahar's GPU stat, last second
+std::atomic<uint64_t> g_picture_pass_us_sum{0};   // PSXR's passes over the game's pictures
+std::atomic<int> g_steps{0}, g_most{1};           // Optimize's: Immersive's steps, the console's maximum
 double g_since_start = 0.0; // XR thread
+int g_seed_in = 0;          // XR thread: seconds until the controller starts at Optimize's level
+
+std::mutex g_toast_mutex;
+std::string g_toast;
+bool g_toast_stays = false;
 
 // PSXR_DYNRES_TEST_LOAD=MS,FROM,TO (a test aid): from FROM to TO seconds after VR started, each
 // timed second's game GPU time gains MS at the ceiling, scaled by the factor's pixels ((drawn /
@@ -77,6 +87,12 @@ uint64_t GameTitleId() {
     }
     return h | 1;
 }
+
+void ShowToastText(const std::string& text, ToastTime time) {
+    std::scoped_lock lock{g_toast_mutex};
+    g_toast = text;
+    g_toast_stays = time == ToastTime::Long;
+}
 } // namespace FrameXr
 
 namespace PSXR::VR::DynamicRes {
@@ -99,6 +115,8 @@ void Start(const std::string& user_dir) {
 }
 
 void Stop() {
+    FrameXr::Optimize::Cancel();
+    g_seed_in = 0;
     DR::Uninstall();
     Mirror();
 }
@@ -115,7 +133,9 @@ void SetGame(const std::string& key) {
     Mirror();
 }
 
-void NoteFactor(bool on, int setting, int ceiling, int drawn) {
+void NoteFactor(bool on, int setting, int ceiling, int drawn, int steps, int most) {
+    g_steps.store(steps, std::memory_order_relaxed);
+    g_most.store(std::max(1, most), std::memory_order_relaxed);
     // A new ceiling or floor (Immersive on or off, another Internal Resolution): Azahar's Reset,
     // as its menu does for a new Internal Resolution: from the factor itself, nothing learnt of
     // the seconds before (they were judged against another ceiling).
@@ -141,7 +161,8 @@ void NoteFactor(bool on, int setting, int ceiling, int drawn) {
 }
 
 bool Timing() {
-    return g_on.load(std::memory_order_relaxed) || g_stats.load(std::memory_order_relaxed);
+    return g_on.load(std::memory_order_relaxed) || g_stats.load(std::memory_order_relaxed) ||
+           VideoCore::DynamicResolution::g_probe.load(std::memory_order_relaxed);
 }
 
 void NoteStatsShown(bool on) {
@@ -157,6 +178,28 @@ void NotePassGpu(double ms) {
     }
     g_pass_us_sum.fetch_add(static_cast<uint64_t>(std::llround(ms * 1000.0)), std::memory_order_relaxed);
     g_pass_images.fetch_add(1, std::memory_order_relaxed);
+}
+
+void NotePicturePassGpu(double ms) {
+    if (ms >= 0.0 && ms <= 1000.0) {
+        g_picture_pass_us_sum.fetch_add(static_cast<uint64_t>(std::llround(ms * 1000.0)),
+                                        std::memory_order_relaxed);
+    }
+}
+
+void SetGameLevel(int factor) {
+    DR::SetGameLevel(factor);
+    g_seed_in = factor > 0 ? 2 : 0; // NoteFactor's Reset for the new setting comes first
+}
+
+bool TakeToast(std::string* text, bool* stays) {
+    std::scoped_lock lock{g_toast_mutex};
+    if (g_toast.empty()) {
+        return false;
+    }
+    *text = std::exchange(g_toast, {});
+    *stays = g_toast_stays;
+    return true;
 }
 
 float GpuBusyPct() {
@@ -193,7 +236,7 @@ void NoteGameGpu(double ms) {
     g_gpu_frames.fetch_add(1, std::memory_order_relaxed);
 }
 
-void NoteSecond(double seconds, uint32_t display_frames, double period_ms, bool live) {
+void NoteSecond(double seconds, uint32_t display_frames, double period_ms, bool live, uint32_t late) {
     static const TestLoad test = ReadTestLoad();
     g_since_start += seconds;
     DR::Second s;
@@ -205,11 +248,14 @@ void NoteSecond(double seconds, uint32_t display_frames, double period_ms, bool 
     const uint64_t us = g_gpu_us_sum.exchange(0, std::memory_order_relaxed);
     s.gpu_ms = s.gpu_frames ? static_cast<double>(us) / 1000.0 / s.gpu_frames : 0.0;
     const double measured = s.gpu_ms;
+    const uint64_t picture_us = g_picture_pass_us_sum.exchange(0, std::memory_order_relaxed);
+    double xr_ms = 0.0; // the XR pass's a refresh
     {
         // PSXR next-scale: Azahar's GPU stat (frame_xr/app.cpp, "GPU busy"): the game's timed GPU
         // work and the XR pass's a refresh, against the refresh period.
         const uint64_t pass_us = g_pass_us_sum.exchange(0, std::memory_order_relaxed);
         const uint32_t pass_n = g_pass_images.exchange(0, std::memory_order_relaxed);
+        xr_ms = display_frames > 0 ? static_cast<double>(pass_us) / 1000.0 / display_frames : 0.0;
         float pct = -1.0f;
         if (display_frames > 0 && (s.gpu_frames > 0 || pass_n > 0) && period_ms > 0.0) {
             const double per = 1000.0 * static_cast<double>(display_frames);
@@ -232,6 +278,25 @@ void NoteSecond(double seconds, uint32_t display_frames, double period_ms, bool 
     }
     s.live = live;
     s.factor = drawn;
+    {
+        // Optimize's second (Azahar's app.cpp): the figures above, the test load in them. A game
+        // frame's cost is the core's and PSXR's own passes over its picture.
+        FrameXr::Optimize::Sample o;
+        o.seconds = seconds;
+        o.display_frames = display_frames;
+        o.period_ms = period_ms;
+        o.emu_frames = s.gpu_frames ? s.gpu_frames : s.emu_frames;
+        o.emu_gpu_ms = s.gpu_frames ? s.gpu_ms + static_cast<double>(picture_us) / 1000.0 / s.gpu_frames : 0.0;
+        o.xr_pass_ms = xr_ms;
+        o.xr_draws = display_frames;
+        o.late_releases = late;
+        o.live = live;
+        o.factor = drawn;
+        FrameXr::Optimize::NoteSecond(o, FrameXr::GameTitleId(), g_steps.load(), g_most.load());
+    }
+    if (g_seed_in > 0 && --g_seed_in == 0) {
+        DR::Install(); // from the level Optimize gave the game
+    }
     DR::NoteSecond(s);
     Mirror();
     if (g_on.load(std::memory_order_relaxed) && live) {

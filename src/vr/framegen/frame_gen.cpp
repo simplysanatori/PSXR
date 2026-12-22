@@ -21,6 +21,7 @@
 #include <thread>
 #include <vector>
 
+#include "vr/dynamic_res.h"
 #include "vr/framegen/dll_files.h"
 #include "vr/framegen/frame_gen_place.h"
 #include "vr/framegen/lsfg/lsfg.h"
@@ -616,6 +617,7 @@ struct FrameGen::Impl {
             return;
         }
         ms_shared += static_cast<double>(ts[1] - ts[0]) * timestamp_period * 1e-6;
+        DynamicRes::NotePicturePassGpu(static_cast<double>(ts[2] - ts[0]) * timestamp_period * 1e-6);
         timed_frames++;
         if (timed_gens > 0) {
             ms_gen += static_cast<double>(ts[2] - ts[1]) * timestamp_period * 1e-6 / timed_gens;

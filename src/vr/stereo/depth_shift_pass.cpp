@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "vr/dynamic_res.h"
 #include "vr/log.h"
 #include "vr/stereo/depth_shift_spv.h"
 
@@ -33,7 +34,9 @@ namespace DS = DepthShift;
     X(vkDestroyFence) X(vkWaitForFences) X(vkResetFences) X(vkQueueSubmit)                         \
     X(vkCmdPipelineBarrier) X(vkCmdBeginRenderPass) X(vkCmdEndRenderPass) X(vkCmdBindPipeline)     \
     X(vkCmdBindDescriptorSets) X(vkCmdPushConstants) X(vkCmdSetViewport) X(vkCmdSetScissor)        \
-    X(vkCmdDraw)
+    X(vkCmdDraw)                                                                                   \
+    X(vkCreateQueryPool) X(vkDestroyQueryPool) X(vkGetQueryPoolResults) X(vkCmdResetQueryPool)     \
+    X(vkCmdWriteTimestamp)
 
 struct DepthShiftPass::Fns {
 #define PSXR_VR_DECLARE(name) PFN_##name name = nullptr;
@@ -182,6 +185,25 @@ bool DepthShiftPass::Init(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, V
         return false;
     }
     gmp(gpu, &memory_properties);
+    const auto get_props = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
+        gipa(instance, "vkGetPhysicalDeviceProperties"));
+    const auto get_queues = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(
+        gipa(instance, "vkGetPhysicalDeviceQueueFamilyProperties"));
+    if (get_props && get_queues) {
+        VkPhysicalDeviceProperties props{};
+        get_props(gpu, &props);
+        uint32_t n = 0;
+        get_queues(gpu, &n, nullptr);
+        std::vector<VkQueueFamilyProperties> families(n);
+        get_queues(gpu, &n, families.data());
+        VkQueryPoolCreateInfo q{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        q.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        q.queryCount = 2;
+        if (queue_family < n && families[queue_family].timestampValidBits > 0 &&
+            vk->vkCreateQueryPool(device, &q, nullptr, &timestamps) == VK_SUCCESS) {
+            timestamp_period = props.limits.timestampPeriod;
+        }
+    }
 
     VkSamplerCreateInfo sci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
@@ -275,6 +297,9 @@ void DepthShiftPass::Shutdown() {
         }
         render_passes.clear();
         vk->vkDestroyFence(device, fence, nullptr);
+        vk->vkDestroyQueryPool(device, timestamps, nullptr);
+        timestamps = VK_NULL_HANDLE;
+        timestamp_period = 0.0f;
         vk->vkDestroyCommandPool(device, command_pool, nullptr);
         vk->vkDestroyShaderModule(device, vert, nullptr);
         vk->vkDestroyShaderModule(device, map_frag, nullptr);
@@ -520,6 +545,13 @@ void DepthShiftPass::Idle() {
     if (in_flight) {
         vk->vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
         in_flight = false;
+        uint64_t ts[2] = {};
+        if (timestamp_period > 0.0f &&
+            vk->vkGetQueryPoolResults(device, timestamps, 0, 2, sizeof(ts), ts, sizeof(uint64_t),
+                                      VK_QUERY_RESULT_64_BIT) == VK_SUCCESS &&
+            ts[1] >= ts[0]) {
+            DynamicRes::NotePicturePassGpu(static_cast<double>(ts[1] - ts[0]) * timestamp_period * 1e-6);
+        }
     }
     for (VkImageView v : frame_views) {
         vk->vkDestroyImageView(device, v, nullptr);
@@ -600,6 +632,10 @@ bool DepthShiftPass::Make(const CoreFrame& frame, const ZBufferSettings& s, floa
     VkCommandBufferBeginInfo cbbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     cbbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vk->vkBeginCommandBuffer(cmd, &cbbi);
+    if (timestamp_period > 0.0f) {
+        vk->vkCmdResetQueryPool(cmd, timestamps, 0, 2);
+        vk->vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, timestamps, 0);
+    }
 
     // The core's images: its writes (any stage) before our reads, moved to a readable layout and
     // back after the passes where they aren't readable in place.
@@ -682,6 +718,9 @@ bool DepthShiftPass::Make(const CoreFrame& frame, const ZBufferSettings& s, floa
         vk->vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                                  VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr,
                                  n_after, after);
+    }
+    if (timestamp_period > 0.0f) {
+        vk->vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, timestamps, 1);
     }
     vk->vkEndCommandBuffer(cmd);
 

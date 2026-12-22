@@ -1697,6 +1697,7 @@ void Runtime::LogSummary(double seconds) {
     }
     const int64_t p = period_ns.load();
     const uint32_t frames = s_frames.exchange(0);
+    const uint32_t timeouts = s_timeouts.exchange(0), unfinished = s_unfinished.exchange(0);
     // PSXR next-rows: the Stats tab's Display, the frames the runtime gave last second.
     display_hz.store(seconds > 0.0 ? frames / seconds : -1.0);
     VR_LOG_INFO("xr: %.1fs %s at %.0f Hz: %u frames (%u with the screen, %u layers), %u drawn, "
@@ -1704,8 +1705,8 @@ void Runtime::LogSummary(double seconds) {
                 "queue lock max wait %.2f ms (XR thread)",
                 seconds, StateName(state.load()), p > 0 ? 1e9 / p : 0.0, frames,
                 s_shown.exchange(0), s_layers.exchange(0), s_draws.exchange(0),
-                s_releases.exchange(0), s_timeouts.exchange(0), s_dropped.exchange(0),
-                s_unfinished.exchange(0), w, h, stereo ? (layered ? "stereo, an eye a layer" : "stereo") : "mono",
+                s_releases.exchange(0), timeouts, s_dropped.exchange(0),
+                unfinished, w, h, stereo ? (layered ? "stereo, an eye a layer" : "stereo") : "mono",
                 queue_lock.TakeMaxWaitUs() / 1000.0);
     VR_LOG_INFO("xr: XR thread %.1fs: %s", seconds, frame_times.TakeLine().c_str());
     if (const std::string line = pose_lead.TakeLine(p); !line.empty()) {
@@ -1716,7 +1717,8 @@ void Runtime::LogSummary(double seconds) {
         diorama->LogSecond(seconds); // PSXR diorama
     }
     // PSXR next-rows: Dynamic Resolution judges the second (Azahar's, from Runtime::LogSummary).
-    DynamicRes::NoteSecond(seconds, frames, p > 0 ? p / 1e6 : 0.0, screen_live.load());
+    DynamicRes::NoteSecond(seconds, frames, p > 0 ? p / 1e6 : 0.0, screen_live.load(),
+                           timeouts + unfinished);
     if (controllers) {
         controllers->LogSecond(seconds); // PSXR next-visuals
     }

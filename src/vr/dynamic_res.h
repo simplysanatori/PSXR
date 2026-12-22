@@ -28,11 +28,13 @@ void Stop();
 void SetGame(const std::string& key);
 
 /// The stereo screen, each frame: VR/dynamic_resolution, the console's Internal Resolution
-/// setting, the ceiling (the setting plus Immersive's steps) and the factor the core was told.
-void NoteFactor(bool on, int setting, int ceiling, int drawn);
+/// setting, the ceiling (the setting plus Immersive's steps) and the factor the core was told; the
+/// steps Immersive adds now and the console's highest setting (Optimize's plan).
+void NoteFactor(bool on, int setting, int ceiling, int drawn, int steps, int most);
 
 /// Whether the game's GPU work is timed now: Dynamic Resolution or Show Stats on (PSXR next-scale:
-/// Azahar's vk_gpu_busy.cpp runs its timer while vr_show_stats is on too). Any thread.
+/// Azahar's vk_gpu_busy.cpp runs its timer while vr_show_stats is on too), or Optimize measuring.
+/// Any thread.
 bool Timing();
 /// PSXR next-scale: Show Stats (VR/show_stats), from the shell.
 void NoteStatsShown(bool on);
@@ -45,15 +47,26 @@ uint64_t GameFrames();
 
 /// A game picture's GPU time, ms (any thread).
 void NoteGameGpu(double ms);
-/// PSXR next-scale: an XR pass image's GPU time, ms (the controller pass, vis/controller_pass.cpp).
+/// PSXR next-scale: an XR pass image's GPU time, ms (the controller pass, vis/controller_pass.cpp;
+/// the Diorama's draw).
 void NotePassGpu(double ms);
+/// The GPU time, ms, of one of PSXR's own passes over a game picture (Z-Buffer 3D, Super
+/// Resolution, the Shader, Frame Generation): Optimize counts it with the game's.
+void NotePicturePassGpu(double ms);
 /// PSXR next-scale: Azahar's GPU stat (frame_xr/app.cpp, "GPU busy"): last second's timed GPU
 /// work a refresh, the game's and the XR pass's, over the display period, 0..100; -1 when nothing
 /// was timed (the Stats rows then read sysfs).
 float GpuBusyPct();
 
 /// The XR thread, once a second: its display frames and period, and whether a game's screen is
-/// live.
-void NoteSecond(double seconds, uint32_t display_frames, double period_ms, bool live);
+/// live; `late`: screen images the GPU or the runtime kept waiting (Optimize's late releases).
+void NoteSecond(double seconds, uint32_t display_frames, double period_ms, bool live, uint32_t late);
+
+/// Optimize applied (the shell, XR thread): the running game's remembered levels go, and `factor`
+/// above 0 is its level (no setting has it as its ceiling): the controller starts there once the
+/// new Internal Resolution is in.
+void SetGameLevel(int factor);
+/// Any thread: the newest text a shared file asked to show (Optimize's progress), once.
+bool TakeToast(std::string* text, bool* stays);
 
 } // namespace PSXR::VR::DynamicRes

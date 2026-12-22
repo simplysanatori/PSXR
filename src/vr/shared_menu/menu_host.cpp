@@ -373,6 +373,7 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     m.game_value = {};
     if (!playing) {
         m.locked[static_cast<std::size_t>(Id::Scope)] = Menu::Lock::NoGame;
+        m.locked[static_cast<std::size_t>(Id::OptimizePreset)] = Menu::Lock::NoGame; // nothing to measure
     }
     m.passthrough_ok = host.passthrough_ok;
     m.cpu_narrowed = host.cpu_narrowed; // PSXR next-picture: Use All CPU Cores shows

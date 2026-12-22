@@ -62,3 +62,11 @@ target_include_directories(mem_watch_test PRIVATE "${PSXR_ROOT}/src/vr/tests/cat
 	"${CMAKE_CURRENT_SOURCE_DIR}/host" "${PSXR_VR_SHARED}" "${PSXR_ROOT}/src")
 target_compile_features(mem_watch_test PRIVATE cxx_std_20)
 add_test(NAME mem_watch COMMAND mem_watch_test)
+
+# Azahar VR's Optimize test (src/vr_shared/tests), and PSXR's own: a console over 8x (patch 0070).
+add_executable(optimize_probe_test "${PSXR_VR_SHARED}/tests/frame_xr/optimize_probe.cpp"
+	tests/optimize_host_test.cpp "${PSXR_ROOT}/src/vr/tests/catch2/catch_main.cpp")
+target_include_directories(optimize_probe_test PRIVATE "${PSXR_ROOT}/src/vr/tests/catch2")
+# optimize_run.cpp's toasts and game id are the XR library's (dynamic_res.cpp)
+target_link_libraries(optimize_probe_test PRIVATE psxr_vr)
+add_test(NAME optimize_probe COMMAND optimize_probe_test)

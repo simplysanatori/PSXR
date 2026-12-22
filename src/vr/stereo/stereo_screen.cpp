@@ -471,7 +471,8 @@ void StereoScreen::Poll() {
         const int base = BaseScale();
         DynamicRes::NoteFactor(settings.GetBool(Keys::kDynamicResolution, Keys::kDynamicResolutionDefault),
                                base, ImmersiveResolution(base, immersive),
-                               static_cast<int>(g_drawn_scale.load(std::memory_order_relaxed)));
+                               static_cast<int>(g_drawn_scale.load(std::memory_order_relaxed)),
+                               ImmersiveResolution(4, immersive) - 4, InternalResolutionFor(console).max);
     }
     if (first_3d && !game.empty()) {
         const std::string key = UI::PerGameKey(Keys::kSeen3D, game);

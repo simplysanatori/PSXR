@@ -1,0 +1,43 @@
+diff -ru a/frame_xr/optimize_probe.cpp b/frame_xr/optimize_probe.cpp
+--- a/frame_xr/optimize_probe.cpp
++++ b/frame_xr/optimize_probe.cpp
+@@ -65,7 +65,7 @@
+     const bool troubled = p.repeat_share > kDownRepeatShare || p.late_per_s > kLatePerSecond;
+     const bool calm = p.repeat_share <= kUpRepeatShare && p.late_per_s <= kLatePerSecond;
+     if (p.measured) {
+-        const int top = std::clamp(calm ? p.from + 1 : p.from, 1, std::min(most, kMaxFactor));
++        const int top = std::clamp(calm ? p.from + 1 : p.from, 1, most);
+         const double budget = kLoadShare * p.period_ms;
+         p.factor = 1;
+         for (int f = top; f >= 1; --f) {
+@@ -79,7 +79,7 @@
+         }
+         p.load_ms = GpuAt(p.gpu_ms, p.from, p.factor) + p.pass_ms;
+     } else {
+-        p.factor = std::clamp(troubled ? p.from - 1 : p.from, 1, std::min(most, kMaxFactor));
++        p.factor = std::clamp(troubled ? p.from - 1 : p.from, 1, most);
+     }
+     p.setting = SettingFor(p.factor, steps);
+     p.seed = CeilingOf(p.setting, steps) != p.factor;
+diff -ru a/frame_xr/optimize_probe.h b/frame_xr/optimize_probe.h
+--- a/frame_xr/optimize_probe.h
++++ b/frame_xr/optimize_probe.h
+@@ -80,6 +80,9 @@
+ /// The lowest Internal Resolution whose ceiling is `factor` (the most room for Dynamic
+ /// Resolution under it); else the highest under it, at least 1.
+ constexpr int SettingFor(int factor, int steps, int max = kMaxFactor) {
++    if (factor > max) {
++        return factor; // a host whose Internal Resolution goes higher: no steps are added there
++    }
+     for (int s = 1; s <= max; ++s) {
+         if (CeilingOf(s, steps, max) == factor) {
+             return s;
+@@ -111,7 +114,7 @@
+ 
+ /// `seconds`: the judged ones, oldest first (at least one); `steps`: the immersive modes' extra
+ /// steps now; `most`: the highest factor worth drawing (the top screen's image is not made smaller
+-/// up to it: XrLayerLimit::MostTopScale).
++/// up to it: XrLayerLimit::MostTopScale; a host's own maximum, which can be over kMaxFactor).
+ Plan Decide(const std::vector<Sample>& seconds, int steps, int most = kMaxFactor);
+ 
+ /// The seconds it takes.
