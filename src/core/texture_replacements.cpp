@@ -4,6 +4,7 @@
 #include "texture_replacements.h"
 #include "gpu_types.h"
 #include "host.h"
+#include "psxr_texture_parts.h"
 #include "settings.h"
 
 #include "common/bitutils.h"
@@ -264,6 +265,17 @@ void TextureReplacements::FindTextures(const std::string& dir)
 {
   FileSystem::FindResultsArray files;
   FileSystem::FindFiles(dir.c_str(), "*", FILESYSTEM_FIND_FILES | FILESYSTEM_FIND_RECURSIVE, &files);
+
+  // PSXR: the first file of a hash wins (below), so in one order on every drive, then the pack's parts as the VR
+  // menu's Customize page left them (no list: every file).
+  std::sort(files.begin(), files.end(), [](const FILESYSTEM_FIND_DATA& a, const FILESYSTEM_FIND_DATA& b) {
+    return PsxrTextureParts::InWindowsOrder(a.FileName, b.FileName);
+  });
+  const size_t files_found = files.size();
+  const PsxrTextureParts::List parts = PsxrTextureParts::List::Read(dir);
+  parts.Apply(dir, files, [](const FILESYSTEM_FIND_DATA& fd) { return std::string_view(fd.FileName); });
+  if (!parts.Empty())
+    INFO_LOG("Replacement textures: the pack's parts: {} of {} files", files.size(), files_found);
 
   for (FILESYSTEM_FIND_DATA& fd : files)
   {
