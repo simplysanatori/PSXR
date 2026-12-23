@@ -175,6 +175,10 @@ QWidget* SpatialNext(QWidget* window, QWidget* focus, NavAction action) {
             inner = p;
         }
     }
+    // PSXR online: Down from a page's tabs goes into the page, never to a list beside it that is nearer.
+    if (qobject_cast<const QTabBar*>(focus) && action == NavAction::Down) {
+        inner = focus->parentWidget();
+    }
     QWidget* best = nullptr;
     long long best_score = 0;
     for (QWidget* w : window->findChildren<QWidget*>()) {
