@@ -20,6 +20,7 @@
 #include "video_core/vr_dynamic_resolution.h"
 #include "vr/dynamic_resolution_link.h"
 #include "vr/log.h"
+#include "vr/platform.h"
 #include "vr/test_gpu.h"
 
 namespace {
@@ -40,6 +41,8 @@ std::atomic<float> g_busy_pct{-1.0f};             // Azahar's GPU stat, last sec
 std::atomic<uint64_t> g_picture_pass_us_sum{0};   // PSXR's passes over the game's pictures
 std::atomic<int> g_steps{0}, g_most{1};           // Optimize's: Immersive's steps, the console's maximum
 double g_since_start = 0.0; // XR thread
+std::atomic<bool> g_started{false};       // between Start and Stop
+std::atomic<bool> g_played{false};        // the game has had a second of its own
 int g_seed_in = 0;          // XR thread: seconds until the controller starts at Optimize's level
 
 std::mutex g_toast_mutex;
@@ -111,16 +114,32 @@ void Start(const std::string& user_dir) {
         DR::SetLevelStore(std::move(none));
     }
     Settings::values.vr_dynamic_resolution.SetValue(g_on.load());
+    // Azahar's rules for standalone headsets: a second far over the budget halves the factor.
+    DR::SetFastSteps(Platform::Standalone());
     DR::Install();
+    g_started = true;
     Mirror();
 }
 
 void Stop() {
     FrameXr::Optimize::Cancel();
     g_seed_in = 0;
+    g_started = false;
     DR::Uninstall();
     Mirror();
 }
+
+namespace {
+// From the level remembered for the game, once the factor is known (Azahar's own start); from the
+// factor itself without one.
+void StartAgain() {
+    if (g_started) {
+        DR::Install();
+    } else {
+        DR::Reset();
+    }
+}
+} // namespace
 
 void SetGame(const std::string& key) {
     {
@@ -130,20 +149,27 @@ void SetGame(const std::string& key) {
         }
         g_game = key;
     }
-    DR::Reset(); // Azahar's SetGameRunning: each game starts from the factor, nothing learnt
+    g_played = false;
+    StartAgain(); // each game from its own level, nothing learnt of the one before
     Mirror();
 }
 
 void NoteFactor(bool on, int setting, int ceiling, int drawn, int steps, int most) {
     g_steps.store(steps, std::memory_order_relaxed);
     g_most.store(std::max(1, most), std::memory_order_relaxed);
-    // A new ceiling or floor (Immersive on or off, another Internal Resolution): Azahar's Reset,
-    // as its menu does for a new Internal Resolution: from the factor itself, nothing learnt of
-    // the seconds before (they were judged against another ceiling).
+    // Another Internal Resolution: Azahar's Reset, as its menu does: from the factor itself,
+    // nothing learnt of the seconds before. Only its ceiling (Immersive on or off), or a game that
+    // is only starting (its own setting, its switches coming in one by one): a start, from the
+    // level remembered for it. That was a Reset too, and on the Frame Dragon Quest VIII lost its
+    // level to it at each start.
     const int was_setting = g_setting.exchange(setting, std::memory_order_relaxed);
     const int was_ceiling = g_ceiling.exchange(ceiling, std::memory_order_relaxed);
     if ((was_setting != setting || was_ceiling != ceiling) && was_ceiling != 0) {
-        DR::Reset();
+        if (was_setting != setting && g_played) {
+            DR::Reset();
+        } else {
+            StartAgain();
+        }
         Mirror();
     }
     g_on.store(on, std::memory_order_relaxed);
@@ -280,6 +306,8 @@ void NoteSecond(double seconds, uint32_t display_frames, double period_ms, bool 
     }
     s.live = live;
     s.factor = drawn;
+    s.late_releases = late;
+    g_played = g_played || (live && s.emu_frames > 0);
     {
         // Optimize's second (Azahar's app.cpp): the figures above, the test load in them. A game
         // frame's cost is the core's and PSXR's own passes over its picture.

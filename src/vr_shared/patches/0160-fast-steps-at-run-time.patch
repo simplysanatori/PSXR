@@ -1,0 +1,36 @@
+diff -ru a/frame_xr/dynamic_resolution.cpp b/frame_xr/dynamic_resolution.cpp
+--- a/frame_xr/dynamic_resolution.cpp
++++ b/frame_xr/dynamic_resolution.cpp
+@@ -890,6 +890,19 @@
+     g_pending_why = "VR started in a game";
+ }
+ 
++void SetFastSteps(bool on) {
++    std::scoped_lock lock{g_mutex};
++    static bool now = kFastSteps;
++    if (on == now) {
++        return;
++    }
++    now = on;
++    g_controller = Controller{on};
++    g_saved = Controller{on};
++    g_have_saved = false;
++    Publish(0);
++}
++
+ void Uninstall() {
+     std::scoped_lock lock{g_mutex};
+     ResetLocked("VR stopped");
+diff -ru a/frame_xr/dynamic_resolution.h b/frame_xr/dynamic_resolution.h
+--- a/frame_xr/dynamic_resolution.h
++++ b/frame_xr/dynamic_resolution.h
+@@ -664,6 +664,9 @@
+ /// Frame loop side: the controller for the running session, fed by Runtime::LogSummary.
+ void Install();
+ void Uninstall();
++/// A host whose one build runs on standalone headsets and on others: whether FastRules judge too
++/// (kFastSteps unless it says so). Another answer starts the controller afresh; before Install.
++void SetFastSteps(bool on);
+ /// XR thread, once a second: judges it when the setting is on (else nothing is taken off).
+ void NoteSecond(const Second& s);
+ /// The steps taken off now.

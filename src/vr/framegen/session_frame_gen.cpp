@@ -234,6 +234,9 @@ void Runtime::FollowRefreshRate(uint32_t mode) {
         return;
     }
     const XrResult r = xr.xrRequestDisplayRefreshRateFB(session, want);
+    if (XR_SUCCEEDED(r)) {
+        display_period.Reset(want);
+    }
     VR_LOG_INFO("lsfg: refresh rate %.0f Hz for Frame Generation: %s", want, ResultName(r));
 }
 

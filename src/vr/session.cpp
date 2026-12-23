@@ -568,6 +568,9 @@ void Runtime::FollowRefreshRate(bool game_live, bool bfi_on, double dt_sec) {
     int want = RefreshRate::Wanted(offered, setting);
     const auto ask = [&](float hz, const char* why) {
         const XrResult r = xr.xrRequestDisplayRefreshRateFB(session, hz);
+        if (XR_SUCCEEDED(r)) {
+            display_period.Reset(hz);
+        }
         VR_LOG_INFO("xr: Refresh Rate: asked for %.0f Hz (%s): %s", hz, why, ResultName(r));
     };
     if (want == RefreshRate::kOffSetting) {
@@ -615,6 +618,7 @@ void Runtime::OnState(XrSessionState new_state) {
         XrSessionBeginInfo bi{XR_TYPE_SESSION_BEGIN_INFO};
         bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
         const XrResult r = xr.xrBeginSession(session, &bi);
+        display_period.Reset();
         if (XR_FAILED(r)) {
             VR_LOG_ERROR("xr: xrBeginSession: %s", ResultName(r));
         } else {
@@ -688,6 +692,13 @@ bool Runtime::PollEvents() {
         case XR_TYPE_EVENT_DATA_EVENTS_LOST:
             VR_LOG_WARNING("xr: events lost");
             break;
+        case XR_TYPE_EVENT_DATA_DISPLAY_REFRESH_RATE_CHANGED_FB: {
+            const auto& e = reinterpret_cast<const XrEventDataDisplayRefreshRateChangedFB&>(event);
+            VR_LOG_INFO("xr: the display went from %.1f to %.1f Hz", e.fromDisplayRefreshRate,
+                        e.toDisplayRefreshRate);
+            display_period.Reset(e.toDisplayRefreshRate);
+            break;
+        }
         case XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED:
             profile = actions.CurrentProfile();
             VR_LOG_INFO("xr: controllers: %s", profile.empty() ? "none" : profile.c_str());
@@ -1043,7 +1054,9 @@ void Runtime::FrameLoop() {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             continue;
         }
-        period_ns = fs.predictedDisplayPeriod;
+        paced_period_ns = fs.predictedDisplayPeriod;
+        const int64_t own_period = display_period.Note(fs.predictedDisplayPeriod);
+        period_ns = own_period;
         const auto work_start = Clock::now(); // XrFrameTimes
         XrFrameBeginInfo fbi{XR_TYPE_FRAME_BEGIN_INFO};
         r = queue_lock.With([&] { return xr.xrBeginFrame(session, &fbi); });
@@ -1073,7 +1086,7 @@ void Runtime::FrameLoop() {
                             .count();
             in.frame = xr_frame;
             in.passthrough_ok = PassthroughSupported(); // PSXR android; next-picture: alpha blend
-            in.display_period_ns = fs.predictedDisplayPeriod; // PSXR display
+            in.display_period_ns = own_period; // PSXR display
             in.screen = screen_shown;
             // PSXR next-rows: Screen Curve's lock (a cylinder layer).
             in.can_curve = HasExtension(XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
@@ -1144,8 +1157,10 @@ void Runtime::FrameLoop() {
                 eyes_shown[0] = located[0];
                 eyes_shown[1] = located[1];
             }
-            const int64_t lead = pose_lead.LeadRefreshes(fs.predictedDisplayPeriod);
-            const XrTime target = fs.predictedDisplayTime + lead * fs.predictedDisplayPeriod;
+            // In the display's own refreshes: with the runtime's stretched ones the most it looks
+            // ahead (kMaxLead) was a third of a second.
+            const int64_t lead = pose_lead.LeadRefreshes(own_period);
+            const XrTime target = fs.predictedDisplayTime + lead * own_period;
             XrView ahead[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
             const bool ahead_ok = located_ok && lead > 0 && locate(target, ahead);
             const XrView* for_core = ahead_ok ? ahead : located;
@@ -1322,8 +1337,7 @@ void Runtime::FrameLoop() {
                     // host3d: a picture drawn for the head's pose: a projection layer with the
                     // eyes it was drawn for (each eye's half of the chain), not the screen.
                     MakeProjection(*c);
-                    pose_lead.NoteShown(c->view, fs.predictedDisplayTime,
-                                        fs.predictedDisplayPeriod);
+                    pose_lead.NoteShown(c->view, fs.predictedDisplayTime, own_period);
                 }
                 // PSXR next-picture: Black Frame Insertion, as Azahar VR's app.cpp does it for the
                 // Off and Wide modes' screen (motion_clarity.h): each game picture on the first
@@ -1693,7 +1707,7 @@ void Runtime::FrameLoop() {
                 ? 0
                 : std::chrono::duration_cast<std::chrono::nanoseconds>(wait_call - last_work_end)
                       .count(),
-            fs.predictedDisplayTime, fs.predictedDisplayPeriod);
+            fs.predictedDisplayTime, own_period);
         last_work_end = work_end;
     }
     VR_LOG_INFO("xr: session: %s", pose_lead.TotalLine().c_str()); // imm-polish
@@ -1722,6 +1736,9 @@ void Runtime::LogSummary(double seconds) {
                 s_releases.exchange(0), timeouts, s_dropped.exchange(0),
                 unfinished, w, h, stereo ? (layered ? "stereo, an eye a layer" : "stereo") : "mono",
                 queue_lock.TakeMaxWaitUs() / 1000.0);
+    if (const int64_t paced = paced_period_ns.load(); p > 0 && paced > p + p / 20) {
+        VR_LOG_INFO("xr: frames are missed: the runtime paces them at %.0f Hz now", 1e9 / static_cast<double>(paced));
+    }
     VR_LOG_INFO("xr: XR thread %.1fs: %s", seconds, frame_times.TakeLine().c_str());
     {
         const double longest = on_view.TakeMaxMs();

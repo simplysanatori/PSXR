@@ -664,6 +664,9 @@ void SetGameLevel(int factor);
 /// Frame loop side: the controller for the running session, fed by Runtime::LogSummary.
 void Install();
 void Uninstall();
+/// A host whose one build runs on standalone headsets and on others: whether FastRules judge too
+/// (kFastSteps unless it says so). Another answer starts the controller afresh; before Install.
+void SetFastSteps(bool on);
 /// XR thread, once a second: judges it when the setting is on (else nothing is taken off).
 void NoteSecond(const Second& s);
 /// The steps taken off now.

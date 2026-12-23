@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <cstdlib>
 #include <string>
 
 #ifdef _WIN32
@@ -71,6 +72,16 @@ inline bool IsSteamFrameRuntime(const std::string& runtime_name, const std::stri
     }
     return runtime_name.find("SteamVR") != std::string::npos &&
            system_name.find("Frame") != std::string::npos;
+}
+
+/// PSXR: a build for headsets that run the game themselves, whose GPU has little to spare (the
+/// Steam Frame, Android). PSXR_STANDALONE=1 or 0 says otherwise: the desktop's tests of it.
+inline bool Standalone() {
+    static const bool on = [] {
+        const char* e = std::getenv("PSXR_STANDALONE");
+        return e && (e[0] == '0' || e[0] == '1') ? e[0] == '1' : kAndroid || kMaySteamFrame;
+    }();
+    return on;
 }
 
 /// PSXR: SteamVR's vrcmd on the Frame and on PC Linux (for dock and overlay jobs, later lanes).

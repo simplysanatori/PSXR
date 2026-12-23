@@ -26,6 +26,7 @@
 
 #include "frame_xr/motion_clarity.h" // PSXR next-picture: Black Frame Insertion (vr_shared)
 #include "vr/core_frame.h"
+#include "vr/display_period.h"
 #include "vr/eye_size.h"
 #include "vr/refresh_rate.h"
 #include "vr/settings_keys.h"
@@ -381,7 +382,9 @@ private:
     // Per second (the summary line).
     std::atomic<uint32_t> s_frames{0}, s_shown{0}, s_layers{0}, s_releases{0}, s_draws{0},
         s_timeouts{0}, s_dropped{0}, s_unfinished{0};
-    std::atomic<int64_t> period_ns{0};
+    std::atomic<int64_t> period_ns{0};       ///< the display's own (display_period.h)
+    std::atomic<int64_t> paced_period_ns{0}; ///< the runtime's, longer while frames are missed
+    DisplayPeriod display_period;            ///< the XR thread's
     OnView on_view; ///< the XR thread's
     std::atomic<double> core_fps{0.0};
 };

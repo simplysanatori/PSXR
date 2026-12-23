@@ -890,6 +890,19 @@ void Install() {
     g_pending_why = "VR started in a game";
 }
 
+void SetFastSteps(bool on) {
+    std::scoped_lock lock{g_mutex};
+    static bool now = kFastSteps;
+    if (on == now) {
+        return;
+    }
+    now = on;
+    g_controller = Controller{on};
+    g_saved = Controller{on};
+    g_have_saved = false;
+    Publish(0);
+}
+
 void Uninstall() {
     std::scoped_lock lock{g_mutex};
     ResetLocked("VR stopped");

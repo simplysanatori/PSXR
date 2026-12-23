@@ -161,3 +161,10 @@ changes for Azahar VR.
 Aspect Ratio's choices are the 3DS's shape and the ones its games' mods use. `HostRules::screen_shapes`
 gives a host's own; PSXR's are Automatic, Standard (4:3) and Widescreen (16:9). Without it nothing
 changes for Azahar VR.
+
+## 0160-fast-steps-at-run-time.patch (frame_xr/dynamic_resolution.h/.cpp)
+
+FastRules (the steps for standalone headsets) were on by the build alone (`AZAHARVR_QUEST`). PSXR's
+one Linux build runs on the Steam Frame and on PCs, and the Frame needs them: a picture there took
+four times its time for 14 seconds. `SetFastSteps` lets the host say it (src/vr/dynamic_res.cpp).
+Without the call `kFastSteps` decides as before, so nothing changes for Azahar VR.
