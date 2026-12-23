@@ -449,6 +449,7 @@ bool LayerIntake::Submit(const CoreLayers& in, const LayerShaderParams& look) {
     push.scale[0] = shrink;
     push.scale[1] = scale;
     push.scale[2] = DetailWord(s);
+    push.scale[3] = in.width | in.height << 16; // the core's image can be larger
 
     VkCommandBuffer cmd = s.cmd;
     vk->vkResetCommandBuffer(cmd, 0);

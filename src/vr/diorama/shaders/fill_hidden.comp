@@ -34,8 +34,13 @@ layout(push_constant) uniform PC {
     vec4 depth[2];   // each layer's depth_norm, Azahar's way (0 at the screen, 1 farthest)
     uvec4 info;      // x: count, y: layers to fill (bits 0-7), of them sprites (8-15), z: bit 0 encode, bit 1 fill on, w: reach
     uvec4 mask_info; // x: mask width, y: mask height, z: step, w: words per mask layer
-    uvec4 scale;     // x: picture pixels per array pixel, y: array pixels per block, z: the count's word, w: unused
+    uvec4 scale;     // x: picture pixels per array pixel, y: array pixels per block, z: the count's word, w: the picture's width | height << 16
 } pc;
+
+// The picture's own size: the core's image can be larger, with an older picture's rest beside it.
+ivec2 Picture() {
+    return min(ivec2(pc.scale.w & 0xFFFFu, pc.scale.w >> 16), textureSize(src, 0).xy);
+}
 
 float DepthOf(uint i) {
     return pc.depth[i >> 2][i & 3u];
@@ -87,7 +92,7 @@ bool Differ(vec4 a, vec4 b) {
 }
 
 void main() {
-    const ivec2 size = textureSize(src, 0).xy / int(pc.scale.x);
+    const ivec2 size = Picture() / int(pc.scale.x);
     const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     const uint i = gl_GlobalInvocationID.z;
     if (p.x >= size.x || p.y >= size.y || i >= pc.info.x) {
@@ -98,7 +103,7 @@ void main() {
     const int block = cell * int(pc.scale.x); // the picture's
     if (block > 1 && p.x % cell == 0 && p.y % cell == 0) {
         const ivec2 o = p * int(pc.scale.x);
-        const ivec2 e = min(o + block - 1, textureSize(src, 0).xy - 1);
+        const ivec2 e = min(o + block - 1, Picture() - 1);
         const vec4 first = texelFetch(src, ivec3(o, int(i)), 0);
         if (Differ(first, texelFetch(src, ivec3(e.x, o.y, int(i)), 0)) ||
             Differ(first, texelFetch(src, ivec3(o.x, e.y, int(i)), 0)) ||

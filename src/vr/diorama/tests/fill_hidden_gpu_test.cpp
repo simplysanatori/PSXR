@@ -12,6 +12,7 @@
 // The loader's own functions here (vr/xr_includes.h asks for none): first.
 #include <vulkan/vulkan.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <random>
@@ -373,10 +374,12 @@ int main() {
     struct Case {
         uint32_t w, h, factor;
         bool detail;
+        uint32_t spare = 0; ///< the core's image is this much larger, with an older picture's rest there
     };
-    for (const auto& [art_w, art_h, factor, detail] :
+    for (const auto& [art_w, art_h, factor, detail, spare] :
          {Case{97, 13, 1, false}, Case{320, 240, 1, false}, Case{640, 31, 1, false},
-          Case{320, 224, 4, false}, Case{320, 240, 3, false}, Case{320, 224, 4, true}}) {
+          Case{320, 224, 4, false}, Case{320, 240, 3, false},
+          Case{256, 224, 1, false, 64}, Case{250, 220, 2, false, 6}, Case{320, 224, 4, true}}) {
         const Stack art = MakeStack(rng, art_w, art_h);
         const uint32_t w = art_w * factor, h = art_h * factor;
         Stack st = art; // as the core draws it: each of the art's pixels a block
@@ -398,7 +401,7 @@ int main() {
         VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         ici.imageType = VK_IMAGE_TYPE_2D;
         ici.format = VK_FORMAT_R8G8B8A8_SRGB;
-        ici.extent = {w, h, 1};
+        ici.extent = {w + spare, h + spare, 1};
         ici.mipLevels = 1;
         ici.arrayLayers = st.count;
         ici.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -413,11 +416,17 @@ int main() {
         VkDeviceMemory mem = VK_NULL_HANDLE;
         vkAllocateMemory(d.device, &mai, nullptr, &mem);
         vkBindImageMemory(d.device, src, mem, 0);
-        const VkDeviceSize plane = VkDeviceSize{w} * h * 4;
+        const uint32_t full_w = w + spare, full_h = h + spare;
+        const VkDeviceSize plane = VkDeviceSize{full_w} * full_h * 4;
         {
             Buffer up(d, plane * st.count);
             for (uint32_t i = 0; i < st.count; i++) {
-                std::memcpy(static_cast<uint8_t*>(up.mapped) + plane * i, st.layers[i].data(), plane);
+                auto* to = reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(up.mapped) + plane * i);
+                std::fill_n(to, plane / 4, 0xFF0000FFu); // opaque red past the picture
+                for (uint32_t y = 0; y < h; y++) {
+                    std::memcpy(to + std::size_t{y} * full_w, st.layers[i].data() + std::size_t{y} * w,
+                                std::size_t{w} * 4);
+                }
             }
             Run(d, [&](VkCommandBuffer cmd) {
                 VkImageMemoryBarrier b = Barrier(src, st.count, VK_IMAGE_LAYOUT_UNDEFINED,
@@ -427,7 +436,7 @@ int main() {
                                      1, &b);
                 VkBufferImageCopy c{};
                 c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, st.count};
-                c.imageExtent = {w, h, 1};
+                c.imageExtent = {full_w, full_h, 1};
                 vkCmdCopyBufferToImage(cmd, up.buffer, src, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1,
                                        &c);
                 b = Barrier(src, st.count, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
