@@ -74,7 +74,10 @@ StereoScreen::StereoScreen(SettingsStore& settings_, std::string game_, std::str
       prefix(PrefixOf(console)) {
     settings.SetDefault(Keys::kGeometry3D, Keys::kGeometry3DDefault);
     MigrateOldSwitch();
-    seen_3d = !game.empty() && settings.GetBool(UI::PerGameKey(Keys::kSeen3D, game), false);
+    if (!game.empty()) {
+        settings.Erase(UI::PerGameKey(Keys::kSeen3DOld, game));
+        seen_3d = known_3d = settings.GetBool(UI::PerGameKey(Keys::kSeen3D, game), false);
+    }
     // The menu writes the global value or the game's own one: either can change what the game uses.
     auto changed = [this](const std::string&, const SettingValue&) { Apply(); };
     for (const char* key : kWatched) {
@@ -319,6 +322,7 @@ void StereoScreen::Attach(CoreAccess access) {
         core = std::move(access);
         sent.clear();
         last_read_back.clear();
+        last_has_3d.clear();
         last_max_shift = -1.0f;
     }
     if (core.set) {
@@ -441,10 +445,19 @@ void StereoScreen::Poll() {
         std::string rb;
         if (core.read_back) {
             const std::string has_3d = core.read_back(prefix + "_has_3d");
-            if (has_3d == "true" && !seen_3d) {
-                seen_3d = true;
+            const auto now = std::chrono::steady_clock::now();
+            if (has_3d == "true" && last_has_3d != "true") {
+                has_3d_since = now;
+            }
+            last_has_3d = has_3d;
+            // The PS1 core goes by the picture (picture_3d.h) and takes it back after a 2D game's scene
+            // in 3D: kept for the next time only once it has said so for a while.
+            const bool ps1 = console == "PS1";
+            if (has_3d == "true" && !known_3d && (!ps1 || now - has_3d_since >= known_after)) {
+                known_3d = true;
                 first_3d = true;
             }
+            seen_3d = known_3d || (has_3d == "true") || (seen_3d && !ps1);
             rb = has_3d + "/" + core.read_back(prefix + "_immersive_ok") + "/" +
                  core.read_back(prefix + "_immersive_3d");
         }
