@@ -1429,8 +1429,9 @@ private:
             if ((p.id == id || (!other.empty() && p.id == other)) && place) {
                 Tex::Pack gone = p;
 #ifdef PSXR_OPTIMIZE_PACKS
-                // Off the game's list first, the others stay on.
-                if (p.active && p.managed) {
+                // Off the game's list first, the others stay on. (DeletePack refuses a link out of the library.)
+                std::error_code lec;
+                if (p.active && p.managed && !fs::is_symlink(p.path, lec)) {
                     gone.active = !SetPackOn(*place, p, false).ok;
                 }
 #endif
