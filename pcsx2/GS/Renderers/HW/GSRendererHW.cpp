@@ -14192,6 +14192,8 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 				float convergence = ui_detect ? 1.0f : set_convergence * set_convergence * 50.0f;
 				float screen_depth = ui_detect ? ui_depth * 100.0f : GSConfig.StereoCloseDepthFix ? 1.0f :
 				                                                                                    0.0f;
+				if (!ui_detect && GSPsxrEyes::s_live_convergence_frame > 0.0f)
+					screen_depth -= GSPsxrEyes::s_live_nearer_frame * 2000.0f / convergence; // tfx.glsl's 5e-4
 				// The HUD: what ui_detect found above (not the sky), and anything flat put over the picture without
 				// a depth test. Not a fade or a backdrop over the whole screen, whose edges would come in, and not
 				// a clear or a piece still in its scratch target.
@@ -14364,6 +14366,7 @@ void GSRendererHW::LatchHeadMove(bool new_picture)
 	m_head_vsyncs = 0;
 	GSPsxrEyes::s_head_frame = GSPsxrEyes::s_head.load(std::memory_order_relaxed);
 	GSPsxrEyes::s_live_convergence_frame = GSPsxrEyes::s_live_convergence.load(std::memory_order_relaxed);
+	GSPsxrEyes::s_live_nearer_frame = GSPsxrEyes::s_live_nearer.load(std::memory_order_relaxed);
 	const auto scale = [](const std::atomic<int>& percent) { // 0 % is a hundredth, as Azahar's kZeroScale
 		return std::clamp(static_cast<float>(percent.load(std::memory_order_relaxed)) / 100.0f, 0.01f, 1.5f);
 	};

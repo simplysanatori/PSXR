@@ -90,7 +90,11 @@ struct Geometry {
     enum class Kind {
         None,   ///< no option that can change each frame
         Offset, ///< PS1, PSP: both pictures move sideways, 1.5 % of the width each at 100
-        Depth,  ///< PS2: the depth at the screen, halved at +100, doubled at -100
+        /// PS2: from the player's value up, the depth at the screen as its option has it, halved at
+        /// each +100. Below it the world moves nearer as it is, the farthest point to the screen at
+        /// 100 under: the option's own doubling blew the near things up (Dragon Quest VIII's hero
+        /// 14 % of the picture apart while the eyes were on a roof).
+        Depth,
     };
     Kind kind = Kind::None;
     float rest = 0.0f;       ///< the player's Convergence
@@ -116,7 +120,7 @@ inline constexpr float kThere = 0.0002f;
 
 /// The game's 2D: the cores don't move it with the convergence (HUD Depth places it), so chasing its
 /// shift would carry the 3D off to the end of the option. One whose shift stays the same while the
-/// convergence moves is 2D, and counts as nothing there until the shift is another.
+/// convergence moves is 2D, and is let go until the shift is another.
 class FlatThing {
 public:
     /// Each match found: at convergence `now`, `disparity` apart, looked at at (u, v).
@@ -145,6 +149,7 @@ struct Probe {
     bool depth = false; ///< Z-Buffer 3D's, else Geometry 3D's
     bool gazed = false; ///< taken where the eyes looked (else only `rest` is new)
     bool found = false; ///< there was something at the gaze
+    bool flat = false;  ///< the game's 2D (FlatThing): it lets go at once
     float value = 0.0f; ///< depth: the convergence depth there; else ZeroAt
     float rest = 0.0f;  ///< depth: the convergence depth of the picture's middle, 0 none
 };
@@ -170,7 +175,7 @@ private:
     Mode mode = Mode::None;
     bool following = false;
     float lost = kLostSeconds; ///< seconds since the eyes were last on the screen
-    int empty = 0;            ///< probes in a row with nothing there: it stays where it is
+    int empty = 0;            ///< probes in a row with nothing there
     int agreeing = 0;         ///< probes in a row that found `candidate`
     float candidate = 0.0f;
     bool have_target = false;

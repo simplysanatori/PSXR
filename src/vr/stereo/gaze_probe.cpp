@@ -491,7 +491,8 @@ bool GazeProbe::Take(EC::Probe* out) {
         out->value = std::abs(flight_disparity) <= EC::kThere
                          ? flight_convergence
                          : EC::ZeroAt(g, flight_convergence, flight_disparity);
-        out->found = !flat_thing.Check(g, flight_convergence, flight_disparity, flight_u, flight_v);
+        out->flat = flat_thing.Check(g, flight_convergence, flight_disparity, flight_u, flight_v);
+        out->found = !out->flat;
     }
     return true;
 }
@@ -524,7 +525,7 @@ float GazeProbe::Follow(const CoreFrame& frame, bool zbuffer) {
     }
     if (Trace() && taken) {
         VR_LOG_INFO("eye convergence: %s %s, there %.5f, rest %.5f, now %.5f%s", probe.depth ? "Z" : "G",
-                    probe.gazed ? (probe.found ? "found" : "nothing") : "no gaze", probe.value,
+                    probe.gazed ? (probe.found ? "found" : probe.flat ? "2D" : "nothing") : "no gaze", probe.value,
                     probe.depth ? probe.rest : geometry.rest,
                     probe.depth ? follower.DepthValue() : sent[0],
                     probe.depth || !probe.found

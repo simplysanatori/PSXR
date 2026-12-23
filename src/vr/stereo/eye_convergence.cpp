@@ -28,8 +28,6 @@ Geometry g_geometry;
 /// Near enough to the resting value to hand over without a step anyone sees.
 constexpr float kDepthRest = 0.01f;    // of the depth: 1 % of a shift, 0.2 pixels
 constexpr float kGeometryRest = 0.6f;  // of the option's 200 steps
-/// Step's smallest and largest answers for the PS2's option, as a factor of the depth.
-constexpr float kDepthFactor = 64.0f;
 
 } // namespace
 
@@ -86,19 +84,37 @@ std::optional<float> Live() {
     return std::isfinite(v) ? std::optional<float>{v} : std::nullopt;
 }
 
+namespace {
+
+/// Geometry::Kind::Depth's two parts at a convergence: apart = far_shift * (1 - n * factor - nearer),
+/// n the thing's nearness (tfx.glsl; PsxrVrHost.cpp set_live and GSRendererHW.cpp make them).
+struct DepthParts {
+    float factor, nearer;
+};
+DepthParts PartsAt(const Geometry& g, float convergence) {
+    return {std::exp2(-std::max(convergence, g.rest) / 50.0f),
+            std::max(g.rest - convergence, 0.0f) / 100.0f};
+}
+float Nearness(const Geometry& g, float now, float disparity) {
+    const DepthParts at = PartsAt(g, now);
+    return (1.0f - at.nearer - disparity / std::max(g.far_shift, 1e-4f)) / at.factor;
+}
+
+} // namespace
+
 float ZeroAt(const Geometry& g, float now, float disparity) {
     if (g.kind == Geometry::Kind::Depth) {
-        // tfx.glsl: the eyes are far_shift * (1 - nearness * K) apart, K the option's depth squared:
-        // 4^(-c / 100) of its middle value.
-        const float near_k = 1.0f - disparity / std::max(g.far_shift, 1e-4f);
-        return now + 100.0f * std::log2(std::clamp(near_k, 1.0f / kDepthFactor, kDepthFactor)) / 2.0f;
+        const float n = std::clamp(Nearness(g, now, disparity), 0.0f, 1.0e4f);
+        const float behind = 1.0f - n * PartsAt(g, g.rest).factor; // at rest: 1 the farthest point
+        return behind >= 0.0f ? g.rest - 100.0f * behind : 50.0f * std::log2(n);
     }
     return now - disparity / (2.0f * DepthShift::kMaxConvergencePerEye) * 100.0f;
 }
 
 float ApartAt(const Geometry& g, float now, float disparity, float then) {
     if (g.kind == Geometry::Kind::Depth) {
-        return g.far_shift * (1.0f - std::exp2((ZeroAt(g, now, disparity) - then) / 50.0f));
+        const DepthParts at = PartsAt(g, then);
+        return g.far_shift * (1.0f - Nearness(g, now, disparity) * at.factor - at.nearer);
     }
     return disparity + (then - now) / 100.0f * 2.0f * DepthShift::kMaxConvergencePerEye;
 }
@@ -211,19 +227,17 @@ void Follower::Step(Mode mode_now, bool on, bool gaze, float dt, int speed, cons
                     target = v;
                     have_target = true;
                 }
-            } else {
+            } else if (probe->flat || ++empty >= kEmptyProbes) {
+                empty = kEmptyProbes; // nothing there: back to rest
                 agreeing = 0;
-                if (++empty >= kEmptyProbes) {
-                    have_target = false; // nothing there: back to rest
-                }
+                have_target = false;
+            } else {
+                agreeing = std::max(agreeing - 1, 0); // stray matches between empty ones don't add up
             }
         }
     }
     const float k = EaseOver(speed, std::max(dt, 0.0f));
     if (mode == Mode::Depth) {
-        if (have_target && empty > 0) {
-            return; // nothing there this time: held
-        }
         if (have_target && target > 0.0f) {
             if (depth <= 0.0f) { // from where the shift map has it now
                 depth = depth_rest > 0.0f ? depth_rest : target;
@@ -237,9 +251,6 @@ void Follower::Step(Mode mode_now, bool on, bool gaze, float dt, int speed, cons
         }
         return;
     }
-    if (have_target && empty > 0) {
-        return;
-    }
     const float most = std::max(std::min(geometry.most, 100.0f), geometry.rest);
     if (have_target) {
         if (!geometry_on) {
@@ -247,7 +258,8 @@ void Follower::Step(Mode mode_now, bool on, bool gaze, float dt, int speed, cons
             geometry_value = geometry.rest;
         }
         // The player's Convergence stays on top, as Azahar's moves the whole picture.
-        geometry_value += (std::clamp(target + geometry.rest, -100.0f, most) - geometry_value) * k;
+        const float least = geometry.kind == Geometry::Kind::Depth ? geometry.rest - 100.0f : -100.0f;
+        geometry_value += (std::clamp(target + geometry.rest, least, most) - geometry_value) * k;
     } else if (geometry_on && (!following || empty >= kEmptyProbes)) {
         geometry_value += (geometry.rest - geometry_value) * k;
         geometry_on = std::abs(geometry_value - geometry.rest) > kGeometryRest;

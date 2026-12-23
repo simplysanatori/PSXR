@@ -34,6 +34,9 @@ namespace GSPsxrEyes
 	/// option's. The host's, any thread; _frame is the GS thread's copy, as s_head_frame.
 	inline std::atomic<float> s_live_convergence{0.0f};
 	inline float s_live_convergence_frame = 0.0f;
+	/// With it: how much nearer the whole world is drawn as it is, 1 brings the farthest point to the screen.
+	inline std::atomic<float> s_live_nearer{0.0f};
+	inline float s_live_nearer_frame = 0.0f;
 
 	/// HUD Depth in Geometry 3D (Azahar VR's), -50 in front of the screen .. 50 behind it, 0 on it. kHudUnset: nobody
 	/// asked, the fork's own UI depth.

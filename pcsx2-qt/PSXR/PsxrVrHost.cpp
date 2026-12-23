@@ -334,10 +334,14 @@ VR::StereoScreen::CoreAccess NativeAccess()
 		return it == s_side.readback.end() ? std::string() : it->second;
 	};
 	access.set_hmd = [](bool) {};
-	// Eye-Tracked Convergence: straight to the GS, no settings reload (AdjustConfig's formula).
+	// Eye-Tracked Convergence: straight to the GS, no settings reload (AdjustConfig's formula from the
+	// player's Convergence up, the world moved nearer below it: eye_convergence.h Geometry::Kind::Depth).
 	access.set_live = [](std::optional<float> convergence) {
+		const float rest = static_cast<float>(std::atoi(Option("armsx2_stereo_convergence").c_str()));
+		const float c = convergence.value_or(rest);
+		GSPsxrEyes::s_live_nearer.store(std::max(rest - c, 0.0f) / 100.0f, std::memory_order_relaxed);
 		GSPsxrEyes::s_live_convergence.store(
-			convergence ? 20.0f * std::exp2(-std::clamp(*convergence, -300.0f, 300.0f) / 100.0f) : 0.0f,
+			convergence ? 20.0f * std::exp2(-std::clamp(std::max(c, rest), -300.0f, 300.0f) / 100.0f) : 0.0f,
 			std::memory_order_relaxed);
 	};
 	return access;

@@ -66,11 +66,15 @@ void Zero() {
     const auto apart = [&](float nearness, float c) {
         return g.far_shift * (1.0f - nearness * std::pow(4.0f, -c / 100.0f));
     };
-    for (const float nearness : {0.3f, 1.0f, 2.5f}) {
+    // Below the player's (0): the world as it is, moved nearer.
+    const auto drawn = [&](float nearness, float c) {
+        return c >= 0.0f ? apart(nearness, c) : apart(nearness, 0.0f) + g.far_shift * c / 100.0f;
+    };
+    for (const float nearness : {0.0f, 0.06f, 0.3f, 1.0f, 2.5f}) {
         for (const float c : {-40.0f, 0.0f, 70.0f}) {
-            const float zero = ZeroAt(g, c, apart(nearness, c));
-            CHECK(Near(apart(nearness, zero), 0.0f, 1e-5f));
-            CHECK(Near(ApartAt(g, c, apart(nearness, c), c + 30.0f), apart(nearness, c + 30.0f), 1e-5f));
+            const float zero = ZeroAt(g, c, drawn(nearness, c));
+            CHECK(zero >= -100.01f && Near(drawn(nearness, zero), 0.0f, 1e-5f));
+            CHECK(Near(ApartAt(g, c, drawn(nearness, c), c + 60.0f), drawn(nearness, c + 60.0f), 1e-5f));
         }
     }
     CHECK(std::isfinite(ZeroAt(g, 0.0f, 0.5f))); // farther than the far plane: held
@@ -102,7 +106,7 @@ void Match() {
 void DepthFollow() {
     Follower f;
     const Geometry none;
-    Probe near{true, true, true, 0.8f, 0.4f}, rest{true, false, false, 0.0f, 0.4f};
+    Probe near{true, true, true, false, 0.8f, 0.4f}, rest{true, false, false, false, 0.0f, 0.4f};
     f.Step(Mode::Depth, false, true, kDt, 25, none, nullptr);
     CHECK(f.AtRest() && !f.Following());
     // From the middle's depth, at the speed, no step larger than the ease.
@@ -129,7 +133,7 @@ void DepthFollow() {
     CHECK(f.AtRest() && !f.Following() && Near(last, 0.4f, 0.01f) && steps > 60);
     // The sky: it lets go after kEmptyProbes.
     f.Step(Mode::Depth, true, true, kDt, 100, none, &near);
-    Probe sky{true, true, false, 0.0f, 0.4f};
+    Probe sky{true, true, false, false, 0.0f, 0.4f};
     for (int i = 0; i < 200; i++) {
         f.Step(Mode::Depth, true, true, kDt, 100, none, &sky);
     }
@@ -149,8 +153,9 @@ void Hud(Geometry::Kind kind, float apart, int speed) {
     int away = 0;
     for (int i = 0; i < 1200; i++) {
         const float u = 0.3f + 0.1f * static_cast<float>(i / 60 % 4); // reading along it
-        Probe p{false, true, true, ZeroAt(g, had[2], apart), 0.0f};
-        p.found = !flat.Check(g, had[2], apart, u, 0.9f);
+        Probe p{false, true, true, false, ZeroAt(g, had[2], apart), 0.0f};
+        p.flat = flat.Check(g, had[2], apart, u, 0.9f);
+        p.found = !p.flat;
         f.Step(Mode::Geometry, true, true, kDt, speed, g, &p);
         const float now = f.GeometryValue().value_or(0.0f);
         most = std::max(most, std::abs(now));
@@ -162,8 +167,9 @@ void Hud(Geometry::Kind kind, float apart, int speed) {
     // Then a thing of the 3D: followed again.
     for (int i = 0; i < 300; i++) {
         const float shown = ApartAt(g, 0.0f, -0.004f, had[2]);
-        Probe p{false, true, true, ZeroAt(g, had[2], shown), 0.0f};
-        p.found = !flat.Check(g, had[2], shown, 0.5f, 0.5f);
+        Probe p{false, true, true, false, ZeroAt(g, had[2], shown), 0.0f};
+        p.flat = flat.Check(g, had[2], shown, 0.5f, 0.5f);
+        p.found = !p.flat;
         f.Step(Mode::Geometry, true, true, kDt, speed, g, &p);
         had = {f.GeometryValue().value_or(0.0f), had[0], had[1]};
     }
@@ -180,7 +186,7 @@ void GeometryFollow(int speed, float rest) {
     int half = -1;
     for (int i = 1 - kAgreeing; i < 900; i++) { // the first probes only agree
         const float shown = thing + had[2] / 100.0f * 0.03f;
-        const Probe p{false, true, true, ZeroAt(g, had[2], shown), 0.0f};
+        const Probe p{false, true, true, false, ZeroAt(g, had[2], shown), 0.0f};
         f.Step(Mode::Geometry, true, true, kDt, speed, g, &p);
         const float now = f.GeometryValue().value_or(rest);
         CHECK(std::abs(now - last) <= 40.0f * Ease(speed) + 1e-3f);
@@ -195,9 +201,9 @@ void GeometryFollow(int speed, float rest) {
     if (rest == 0.0f) {
         CHECK(Near(static_cast<float>(half), std::log(0.5f) / std::log(1.0f - Ease(speed)), 2.0f));
     }
-    // A wrong match or two, and nothing there: it stays where it is.
+    // A wrong match or two, and nothing there: no matter.
     for (int i = 0; i < 12; i++) {
-        const Probe wrong{false, true, i % 4 < 2, i < 6 ? 200.0f : -90.0f, 0.0f};
+        const Probe wrong{false, true, i % 4 < 2, false, i < 6 ? 200.0f : -90.0f, 0.0f};
         f.Step(Mode::Geometry, true, true, kDt, speed, g, &wrong);
         CHECK(Near(f.GeometryValue().value_or(rest), last, 0.2f));
     }
