@@ -98,6 +98,7 @@
 #define PS_RTA_CORRECTION 0
 #define PS_RTA_SRC_CORRECTION 0
 #define PS_REPLACEMENT_ALPHA_SNAP 0
+#define PS_REPLACEMENT_ALPHA_CAP 0
 #define PS_BLEND_FACTOR_IN_ALPHA 0
 #define PS_COLCLIP 0
 #define PS_BLEND_A 0
@@ -1065,6 +1066,8 @@ float4 sample_color(float2 st, float uv_w, int2 xy, float stereo_eye)
 	// A pack texture's opaque alpha, which ASTC moves off 0x80 (GSReplacementAlphaSnap.h).
 	if (PS_REPLACEMENT_ALPHA_SNAP && abs(t.a - 128.0f) <= 8.0f)
 		t.a = 128.0f;
+	if (PS_REPLACEMENT_ALPHA_CAP)
+		t.a = min(t.a, 128.0f); // the game's own texture has none past 0x80
 
 	return t;
 }

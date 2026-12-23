@@ -952,8 +952,8 @@ static constexpr int max_width = 2048;
 static constexpr int group_offset[4] = {0, 4, 16, 20};
 
 // A scratch buffer of at least n elements. It only grows, so that a draw after a larger one fills nothing.
-template <typename T>
-static T* Scratch(std::vector<T>& v, size_t n)
+template <typename T, typename A>
+static T* Scratch(std::vector<T, A>& v, size_t n)
 {
 	if (v.size() < n)
 		v.resize(n);

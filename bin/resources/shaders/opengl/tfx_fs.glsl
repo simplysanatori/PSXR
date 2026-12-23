@@ -940,6 +940,9 @@ vec4 sample_color(vec2 st)
 	if (abs(t.a - 128.0f) <= 8.0f)
 		t.a = 128.0f;
 #endif
+#if PS_REPLACEMENT_ALPHA_CAP
+	t.a = min(t.a, 128.0f); // the game's own texture has none past 0x80
+#endif
 	return t;
 }
 

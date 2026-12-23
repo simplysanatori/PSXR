@@ -549,6 +549,15 @@ void DioramaRenderer::Record(VkCommandBuffer cmd, const std::array<float, 16>& m
                              sh_bits, casters, casters != 0 ? cfg.shadow_mode : 0u);
         pc.flags = {static_cast<float>(flags_packed), static_cast<float>(eye_index),
                     l.depth_norm, 0.0f};
+        const float layer_width_m = screen_width_m * (curve_radius > 0.0f ? 1.0f : window);
+        const float moved_u = shift && layer_width_m > 0.0f ? 2.0f * shift->shift_m[i] / layer_width_m : 0.0f;
+        if (shift) {
+            // PSXR: a moved layer ends at the screen's own edges. Cut here and not by a scissor, which is
+            // upright in the eye image: with the head tilted it cut a corner off the side.
+            pc.volume[0] = 4.0f;
+            pc.layer[2] = std::clamp(-shift->frame - moved_u, -1.0f, 1.0f);
+            pc.volume[1] = std::clamp(shift->frame - moved_u, -1.0f, 1.0f);
+        }
         // Draw extruded voxel silhouette side walls first so front/back caps close cleanly over them
         if (is_extruded && impl->wall_pipeline && impl->wall_ranges[i].second > 0) {
             const VkDeviceSize vb_off = 0;
@@ -566,15 +575,12 @@ void DioramaRenderer::Record(VkCommandBuffer cmd, const std::array<float, 16>& m
         vk.vkCmdDraw(cmd, cols * rows * 6u, instances, 0, 0);
         // PSXR: Edge Fill Stretch. The layer moved right leaves a strip at the screen's left
         // edge (and left: at the right one), which repeats its edge column.
-        const float moved = shift ? shift->shift_m[i] : 0.0f;
-        if (shift && shift->stretch && impl->strip_pipeline && moved != 0.0f &&
-            screen_width_m > 0.0f) {
-            const float du = 2.0f * moved / screen_width_m; // in the layer's u (half width 1)
+        if (shift && shift->stretch && impl->strip_pipeline && moved_u != 0.0f) {
             DioramaPushConstants sp = pc;
-            sp.shape = {screen_width_m * 0.5f, screen_height_m * 0.5f, curve_radius, 0.0f};
+            sp.shape[3] = 0.0f; // the layer's own size, so the two meet
             sp.volume[1] = z_off; // edge_strip.vert: the layer's own depth
-            sp.layer = moved > 0.0f ? std::array<float, 4>{-1.0f - du, -1.0f, static_cast<float>(i), 0.0f}
-                                    : std::array<float, 4>{1.0f, 1.0f - du, static_cast<float>(i), 1.0f};
+            sp.layer = moved_u > 0.0f ? std::array<float, 4>{-1.0f - moved_u, -1.0f, static_cast<float>(i), 0.0f}
+                                    : std::array<float, 4>{1.0f, 1.0f - moved_u, static_cast<float>(i), 1.0f};
             vk.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, impl->strip_pipeline);
             vk.vkCmdPushConstants(cmd, impl->pipeline_layout, stages, 0, sizeof(sp), &sp);
             vk.vkCmdDraw(cmd, 6, 1, 0, 0);

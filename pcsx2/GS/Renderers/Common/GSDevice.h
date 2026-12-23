@@ -820,6 +820,7 @@ struct alignas(16) GSHWDrawConfig
 				u32 rta_correction : 1;
 				u32 rta_source_correction : 1;
 				u32 replacement_alpha_snap : 1; // pack texture alpha near 0x80 is 0x80; see GSReplacementAlphaSnap.h
+				u32 replacement_alpha_cap : 1; // pack texture alpha never past 0x80; see GSReplacementAlphaSnap.h
 				u32 colclip        : 1; // COLCLAMP off (color blend outputs wrap around 0-255)
 				u32 blend_mix      : 2;
 				u32 round_inv      : 1; // Blending will invert the value, so rounding needs to go the other way

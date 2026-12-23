@@ -3967,6 +3967,7 @@ static GSTextureCache::Source* MakeScratchSource(u32 fbp, u32 fbw, GSVector2i si
 	src->m_shared_texture = false;
 	src->m_valid_alpha_minmax = tmpl.m_valid_alpha_minmax;
 	src->m_alpha_minmax = tmpl.m_alpha_minmax;
+	src->m_cap_pack_alpha = tmpl.m_cap_pack_alpha;
 	src->m_complete_layers = 1;
 	return src;
 }
@@ -13546,6 +13547,8 @@ bool GSRendererHW::DeriveDrawState(GSTextureCache::Target* rt, GSTextureCache::T
 	m_conf.ps.replacement_alpha_snap = GSReplacementAlphaSnap::Wanted(
 		tex && tex->m_from_hash_cache && tex->m_from_hash_cache->is_replacement && !m_source_is_native_texels, m_cached_ctx.TEX0.TCC,
 		m_cached_ctx.TEST.ATE, m_cached_ctx.TEST.ATST, m_cached_ctx.TEST.AREF);
+	m_conf.ps.replacement_alpha_cap = tex && tex->m_cap_pack_alpha && tex->m_from_hash_cache &&
+		tex->m_from_hash_cache->is_replacement && !m_source_is_native_texels && m_cached_ctx.TEX0.TCC;
 
 	// AA1: Set alpha source to coverage 128 when AA1 is not supported.
 	m_conf.ps.fixed_one_a = IsCoverageAlphaFixedOne();
