@@ -288,6 +288,29 @@ private:
     OverlayImages overlays; ///< the XR thread
     uint64_t xr_frame = 0;
     XrFrameTimes frame_times; ///< the XR thread
+    /// The XR thread: a second's time inside a runtime call.
+    struct RuntimeTime {
+        double sum_ms = 0.0, max_ms = 0.0;
+        int calls = 0;
+        template <typename F>
+        auto Of(F&& f) {
+            const auto from = std::chrono::steady_clock::now();
+            const auto result = f();
+            const double ms =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+            sum_ms += ms;
+            max_ms = ms > max_ms ? ms : max_ms;
+            calls++;
+            return result;
+        }
+        std::pair<double, double> Take() {
+            const std::pair<double, double> r{calls > 0 ? sum_ms / calls : 0.0, max_ms};
+            sum_ms = max_ms = 0.0;
+            calls = 0;
+            return r;
+        }
+    };
+    RuntimeTime runtime_time[2]; ///< xrBeginFrame, xrEndFrame
     std::mutex game_mutex;
     std::string game_key; ///< game_mutex
     Pacing pacing;

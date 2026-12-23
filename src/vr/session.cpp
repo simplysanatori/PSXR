@@ -1059,7 +1059,7 @@ void Runtime::FrameLoop() {
         period_ns = own_period;
         const auto work_start = Clock::now(); // XrFrameTimes
         XrFrameBeginInfo fbi{XR_TYPE_FRAME_BEGIN_INFO};
-        r = queue_lock.With([&] { return xr.xrBeginFrame(session, &fbi); });
+        r = queue_lock.With([&] { return runtime_time[0].Of([&] { return xr.xrBeginFrame(session, &fbi); }); });
         if (XR_FAILED(r)) {
             VR_LOG_ERROR("xr: xrBeginFrame: %s", ResultName(r));
             continue;
@@ -1679,7 +1679,7 @@ void Runtime::FrameLoop() {
             }
             fei.layerCount = static_cast<uint32_t>(layers.size());
             fei.layers = layers.empty() ? nullptr : layers.data();
-            r = queue_lock.With([&] { return xr.xrEndFrame(session, &fei); });
+            r = queue_lock.With([&] { return runtime_time[1].Of([&] { return xr.xrEndFrame(session, &fei); }); });
             if (XR_FAILED(r)) {
                 VR_LOG_ERROR("xr: xrEndFrame: %s", ResultName(r));
             }
@@ -1740,6 +1740,14 @@ void Runtime::LogSummary(double seconds) {
         VR_LOG_INFO("xr: frames are missed: the runtime paces them at %.0f Hz now", 1e9 / static_cast<double>(paced));
     }
     VR_LOG_INFO("xr: XR thread %.1fs: %s", seconds, frame_times.TakeLine().c_str());
+    // Time inside the runtime is the frame work's too, and holds the queue: the game waits for it.
+    const auto [begin_avg, begin_max] = runtime_time[0].Take();
+    const auto [end_avg, end_max] = runtime_time[1].Take();
+    if (begin_max > 1.0 || end_max > 1.0) {
+        VR_LOG_INFO("xr: %.1fs in the runtime, the queue held: xrBeginFrame %.2f ms on average, %.2f at most; "
+                    "xrEndFrame %.2f, %.2f",
+                    seconds, begin_avg, begin_max, end_avg, end_max);
+    }
     {
         const double longest = on_view.TakeMaxMs();
         if (const uint32_t n = on_view.TakePictures(); n > 0 || longest > 0.0) {
