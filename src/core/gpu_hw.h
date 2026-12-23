@@ -513,8 +513,11 @@ private:
   bool m_hud_clip_on = false; // the batch draws in a window of the picture (text in a box), scaled like its pieces
   GSVector4i m_hud_clip = GSVector4i::zero();
   // A game that never clears its picture (Tekken 3) would keep the HUD where it was, wherever no 3D covers it: after a
-  // change of the scale the old places go black once in each buffer. From the picture's top left, native pixels.
+  // change of the scale the old places get what is under or over them, once in each buffer. From the picture's top left,
+  // native pixels.
   std::vector<GSVector4i> m_hud_drawn[2]; // where this frame's pieces went, and the last one's
+  std::vector<GSVector4i> m_hud_loaded;   // and where a loaded state's picture has them, for the first two buffers
+  u32 m_hud_loaded_buffers = 0;
   std::vector<GSVector4i> m_hud_wipe_rects;
   bool m_hud_wipe = false; // before the next draw into the picture
   u32 m_hud_wipe_frames = 0;

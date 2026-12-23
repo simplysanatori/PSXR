@@ -368,10 +368,11 @@ bool GPU_HW::DoState(StateWrapper& sw, GPUTexture** host_texture, bool update_di
   // PSXR HUD Spacing: a state's picture has the HUD where the game drew it (saved without the spacing).
   if (sw.IsReading() && m_hud_spacing_on)
   {
-    m_hud_drawn[1].clear();
+    m_hud_loaded.clear();
+    m_hud_loaded_buffers = 2;
     m_hud_pieces.ForEachMoving([this](const PSXRHudSpacing::Rect& r) {
-      m_hud_drawn[1].push_back(GSVector4i(static_cast<s32>(r.left), static_cast<s32>(r.top), static_cast<s32>(r.right),
-                                          static_cast<s32>(r.bottom)));
+      m_hud_loaded.push_back(GSVector4i(static_cast<s32>(r.left), static_cast<s32>(r.top), static_cast<s32>(r.right),
+                                        static_cast<s32>(r.bottom)));
     });
     PSXRHudWipeSoon();
   }
@@ -5105,6 +5106,8 @@ void GPU_HW::PSXRHudWipeSoon()
 {
   m_hud_wipe_rects = m_hud_drawn[0];
   m_hud_wipe_rects.insert(m_hud_wipe_rects.end(), m_hud_drawn[1].begin(), m_hud_drawn[1].end());
+  if (m_hud_loaded_buffers > 0)
+    m_hud_wipe_rects.insert(m_hud_wipe_rects.end(), m_hud_loaded.begin(), m_hud_loaded.end());
   m_hud_wipe = !m_hud_wipe_rects.empty();
   m_hud_wipe_frames = m_hud_wipe ? 1 : 0; // the other buffer
 }
@@ -5126,36 +5129,40 @@ void GPU_HW::PSXRHudWipe()
   if (!picture)
     return;
   m_hud_wipe = false;
+  m_hud_loaded_buffers -= (m_hud_loaded_buffers > 0) ? 1 : 0;
 
   FlushRender();
-  DeactivateROV();
-  struct FillUBOData // FillVRAM's
-  {
-    u32 u_dst[2];
-    u32 u_end[2];
-    float u_fill_color[4];
-    u32 u_interlaced_displayed_field;
-  };
+  // What the game's own mask bits say, and its software picture (the HUD never moved there), are not for this.
+  const u32 gpustat = m_GPUSTAT.bits;
+  m_GPUSTAT.set_mask_while_drawing = false;
+  m_GPUSTAT.check_mask_before_draw = false;
+  auto sw_renderer = std::move(m_sw_renderer);
+  const GSVector4i whole = GSVector4i(0, 0, picture->width(), picture->height());
   for (const GSVector4i& piece : m_hud_wipe_rects)
   {
-    const GSVector4i rect =
-      piece.add32(picture->xyxy()).rintersect(*picture).rintersect(GSVector4i(0, 0, VRAM_WIDTH, VRAM_HEIGHT));
+    const GSVector4i rect = piece.rintersect(whole);
     if (rect.rempty())
       continue;
-    AddUnclampedDrawnRectangle(rect);
-    const GSVector4i scaled = rect.mul32l(GSVector4i(m_resolution_scale));
-    const FillUBOData uniforms = {{static_cast<u32>(scaled.left), static_cast<u32>(scaled.top)},
-                                  {static_cast<u32>(scaled.right), static_cast<u32>(scaled.bottom)},
-                                  {0.0f, 0.0f, 0.0f, 0.0f},
-                                  0};
-    ForEachEye([&]() {
-      g_gpu_device->SetPipeline(m_vram_fill_pipelines[0][0].get()); // both fields
-      g_gpu_device->SetViewportAndScissor(scaled);
-      g_gpu_device->PushUniformBuffer(&uniforms, sizeof(uniforms));
-      g_gpu_device->Draw(3, 0);
-    });
+    // The nearest rows without a HUD piece, towards the picture's middle.
+    const s32 step = (rect.top + rect.bottom < whole.bottom) ? 1 : -1;
+    GSVector4i from = rect;
+    const auto touches = [&from](const GSVector4i& r) { return r.rintersects(from); };
+    do
+    {
+      from = from.add32(GSVector4i(0, step, 0, step));
+    } while (from.top >= 0 && from.bottom <= whole.bottom &&
+             (std::any_of(m_hud_wipe_rects.begin(), m_hud_wipe_rects.end(), touches) ||
+              std::any_of(m_hud_drawn[0].begin(), m_hud_drawn[0].end(), touches) ||
+              std::any_of(m_hud_drawn[1].begin(), m_hud_drawn[1].end(), touches)));
+    const u32 x = static_cast<u32>(picture->left + rect.left), y = static_cast<u32>(picture->top + rect.top);
+    const u32 width = static_cast<u32>(rect.width()), height = static_cast<u32>(rect.height());
+    if (from.top >= 0 && from.bottom <= whole.bottom)
+      CopyVRAM(x, static_cast<u32>(picture->top + from.top), x, y, width, height);
+    else
+      FillVRAM(x, y, width, height, 0);
   }
-  RestoreDeviceContext();
+  m_sw_renderer = std::move(sw_renderer);
+  m_GPUSTAT.bits = gpustat;
   EnsureVertexBufferSpaceForCurrentCommand();
 }
 
