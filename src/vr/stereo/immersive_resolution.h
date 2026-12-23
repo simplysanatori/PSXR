@@ -4,8 +4,9 @@
 // AdjustResolution, steam-frame 5b2071420): while Immersive runs the game is drawn two resolution
 // steps higher, as its picture covers much more of the view (CitraVR's rule). Capped at 8x
 // (SteamVR on the Frame scales down layers wider than 3458 px), never under the setting. Azahar's
-// Quest build takes no steps (Quest 2 / XR Elite GPU budget); PSXR's Android build (Quest, XR
-// Elite) follows it.
+// Quest build takes no steps (Quest 2 / XR Elite GPU budget); PSXR does the same on every
+// standalone headset, the Frame too: there Dragon Quest VIII at 4x (the 2x setting and two steps)
+// took 34 ms a picture, at 3x 18 to 23 (2026-12-22). Dynamic Resolution goes under it to 1x.
 
 #pragma once
 
@@ -22,8 +23,8 @@ namespace PSXR::VR {
 
 /// The Internal Resolution a game is drawn at: `base` (the setting) or, in Immersive, Azahar's
 /// two steps more.
-constexpr int ImmersiveResolution(int base, bool immersive, bool android = Platform::kAndroid) {
-    const int steps = android ? 0 : 2;
+inline int ImmersiveResolution(int base, bool immersive, bool standalone = Platform::Standalone()) {
+    const int steps = standalone ? 0 : 2;
     constexpr int kMaxScale = 8;
     if (!immersive) {
         return base;
