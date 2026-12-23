@@ -19,6 +19,9 @@ namespace VR::CameraDriver
 	{
 		float orientation[4] = {0.0f, 0.0f, 0.0f, 1.0f}; ///< x, y, z, w
 		float position[3] = {};
+		/// PSXR: Camera Pullback, metres back along the game camera's own axis (World Scale already in it, as in
+		/// `position`), for a profile whose headBasis has `pullback`.
+		float pullback = 0.0f;
 		bool valid = false;
 		u32 serial = 0; ///< PSXR: the frontend's pose this came from (the core's own count; 0: none)
 	};
@@ -41,6 +44,7 @@ namespace VR::CameraDriver
 		bool drivable = false;    ///< ... and this port can drive it (immersive_ok)
 		bool armed = false;       ///< switched on, pose valid, guards pass: writing this vsync
 		bool tracking = false;    ///< armed, and the game's camera took the head lately (PSXR: headBasis counter)
+		bool has_pullback = false; ///< the profile's caves can move the camera back (headBasis pullback, and a scale)
 		bool has_scale = false;   ///< the profile has a lens and the world's scale: each eye its own picture
 		unsigned writes = 0;      ///< camera ops written at the last armed vsync
 	};

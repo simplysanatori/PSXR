@@ -95,6 +95,23 @@
   mul.s $f17, $f15, $f12
   add.s $f16, $f16, $f17
   swc1  $f16, 56($19)
+  # Camera Pullback: how far back the camera sits (game units at 0x000F2244, written by the driver) along the
+  # game's own axis, in the turned camera's axes: pullback * the third column of M. Kept with the camera object it
+  # was for, one of four places by the run counter, for the second cave below (SLUS-21207-view.s).
+  lwc1  $f13, 0x44($8)
+  lwc1  $f4, 0x08($8)
+  lwc1  $f5, 0x18($8)
+  lwc1  $f6, 0x28($8)
+  mul.s $f4, $f4, $f13
+  mul.s $f5, $f5, $f13
+  mul.s $f6, $f6, $f13
+  andi  $9, $9, 3
+  sll   $9, $9, 4
+  addu  $9, $9, $8
+  swc1  $f4, 0x54($9)
+  swc1  $f5, 0x58($9)
+  swc1  $f6, 0x5C($9)
+  sw    $19, 0x50($9)
   # back to the game: the instruction the hook replaced, then the one after the delay slot
   ld    $31, 80($29)
   j     0x00167C7C

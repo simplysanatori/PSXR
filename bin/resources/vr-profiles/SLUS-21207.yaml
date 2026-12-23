@@ -12,15 +12,19 @@ SLUS-21207:
     guards:
       - { address: 0x00167C70, equals: 0xFA610040, width: 4 }
       - { address: 0x00167C78, equals: 0xC7B40000, width: 4 }
+      # and around the second one (the camera's view goes to the renderer)
+      - { address: 0x001448BC, equals: 0x27A50040, width: 4 }
+      - { address: 0x001448C4, equals: 0x27A60030, width: 4 }
     # The head's rotation for the cave, every vsync (identity while Immersive is off).
     headBasis:
-      - { address: 0x000F2200, counter: 0x000F2240 }
+      # pullback: Camera Pullback in game units, after which the cave keeps each camera's move (4 x 16 bytes).
+      - { address: 0x000F2200, counter: 0x000F2240, pullback: 0x000F2244, pullbackKept: 0x000F2250 }
     # The world's scale, so each eye is drawn from its real place: the hero stands about 36 units (1.7 m).
     # The lens the game draws with (the frontend shows a tracked frame at it): the field camera's vertical field
     # of view (40.0 degrees) and the projection's height over width (0.5625: 16:9 drawn into the 4:3 picture).
     lens: { fovAddress: 0x0087E390, aspectAddress: 0x003E57EC, unitsPerMetre: 21 }
     silence:
-      # 80 cave words at 0x000F2000-0x000F213F (SLUS-21207.s)
+      # 94 cave words at 0x000F2000-0x000F2177 (SLUS-21207.s)
       - { address: 0x000F2000, on: 0x3C08000F, off: 0x00000000 }
       - { address: 0x000F2004, on: 0x35082200, off: 0x00000000 }
       - { address: 0x000F2008, on: 0x8D090040, off: 0x00000000 }
@@ -98,8 +102,86 @@ SLUS-21207:
       - { address: 0x000F2128, on: 0x460C7C42, off: 0x00000000 }
       - { address: 0x000F212C, on: 0x46118400, off: 0x00000000 }
       - { address: 0x000F2130, on: 0xE6700038, off: 0x00000000 }
-      - { address: 0x000F2134, on: 0xDFBF0050, off: 0x00000000 }
-      - { address: 0x000F2138, on: 0x08059F1F, off: 0x00000000 }
-      - { address: 0x000F213C, on: 0x00000000, off: 0x00000000 }
+      - { address: 0x000F2134, on: 0xC50D0044, off: 0x00000000 }
+      - { address: 0x000F2138, on: 0xC5040008, off: 0x00000000 }
+      - { address: 0x000F213C, on: 0xC5050018, off: 0x00000000 }
+      - { address: 0x000F2140, on: 0xC5060028, off: 0x00000000 }
+      - { address: 0x000F2144, on: 0x460D2102, off: 0x00000000 }
+      - { address: 0x000F2148, on: 0x460D2942, off: 0x00000000 }
+      - { address: 0x000F214C, on: 0x460D3182, off: 0x00000000 }
+      - { address: 0x000F2150, on: 0x31290003, off: 0x00000000 }
+      - { address: 0x000F2154, on: 0x00094900, off: 0x00000000 }
+      - { address: 0x000F2158, on: 0x01284821, off: 0x00000000 }
+      - { address: 0x000F215C, on: 0xE5240054, off: 0x00000000 }
+      - { address: 0x000F2160, on: 0xE5250058, off: 0x00000000 }
+      - { address: 0x000F2164, on: 0xE526005C, off: 0x00000000 }
+      - { address: 0x000F2168, on: 0xAD330050, off: 0x00000000 }
+      - { address: 0x000F216C, on: 0xDFBF0050, off: 0x00000000 }
+      - { address: 0x000F2170, on: 0x08059F1F, off: 0x00000000 }
+      - { address: 0x000F2174, on: 0x00000000, off: 0x00000000 }
       # the hook: j 0x000F2000 in place of 0xDFBF0050
       - { address: 0x00167C74, on: 0x0803C800, off: 0xDFBF0050 }
+      # 61 cave words at 0x000F2400-0x000F24F3 (SLUS-21207-view.s)
+      - { address: 0x000F2400, on: 0x3C08000F, off: 0x00000000 }
+      - { address: 0x000F2404, on: 0x35082200, off: 0x00000000 }
+      - { address: 0x000F2408, on: 0x8D090040, off: 0x00000000 }
+      - { address: 0x000F240C, on: 0x240A0004, off: 0x00000000 }
+      - { address: 0x000F2410, on: 0x312B0003, off: 0x00000000 }
+      - { address: 0x000F2414, on: 0x000B5900, off: 0x00000000 }
+      - { address: 0x000F2418, on: 0x01685821, off: 0x00000000 }
+      - { address: 0x000F241C, on: 0x8D6C0050, off: 0x00000000 }
+      - { address: 0x000F2420, on: 0x11900005, off: 0x00000000 }
+      - { address: 0x000F2424, on: 0x254AFFFF, off: 0x00000000 }
+      - { address: 0x000F2428, on: 0x1540FFF9, off: 0x00000000 }
+      - { address: 0x000F242C, on: 0x2529FFFF, off: 0x00000000 }
+      - { address: 0x000F2430, on: 0x08055F08, off: 0x00000000 }
+      - { address: 0x000F2434, on: 0x00000000, off: 0x00000000 }
+      - { address: 0x000F2438, on: 0xC5640054, off: 0x00000000 }
+      - { address: 0x000F243C, on: 0xC5650058, off: 0x00000000 }
+      - { address: 0x000F2440, on: 0xC566005C, off: 0x00000000 }
+      - { address: 0x000F2444, on: 0xC4A70030, off: 0x00000000 }
+      - { address: 0x000F2448, on: 0xC4A80034, off: 0x00000000 }
+      - { address: 0x000F244C, on: 0xC4A90038, off: 0x00000000 }
+      - { address: 0x000F2450, on: 0x460439C1, off: 0x00000000 }
+      - { address: 0x000F2454, on: 0x46054201, off: 0x00000000 }
+      - { address: 0x000F2458, on: 0x46064A41, off: 0x00000000 }
+      - { address: 0x000F245C, on: 0xE4A70030, off: 0x00000000 }
+      - { address: 0x000F2460, on: 0xE4A80034, off: 0x00000000 }
+      - { address: 0x000F2464, on: 0xE4A90038, off: 0x00000000 }
+      - { address: 0x000F2468, on: 0xC4A70000, off: 0x00000000 }
+      - { address: 0x000F246C, on: 0xC4A80004, off: 0x00000000 }
+      - { address: 0x000F2470, on: 0xC4A90008, off: 0x00000000 }
+      - { address: 0x000F2474, on: 0x460439C2, off: 0x00000000 }
+      - { address: 0x000F2478, on: 0x46054202, off: 0x00000000 }
+      - { address: 0x000F247C, on: 0x46064A42, off: 0x00000000 }
+      - { address: 0x000F2480, on: 0x460839C0, off: 0x00000000 }
+      - { address: 0x000F2484, on: 0x460939C0, off: 0x00000000 }
+      - { address: 0x000F2488, on: 0xC4C80000, off: 0x00000000 }
+      - { address: 0x000F248C, on: 0x46074200, off: 0x00000000 }
+      - { address: 0x000F2490, on: 0xE4C80000, off: 0x00000000 }
+      - { address: 0x000F2494, on: 0xC4A70010, off: 0x00000000 }
+      - { address: 0x000F2498, on: 0xC4A80014, off: 0x00000000 }
+      - { address: 0x000F249C, on: 0xC4A90018, off: 0x00000000 }
+      - { address: 0x000F24A0, on: 0x460439C2, off: 0x00000000 }
+      - { address: 0x000F24A4, on: 0x46054202, off: 0x00000000 }
+      - { address: 0x000F24A8, on: 0x46064A42, off: 0x00000000 }
+      - { address: 0x000F24AC, on: 0x460839C0, off: 0x00000000 }
+      - { address: 0x000F24B0, on: 0x460939C0, off: 0x00000000 }
+      - { address: 0x000F24B4, on: 0xC4C80004, off: 0x00000000 }
+      - { address: 0x000F24B8, on: 0x46074200, off: 0x00000000 }
+      - { address: 0x000F24BC, on: 0xE4C80004, off: 0x00000000 }
+      - { address: 0x000F24C0, on: 0xC4A70020, off: 0x00000000 }
+      - { address: 0x000F24C4, on: 0xC4A80024, off: 0x00000000 }
+      - { address: 0x000F24C8, on: 0xC4A90028, off: 0x00000000 }
+      - { address: 0x000F24CC, on: 0x460439C2, off: 0x00000000 }
+      - { address: 0x000F24D0, on: 0x46054202, off: 0x00000000 }
+      - { address: 0x000F24D4, on: 0x46064A42, off: 0x00000000 }
+      - { address: 0x000F24D8, on: 0x460839C0, off: 0x00000000 }
+      - { address: 0x000F24DC, on: 0x460939C0, off: 0x00000000 }
+      - { address: 0x000F24E0, on: 0xC4C80008, off: 0x00000000 }
+      - { address: 0x000F24E4, on: 0x46074200, off: 0x00000000 }
+      - { address: 0x000F24E8, on: 0xE4C80008, off: 0x00000000 }
+      - { address: 0x000F24EC, on: 0x08055F08, off: 0x00000000 }
+      - { address: 0x000F24F0, on: 0x00000000, off: 0x00000000 }
+      # the hook: jal 0x000F2400 in place of 0x0C055F08
+      - { address: 0x001448C0, on: 0x0C03C900, off: 0x0C055F08 }

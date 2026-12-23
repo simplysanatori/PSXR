@@ -541,6 +541,17 @@ namespace
 				else
 					Console.WarningFmt("(VR) ProfileDB: Serial '{}' camera.headBasis counter is not a word in main RAM; ignoring it.", serial);
 			}
+			const auto extra = [&](const char* key, u32 bytes, u32& dst) {
+				if (!n.has_child(ryml::to_csubstr(key)))
+					return;
+				const std::optional<u32> a = parseAddress(nodeVal(n[ryml::to_csubstr(key)]));
+				if (a.has_value() && inMainRam(a.value(), bytes) && (a.value() & 3) == 0)
+					dst = a.value();
+				else
+					Console.WarningFmt("(VR) ProfileDB: Serial '{}' camera.headBasis {} is not in main RAM; ignoring it.", serial, key);
+			};
+			extra("pullback", 4, op.pullback_address);
+			extra("pullbackKept", CameraHeadBasisOp::kPullbackKeptBytes, op.pullback_kept_address);
 			readOptionalFloat(serial, n, "axisSignYaw", "camera.headBasis axisSignYaw", op.axis_sign_yaw);
 			readOptionalFloat(serial, n, "axisSignPitch", "camera.headBasis axisSignPitch", op.axis_sign_pitch);
 			readOptionalFloat(serial, n, "axisSignRoll", "camera.headBasis axisSignRoll", op.axis_sign_roll);

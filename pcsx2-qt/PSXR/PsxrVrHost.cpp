@@ -156,12 +156,19 @@ void SetHmd(bool on)
 	s_side.vr_status = on ? (RETRO_VIDEO_VIEWS_STATUS_PRESENTS | RETRO_VIDEO_VIEWS_STATUS_STEREO | RETRO_VIDEO_VIEWS_STATUS_HMD) : 0;
 }
 
+// Immersive's options PSXRImmersive reads as they change: no settings reload.
+bool LiveImmersiveOption(const std::string& key)
+{
+	return key == "armsx2_world_scale" || key == "armsx2_camera_pullback" || key == "armsx2_hud_spacing_x" ||
+	       key == "armsx2_hud_spacing_y";
+}
+
 // An option StereoScreen set that the PS2 reads itself (the rest go through AdjustConfig).
 void ApplyNativeOption(const std::string& key)
 {
 	if (key == "psxr_depth")
 		GSPsxrDepth::s_enabled.store(Option("psxr_depth") == "enabled", std::memory_order_relaxed);
-	else if (key == "armsx2_immersive" || key == "armsx2_world_scale") // PSXR next-scale: World Scale too
+	else if (key == "armsx2_immersive" || LiveImmersiveOption(key)) // PSXR next-scale: World Scale too
 		PSXRImmersive::ApplyOptions(NativeEnvironment);
 }
 
@@ -213,6 +220,11 @@ const std::map<std::string, std::vector<std::string>>& OptionValues()
 		v["armsx2_immersive"] = {"disabled", "enabled"}; // PSXR Immersive (pcsx2/VR/PSXRImmersive.h)
 		for (const float stop : FrameXr::Immersive::Names::kWorldScaleStops) // PSXR next-scale
 			v["armsx2_world_scale"].push_back(std::to_string(static_cast<int>(stop)));
+		for (int i = -100; i <= 300; i += 5) // PSXR n-immersive
+			v["armsx2_camera_pullback"].push_back(std::to_string(i));
+		for (int i = 0; i <= 150; i += 5)
+			for (const char* key : {"armsx2_hud_spacing_x", "armsx2_hud_spacing_y"})
+				v[key].push_back(std::to_string(i));
 		v["psxr_depth"] = {"disabled", "enabled"};       // Z-Buffer 3D: the GS keeps the shown frame's depth
 		for (int i = 1; i <= 8; i++)                     // PSXR picture: Internal Resolution in the headset
 			v["armsx2_upscale"].push_back(std::to_string(i) + "x");
@@ -306,7 +318,7 @@ VR::StereoScreen::CoreAccess NativeAccess()
 		}
 		Console.WriteLn("PSXR: %s = %s", key.c_str(), value.c_str());
 		ApplyNativeOption(key);
-		if (key != "armsx2_world_scale") // PSXR next-scale: the PS2 reads it itself, no reload
+		if (!LiveImmersiveOption(key))
 			PostApplySettings();
 		return true;
 	};

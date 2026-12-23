@@ -15,6 +15,7 @@
 #include "fmt/format.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <mutex>
 #include <cstdlib>
@@ -78,6 +79,12 @@ namespace PSXRImmersive
 		float s_world = 100.0f;
 		float s_world_logged = 0.0f; // the log: each 5 % of a change, and where it holds
 		bool s_world_still = false;
+		// PSXR n-immersive: Camera Pullback (armsx2_camera_pullback), metres back along the game camera's own axis at
+		// the game's World Scale, eased as Azahar VR's (immersive.cpp: 0.06 s towards 0, 0.14 s away from it).
+		float s_pullback_option = 0.0f;
+		float s_pullback = 0.0f;
+		std::chrono::steady_clock::time_point s_pullback_at = {};
+		bool s_pullback_runs = false; // eased since Immersive took the camera; at once the first time
 		unsigned s_frame_state_retry = 0; // retro_runs until GET_VR_FRAME_STATE is asked again after a refusal
 		bool s_frame_state_said = false;
 
@@ -166,6 +173,23 @@ namespace PSXRImmersive
 					shift > 0.0f ? "each eye from its own place" : "one picture for both eyes", s_half_ipd * 1000.0f,
 					t.units_per_metre, t.fov_tan_h);
 		}
+
+		void EasePullback()
+		{
+			const auto now = std::chrono::steady_clock::now();
+			const float dt = std::clamp(std::chrono::duration<float>(now - s_pullback_at).count(), 0.0f, 0.1f);
+			const float was = s_pullback;
+			s_pullback_at = now;
+			const float tau = std::abs(s_pullback_option) < std::abs(s_pullback) ? 0.06f : 0.14f;
+			if (!s_pullback_runs || std::abs(s_pullback_option - s_pullback) < 1e-3f)
+				s_pullback = s_pullback_option;
+			else
+				s_pullback += (s_pullback_option - s_pullback) * (1.0f - std::exp(-dt / tau));
+			s_pullback_runs = true;
+			if (s_pullback == s_pullback_option && s_pullback != was)
+				Console.WriteLnFmt("(VR) Immersive: Camera Pullback {:.2f} m{}", s_pullback,
+					VR::CameraDriver::GetStatus().has_pullback ? "" : " (this game's profile has none)");
+		}
 	} // namespace
 
 	void InstallDevMemLog()
@@ -211,6 +235,18 @@ namespace PSXRImmersive
 		retro_variable world = {"armsx2_world_scale", nullptr};
 		const float pct = env(RETRO_ENVIRONMENT_GET_VARIABLE, &world) && world.value ? std::strtof(world.value, nullptr) : 100.0f;
 		s_world_option = std::isfinite(pct) ? std::clamp(pct, 10.0f, 400.0f) : 100.0f;
+		// PSXR n-immersive: Camera Pullback, centimetres, and HUD Spacing, percent (the GS thread's).
+		const auto number = [env](const char* key, int fallback, int least, int most) {
+			retro_variable v = {key, nullptr};
+			return env(RETRO_ENVIRONMENT_GET_VARIABLE, &v) && v.value && *v.value ? std::clamp(std::atoi(v.value), least, most) :
+			                                                                        fallback;
+		};
+		s_pullback_option = static_cast<float>(number("armsx2_camera_pullback", 0, -100, 300)) * 0.01f;
+		const int spacing_x = number("armsx2_hud_spacing_x", 100, 0, 150), spacing_y = number("armsx2_hud_spacing_y", 100, 0, 150);
+		const int was_x = GSPsxrEyes::s_hud_spacing_x.exchange(spacing_x, std::memory_order_relaxed);
+		const int was_y = GSPsxrEyes::s_hud_spacing_y.exchange(spacing_y, std::memory_order_relaxed);
+		if (was_x != spacing_x || was_y != spacing_y)
+			Console.WriteLnFmt("(VR) Immersive: HUD Spacing {}% across, {}% up and down", spacing_x, spacing_y);
 		VR::CameraDriver::SetEnabled(on);
 	}
 
@@ -237,6 +273,7 @@ namespace PSXRImmersive
 		if (!s_enabled)
 		{
 			VR::CameraDriver::SetHead(head);
+			s_pullback_runs = false;
 			return;
 		}
 		if (!DevPose(&head) && (s_frame_state_retry == 0 || --s_frame_state_retry == 0))
@@ -275,6 +312,8 @@ namespace PSXRImmersive
 		if (head.valid)
 			for (float& p : head.position)
 				p *= 100.0f / s_world;
+		EasePullback();
+		head.pullback = s_pullback * 100.0f / s_world;
 		VR::CameraDriver::SetHead(head);
 	}
 
@@ -374,6 +413,7 @@ namespace PSXRImmersive
 		s_poses_refused = false;
 		s_poses_sent = s_poses_missed = 0;
 		s_ok_sent = false;
+		s_pullback_runs = false;
 		s_frame_state_retry = 0;
 		s_frame_state_said = false;
 	}

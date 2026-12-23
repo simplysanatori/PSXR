@@ -256,6 +256,24 @@ private:
 	/// Window Parallax: GSPsxrEyes::s_head_frame follows the head from one game picture to the next.
 	void LatchHeadMove(bool new_picture);
 	u32 m_head_vsyncs = 0;
+	/// PSXR HUD Spacing in Immersive (Azahar VR's, video_core/vr_hud_spacing.h there): what is drawn flat over the
+	/// world comes in towards the middle of the view or spreads out, positions scaled about it, so the pieces of one
+	/// box stay together. LatchHeadMove takes the setting, one value for a whole game picture.
+	GSVector2 m_hud_scale = GSVector2(1.0f, 1.0f);
+	int m_hud_log = 0; ///< PSXR_IMMERSIVE_LOG: 1 while a game picture's draws are logged
+	/// The view: the biggest scissor the world was drawn with in this game picture, and in the one before.
+	GSVector4i m_world_view = {};
+	GSVector4i m_world_view_last = {};
+	u32 m_world_fbp = ~0u; ///< where that was drawn
+	GSVector4i GetWorldView() const;
+	/// A window that puts the picture behind it back first, from a copy of the whole view (DQ8's): that box goes with the
+	/// window and shows the picture where it is now, or it would wipe what else of the HUD moved to its old place.
+	void MoveViewCopy();
+	u32 m_view_copy_fbp = ~0u;
+	/// Whether the draw is a fade, a backdrop, a video or a border rather than a piece of the HUD: it covers most of the
+	/// view, or one of its primitives goes from edge to edge.
+	bool CoversView(const GSVector4i& view) const;
+	void ScaleHudDraw(const GSVector4i& view, float rtscale);
 	void WidenStereoPieceCopy();
 	void NoteStereoPieceShift(float separation, float convergence, float screen_depth);
 	bool IsPackedScreenVisibilityMask() const;

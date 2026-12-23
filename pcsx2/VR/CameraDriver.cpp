@@ -503,6 +503,13 @@ namespace VR::CameraDriver
 
 		// PSXR: camera.headBasis. Rows of the transposed head rotation (see CameraHeadBasisOp); identity when off.
 		std::vector<u32> s_basis_written; // addresses the driver wrote a turned basis to
+		struct PullbackWritten
+		{
+			u32 address = 0;
+			u32 kept = 0;
+			bool operator==(const PullbackWritten&) const = default;
+		};
+		std::vector<PullbackWritten> s_pullback_written; // the same for Camera Pullback
 		u32 s_counter_last = 0;           // the cave's run counter at the last vsync
 		u64 s_counter_moved_vsync = 0;    // when it last changed
 		constexpr u64 kCounterQuietVsyncs = 8; // a 20 fps game updates its camera every 3 vsyncs
@@ -523,6 +530,23 @@ namespace VR::CameraDriver
 			for (u32 a : s_basis_written)
 				WriteBasis(a, identity);
 			s_basis_written.clear();
+			for (const PullbackWritten& p : s_pullback_written)
+			{
+				memWrite32(p.address, 0);
+				for (u32 i = 0; p.kept && i < ProfileDB::CameraHeadBasisOp::kPullbackKeptBytes; i += 4)
+					memWrite32(p.kept + i, 0);
+			}
+			s_pullback_written.clear();
+		}
+
+		void WritePullback(const ProfileDB::CameraHeadBasisOp& op, float units)
+		{
+			if (!op.pullback_address)
+				return;
+			memWrite32(op.pullback_address, std::bit_cast<u32>(std::isfinite(units) ? units : 0.0f));
+			const PullbackWritten w{op.pullback_address, op.pullback_kept_address};
+			if (std::find(s_pullback_written.begin(), s_pullback_written.end(), w) == s_pullback_written.end())
+				s_pullback_written.push_back(w);
 		}
 
 		void ApplyHeadBasis(const ProfileDB::CameraHeadBasisOp& op, const EulerAngles& e)
@@ -805,6 +829,9 @@ namespace VR::CameraDriver
 			s_status.drivable = s_status.has_profile && profile->camera->Drivable();
 			s_status.has_scale = s_status.drivable && profile->camera->lens.has_value() &&
 			                     profile->camera->lens->units_per_metre > 0.0f;
+			s_status.has_pullback = s_status.has_scale &&
+			                        std::any_of(profile->camera->head_basis.begin(), profile->camera->head_basis.end(),
+										[](const ProfileDB::CameraHeadBasisOp& op) { return op.pullback_address != 0; });
 			s_status.armed = armed;
 			s_status.writes = writes;
 		}
@@ -863,6 +890,7 @@ namespace VR::CameraDriver
 			ResetDeltaState();
 			s_patches.OnStateLoaded();
 			s_basis_written.clear(); // PSXR: guest memory is the state's now
+			s_pullback_written.clear();
 		}
 
 		const bool switched_on = s_enabled.load(std::memory_order_acquire);
@@ -1021,9 +1049,11 @@ namespace VR::CameraDriver
 			{
 				const Mat3 identity{{1, 0, 0, 0, 1, 0, 0, 0, 1}};
 				WriteBasis(op.address, identity);
+				WritePullback(op, 0.0f);
 				continue;
 			}
 			ApplyHeadBasis(op, euler);
+			WritePullback(op, cam.lens.has_value() ? pose.pullback * cam.lens->units_per_metre : 0.0f);
 			written++;
 		}
 

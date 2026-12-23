@@ -36,6 +36,11 @@ namespace GSPsxrEyes
 	inline std::atomic<int> s_hud_depth{kHudUnset};
 	constexpr float kMaxHudDepthNdc = 0.03f; // of half the picture's width, each eye at 50
 
+	/// HUD Spacing in Immersive (Azahar VR's): the HUD's distance from the middle of the view, percent of the game's
+	/// own, 0 .. 150. Written by PSXRImmersive, read by the GS thread, in Immersive's pictures only.
+	inline std::atomic<int> s_hud_spacing_x{100};
+	inline std::atomic<int> s_hud_spacing_y{100};
+
 	inline bool Active()
 	{
 		return s_shift.load(std::memory_order_relaxed) >= 0.0f;

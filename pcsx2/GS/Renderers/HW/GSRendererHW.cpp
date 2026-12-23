@@ -4586,6 +4586,8 @@ void GSRendererHW::Draw()
 
 	if (GSConfig.GetStereoRenderMode() != GSStereoMode::Off)
 		WidenStereoPieceCopy();
+	if ((m_hud_scale.x != 1.0f || m_hud_scale.y != 1.0f) && GSPsxrEyes::Active() && GSConfig.GetStereoRenderMode() != GSStereoMode::Off)
+		MoveViewCopy();
 
 	if (IsBadFrame())
 	{
@@ -13807,6 +13809,23 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 	m_conf.scissor = (date_options.enabled && !date_options.barrier) ? m_conf.drawarea : scissor;
 
 	const bool psxr_eyes = GSPsxrEyes::Active() && GSConfig.GetStereoRenderMode() != GSStereoMode::Off; // PSXR Immersive
+	// PSXR HUD Spacing: asked of the game's own vertices, before SetupIA makes others of them.
+	if (psxr_eyes && m_vt.m_primclass == GS_TRIANGLE_CLASS && !m_vt.m_eq.z && m_cached_ctx.DepthRead() &&
+		m_context->scissor.in.width() * m_context->scissor.in.height() > m_world_view.width() * m_world_view.height())
+	{
+		m_world_view = m_context->scissor.in;
+		m_world_fbp = m_cached_ctx.FRAME.Block();
+	}
+	const GSVector4i world_view = psxr_eyes ? GetWorldView() : GSVector4i::zero();
+	const bool hud_moves = psxr_eyes && (m_hud_scale.x != 1.0f || m_hud_scale.y != 1.0f) && !world_view.rempty() &&
+	                       m_vt.m_eq.z && !CoversView(world_view);
+	if (m_hud_log == 1) [[unlikely]]
+		Console.WriteLnFmt("(VR) HUD draw {}: prim {} x{} box {},{},{},{} scissor {},{},{},{} fbp {:X} tbp {:X}{} fst {} abe {} tme {} eq z{} q{} z {:.0f}..{:.0f} ztst {} covers {} moves {}",
+			s_n, static_cast<int>(m_vt.m_primclass), m_index->tail, m_r.x, m_r.y, m_r.z, m_r.w, m_context->scissor.in.x, m_context->scissor.in.y,
+			m_context->scissor.in.z, m_context->scissor.in.w, m_cached_ctx.FRAME.Block(), PRIM->TME ? m_cached_ctx.TEX0.TBP0 : 0,
+			tex && tex->m_from_target ? "(target)" : "", static_cast<u32>(PRIM->FST), static_cast<u32>(PRIM->ABE), static_cast<u32>(PRIM->TME),
+			static_cast<u32>(m_vt.m_eq.z), static_cast<u32>(m_vt.m_eq.q), m_vt.m_min.p.z, m_vt.m_max.p.z, static_cast<u32>(m_cached_ctx.TEST.ZTST),
+			world_view.rempty() ? -1 : static_cast<int>(CoversView(world_view)), hud_moves);
 	GSVector4 stereo_projection_depth = GetStereoProjectionDepth(tex);
 	// Only invert stereo depth within a proven buffer-inversion interval.
 	// Shadow geometry outside that interval keeps its original Z. (AI-assisted)
@@ -14193,6 +14212,10 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 				if (psxr_eyes)
 				{
 					const bool hud = m_conf.cb_vs.stereo_depth.w > 0.5f || (flat && !ui_detect);
+					if (hud && hud_moves)
+						ScaleHudDraw(world_view, rtscale);
+					if (m_hud_log == 1) [[unlikely]]
+						Console.WriteLnFmt("(VR)   {} hud {} ui {} remap {} flat {} whole {}", s_n, hud, ui_detect, sbs_remap_fix, flat, whole);
 					m_conf.cb_vs.stereo_depth = hud ? GSPsxrEyes::Hud() :
 					                            ui_detect ? GSPsxrEyes::World(std::nullopt) : stereo_projection_depth;
 					if (separation > 0.000001f)
@@ -14337,6 +14360,155 @@ void GSRendererHW::LatchHeadMove(bool new_picture)
 		return;
 	m_head_vsyncs = 0;
 	GSPsxrEyes::s_head_frame = GSPsxrEyes::s_head.load(std::memory_order_relaxed);
+	const auto scale = [](const std::atomic<int>& percent) { // 0 % is a hundredth, as Azahar's kZeroScale
+		return std::clamp(static_cast<float>(percent.load(std::memory_order_relaxed)) / 100.0f, 0.01f, 1.5f);
+	};
+	m_hud_scale = GSVector2(scale(GSPsxrEyes::s_hud_spacing_x), scale(GSPsxrEyes::s_hud_spacing_y));
+	m_world_view_last = m_world_view;
+	m_world_view = GSVector4i::zero();
+	// PSXR_IMMERSIVE_LOG: each draw of the second game picture after the HUD's scale changed.
+	static const bool s_log = std::getenv("PSXR_IMMERSIVE_LOG") != nullptr;
+	static GSVector2 s_was(1.0f, 1.0f);
+	if (s_log)
+	{
+		if (m_hud_scale.x != s_was.x || m_hud_scale.y != s_was.y)
+			m_hud_log = 3;
+		else if (m_hud_log > 0)
+			m_hud_log--;
+		s_was = m_hud_scale;
+	}
+}
+
+GSVector4i GSRendererHW::GetWorldView() const
+{
+	const auto area = [](const GSVector4i& r) { return static_cast<s64>(r.width()) * r.height(); };
+	return area(m_world_view) >= area(m_world_view_last) ? m_world_view : m_world_view_last;
+}
+
+bool GSRendererHW::CoversView(const GSVector4i& view) const
+{
+	const u32 n = m_vt.m_primclass == GS_SPRITE_CLASS ? 2 : m_vt.m_primclass == GS_TRIANGLE_CLASS ? 3 : m_vt.m_primclass == GS_LINE_CLASS ? 2 : 1;
+	const float ofx = static_cast<float>(static_cast<int>(m_context->XYOFFSET.OFX));
+	const float ofy = static_cast<float>(static_cast<int>(m_context->XYOFFSET.OFY));
+	const GSVector4i seen = view.rintersect(m_context->scissor.in);
+	const float left = static_cast<float>(seen.x), top = static_cast<float>(seen.y);
+	const float right = static_cast<float>(seen.z), bottom = static_cast<float>(seen.w);
+	float covered = 0.0f;
+	float bx0 = right, by0 = bottom, bx1 = left, by1 = top; // what all of it lies in
+	for (u32 i = 0; i + n <= m_index->tail; i += n)
+	{
+		float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+		for (u32 k = 0; k < n; k++)
+		{
+			const GSVertex& v = m_vertex->buff[m_index->buff[i + k]];
+			const float x = (static_cast<float>(v.XYZ.X) - ofx) / 16.0f, y = (static_cast<float>(v.XYZ.Y) - ofy) / 16.0f;
+			x0 = std::min(x0, x);
+			x1 = std::max(x1, x);
+			y0 = std::min(y0, y);
+			y1 = std::max(y1, y);
+		}
+		if (x1 <= left || x0 >= right || y1 <= top || y0 >= bottom || x1 <= x0 || y1 <= y0)
+			continue; // out of the view, or nothing of it is drawn
+		// Edge to edge, a pixel off at most (a game's border often ends one early).
+		if ((x0 <= static_cast<float>(view.x) + 1.0f && x1 >= static_cast<float>(view.z) - 1.0f) ||
+			(y0 <= static_cast<float>(view.y) + 1.0f && y1 >= static_cast<float>(view.w) - 1.0f))
+			return true;
+		x0 = std::max(x0, left);
+		x1 = std::min(x1, right);
+		y0 = std::max(y0, top);
+		y1 = std::min(y1, bottom);
+		covered += (x1 - x0) * (y1 - y0) * (m_vt.m_primclass == GS_TRIANGLE_CLASS ? 0.5f : 1.0f);
+		bx0 = std::min(bx0, x0);
+		bx1 = std::max(bx1, x1);
+		by0 = std::min(by0, y0);
+		by1 = std::max(by1, y1);
+	}
+	// Tiles of a picture; not a text's letters and shadows, which add up over one another in a small box.
+	const float most = 0.75f * static_cast<float>(view.width()) * static_cast<float>(view.height());
+	return covered >= most && (bx1 - bx0) * (by1 - by0) >= most;
+}
+
+void GSRendererHW::MoveViewCopy()
+{
+	const GSDrawingContext* context = m_context;
+	const u32 fbp = context->FRAME.Block();
+	const bool sprites = m_vt.m_primclass == GS_SPRITE_CLASS && m_index->tail >= 2 && PRIM->TME && PRIM->FST;
+	const GSVector4i view = GetWorldView();
+	const int ofx = static_cast<int>(context->XYOFFSET.OFX), ofy = static_cast<int>(context->XYOFFSET.OFY);
+	const auto in_place = [&]() { // a texel to a pixel, where it was
+		for (u32 i = 0; i < m_index->tail; i++)
+		{
+			const GSVertex& v = m_vertex->buff[m_index->buff[i]];
+			if (std::abs(static_cast<int>(v.U) - (static_cast<int>(v.XYZ.X) - ofx)) > 16 ||
+				std::abs(static_cast<int>(v.V) - (static_cast<int>(v.XYZ.Y) - ofy)) > 16)
+				return false;
+		}
+		return true;
+	};
+	if (fbp == m_view_copy_fbp || (sprites && context->TEX0.TBP0 == m_world_fbp && fbp != m_world_fbp && !view.rempty()))
+	{
+		const bool copy = sprites && context->TEX0.TBP0 == m_world_fbp && !PRIM->ABE && CoversView(view) && in_place();
+		if (copy || fbp == m_view_copy_fbp)
+			m_view_copy_fbp = copy ? fbp : ~0u;
+		return;
+	}
+	if (!sprites || context->TEX0.TBP0 != m_view_copy_fbp || fbp != m_world_fbp || context->CLAMP.WMS >= CLAMP_REGION_CLAMP ||
+		context->CLAMP.WMT >= CLAMP_REGION_CLAMP || CoversView(view) || !in_place())
+		return;
+
+	const auto moved = [](float at, int from, int to, float s) {
+		const float c = static_cast<float>(from + to) * 0.5f;
+		return std::clamp((at - c) * s + c, static_cast<float>(from), static_cast<float>(to));
+	};
+	for (u32 i = 0; i < m_vertex->next; i++)
+	{
+		GSVertex& v = m_vertex->buff[i];
+		const int x = static_cast<int>(v.XYZ.X) - ofx, y = static_cast<int>(v.XYZ.Y) - ofy;
+		const int dx = static_cast<int>(std::lround(moved(static_cast<float>(x) / 16.0f, view.x, view.z, m_hud_scale.x) * 16.0f)) - x;
+		const int dy = static_cast<int>(std::lround(moved(static_cast<float>(y) / 16.0f, view.y, view.w, m_hud_scale.y) * 16.0f)) - y;
+		v.XYZ.X = static_cast<u16>(v.XYZ.X + dx);
+		v.XYZ.Y = static_cast<u16>(v.XYZ.Y + dy);
+		v.U = static_cast<u16>(std::max(static_cast<int>(v.U) + dx, 0));
+		v.V = static_cast<u16>(std::max(static_cast<int>(v.V) + dy, 0));
+	}
+	for (auto* m : {&m_vt.m_min, &m_vt.m_max})
+	{
+		const float x = moved(m->p.x, view.x, view.z, m_hud_scale.x), y = moved(m->p.y, view.y, view.w, m_hud_scale.y);
+		m->t.x = std::max(m->t.x + x - m->p.x, 0.0f);
+		m->t.y = std::max(m->t.y + y - m->p.y, 0.0f);
+		m->p.x = x;
+		m->p.y = y;
+	}
+}
+
+void GSRendererHW::ScaleHudDraw(const GSVector4i& view, float rtscale)
+{
+	const float sx = m_hud_scale.x, sy = m_hud_scale.y;
+	// In the vertices' own transform (tfx.glsl): position = X * vertex_scale - vertex_offset. The middle stays.
+	const float cx = static_cast<float>(view.x + view.z) * 0.5f, cy = static_cast<float>(view.y + view.w) * 0.5f;
+	const GSVector2 scale = m_conf.cb_vs.vertex_scale, offset = m_conf.cb_vs.vertex_offset;
+	const float mx = (cx * 16.0f + static_cast<float>(static_cast<int>(m_context->XYOFFSET.OFX))) * scale.x - offset.x;
+	const float my = (cy * 16.0f + static_cast<float>(static_cast<int>(m_context->XYOFFSET.OFY))) * scale.y - offset.y;
+	m_conf.cb_vs.vertex_scale = GSVector2(scale.x * sx, scale.y * sy);
+	m_conf.cb_vs.vertex_offset = GSVector2(offset.x * sx - mx * (1.0f - sx), offset.y * sy - my * (1.0f - sy));
+
+	// The boxes that hold the draw move with it: its own area, and a scissor the game cut a window of its own with.
+	const GSVector4 pixels = GetStereoScaleVector4(rtscale);
+	const GSTexture* target = m_conf.rt ? m_conf.rt : m_conf.ds;
+	const GSVector4i whole = target ? target->GetRect() : m_conf.scissor;
+	const auto box = [&](const GSVector4i& r, int margin) {
+		const auto at = [](int v, float s, float c) { return (static_cast<float>(v) - c) * s + c; };
+		const float px = cx * pixels.x, py = cy * pixels.y;
+		return GSVector4i(static_cast<int>(std::floor(at(r.x, sx, px))) - margin, static_cast<int>(std::floor(at(r.y, sy, py))) - margin,
+			static_cast<int>(std::ceil(at(r.z, sx, px))) + margin, static_cast<int>(std::ceil(at(r.w, sy, py))) + margin)
+			.rintersect(whole);
+	};
+	const GSVector4i& game = m_context->scissor.in;
+	const bool window = game.x > view.x || game.y > view.y || game.z < view.z || game.w < view.w;
+	const bool own_area = m_conf.scissor.eq(m_conf.drawarea); // the destination alpha test draws inside its area only
+	const GSVector4i scissor = window ? box(m_conf.scissor, 0) : own_area ? box(m_conf.scissor, 1) : m_conf.scissor;
+	m_conf.drawarea = box(m_conf.drawarea, 1).rintersect(scissor);
+	m_conf.scissor = scissor;
 }
 
 GSVector4 GSRendererHW::StereoEdgeFade(float separation) const

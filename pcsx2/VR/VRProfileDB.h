@@ -118,6 +118,12 @@ namespace VR::ProfileDB
 	{
 		u32 address = 0;
 		u32 counter_address = 0; ///< 0: none (tracked whenever armed)
+		/// `pullback`: a float the driver writes with the basis: how far back along the game's own axis the camera sits
+		/// (game units, so the profile needs camera.lens unitsPerMetre). `pullbackKept`: 64 bytes the cave keeps moves
+		/// in, cleared on a disarm. 0: the profile has no Camera Pullback.
+		u32 pullback_address = 0;
+		u32 pullback_kept_address = 0;
+		static constexpr u32 kPullbackKeptBytes = 64;
 		float axis_sign_yaw = 1.0f;
 		float axis_sign_pitch = 1.0f;
 		float axis_sign_roll = 1.0f;
