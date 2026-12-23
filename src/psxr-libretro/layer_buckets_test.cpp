@@ -844,6 +844,37 @@ void TestPersonOverScene()
   }
 }
 
+// A box that comes after another piece of the HUD: its own group in every frame, and the plate over it with it.
+void TestBoxAfterHud()
+{
+  std::printf("box after another piece of the HUD\n");
+  Buckets b;
+  uint8_t box_was = 0, plate_was = 0;
+  for (int t = 0; t < 120; t++)
+  {
+    Frame f;
+    f.Add(Kind::Fill, 0, {0, 0, W, H});
+    f.Tiles(kTileset, {0, 160, W, H});
+    f.Add(Kind::Fill, 0, {2, 2, 34, 98}); // the bar's box
+    const size_t plate = f.draws.size();
+    f.Add(Kind::Sprite, kFont + 7, {33, 0, 97, 24});
+    const size_t box = f.draws.size();
+    f.Add(Kind::Fill, 0, {40, 15, 249, 89}, true);
+    f.Add(Kind::Sprite, kFont, {56, 30, 112, 38});
+    const std::vector<uint8_t> g = f.RunInto(b, 0, 0);
+    if (t >= 60)
+    {
+      CHECK_EQ(g[box], box_was);
+      CHECK_EQ(g[plate], plate_was);
+      CHECK_EQ(b.GroupLayer(g[box]), kHud);
+      CHECK_EQ(b.GroupLayer(g[plate]), kHud);
+      CHECK_EQ(b.GroupLayer(g[box + 1]), kHud);
+    }
+    box_was = g[box];
+    plate_was = g[plate];
+  }
+}
+
 void TestDeterministic()
 {
   std::printf("same input, same table\n");
@@ -889,6 +920,7 @@ int main()
   Test3DPiecesIn2D();
   TestPaletteCycle();
   TestPersonOverScene();
+  TestBoxAfterHud();
   TestDeterministic();
   std::printf("%d checks, %d failed\n", s_checks, s_failures);
   return s_failures == 0 ? 0 : 1;

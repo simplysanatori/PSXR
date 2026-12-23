@@ -382,22 +382,6 @@ uint8_t Buckets::AddDraw(const Draw& d)
   }
   const bool solid_3d = (d.projection == Projection::Perspective);
 
-  // In a HUD box: its frame and text (their own groups per box, whatever else the same texture is used for). A piece
-  // around a box that comes later (the last frame's) once the HUD has begun is that box's frame.
-  uint8_t panel = 0;
-  if (!solid_3d && area > 0)
-  {
-    bool hud_begun = false;
-    for (const Impl::Panel& p : s.panels)
-      hud_begun |= p.drawn;
-    for (size_t i = s.panels.size(); i-- > 0 && panel == 0;)
-    {
-      const Impl::Panel& p = s.panels[i];
-      if ((p.open && Inside(r, p.rect)) || (hud_begun && Inside(r, Grow(p.rect, kPanelFrame))))
-        panel = p.group;
-    }
-  }
-
   // The group: kind of draw, then which run of that kind this is in the frame.
   const uint8_t shape = (d.kind == Kind::Sprite)                                      ? 1 :
                         (d.kind == Kind::Line)                                        ? 2 :
@@ -406,16 +390,51 @@ uint8_t Buckets::AddDraw(const Draw& d)
                         (d.projection == Projection::Perspective)                     ? 5 :
                                                                                         0;
   // A 3D object is one thing whatever its textures and blending.
-  const uint64_t base =
-    solid_3d ? Mix(uint64_t{5} << 1) :
-               Mix(d.texture_key ^ Mix((uint64_t{shape} << 1) | (d.semi_transparent ? 1u : 0u) | (uint64_t{panel} << 8)));
+  const auto base_in = [&](uint8_t box) {
+    return solid_3d ?
+             Mix(uint64_t{5} << 1) :
+             Mix(d.texture_key ^ Mix((uint64_t{shape} << 1) | (d.semi_transparent ? 1u : 0u) | (uint64_t{box} << 8)));
+  };
+  const auto key_of = [](uint64_t base, uint8_t ordinal) {
+    return Mix(base + 0x9e3779b97f4a7c15ull * (uint64_t{ordinal} + 1));
+  };
+  const uint8_t max_ordinal = d.texture_key ? kMaxRunOrdinal : kMaxBoxOrdinal;
+
+  // In a HUD box: its frame and text (their own groups per box, whatever else the same texture is used for). A piece
+  // around a box that comes later (the last frame's) once the HUD has begun is that box's frame.
+  uint8_t panel = 0;
+  if (!solid_3d && area > 0)
+  {
+    bool hud_begun = false;
+    for (const Impl::Panel& p : s.panels)
+      hud_begun |= p.drawn;
+    // The box itself, coming now, isn't a piece of itself.
+    uint64_t own = 0;
+    if (hud_begun)
+    {
+      const uint64_t base = base_in(0);
+      const auto it = s.runs.find(base);
+      own = key_of(base, it == s.runs.end()               ? uint8_t{0} :
+                         it->second.sep != s.separators ? std::min<uint8_t>(it->second.seen, max_ordinal) :
+                                                          it->second.ordinal);
+    }
+    for (size_t i = s.panels.size(); i-- > 0 && panel == 0;)
+    {
+      const Impl::Panel& p = s.panels[i];
+      if ((p.open && Inside(r, p.rect)) ||
+          (hud_begun && Inside(r, Grow(p.rect, kPanelFrame)) && s.groups[p.group].key != own))
+        panel = p.group;
+    }
+  }
+
+  const uint64_t base = base_in(panel);
   // A new run of this kind when something other than tiles was drawn since its last draw (the tileset again
   // after the sprites is another plane; tiles of one picture with their palettes mixed are one run each).
   const auto [run_it, fresh] = s.runs.try_emplace(base);
   Impl::Run& run = run_it->second;
   if (fresh || (run.sep != s.separators && panel == 0))
   {
-    run.ordinal = std::min<uint8_t>(run.seen, d.texture_key ? kMaxRunOrdinal : kMaxBoxOrdinal);
+    run.ordinal = std::min<uint8_t>(run.seen, max_ordinal);
     if (run.seen < 255)
       run.seen++;
   }
@@ -423,7 +442,7 @@ uint8_t Buckets::AddDraw(const Draw& d)
   if (!tile)
     s.separators++;
   run.sep = s.separators;
-  const uint64_t key = Mix(base + 0x9e3779b97f4a7c15ull * (uint64_t{ordinal} + 1));
+  const uint64_t key = key_of(base, ordinal);
 
   uint8_t g;
   if (const auto it = s.by_key.find(key); it != s.by_key.end())
