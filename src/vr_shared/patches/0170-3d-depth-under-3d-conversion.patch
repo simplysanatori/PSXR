@@ -1,0 +1,29 @@
+--- a/frame_xr/menu/tab_menu.cpp
++++ b/frame_xr/menu/tab_menu.cpp
+@@ -702,12 +702,6 @@
+             return rows;
+         }
+         if (section == SettingsSection::Graphics) {
+-            // AzaharFrame depth3d
+-            Row depth = row(Id::Depth3d, RowKind::Slider);
+-            const SliderRange dr = SliderFor(Id::Depth3d);
+-            depth.t = (static_cast<float>(m.depth_3d) - dr.min) / (dr.max - dr.min);
+-            depth.value = SliderText(Id::Depth3d, static_cast<float>(m.depth_3d));
+-            rows.push_back(depth);
+             // AzaharFrame menuux: the renderer's settings people change most, for VR.
+             // Set over it in Azahar's window, a DS game is drawn at the highest here.
+             const int factor = Common::AltCore::IsDs(m.core.kind)
+@@ -915,6 +909,13 @@
+             if (Is3ds(m.core) || m.core.has_stereo_3d) {
+                 rows.push_back(row(Id::Synthetic3d, RowKind::Segmented,
+                                    std::clamp(m.synthetic_3d, 0, 2)));
++                // AzaharFrame depth3d: right under 3D Conversion: with it Off, a game without 3D of
++                // its own has no depth to set.
++                Row depth = row(Id::Depth3d, RowKind::Slider);
++                const SliderRange dr = SliderFor(Id::Depth3d);
++                depth.t = (static_cast<float>(m.depth_3d) - dr.min) / (dr.max - dr.min);
++                depth.value = SliderText(Id::Depth3d, static_cast<float>(m.depth_3d));
++                rows.push_back(depth);
+                 if (m.synthetic_3d == 1 || m.synthetic_3d == 2) { // Z-Buffer 3D, Geometry 3D
+                     rows.push_back(row(Id::HoloWindow, RowKind::Switch, 0, m.holo_window));
+                 }
