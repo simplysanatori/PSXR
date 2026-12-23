@@ -12,6 +12,8 @@
 #include "vr/log.h"
 
 namespace PSXR::VR::Diorama {
+
+static_assert(Post::PostProcess::kMaxPictures >= LayerShader::kSlots * 8);
 namespace {
 
 constexpr VkFormat kUnorm = VK_FORMAT_R8G8B8A8_UNORM;

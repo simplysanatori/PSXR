@@ -53,6 +53,7 @@ LayerIntake::~LayerIntake() {
 
 bool LayerIntake::Init(const Vk& vk_, QueueLock* queue_lock_, PFN_vkGetInstanceProcAddr gipa) {
     vk = &vk_;
+    static_assert(kSlots <= LayerShader::kSlots);
     shader.Init(vk_, queue_lock_, gipa);
     queue_lock = queue_lock_;
     const VkDevice d = vk->device;

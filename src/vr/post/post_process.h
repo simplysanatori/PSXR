@@ -74,7 +74,7 @@ public:
     double TakeGpuMs();
 
     // PSXR diorama: Shader Custom on the Diorama's layers (vr/diorama/layer_shader.h, Init's `layers`).
-    static constexpr uint32_t kMaxPictures = 24; ///< its three slots of eight layers
+    static constexpr uint32_t kMaxPictures = 40; ///< its five slots of eight layers
     /// A framebuffer for DrawLayer's `out` (an RGBA8 UNORM view); the caller destroys it.
     VkFramebuffer MakeLayerFramebuffer(VkImageView view, uint32_t width, uint32_t height);
     /// Whether the file's chain is compiled and made, for targets of this size.

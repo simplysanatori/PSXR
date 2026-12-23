@@ -44,7 +44,7 @@ LayerGain GainOf(uint32_t shader);
 
 class LayerShader {
 public:
-    static constexpr uint32_t kSlots = 3;
+    static constexpr uint32_t kSlots = 5; ///< at least LayerIntake's; one unused costs nothing
     static constexpr uint32_t kScale = 3;
     static constexpr uint32_t kLevels = 3;
 
