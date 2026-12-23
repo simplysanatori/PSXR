@@ -456,6 +456,7 @@ typedef struct {
     char path[128];
     int n;
     double v[7];
+    int lost;  // PSXR: "none", the pose is gone (closed eyes)
     int applied;
 } Ev;
 #define MAXEV 4096
@@ -527,7 +528,8 @@ static void loadScript(const char* file) {
         }
         strncpy(e->path, tok[1], sizeof(e->path) - 1);
         for (int i = 2; i < nt && e->n < 7; i++) {
-            if (!strcmp(tok[i], "true")) e->v[e->n++] = 1;
+            if (!strcmp(tok[i], "none")) e->lost = 1;
+            else if (!strcmp(tok[i], "true")) e->v[e->n++] = 1;
             else if (!strcmp(tok[i], "false")) e->v[e->n++] = 0;
             else e->v[e->n++] = atof(tok[i]);
         }
@@ -549,8 +551,12 @@ static void applyScript(void) {
         if (!in) continue;
         size_t n = strlen(e->path);
         if (n > 5 && !strcmp(e->path + n - 5, "/pose")) {
-            // pos x y z, then nothing, "yaw pitch" in degrees, or a quaternion
-            in->isPose = 1;
+            // pos x y z, then nothing, "yaw pitch" in degrees, or a quaternion; "none": lost
+            in->isPose = !e->lost;
+            if (e->lost) {
+                trace("input %s none", e->path);
+                continue;
+            }
             in->pose = pident();
             if (e->n >= 3) in->pose.position = (XrVector3f){(float)e->v[0], (float)e->v[1], (float)e->v[2]};
             if (e->n == 5) in->pose.orientation = qyawpitch((float)e->v[3], (float)e->v[4]);

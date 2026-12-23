@@ -122,7 +122,8 @@ a scripted pose a controller rests 0.25 m to its side, 0.4 m below the head
 and 0.35 m ahead, pointing straight ahead. `/user/head/pose` (same values) moves the head
 instead: from its first event on the head holds the scripted pose (no sway). `/user/eyes_ext/input/gaze_ext/pose` (PSXR foveation, with
 `XR_EXT_eye_gaze_interaction` and its profile's binding) is the gaze, in the head's space (`0 0 0 10 -5`: 10 degrees
-left, 5 down); the gaze action is active only once the script gives one, as a runtime without a tracked gaze. The `frame_controller` paths the
+left, 5 down); the gaze action is active only once the script gives one, as a runtime without a tracked gaze, and `none` in place of
+the pose loses it again (closed eyes). The `frame_controller` paths the
 GalaxyFrame app uses: `/user/hand/{left,right}/input/` with `thumbstick`,
 `thumbstick/click`, `trigger/value`, `squeeze/value`, `bumper/click`, `a`, `b`,
 `x`, `y`, `menu`, `view`, `dpad_up|down|left|right` (all `/click`), `aim/pose`.
