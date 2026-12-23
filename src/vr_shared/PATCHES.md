@@ -228,3 +228,12 @@ of the section buttons, and Global / Per-Game beside it. The rows are the same r
 draws its rows down to 60 dp apart (`kRowCloseH`) where that shows them all without scrolling. Without
 `behind` there are no pages and nothing changes for Azahar VR. Which row goes where is PSXR's own
 (src/vr/shared_menu/menu_rows.cpp `HostBehind`).
+
+## 0181-ktx-keep-png.patch (core/custom_tex/ktx_encode.h/.cpp, convert.h/.cpp)
+
+`KtxForm::keep_png`: the host says why a texture stays a PNG, asked with the PNG's texels before the
+encoding and with the copy's decoded base level after it. The converter then keeps the PNG
+(`kept_as_png`). DuckStation draws a replacement into the PS1's video memory, where all zero is
+transparent and a texel can be four palette indices, which ASTC may change; PSXR keeps those
+(src/vr/mods/optimize_packs.cpp `Ps1Request`). `KtxSize` takes `max_levels`, so the size said first is
+right for a copy with fewer levels. Without them nothing changes for Azahar VR.

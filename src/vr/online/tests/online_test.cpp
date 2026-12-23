@@ -13,6 +13,7 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -23,6 +24,7 @@
 #include "vr/covers/cover_feed.h"
 #include "vr/covers/grid_covers.h"
 #include "vr/log.h"
+#include "vr/mods/archive.h"
 #include "vr/online/game_set.h"
 #include "vr/online/key_files.h"
 #include "vr/online/online_http.h"
@@ -264,15 +266,15 @@ int main() {
 
     // ---- Browse ----
     auto page = List(RomM::PS1, 0);
-    CHECK(page.total == 14 && page.Pages() == 3 && page.games.size() == 6);
+    CHECK(page.total > 14 && page.Pages() == (page.total + 5) / 6 && page.games.size() == 6);
     CHECK(page.games[0].name == "Alpha Test" && page.games[0].size == 300000 && page.games[0].state == State::Ready);
     CHECK(page.games[3].state == State::Unplayable); // ../../evil.pbp
-    CHECK(page.games[4].state == State::Unplayable); // .7z
+    CHECK(page.games[4].state == State::Unplayable); // .rar
     page = List(RomM::PS1, 2);
-    CHECK(page.games.size() == 2 && page.games[1].name == "Zeta Test");
+    CHECK(page.games.size() == 6 && page.games[1].name == "Zeta Test");
     page = List(RomM::PS1, 1);
     CHECK(page.games.size() == 6 && page.games[4].name == "ControlName");
-    CHECK(List(RomM::PS2, 0).games.size() == 1 && List(RomM::PSP, 0).games.size() == 1);
+    CHECK(List(RomM::PS2, 0).games.size() == 2 && List(RomM::PSP, 0).games.size() == 2);
     CHECK(List(RomM::PS1, 0, "nothing").games.empty());
 
     // ---- Download ----
@@ -303,7 +305,7 @@ int main() {
     }
     // Stopped.
     {
-        const auto v = List(RomM::PS1, 0, "Slow");
+        const auto v = List(RomM::PS1, 0, "Slow Game");
         RomM::Download(0);
         CHECK(Until([](const auto& now) { return now.percent > 5 && now.downloading == 0; }));
         RomM::Download(0); // one at a time
@@ -332,6 +334,105 @@ int main() {
         CHECK(!fs::exists(roms / "PS1" / bad));
     }
     CHECK(!fs::exists(root / "escape.bin") && !fs::exists(roms / "escape.bin"));
+
+    // ---- A game in an archive of the player's ----
+    // Nothing of an archive stays that is no game: no work folder, no part, no folder of its own.
+    const auto clean = [&](const std::string& name) {
+        for (const auto& entry : fs::recursive_directory_iterator(root)) {
+            const std::string file = entry.path().filename().string();
+            if (file.starts_with(".psxr-") || file.find("climbed") != std::string::npos ||
+                file.rfind(name + " (USA)", 0) == 0) {
+                std::fprintf(stderr, "online_test: %s: left behind: %s\n", name.c_str(), entry.path().c_str());
+                return false;
+            }
+        }
+        return true;
+    };
+    CHECK(Fetch(RomM::PS1, "Zip Game") == "Downloaded: Zip Game"); // its own folder in the zip is taken off
+    CHECK(fs::file_size(roms / "PS1" / "Zip Game (USA)" / "Zip Game (USA).bin") == 200000);
+    CHECK(fs::exists(roms / "PS1" / "Zip Game (USA)" / "Zip Game (USA).cue"));
+    CHECK(List(RomM::PS1, 0, "Zip Game").games[0].state == State::Present);
+    CHECK(Fetch(RomM::PS2, "Boxed Two") == "Downloaded: Boxed Two");
+    CHECK(fs::file_size(roms / "PS2" / "Boxed Two (USA)" / "Boxed Two (USA).elf") == 700000);
+    CHECK(List(RomM::PS2, 0, "Boxed").games[0].state == State::Present);
+    CHECK(Fetch(RomM::PSP, "Boxed Three") == "Downloaded: Boxed Three");
+    CHECK(fs::file_size(roms / "PSP games" / "Boxed Three (USA)" / "Boxed Three (USA).cso") == 300000);
+    CHECK(List(RomM::PSP, 0, "Boxed").games[0].state == State::Present);
+    CHECK(Fetch(RomM::PS1, "Playlist Zip") == "Downloaded: Playlist Zip"); // his own playlist, as he wrote it
+    CHECK(Read(roms / "PS1" / "Playlist Zip (USA)" / "Mine.m3u").rfind("# mine\n", 0) == 0);
+    for (const char* bad : {"Junk Zip", "Climbing Zip", "Rooted Zip", "Backslash Zip", "Linked Zip", "Huge Zip",
+                            "Lying Zip", "Short Zip", "Flipped Zip", "Papers Zip"}) {
+        CHECK(Fetch(RomM::PS1, bad) == "This Game's Files Could Not Be Used");
+        CHECK(clean(bad));
+    }
+    CHECK(!fs::exists("/tmp/psxr-rooted.bin"));
+    // The line cut: the next time starts from its first byte.
+    ServerLog();
+    CHECK(Fetch(RomM::PS1, "Lost Line Zip") == "The Server Does Not Answer");
+    CHECK(clean("Lost Line Zip"));
+    CHECK(Fetch(RomM::PS1, "Lost Line Zip") == "Downloaded: Lost Line Zip");
+    CHECK(ServerLog().find("range=bytes=") == std::string::npos);
+    // Stopped, in the download and in the unpacking.
+    for (const char* name : {"Slow Zip", "Long Zip"}) {
+        const bool unpacking = name[0] == 'L';
+        const uint32_t before = List(RomM::PS1, 0, name).messages;
+        RomM::Download(0);
+        CHECK(Until([&](const auto& now) { return unpacking ? now.unpacking : now.percent > 5; }));
+        RomM::CancelDownload();
+        CHECK(Until([&](const auto& now) { return !now.is_downloading && now.messages > before; }));
+        CHECK(RomM::GetView().message == "Download Stopped");
+        CHECK(clean(name));
+    }
+    // More than the drive holds, said by the server; and a disk that is full while it unpacks.
+    CHECK(Fetch(RomM::PS1, "Whole Drive Zip") == "Could Not Write the File");
+    CHECK(clean("Whole Drive Zip"));
+    {
+        rlimit old{};
+        ::getrlimit(RLIMIT_FSIZE, &old);
+        const rlimit small{1000000, old.rlim_max};
+        ::setrlimit(RLIMIT_FSIZE, &small);
+        CHECK(Fetch(RomM::PS1, "Long Zip") == "Could Not Write the File");
+        ::setrlimit(RLIMIT_FSIZE, &old);
+        CHECK(clean("Long Zip"));
+    }
+    // A folder that came there since the list was read is left as it is.
+    {
+        const uint32_t before = List(RomM::PS1, 0, "Late Zip").messages;
+        Write(roms / "PS1" / "Late Zip (USA)" / "mine.txt", "mine");
+        RomM::Download(0);
+        CHECK(Until([&](const auto& now) { return !now.is_downloading && now.messages > before; }));
+        CHECK(RomM::GetView().message == "A File with This Name Is There");
+        const fs::path late = roms / "PS1" / "Late Zip (USA)";
+        CHECK(Read(late / "mine.txt") == "mine" && !fs::exists(late / "Zip Game (USA).bin"));
+        fs::remove_all(late);
+        CHECK(clean("Late Zip"));
+    }
+    // .7z, where the build opens it; else it is greyed out (Android's).
+    const bool has_7z = !List(RomM::PS1, 0, "Seven Game").games.empty();
+    std::printf("7z archives: %s\n", has_7z ? "tested" : "NOT TESTED (no bsdtar here)");
+    if (has_7z && PSXR::VR::Mods::Archive::Opens(PSXR::VR::Mods::Archive::Kind::SevenZip)) {
+        ::setenv("PSXR_MODS_NO_LIBARCHIVE", "1", 1);
+        CHECK(List(RomM::PS1, 0, "Seven Game").games[0].state == State::Unplayable);
+        ::unsetenv("PSXR_MODS_NO_LIBARCHIVE");
+        CHECK(Fetch(RomM::PS1, "Seven Game") == "Downloaded: Seven Game");
+        CHECK(fs::file_size(roms / "PS1" / "Seven Game (USA)" / "Seven Game (USA).bin") == 200000);
+        CHECK(List(RomM::PS1, 0, "Seven Game").games[0].state == State::Present);
+        for (const char* bad : {"Climbing Seven", "Short Seven", "Flipped Seven"}) {
+            CHECK(Fetch(RomM::PS1, bad) == "This Game's Files Could Not Be Used");
+            CHECK(clean(bad));
+        }
+    }
+    {
+        // Each in the games list, once: a sheet's track is none of its own
+        std::map<std::string, int> listed;
+        for (const auto& g : PSXR::VR::Games::ScanFolders({}, {roms.string()})) {
+            listed[g.file_name]++;
+        }
+        CHECK(listed["Zip Game (USA)"] == 2); // and Lost Line Zip's, the same game inside
+        CHECK(listed["Boxed Two (USA)"] == 1 && listed["Boxed Three (USA)"] == 1);
+        CHECK(!has_7z || listed["Seven Game (USA)"] == 1);
+    }
+
     // Beside the others, in a folder whose subfolders are not looked in; never over a file.
     folders = {{(root / "flat").string(), false}};
     fs::create_directories(root / "flat");
@@ -342,6 +443,9 @@ int main() {
     fs::remove(root / "flat" / "Two Discs (Disc 2).bin");
     CHECK(Fetch(RomM::PS1, "Two Discs") == "Downloaded: Two Discs");
     CHECK(fs::exists(root / "flat" / "Two Discs (Disc 1).cue"));
+    CHECK(Fetch(RomM::PS1, "Zip Game") == "Downloaded: Zip Game");
+    CHECK(fs::exists(root / "flat" / "Zip Game (USA).cue") && !fs::exists(root / "flat" / "Zip Game (USA)"));
+    CHECK(List(RomM::PS1, 0, "Zip Game").games[0].state == State::Present);
     // Nothing of the work folders stays behind.
     for (const auto& entry : fs::recursive_directory_iterator(root)) {
         CHECK(!entry.path().filename().string().starts_with(".psxr-"));

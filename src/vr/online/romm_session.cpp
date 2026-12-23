@@ -315,10 +315,24 @@ std::vector<std::string> PlacesOf(const std::vector<Folder>& folders) {
     return out;
 }
 
+/// One file on the server that is an archive (.zip, .7z) with the game in it.
+bool IsArchived(const Api::Rom& rom) {
+    return !rom.multi_file && IsGameArchive(rom.fs_name);
+}
+
 bool IsPresent(const std::vector<std::string>& places, const Api::Rom& rom) {
     std::error_code ec;
     return std::any_of(places.begin(), places.end(), [&](const std::string& place) {
         const fs::path dir(place);
+        if (IsArchived(rom)) {
+            // Its folder; or, in a games folder whose subfolders are not looked in, its disc
+            const std::string stem = WithoutExtension(rom.fs_name);
+            static constexpr std::array<const char*, 9> kTypes{".cue", ".iso", ".chd", ".bin", ".img",
+                                                               ".cso", ".zso", ".pbp", ".elf"};
+            return fs::is_directory(dir / stem, ec) ||
+                   std::any_of(kTypes.begin(), kTypes.end(),
+                               [&](const char* type) { return fs::exists(dir / (stem + type), ec); });
+        }
         if (!rom.multi_file) {
             return fs::exists(dir / rom.fs_name, ec);
         }
@@ -411,7 +425,9 @@ void List(const BrowseJob& job) {
     const std::vector<std::string> places = PlacesOf(GameFolders());
     for (const Api::Rom& rom : page.items) {
         Game game{.name = Shown(rom.name.empty() ? rom.fs_name : rom.name), .size = rom.size_bytes};
-        if (!OnlineLibrary::CheckFileName(rom.fs_name) || (!rom.multi_file && !IsPlayableFile(rom.fs_name))) {
+        if (!OnlineLibrary::CheckFileName(rom.fs_name) ||
+            (IsArchived(rom) ? !OnlineLibrary::CheckFileName(WithoutExtension(rom.fs_name))
+                             : !rom.multi_file && !IsPlayableFile(rom.fs_name))) {
             game.state = Game::State::Unplayable;
         } else if (IsPresent(places, rom)) {
             game.state = Game::State::Present;
@@ -519,10 +535,26 @@ void DownloadGame(const DownloadJob& job) {
     if (!target) {
         return finish("Could Not Write the File", false);
     }
-    // A set's zip waits in a hidden folder there, which no scan looks in.
+    // A set's zip, or the player's own archive, waits in a hidden folder there, which no scan
+    // looks in. Of an archive nothing stays there but a game: a stop or an error starts it over.
     const std::string work = target->path + "/.psxr-" + std::to_string(job.rom.id);
     std::error_code ec;
-    if (job.rom.multi_file) {
+    const bool archived = IsArchived(job.rom);
+    const bool unpack = job.rom.multi_file || archived;
+    Api::Rom rom = job.rom;
+    if (archived) {
+        // The server's hashes are of the game in it, not of the archive; its size and the
+        // archive's own checksums tell a broken one.
+        rom.sha1.clear();
+        rom.md5.clear();
+        rom.crc32.clear();
+        const fs::space_info space = fs::space(target->path, ec);
+        if (!ec && rom.size_bytes > space.available) {
+            return finish("Could Not Write the File", false);
+        }
+        fs::remove_all(work, ec);
+    }
+    if (unpack) {
         fs::create_directory(work, ec);
         if (!fs::is_directory(work, ec)) {
             return finish("Could Not Write the File", false);
@@ -533,7 +565,7 @@ void DownloadGame(const DownloadJob& job) {
         return finish(Describe(client.error().code), false);
     }
     const auto result = client.value().DownloadRom(
-        job.rom, job.rom.multi_file ? work : target->path, [&job](uint64_t done, uint64_t total) {
+        rom, unpack ? work : target->path, [&job](uint64_t done, uint64_t total) {
             if (total == 0) {
                 total = job.rom.size_bytes;
             }
@@ -545,11 +577,15 @@ void DownloadGame(const DownloadJob& job) {
         });
     if (!result) {
         LogFailure("download", result.error());
-        fs::remove(work, ec); // when it is empty: a part stays, to go on from
+        if (archived) {
+            fs::remove_all(work, ec);
+        } else {
+            fs::remove(work, ec); // when it is empty: a part stays, to go on from
+        }
         return finish(result.error().code == ErrorCode::Cancelled ? "Download Stopped" : Describe(result.error().code),
                       false);
     }
-    if (job.rom.multi_file) {
+    if (unpack) {
         {
             std::scoped_lock lock{g_mutex};
             g_view.unpacking = true;
@@ -561,7 +597,11 @@ void DownloadGame(const DownloadJob& job) {
         set.flat = !target->below;
         set.target = set.flat ? target->path : target->path + "/" + WithoutExtension(job.rom.fs_name);
         // A little over what the server says it holds (its playlist); two full DVDs unsaid.
-        set.max_bytes = job.rom.size_bytes > 0 ? job.rom.size_bytes + (16u << 20) : 18ull << 30;
+        // An archive: the same two DVDs, or a PS1 game's or a PSP's discs with room to spare.
+        set.max_bytes = archived ? (job.console == PS2 ? 18ull : 5ull) << 30
+                        : job.rom.size_bytes > 0 ? job.rom.size_bytes + (16u << 20)
+                                                 : 18ull << 30;
+        set.own_playlists = archived;
         for (const Api::RomFile& file : job.rom.files) {
             set.listed.push_back(file.file_name);
         }
@@ -582,8 +622,8 @@ void DownloadGame(const DownloadJob& job) {
         const SetResult installed = InstallGameSet(set, &cancel, &percent);
         done = true;
         watch.join();
-        // The zip stays only for a full disk or a Cancel: the next time starts with it.
-        if (installed != SetResult::Disk && installed != SetResult::Cancelled) {
+        // A set's zip stays only for a full disk or a Cancel: the next time starts with it.
+        if (archived || (installed != SetResult::Disk && installed != SetResult::Cancelled)) {
             fs::remove_all(work, ec);
         }
         switch (installed) {
@@ -600,7 +640,7 @@ void DownloadGame(const DownloadJob& job) {
         }
     }
     VR_LOG_INFO("online: a %s game downloaded%s", kConsoleNames[job.console],
-                job.rom.multi_file ? " and unpacked" : "");
+                unpack ? " and unpacked" : "");
     finish("Downloaded: " + Shown(job.rom.name.empty() ? job.rom.fs_name : job.rom.name), true);
     Host host;
     {

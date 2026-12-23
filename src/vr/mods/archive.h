@@ -36,7 +36,11 @@ constexpr const char* kUnsupported = "Unsupported Archive";
 /// Unpacks `archive` into `out_dir` (made; its files replaced). "" on success, else why not, in
 /// Azahar's words ("The download is not a zip, 7z or rar archive", "Not enough free space to
 /// unpack", "Cancelled"). `percent` (may be null): 0-100 through the archive.
+/// `max_files` over 0, for a new `out_dir` (a downloaded game, vr/online/game_set.h): more entries
+/// than that fail it, and so do the sizes the archive gives, over `max_total` or the drive's free
+/// space, before they are written (a zip's all at once, a 7z's file by file); a zip that holds more
+/// than it said fails there.
 std::string Extract(const std::string& archive, const std::string& out_dir, uint64_t max_total,
-                    const std::atomic_bool* cancel, std::atomic_int* percent);
+                    const std::atomic_bool* cancel, std::atomic_int* percent, uint64_t max_files = 0);
 
 } // namespace PSXR::VR::Mods::Archive

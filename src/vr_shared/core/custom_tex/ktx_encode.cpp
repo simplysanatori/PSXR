@@ -158,6 +158,12 @@ std::vector<u8> AstcEncoder::EncodeRgba(u32 width, u32 height, std::vector<u8> p
     if (flip) {
         FlipRows(levels[0].pixels, width, height);
     }
+    if (form_.keep_png) {
+        *error = form_.keep_png(levels[0].pixels.data(), nullptr, width, height);
+        if (!error->empty()) {
+            return {};
+        }
+    }
     while ((levels.back().width > 1 || levels.back().height > 1) &&
            (form_.max_levels == 0 || levels.size() < form_.max_levels)) {
         levels.push_back(Downsample(levels.back()));
@@ -220,6 +226,20 @@ std::vector<u8> AstcEncoder::EncodeRgba(u32 width, u32 height, std::vector<u8> p
             return {};
         }
         astcenc_compress_reset(context_);
+        if (form_.keep_png && &level == &levels[0]) {
+            std::vector<u8> copy(level.pixels.size());
+            void* copy_slices[1] = {copy.data()};
+            astcenc_image decoded{level.width, level.height, 1, ASTCENC_TYPE_U8, copy_slices};
+            const astcenc_error derr =
+                astcenc_decompress_image(context_, out.data() + at, size, &decoded, &swizzle, 0);
+            astcenc_decompress_reset(context_);
+            *error = derr != ASTCENC_SUCCESS
+                         ? std::string("astcenc_decompress_image: ") + astcenc_get_error_string(derr)
+                         : form_.keep_png(level.pixels.data(), copy.data(), level.width, level.height);
+            if (!error->empty()) {
+                return {};
+            }
+        }
         level.pixels = {};
     }
     return out;

@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -54,6 +55,10 @@ struct KtxForm {
     /// Only 8-bit RGB and RGBA PNGs are encoded; any other (palette, grey, 16-bit) fails, so the
     /// converter keeps it as PNG and the reader reads it as it always has.
     bool rgb_only = false;
+    /// Why this texture stays a PNG ("" converts it), for a reader that gives some values a meaning a
+    /// lossy copy could lose (a transparent colour, palette indices). RGBA8, as stored in the KTX.
+    /// Asked before the encoding with no `copy`, then with the base level as it decodes.
+    std::function<std::string(const u8* png, const u8* copy, u32 width, u32 height)> keep_png;
 };
 
 /// One compression context (not thread safe, except Cancel); reused for every texture.

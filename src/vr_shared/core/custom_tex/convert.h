@@ -49,8 +49,8 @@ inline constexpr const char* kPartsState = ".azaharframe-parts.json";
 
 /// Width and height from the PNG header, or nullopt (not a PNG, or unreadable).
 std::optional<std::pair<u32, u32>> PngSize(const std::string& path);
-/// Bytes of a KTX with the full mip chain, as the encoder writes it.
-u64 KtxSize(u32 width, u32 height, const BlockSize& block);
+/// Bytes of a KTX as the encoder writes it: the full mip chain, or its first `max_levels`.
+u64 KtxSize(u32 width, u32 height, const BlockSize& block, u32 max_levels = 0);
 /// pack.json is read with comments allowed (Azahar does): drops // and /* */ outside strings.
 std::string StripJsonComments(const std::string& text);
 /// The converted pack's folder: "<pack>-astc<block>" ("-original" dropped from the pack's name).

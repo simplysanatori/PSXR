@@ -218,25 +218,25 @@ int main(int argc, char** argv)
     CHECK(window.focusWidget() && window.focusWidget()->isVisible());
     Sweep(&window, "RomM games");
     window.grab().save(QString::fromStdString((fs::temp_directory_path() / "psxr-qt-online.png").string()));
-    // PSP's: one game, downloaded into the games folder, then "In Games".
+    // PSP's: the first, one in a .ZIP, downloaded and unpacked into the games folder, then "In Games".
     for (QPushButton* b : page->findChildren<QPushButton*>())
       if (b->text() == QLatin1String("PSP"))
         Press(nav, b);
-    CHECK(Wait([] { const auto v = RomM::GetView(); return v.console == RomM::PSP && v.games.size() == 1; }));
+    CHECK(Wait([] { const auto v = RomM::GetView(); return v.console == RomM::PSP && v.games.size() == 2; }));
     Rest(250);
     Press(nav, page->RowButton(0));
     CHECK(Wait([&] { return rescans > 0; }));
     CHECK(Wait([&] { return page->RowButton(0)->text() == QLatin1String("In Games"); }, 3000));
     CHECK(!page->RowButton(0)->isEnabled());
     CHECK(window.focusWidget() && window.focusWidget()->isVisible() && window.focusWidget()->isEnabled());
-    CHECK(fs::exists(root / "library/PSP/Third Test (USA).cso"));
+    CHECK(fs::exists(root / "library/PSP/Boxed Three (USA)/Boxed Three (USA).cso"));
     // Search, and all of them again.
     Press(nav, page->SearchButton());
     Type(nav, "zzz", false);
     CHECK(Wait([&] { return Shows(page, "No Games Found"); }));
     CHECK(page->SearchButton()->text() == QLatin1String("Clear Search"));
     Press(nav, page->SearchButton());
-    CHECK(Wait([] { return RomM::GetView().games.size() == 1; }));
+    CHECK(Wait([] { return RomM::GetView().games.size() == 2; }));
     // Signed out: the first page; then the code shows while the server waits for the player.
     Press(nav, page->SignOutButton());
     CHECK(!page->OnGames() && !RomM::GetView().signed_in);

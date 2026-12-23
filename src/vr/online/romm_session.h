@@ -19,7 +19,7 @@ struct Game {
     enum class State {
         Ready,
         Present,    ///< in a games folder
-        Unplayable, ///< an archive, or a name no file can have
+        Unplayable, ///< an archive this build can't unpack, or a name no file can have
     };
     std::string name;
     uint64_t size = 0; ///< 0: not known

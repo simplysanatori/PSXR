@@ -13,6 +13,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <string>
 #include <vector>
 #include <zlib.h>
@@ -221,6 +222,127 @@ TEST_CASE("PCSX2's form: each PNG type comes out of the copy as PCSX2 reads it",
     }
 }
 
+TEST_CASE("Every folder of a pack is converted, on each console", "[optimize]") {
+    struct Pack {
+        const char* what;
+        std::string textures; ///< the folder the core looks in
+        Conv::Request (*request)(const std::string&);
+    };
+    for (const Pack& pack : {Pack{"PS1", "", Opt::Ps1Request}, Pack{"PS2", "replacements", Opt::Pcsx2Request},
+                             // PSP is not offered this; the converter alone, as Azahar sets it
+                             Pack{"PSP", "", [](const std::string& png) {
+                                      Conv::Request r;
+                                      r.pack = png;
+                                      return r;
+                                  }}}) {
+        const fs::path png = Scratch(std::string("folders-") + pack.what) / "HD";
+        // Side by side, below each other, a name with a space, one with no texture of its own
+        std::vector<fs::path> textures;
+        int n = 0;
+        for (const char* folder : {"", "menus", "menus/fonts", "menus/fonts/big/deep", "Level 1", "Level 2/walls", "zz"}) {
+            for (int i = 0; i < 2; i++) {
+                const std::string hash = std::string(30, 'a') + static_cast<char>('0' + n / 10) + static_cast<char>('0' + n % 10);
+                const fs::path file = fs::path(pack.textures) / folder / ("vram-write-" + hash + ".png");
+                fs::create_directories((png / file).parent_path());
+                WritePng(png / file, 32, 24, 6, 8, [n](uint32_t, uint32_t, int c) -> unsigned {
+                    return c == 3 ? 255 : c == 0 ? 231 : 10 + n * 7; // (231: no 15-bit colour)
+                });
+                textures.push_back(file);
+                n++;
+            }
+        }
+        const fs::path readme = fs::path(pack.textures) / "menus/readme.txt";
+        std::ofstream(png / readme) << "mine";
+        std::map<fs::path, std::vector<uint8_t>> before;
+        for (const auto& e : fs::recursive_directory_iterator(png)) {
+            if (e.is_regular_file()) {
+                before[e.path()] = ReadAll(e.path());
+            }
+        }
+
+        Conv::Request request = pack.request(png.string());
+        request.jobs = 2;
+        std::string error;
+        const auto estimate = Conv::EstimatePack(request, &error);
+        REQUIRE(estimate);
+        CHECK(estimate->textures == textures.size());
+        const Conv::Result result = Conv::Converter(request).Run();
+        REQUIRE(result.code == Conv::kOk);
+        CHECK(result.kept_as_png.empty());
+        const fs::path copy = png.string() + "-astc4x4";
+        for (std::size_t i = 0; i < textures.size(); i++) {
+            const fs::path ktx = fs::path(copy / textures[i]).replace_extension(".ktx");
+            REQUIRE(fs::is_regular_file(ktx));
+            CHECK_FALSE(fs::exists(copy / textures[i]));
+            const std::vector<uint8_t> px = Decode(ParseKtx(ReadAll(ktx))); // its own picture, not another's
+            CHECK(Diff(px[1], 10 + static_cast<int>(i) * 7) <= 3);
+        }
+        CHECK(ReadAll(copy / readme) == std::vector<uint8_t>{'m', 'i', 'n', 'e'});
+        // The original: every file as it was, none more
+        std::size_t files = 0;
+        for (const auto& e : fs::recursive_directory_iterator(png)) {
+            if (e.is_regular_file()) {
+                files++;
+                CHECK(ReadAll(e.path()) == before[e.path()]);
+            }
+        }
+        CHECK(files == before.size());
+    }
+}
+
+TEST_CASE("DuckStation's form: one level, and the PNG where ASTC would change what the PS1 makes of it", "[optimize]") {
+    const fs::path pack = Scratch("ps1") / "SLUS-00000 Pack";
+    fs::create_directories(pack);
+    const auto rgb = [](uint32_t x, uint32_t y, int c) -> unsigned { return c == 0 ? 231 : c == 1 ? y * 3 : x * 2; };
+    WritePng(pack / "a-rgb.png", 64, 48, 2, 8, rgb);
+    // Hard holes, as a font's: they stay holes, all zero
+    WritePng(pack / "b-holes.png", 64, 64, 6, 8, [&](uint32_t x, uint32_t y, int c) -> unsigned {
+        return (x / 8 + y / 8) % 2 ? 0 : c == 3 ? 255 : rgb(x, y, c);
+    });
+    // The game's own pixels: 15-bit colours, which can be four palette indices each
+    WritePng(pack / "c-dump.png", 64, 32, 6, 8, [](uint32_t x, uint32_t y, int c) -> unsigned {
+        const unsigned c5 = (x * 7 + y * 13 + static_cast<unsigned>(c) * 5) % 32;
+        return c == 3 ? 255 : (c5 * 527 + 23) >> 6;
+    });
+    WritePng(pack / "d-palette.png", 256, 1, 6, 8, rgb); // a palette's row
+    WritePng(pack / "e-small.png", 16, 64, 6, 8, rgb);
+    // Alpha just over the PS1's half, in noise: the copy falls under it here and there
+    WritePng(pack / "f-dust.png", 64, 64, 6, 8, [&](uint32_t x, uint32_t y, int c) -> unsigned {
+        const unsigned noise = ((x * 73856093u) ^ (y * 19349663u)) * 2654435761u >> 7;
+        return c == 3 ? (noise % 2 ? 129 : 255) : (noise >> (c * 5 + 1)) % 256;
+    });
+    WritePng(pack / "g-grey.png", 32, 32, 0, 8, [](uint32_t x, uint32_t, int) -> unsigned { return 100 + x; });
+
+    Conv::Request request = Opt::RequestFor("PS1", pack.string());
+    request.jobs = 2;
+    const Conv::Result result = Conv::Converter(request).Run();
+    REQUIRE(result.code == Conv::kOk);
+    const fs::path copy = pack.string() + "-astc4x4";
+    for (const char* name : {"c-dump.png", "d-palette.png", "e-small.png", "f-dust.png"}) {
+        REQUIRE(fs::exists(copy / name));
+        CHECK(ReadAll(copy / name) == ReadAll(pack / name));
+    }
+    CHECK(result.kept_as_png.size() == 4);
+    const Ktx k = ParseKtx(ReadAll(copy / "a-rgb.ktx"));
+    CHECK(k.levels == 1);
+    CHECK(k.key_value == std::string("\x17\0\0\0KTXorientation\0S=r,T=d\0\0", 28));
+    const std::vector<uint8_t> px = Decode(k);
+    CHECK(px[3] == 255); // an RGB PNG is opaque, as DuckStation reads it
+    CHECK(Diff(px[1], 0) <= 4);
+    CHECK(Diff(px[47 * 64 * 4 + 1], 141) <= 4); // top row first
+    CHECK(fs::exists(copy / "g-grey.ktx"));
+    const std::vector<uint8_t> holes = Decode(ParseKtx(ReadAll(copy / "b-holes.ktx")));
+    int wrong = 0;
+    for (uint32_t y = 0; y < 64; y++) {
+        for (uint32_t x = 0; x < 64; x++) {
+            const uint8_t* t = &holes[(y * 64 + x) * 4];
+            const bool hole = (t[0] | t[1] | t[2] | t[3]) == 0;
+            wrong += hole != ((x / 8 + y / 8) % 2 != 0);
+        }
+    }
+    CHECK(wrong == 0);
+}
+
 TEST_CASE("The library: a copy being made is left out; a complete one is a pair, one row", "[optimize]") {
     const fs::path root = Scratch("library");
     Tex::Place place;
@@ -242,7 +364,7 @@ TEST_CASE("The library: a copy being made is left out; a complete one is a pair,
     CHECK_FALSE(Opt::HasPng(packs[1].path));
     CHECK(Opt::InLibrary(place, packs[0]));
     CHECK(Opt::OfferedFor("PS2"));
-    CHECK_FALSE(Opt::OfferedFor("PS1"));
+    CHECK(Opt::OfferedFor("PS1"));
     CHECK_FALSE(Opt::OfferedFor("PSP"));
 
     // Complete: the marker names its source

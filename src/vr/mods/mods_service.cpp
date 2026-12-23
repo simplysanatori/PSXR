@@ -2034,9 +2034,10 @@ private:
     // "<pack>-astc4x4" beside it in the library (never the folder the game reads). It goes on when
     // the menu closes; Stop ends it, and Optimize carries on from there. When it is done the copy
     // is the game's pack at once (Azahar's waits for the next start; PCSX2 looks every texture up
-    // again: PsxrModsSink); Use Original does the same the other way. Azahar's queued calls to the
+    // again: PsxrModsSink; a PS1 game asks for its restart, as when a pack is turned on); Use
+    // Original does the same the other way. Azahar's queued calls to the
     // GUI thread are the mail below, which this thread reads every 250 ms while something runs.
-    // PS2 only (PCSX2 reads ASTC KTX files; optimize_packs.h), not on Android.
+    // PS1 and PS2 (their cores read ASTC KTX files; optimize_packs.h), not on Android.
 
     bool OptimizeBusy() const {
 #ifdef PSXR_OPTIMIZE_PACKS
@@ -2463,10 +2464,10 @@ private:
         optimize_checking = png;
         // How much there is, from the PNG headers (a second or two for a big pack), off this thread.
         const std::shared_ptr<OptimizeMail> mail = optimize_mail;
-        std::thread([this, mail, png] {
+        std::thread([this, mail, png, console = cur.console] {
             OptimizeMail::Estimated e;
             e.png = png;
-            e.estimate = CustomTex::Convert::EstimatePack(Optimize::Pcsx2Request(png), &e.error);
+            e.estimate = CustomTex::Convert::EstimatePack(Optimize::RequestFor(console, png), &e.error);
             {
                 std::lock_guard lock{mail->mutex};
                 mail->estimated = std::move(e);
@@ -2512,7 +2513,7 @@ private:
         optimize_jobs = jobs;
         VR_LOG_INFO("mods: optimize: converting %s (%d jobs)", png.c_str(), jobs);
 
-        Conv::Request request = Optimize::Pcsx2Request(png);
+        Conv::Request request = Optimize::RequestFor(cur.console, png);
         request.jobs = jobs;
         request.max_jobs = Conv::JobsFor(Conv::UsableCpus(), false, false);
         const std::shared_ptr<OptimizeMail> mail = optimize_mail;
@@ -2598,6 +2599,7 @@ private:
                         r.ok ? "" : (" (failed: " + r.error + ")").c_str());
             if (r.ok && key == cur.key) {
                 packs_changed++; // PCSX2 looks every texture up again (PsxrModsSink)
+                tex_needs_restart = cur.console != "PS2"; // as SelectPack
                 RefreshPacks();
                 NotePacks(before);
                 PublishWanted();
@@ -2749,7 +2751,7 @@ private:
     Menu::PackOptimize OptimizeRow() const {
         Optimize::RowInput in;
         in.page = PackById(parts.pack_id);
-        if (in.page == nullptr || !OptimizeOffered()) { // PS1: a page of parts alone
+        if (in.page == nullptr || !OptimizeOffered()) { // PSP: a page of parts alone
             return {};
         }
         in.page_png = PackPng(in.page->id);
