@@ -716,6 +716,9 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
         if (rows.edge_fill != static_cast<uint32_t>(Common::LayerDepth::EdgeMode::Crop)) {
             crop_m = 0.0f;
         }
+        if (place.size.width > 2.0f * crop_m) {
+            shift[0].frame = shift[1].frame = 1.0f - 2.0f * crop_m / place.size.width;
+        }
         draw_cfg.depth_level = 0; // every layer on the screen
         draw_cfg.volume = Common::Diorama::VolumeMode::Flat;
         draw_cfg.shadow_mode = 0;
@@ -821,44 +824,7 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
         const VkViewport vp{static_cast<float>(move_x), static_cast<float>(move_y),
                             static_cast<float>(eye_w), static_cast<float>(eye_h), 0.0f, 1.0f};
         const Mat& mvp = mvps[static_cast<std::size_t>(e)];
-        VkRect2D sc{{at_x, 0}, {part.width, part.height}};
-        if (!diorama && place.size.width > 2.0f * crop_m) {
-            // Stereo Screen: each eye's picture is the screen's frame (Azahar's are the game's
-            // picture, as wide as ever: a layer moved out past its edge is cut there), Edge Fill
-            // Crop's window narrower. Its corners on the screen, in this eye's pixels.
-            const float u = 1.0f - 2.0f * crop_m / place.size.width;
-            float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
-            for (const float cu : {-u, u}) {
-                for (const float cv : {-1.0f, 1.0f}) {
-                    const auto p = Common::Diorama::CurvedDioramaPoint(
-                        cu, cv, place.size.width, place.size.height, place.curve_radius, 0.0f);
-                    const float cx = mvp[0] * p[0] + mvp[4] * p[1] + mvp[8] * p[2] + mvp[12];
-                    const float cy = mvp[1] * p[0] + mvp[5] * p[1] + mvp[9] * p[2] + mvp[13];
-                    const float cw = mvp[3] * p[0] + mvp[7] * p[1] + mvp[11] * p[2] + mvp[15];
-                    if (cw <= 0.0f) {
-                        continue;
-                    }
-                    const float px = (cx / cw * 0.5f + 0.5f) * static_cast<float>(eye_w);
-                    const float py = (-cy / cw * 0.5f + 0.5f) * static_cast<float>(eye_h);
-                    x0 = std::min(x0, px);
-                    x1 = std::max(x1, px);
-                    y0 = std::min(y0, py);
-                    y1 = std::max(y1, py);
-                }
-            }
-            const auto clampi = [](float v, uint32_t hi) {
-                return static_cast<int32_t>(std::clamp(v, 0.0f, static_cast<float>(hi)));
-            };
-            const auto px0 = static_cast<int32_t>(part.x), py0 = static_cast<int32_t>(part.y);
-            const int32_t l = std::max(clampi(std::floor(x0), eye_w), px0);
-            const int32_t r = std::min(clampi(std::ceil(x1), eye_w), px0 + static_cast<int32_t>(part.width));
-            const int32_t t = std::max(clampi(std::floor(y0), eye_h), py0);
-            const int32_t b = std::min(clampi(std::ceil(y1), eye_h), py0 + static_cast<int32_t>(part.height));
-            if (r > l && b > t) {
-                sc = {{move_x + l, move_y + t},
-                      {static_cast<uint32_t>(r - l), static_cast<uint32_t>(b - t)}};
-            }
-        }
+        const VkRect2D sc{{at_x, 0}, {part.width, part.height}};
         vk.vkCmdSetViewport(cmd, 0, 1, &vp);
         vk.vkCmdSetScissor(cmd, 0, 1, &sc);
         renderer.Record(cmd, mvp, place.size.width, place.size.height, place.curve_radius, dist,

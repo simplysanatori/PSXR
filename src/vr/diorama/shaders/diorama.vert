@@ -1,6 +1,7 @@
 #version 450
 // PSXR diorama: Azahar VR src/frame_xr/vis/diorama_renderer.h Shaders::kDioramaVert (fix/super-res-stabilise db2951904),
-// unchanged; compiled to SPIR-V by compile.sh (PSXR has no shader compiler at run time).
+// compiled to SPIR-V by compile.sh (PSXR has no shader compiler at run time). Changed for PSXR: volume_mode 4, 3D Style
+// Stereo Screen, draws only the part of the layer from u = layer.z to volume.y: what the screen's frame shows of it.
 // Copyright 2026 AzaharVR contributors. Licensed under GPLv3 or any later version.
 layout(push_constant) uniform PC {
     mat4 mvp;
@@ -33,6 +34,10 @@ void main() {
     float t = (float(row) + cy) / float(rows);
     float u = s * 2.0 - 1.0;
     float v = t * 2.0 - 1.0;
+    if (pc.volume.x > 3.5) { // PSXR: a vertex past the frame goes to its edge
+        u = clamp(u, pc.layer.z, pc.volume.y);
+        s = u * 0.5 + 0.5;
+    }
     vec2 uv = vec2(s, 1.0 - t);
 
     // Instance 0 is the backmost slice, instance (N-1) is the front face so back-to-front alpha

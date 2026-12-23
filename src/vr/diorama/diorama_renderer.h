@@ -130,6 +130,8 @@ std::vector<ExtrudedWallVertex> BuildExtrudedWallVertices(
 struct LayerShift {
     std::array<float, Common::Diorama::kMaxLayers> shift_m{};
     bool stretch = false;
+    /// The screen's frame, in half widths: a moved layer ends there (Edge Fill Crop: under 1).
+    float frame = 1.0f;
     /// Each layer this much nearer than the one before it (by index), so layers on one curved
     /// screen don't fight in depth: each is drawn as flat columns, and moved along the arc its
     /// columns no longer meet the other layers' (they sag up to 0.2 mm at 45 degrees).
