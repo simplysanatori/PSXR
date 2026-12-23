@@ -850,11 +850,13 @@ s32 GTE::GetDepthForGame(s64 own_z, s64 moved_z, s32 units)
   // The divide overflows, and the game drops the polygon, at H / 2 and nearer.
   const s64 nearest = REGS.H / 2 + 1;
   const s64 moved = moved_z >> 12;
-  // How far back the camera is on the game's own axis (Camera Pullback and the head): half steps up to twice that.
+  // How far back the camera is on the game's own axis (Camera Pullback and the head). What is nearer than twice the
+  // nearest, or behind the game's camera, shares the depths from there to the nearest. The rest keeps its own: Spyro
+  // the Dragon fades by it.
   const s64 back = -(static_cast<s64>(s_immersive.trans[2]) * units) >> 12;
   s64 give = own;
-  if (back > 0 && moved > 0 && own < back)
-    give = std::max<s64>((own + back + 1) / 2, 0);
+  if (back > 0 && moved > 0 && own < nearest * 2)
+    give = nearest + std::max<s64>(own + back, 0) * nearest / (back + nearest * 2);
   if (give < nearest && moved >= nearest)
     give = nearest;
   return (give == own) ? static_cast<s32>(own) :
