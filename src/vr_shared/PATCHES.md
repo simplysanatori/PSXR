@@ -214,3 +214,12 @@ and nothing past it, so PSXR has Stretch, Crop and Black. Without it nothing cha
 Azahar leaves a Custom shader out of the Diorama's layers, and Shader in Diorama off the menu under
 it. PSXR draws it there; with `HostRules::custom_shader_in_layers` the row shows under Custom too.
 Without it nothing changes for Azahar VR.
+
+## 0180-ktx-keep-png.patch (core/custom_tex/ktx_encode.h/.cpp, convert.h/.cpp)
+
+`KtxForm::keep_png`: the host says why a texture stays a PNG, asked with the PNG's texels before the
+encoding and with the copy's decoded base level after it. The converter then keeps the PNG
+(`kept_as_png`). DuckStation draws a replacement into the PS1's video memory, where all zero is
+transparent and a texel can be four palette indices, which ASTC may change; PSXR keeps those
+(src/vr/mods/optimize_packs.cpp `Ps1Request`). `KtxSize` takes `max_levels`, so the size said first is
+right for a copy with fewer levels. Without them nothing changes for Azahar VR.

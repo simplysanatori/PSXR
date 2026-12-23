@@ -1,0 +1,111 @@
+diff -ru a/core/custom_tex/convert.cpp b/core/custom_tex/convert.cpp
+--- a/core/custom_tex/convert.cpp
++++ b/core/custom_tex/convert.cpp
+@@ -250,11 +250,11 @@
+     return std::make_pair(be(16), be(20));
+ }
+ 
+-u64 KtxSize(u32 width, u32 height, const BlockSize& block) {
++u64 KtxSize(u32 width, u32 height, const BlockSize& block, u32 max_levels) {
+     u64 total = 64;
+-    while (true) {
++    for (u32 level = 1;; level++) {
+         total += 4 + u64{(width + block.x - 1) / block.x} * ((height + block.y - 1) / block.y) * 16;
+-        if (width == 1 && height == 1) {
++        if ((width == 1 && height == 1) || level == max_levels) {
+             return total;
+         }
+         width = std::max(width / 2, 1u);
+@@ -491,7 +491,8 @@
+         }
+         const std::string src = plan.src + "/" + rel;
+         const auto dims = PngSize(src);
+-        const u64 size = dims ? KtxSize(dims->first, dims->second, plan.block) : FileSize(src);
++        const u64 size = dims ? KtxSize(dims->first, dims->second, plan.block, request.form.max_levels)
++                               : FileSize(src);
+         est.textures++;
+         est.total_bytes += size;
+         if (!IsUpToDate(src, plan.out + "/" + KtxName(rel))) {
+@@ -615,7 +616,8 @@
+         const std::string path = src + "/" + rel;
+         const auto dims = PngSize(path);
+         work[rel] = dims ? u64{dims->first} * dims->second : FileSize(path);
+-        const u64 size = dims ? KtxSize(dims->first, dims->second, plan.block) : FileSize(path);
++        const u64 size = dims ? KtxSize(dims->first, dims->second, plan.block, request_.form.max_levels)
++                              : FileSize(path);
+         bytes[rel] = size;
+         if (!IsUpToDate(path, out + "/" + KtxName(rel))) {
+             need += size;
+diff -ru a/core/custom_tex/convert.h b/core/custom_tex/convert.h
+--- a/core/custom_tex/convert.h
++++ b/core/custom_tex/convert.h
+@@ -49,8 +49,8 @@
+ 
+ /// Width and height from the PNG header, or nullopt (not a PNG, or unreadable).
+ std::optional<std::pair<u32, u32>> PngSize(const std::string& path);
+-/// Bytes of a KTX with the full mip chain, as the encoder writes it.
+-u64 KtxSize(u32 width, u32 height, const BlockSize& block);
++/// Bytes of a KTX as the encoder writes it: the full mip chain, or its first `max_levels`.
++u64 KtxSize(u32 width, u32 height, const BlockSize& block, u32 max_levels = 0);
+ /// pack.json is read with comments allowed (Azahar does): drops // and /* */ outside strings.
+ std::string StripJsonComments(const std::string& text);
+ /// The converted pack's folder: "<pack>-astc<block>" ("-original" dropped from the pack's name).
+diff -ru a/core/custom_tex/ktx_encode.cpp b/core/custom_tex/ktx_encode.cpp
+--- a/core/custom_tex/ktx_encode.cpp
++++ b/core/custom_tex/ktx_encode.cpp
+@@ -158,6 +158,12 @@
+     if (flip) {
+         FlipRows(levels[0].pixels, width, height);
+     }
++    if (form_.keep_png) {
++        *error = form_.keep_png(levels[0].pixels.data(), nullptr, width, height);
++        if (!error->empty()) {
++            return {};
++        }
++    }
+     while ((levels.back().width > 1 || levels.back().height > 1) &&
+            (form_.max_levels == 0 || levels.size() < form_.max_levels)) {
+         levels.push_back(Downsample(levels.back()));
+@@ -220,6 +226,20 @@
+             return {};
+         }
+         astcenc_compress_reset(context_);
++        if (form_.keep_png && &level == &levels[0]) {
++            std::vector<u8> copy(level.pixels.size());
++            void* copy_slices[1] = {copy.data()};
++            astcenc_image decoded{level.width, level.height, 1, ASTCENC_TYPE_U8, copy_slices};
++            const astcenc_error derr =
++                astcenc_decompress_image(context_, out.data() + at, size, &decoded, &swizzle, 0);
++            astcenc_decompress_reset(context_);
++            *error = derr != ASTCENC_SUCCESS
++                         ? std::string("astcenc_decompress_image: ") + astcenc_get_error_string(derr)
++                         : form_.keep_png(level.pixels.data(), copy.data(), level.width, level.height);
++            if (!error->empty()) {
++                return {};
++            }
++        }
+         level.pixels = {};
+     }
+     return out;
+diff -ru a/core/custom_tex/ktx_encode.h b/core/custom_tex/ktx_encode.h
+--- a/core/custom_tex/ktx_encode.h
++++ b/core/custom_tex/ktx_encode.h
+@@ -16,6 +16,7 @@
+ 
+ #pragma once
+ 
++#include <functional>
+ #include <optional>
+ #include <string>
+ #include <vector>
+@@ -54,6 +55,10 @@
+     /// Only 8-bit RGB and RGBA PNGs are encoded; any other (palette, grey, 16-bit) fails, so the
+     /// converter keeps it as PNG and the reader reads it as it always has.
+     bool rgb_only = false;
++    /// Why this texture stays a PNG ("" converts it), for a reader that gives some values a meaning a
++    /// lossy copy could lose (a transparent colour, palette indices). RGBA8, as stored in the KTX.
++    /// Asked before the encoding with no `copy`, then with the base level as it decodes.
++    std::function<std::string(const u8* png, const u8* copy, u32 width, u32 height)> keep_png;
+ };
+ 
+ /// One compression context (not thread safe, except Cancel); reused for every texture.

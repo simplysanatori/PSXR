@@ -3,6 +3,8 @@
 
 #include "vr/mods/optimize_packs.h"
 
+#include <algorithm>
+#include <array>
 #include <filesystem>
 #include <map>
 #include <set>
@@ -102,7 +104,7 @@ std::vector<PackRow> PackRows(const std::vector<Tex::Pack>& packs) {
 }
 
 bool OfferedFor(const std::string& console) {
-    return console == "PS2";
+    return console == "PS2" || console == "PS1";
 }
 
 bool InLibrary(const Tex::Place& place, const Tex::Pack& pack) {
@@ -127,6 +129,67 @@ CustomTex::Convert::Request Pcsx2Request(const std::string& png) {
     r.form.opaque_alpha = 0x80;
     r.form.rgb_only = true;
     return r;
+}
+
+std::string KeepPs1Png(const uint8_t* png, const uint8_t* copy, uint32_t width, uint32_t height) {
+    const std::size_t texels = static_cast<std::size_t>(width) * height;
+    if (copy == nullptr) {
+        if (std::min(width, height) <= 16) {
+            return "small enough to be a palette";
+        }
+        // DuckStation's VRAMRGBA5551ToRGBA8888: the 32 values a channel of a dump has
+        static const std::array<bool, 256> ps1_level = [] {
+            std::array<bool, 256> levels{};
+            for (unsigned c = 0; c < 32; c++) {
+                levels[(c * 527u + 23u) >> 6] = true;
+            }
+            return levels;
+        }();
+        for (std::size_t i = 0; i < texels; i++) {
+            const uint8_t* t = png + i * 4;
+            if (!ps1_level[t[0]] || !ps1_level[t[1]] || !ps1_level[t[2]] || (t[3] != 0 && t[3] != 255)) {
+                return {};
+            }
+        }
+        return "the game's own pixels, which can be palette indices";
+    }
+    // What the PS1 makes of a texel: nothing (all zero), no mask bit, some alpha, semi-transparent
+    const auto kind = [](const uint8_t* t) {
+        return (t[0] | t[1] | t[2] | t[3]) == 0 ? 0 : t[3] == 0 ? 1 : t[3] < 128 ? 2 : 3;
+    };
+    for (uint32_t y = 0; y < height; y++) {
+        for (uint32_t x = 0; x < width; x++) {
+            const std::size_t at = (static_cast<std::size_t>(y) * width + x) * 4;
+            const int is = kind(copy + at);
+            if (is == kind(png + at)) {
+                continue;
+            }
+            bool beside = false;
+            for (uint32_t v = y > 0 ? y - 1 : 0; v <= std::min(y + 1, height - 1) && !beside; v++) {
+                for (uint32_t u = x > 0 ? x - 1 : 0; u <= std::min(x + 1, width - 1) && !beside; u++) {
+                    beside = is == kind(png + (static_cast<std::size_t>(v) * width + u) * 4);
+                }
+            }
+            if (!beside) {
+                return "its transparency would change";
+            }
+        }
+    }
+    return {};
+}
+
+CustomTex::Convert::Request Ps1Request(const std::string& png) {
+    CustomTex::Convert::Request r;
+    r.pack = png;
+    r.flip_default = false;
+    r.form.orientation = true;
+    r.form.max_levels = 1;
+    r.form.keep_png = KeepPs1Png;
+    return r;
+}
+
+CustomTex::Convert::Request RequestFor(const std::string& console, const std::string& png) {
+    return console == "PS1" ? Ps1Request(png) : Pcsx2Request(png);
 }
 
 Menu::PackOptimize OptimizeRow(const RowInput& in) {

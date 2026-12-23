@@ -5,13 +5,15 @@
 // custom_tex: the converter, convert.h, and the pair's rules, optimize.h, at c00087c07); the mods
 // service runs it as Azahar's citra_qt/frame_mods_optimize.cpp does (mods_service.cpp, function by
 // function). This file is what Azahar's packs.cpp and layers.cpp tell frame_mods_optimize.cpp, for
-// PSXR's library (textures.h), and the converter's request for PCSX2:
+// PSXR's library (textures.h), and the converter's request for the cores that read the copies:
 // - a pack's format (CustomTex::Format::Png): it has a PNG texture;
 // - one row a pair (Layers::PackRows), by the packs' `active`;
-// - where it is offered: PS2 only (PCSX2 reads the copies; DuckStation reads PNG-type images only,
-//   PPSSPP no KTX 1), and only a pack whose folder is in the library (the copy goes beside it);
-// - the request: rows top first, KTXorientation, 7 levels at most, an RGB PNG's alpha 0x80 and
+// - where it is offered: PS2 and PS1 (PCSX2 and our DuckStation core read the copies; PPSSPP reads
+//   no KTX 1), and only a pack whose folder is in the library (the copy goes beside it);
+// - the PS2's request: rows top first, KTXorientation, 7 levels at most, an RGB PNG's alpha 0x80 and
 //   other PNG types kept as PNG, as PCSX2's own PNG and KTX readers take them;
+// - the PS1's: rows top first, KTXorientation, one level, and the PNG kept where a lossy copy would
+//   change what the PS1 makes of it (Ps1Request);
 // - the pack page's row (UpdateOptimizeRow), from what the service knows.
 
 #pragma once
@@ -47,7 +49,7 @@ struct PackRow {
 };
 std::vector<PackRow> PackRows(const std::vector<Tex::Pack>& packs);
 
-/// Optimize for Frame is offered for the console's packs (PS2: PCSX2 reads ASTC KTX files).
+/// Optimize for Frame is offered for the console's packs (PS1, PS2: their cores read ASTC KTX files).
 bool OfferedFor(const std::string& console);
 /// The pack's real folder is in the game's library (Place::Library), not the emulator's own folder:
 /// the copy "<pack>-astc4x4" goes beside it, where Remove Original may delete the original.
@@ -58,6 +60,21 @@ bool InLibrary(const Tex::Place& place, const Tex::Pack& pack);
 /// the PS2's 7 levels, an 8-bit RGB PNG's alpha 0x80 (PCSX2's PNG reader makes it opaque so) and
 /// any other PNG type (palette, grey, 16-bit) kept as PNG, which PCSX2 reads as it always has.
 CustomTex::Convert::Request Pcsx2Request(const std::string& png);
+
+/// The converter's request for a PNG pack DuckStation reads (the core's psxr_ktx.h). It draws a
+/// replacement into the PS1's video memory: one level, an RGB PNG's alpha 255 as its own reader has
+/// it, every PNG type. KeepPs1Png says which stay PNG.
+CustomTex::Convert::Request Ps1Request(const std::string& png);
+
+/// Why a PS1 texture stays a PNG ("" for ASTC), for KtxForm::keep_png. In video memory all zero is
+/// transparent, alpha is the mask and semi-transparency bit, and a texel can be four palette indices
+/// or a palette's colour. So these stay: a picture only of the PS1's own 15-bit colours (a dump, which
+/// may hold indices), a strip no more than 16 texels wide or high (palettes), and one whose copy has a
+/// texel that reads as neither the PNG's there nor one right beside it.
+std::string KeepPs1Png(const uint8_t* png, const uint8_t* copy, uint32_t width, uint32_t height);
+
+/// The request for the console's packs.
+CustomTex::Convert::Request RequestFor(const std::string& console, const std::string& png);
 
 /// What UpdateOptimizeRow reads of the service, for the pack page's `page` pack.
 struct RowInput {

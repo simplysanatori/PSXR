@@ -250,11 +250,11 @@ std::optional<std::pair<u32, u32>> PngSize(const std::string& path) {
     return std::make_pair(be(16), be(20));
 }
 
-u64 KtxSize(u32 width, u32 height, const BlockSize& block) {
+u64 KtxSize(u32 width, u32 height, const BlockSize& block, u32 max_levels) {
     u64 total = 64;
-    while (true) {
+    for (u32 level = 1;; level++) {
         total += 4 + u64{(width + block.x - 1) / block.x} * ((height + block.y - 1) / block.y) * 16;
-        if (width == 1 && height == 1) {
+        if ((width == 1 && height == 1) || level == max_levels) {
             return total;
         }
         width = std::max(width / 2, 1u);
@@ -491,7 +491,8 @@ std::optional<Estimate> EstimatePack(const Request& request, std::string* error)
         }
         const std::string src = plan.src + "/" + rel;
         const auto dims = PngSize(src);
-        const u64 size = dims ? KtxSize(dims->first, dims->second, plan.block) : FileSize(src);
+        const u64 size = dims ? KtxSize(dims->first, dims->second, plan.block, request.form.max_levels)
+                               : FileSize(src);
         est.textures++;
         est.total_bytes += size;
         if (!IsUpToDate(src, plan.out + "/" + KtxName(rel))) {
@@ -615,7 +616,8 @@ Result Converter::RunInner() {
         const std::string path = src + "/" + rel;
         const auto dims = PngSize(path);
         work[rel] = dims ? u64{dims->first} * dims->second : FileSize(path);
-        const u64 size = dims ? KtxSize(dims->first, dims->second, plan.block) : FileSize(path);
+        const u64 size = dims ? KtxSize(dims->first, dims->second, plan.block, request_.form.max_levels)
+                              : FileSize(path);
         bytes[rel] = size;
         if (!IsUpToDate(path, out + "/" + KtxName(rel))) {
             need += size;
