@@ -46,6 +46,8 @@
 #include "host_run.h"
 
 #include "vr/covers/cover_feed.h"
+#include "vr/online/key_files.h"
+#include "vr/online/romm_session.h"
 #include "vr/mods/mods_service.h" // PSXR mods
 #include "vr/audio/audio_output.h" // PSXR audio
 #include "vr/framegen/dll_files.h" // PSXR frame gen
@@ -497,12 +499,31 @@ int RunHost(int argc, char* argv[])
     mods.textures_ps1 = (std::filesystem::path(s_opt.save_dir) / "psxr_ps1" / "textures").string();
     mods.textures_psp = (std::filesystem::path(s_opt.save_dir) / "PSP" / "TEXTURES").string();
     PSXR::VR::Mods::Configure(mods);
+    PSXR::VR::Online::SetDataDir(s_opt.save_dir); // PSXR online: before the covers read the key
     covers = std::make_unique<PSXR::VR::Covers::CoverFeed>(
       s_vr_settings, (std::filesystem::path(s_opt.save_dir) / "covers" / "vr").string() + "/",
       [](FrameXr::Menu::GamesList list) { s_shell->SetGames(std::move(list)); });
     library = std::make_unique<PSXR::VR::Games::GameLibrary>(
       s_vr_settings, [&covers](FrameXr::Menu::GamesList list) { covers->Listed(std::move(list)); });
     library->Start();
+    // PSXR online: the RomM session with this host's games folders (pcsx2-qt's: PsxrOnline.cpp).
+    namespace RomM = PSXR::VR::Online::RomM;
+    namespace Keys = PSXR::VR::Keys;
+    RomM::Host online;
+    online.version = "android";
+    online.folders = [] {
+      std::vector<RomM::Folder> out;
+      for (const auto& [key, below] : {std::pair{Keys::kGameFolders, false}, std::pair{Keys::kGameFoldersRecursive, true}})
+        for (std::string& path : PSXR::VR::Games::SplitFolders(s_vr_settings.GetString(key, "")))
+          out.push_back({std::move(path), below});
+      return out;
+    };
+    online.add_folder = [](const std::string& path) {
+      const std::string now = s_vr_settings.GetString(Keys::kGameFoldersRecursive, "");
+      s_vr_settings.Set(Keys::kGameFoldersRecursive, now.empty() ? path : now + "\n" + path);
+    };
+    online.rescan = [library = library.get()] { library->Rescan(); };
+    RomM::Init(std::move(online));
   }
 
   // The runs in order; a game the menu started goes next. After the last, --idle waits for one.
@@ -559,6 +580,7 @@ int RunHost(int argc, char* argv[])
     passed += ok ? 1 : 0;
     results.push_back(std::string(ok ? "PASS " : "FAIL ") + next->run.core + " " + next->run.game);
   }
+  PSXR::VR::Online::RomM::Shutdown(); // PSXR online: it asks the library to scan
   library.reset();
   covers.reset();
   PSXR::Libretro::SetAudioOutput(nullptr); // PSXR audio

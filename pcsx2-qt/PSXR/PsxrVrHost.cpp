@@ -1175,6 +1175,12 @@ namespace PsxrVrHost
 		s_store = nullptr;
 	}
 
+	void RescanGames()
+	{
+		if (s_library)
+			s_library->Rescan();
+	}
+
 	void FollowFlat()
 	{
 		OnQtThread(Follow);

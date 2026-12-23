@@ -42,6 +42,8 @@ namespace PsxrVrHost
 	/// The Qt pages' context: the running game's console and 3D, the controllers.
 	PSXR::VR::UI::SettingState MenuContext();
 	void ToggleImmersiveMode();
+	/// PSXR online: the Games tab's folders read again (the Qt thread).
+	void RescanGames();
 	/// VR or Flat as PsxrDesktop::IsFlat says now (posted to the Qt thread).
 	void FollowFlat();
 	/// The GS is between two shared devices and gets no window (the GS thread asks).

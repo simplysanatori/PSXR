@@ -5,6 +5,7 @@
 #include "PsxrCoreHost.h"
 #include "PsxrGameList.h"
 #include "PsxrMemWarn.h"
+#include "PsxrOnline.h"
 #include "PsxrVrHost.h"
 #include "PsxrWindow.h"
 #include "PsxrFlatVr.h"
@@ -56,6 +57,9 @@
 #include <QtWidgets/QMainWindow>
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QPushButton>
+#include <QtWidgets/QStackedWidget>
+#include <QtWidgets/QTabBar>
+#include <QtWidgets/QTabWidget>
 #include <QtWidgets/QTableView>
 #include <QtWidgets/QToolButton>
 
@@ -594,6 +598,32 @@ void RunScript(const QString& path)
 						}
 				});
 			}
+			else if (action == QLatin1String("vrtab"))
+			{
+				// PSXR online: a tab of the settings window's VR page by its name ("vrtab Online"), the
+				// focus on its tab bar, for the navpad steps after it.
+				bool found = false;
+				for (QWidget* w : QApplication::topLevelWidgets())
+				{
+					if (!w->inherits("SettingsWindow") || !w->isVisible())
+						continue;
+					for (auto* page : w->findChildren<PSXR::VR::QtUi::VrPage*>())
+					{
+						for (QWidget* p = page; p && p != w; p = p->parentWidget())
+							if (auto* stack = qobject_cast<QStackedWidget*>(p->parentWidget()))
+								stack->setCurrentWidget(p);
+						QTabWidget* tabs = page->Tabs();
+						for (int i = 0; i < tabs->count(); i++)
+							if (tabs->tabText(i) == arg)
+							{
+								tabs->setCurrentIndex(i);
+								tabs->tabBar()->setFocus();
+								found = true;
+							}
+					}
+				}
+				Console.WriteLn("PSXR script: VR page tab %s %s", arg.toUtf8().constData(), found ? "shown" : "NOT there");
+			}
 			else if (action == QLatin1String("sweep"))
 			{
 				for (QWidget* w : QApplication::topLevelWidgets())
@@ -875,6 +905,7 @@ namespace PsxrDesktop
 			const bool* b = std::get_if<bool>(&v);
 			ApplyCpuCores(b ? *b : PSXR::VR::Keys::kUseAllCpuCoresDefault);
 		});
+		PsxrOnline::Start(*s_store); // before the shell and the pages: they show it
 		PsxrVrHost::Initialize(*s_store);
 		PsxrMemWarn::Start(); // PSXR next-memory
 #ifdef PSXR_DESKTOP_TEST_DRIVER
@@ -893,6 +924,7 @@ namespace PsxrDesktop
 		delete s_pad_nav;
 		s_pad_nav = nullptr;
 		PsxrVrHost::Shutdown();
+		PsxrOnline::Stop();
 		if (s_store)
 		{
 			s_store->Unsubscribe(s_flat_subscription);

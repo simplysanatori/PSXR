@@ -421,6 +421,8 @@ if(PSXR_VR)
 		PSXR/PsxrMemWarn.h
 		PSXR/PsxrModsSink.cpp
 		PSXR/PsxrModsSink.h
+		PSXR/PsxrOnline.cpp
+		PSXR/PsxrOnline.h
 		PSXR/PsxrVrHost.cpp
 		PSXR/PsxrVrHost.h
 		# PSXR display: PSXR's window in the headset (Azahar VR's FrameMirror and its helpers)
@@ -436,7 +438,7 @@ if(PSXR_VR)
 		PSXR/frame_log.h
 	)
 	set_source_files_properties(PSXR/PsxrCoreHost.cpp PSXR/PsxrDesktop.cpp PSXR/PsxrFlatVr.cpp PSXR/PsxrGameList.cpp PSXR/PsxrMemWarn.cpp PSXR/PsxrVrHost.cpp
-		PSXR/PsxrModsSink.cpp PSXR/PsxrWindow.cpp PSXR/frame_mirror.cpp PSXR/frame_offscreen.cpp
+		PSXR/PsxrModsSink.cpp PSXR/PsxrOnline.cpp PSXR/PsxrWindow.cpp PSXR/frame_mirror.cpp PSXR/frame_offscreen.cpp
 		PSXR/frame_flat_dialog.cpp PROPERTIES COMPILE_DEFINITIONS QT_NO_KEYWORDS)
 	target_compile_definitions(pcsx2-qt PRIVATE PSXR_DESKTOP)
 	# The desktop runs' script driver (PSXR_DESKTOP_SCRIPT): test builds only.
