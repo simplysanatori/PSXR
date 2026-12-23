@@ -37,6 +37,9 @@ struct Found : FrameXr::Menu::GameEntry {
 /// PS1, PS2 or PSP game.
 std::optional<Common::GameSystem> SystemOf(const std::string& path, const DiscId& disc);
 
+/// The console a folder's name says, or a folder's above it ("psx", "PS2 games"): its games' then.
+std::optional<Common::GameSystem> ConsoleOfFolder(const std::string& folder);
+
 /// One file as a list row (title and region from the file's name: "Title (Region) (...)").
 Found EntryFor(const std::string& path, const DiscId& disc);
 

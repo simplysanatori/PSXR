@@ -181,6 +181,10 @@ std::optional<GameSystem> SystemOf(const std::string& path, const DiscId& disc) 
     return std::nullopt;
 }
 
+std::optional<GameSystem> ConsoleOfFolder(const std::string& folder) {
+    return FolderHint(fs::path(folder) / "game");
+}
+
 Found EntryFor(const std::string& path, const DiscId& disc) {
     Found e;
     e.path = NormalPath(path);
