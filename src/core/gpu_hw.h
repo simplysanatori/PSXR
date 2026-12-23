@@ -296,6 +296,8 @@ private:
   PSXRHudPlace PSXRHudDraw(u8 primitive, bool textured, u32 texpage, bool in_world, bool upright,
                            const GSVector4i rect);
   void PSXRHudClip(const PSXRHudPlace& place);
+  void PSXRHudWipeSoon();
+  void PSXRHudWipe();
   void SetBatchPSXR2D(); // a 2D draw: HUD (depth 0) when it is over this frame's 3D and the host wants depth
   template<typename F>
   void ForEachEye(const F& f);
@@ -509,6 +511,12 @@ private:
   GSVector4i m_hud_pictures[2] = {GSVector4i::zero(), GSVector4i::zero()}; // the shown picture in VRAM, the one before
   bool m_hud_clip_on = false; // the batch draws in a window of the picture (text in a box), scaled like its pieces
   GSVector4i m_hud_clip = GSVector4i::zero();
+  // A game that never clears its picture (Tekken 3) would keep the HUD where it was, wherever no 3D covers it: after a
+  // change of the scale the old places go black once in each buffer. From the picture's top left, native pixels.
+  std::vector<GSVector4i> m_hud_drawn[2]; // where this frame's pieces went, and the last one's
+  std::vector<GSVector4i> m_hud_wipe_rects;
+  bool m_hud_wipe = false; // before the next draw into the picture
+  u32 m_hud_wipe_frames = 0;
 
   // PSXR foveation (util/psxr_foveation.h): the VRAM pipelines are made for a pass with the shading rate attachment,
   // and the 3D batches have pipelines that take its rate:

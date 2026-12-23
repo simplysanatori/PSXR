@@ -239,6 +239,14 @@ static void DPCS(const u8 color[3], u8 shift, bool lm);
 static void Execute_MVMVA(Instruction inst);
 static void Execute_SQR(Instruction inst);
 static void Execute_OP(Instruction inst);
+
+/// Camera Pullback adds the same depth to all there is, and a game that looks a polygon's depth up in a table of its
+/// own reads past the end of it (Spyro the Dragon at 200 cm crashed). So the depth the game reads is the one without
+/// the pullback, with half steps up to twice the pullback: the order stays, and what is in front of the pulled back
+/// camera stays in front. Never past the farthest the game's own camera gave.
+static s32 s_own_depth_max = 0;
+
+static void SetDepthForGame(s64 z, s64 own_z, u8 shift);
 static s64 CameraSpace(int row, const s16 V[3]);
 static HudVertex FindHud(const s16* const* V, u32 count);
 static void Execute_RTPS(Instruction inst);
@@ -799,6 +807,23 @@ void GTE::Execute_OP(Instruction inst)
   REGS.FLAG.UpdateError();
 }
 
+void GTE::SetDepthForGame(s64 z, s64 own_z, u8 shift)
+{
+  s_own_depth_max = std::max(s_own_depth_max, static_cast<s32>(std::clamp<s64>(own_z >> 12, 0, 0xFFFF)));
+  const s64 back = (static_cast<s64>(s_immersive.rot[8]) * s_immersive.back) >> (16 + 12);
+  const s64 depth = z >> 12;
+  if (back <= 0 || depth <= 0 || s_hud_vertex != HudVertex::None)
+    return;
+  const s64 give = (depth < back * 2) ? ((depth + 1) / 2) : (depth - back);
+  const s32 read = static_cast<s32>(std::min<s64>(give, s_own_depth_max));
+  REGS.SZ3 = static_cast<u16>(read);
+  if (shift == 12)
+  {
+    REGS.MAC3 = read;
+    REGS.dr32[11] = std::min(read, IR123_MAX_VALUE);
+  }
+}
+
 /// The vertex in the game's camera space, no flags touched.
 ALWAYS_INLINE s64 GTE::CameraSpace(int row, const s16 V[3])
 {
@@ -869,6 +894,7 @@ void GTE::RTPS(const s16 V[3], u8 shift, bool lm, bool last)
     s_shape_y += s_shape_now[1];
     s_shape_count++;
   }
+  const s64 own_z = z;
   if (s_immersive.camera)
   {
     s64 dx = x, dy = y, dz = z - s_immersive.trans[2];
@@ -1041,6 +1067,9 @@ void GTE::RTPS(const s16 V[3], u8 shift, bool lm, bool last)
     TruncateAndSetMAC<0>(Sz, 0);
     TruncateAndSetIR<0>(s32(Sz >> 12), true);
   }
+
+  if (s_immersive.back > 0) [[unlikely]] // PSXR Immersive, Camera Pullback
+    SetDepthForGame(z, own_z, shift);
 }
 
 void GTE::Execute_RTPS(Instruction inst)

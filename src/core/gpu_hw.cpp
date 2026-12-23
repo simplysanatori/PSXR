@@ -3390,6 +3390,10 @@ void GPU_HW::FillVRAM(u32 x, u32 y, u32 width, u32 height, u32 color)
   GL_SCOPE_FMT("FillVRAM({},{} => {},{} ({}x{}) with 0x{:08X}", x, y, x + width, y + height, width, height, color);
   DeactivateROV();
 
+  // PSXR HUD Spacing: the game clears its picture itself.
+  if (m_hud_wipe && width * height * 2 >= static_cast<u32>(m_hud_pictures[0].width() * m_hud_pictures[0].height()))
+    m_hud_wipe = false;
+
   if (m_sw_renderer)
   {
     GPUBackendFillVRAMCommand* cmd = m_sw_renderer->NewFillVRAMCommand();
@@ -3899,6 +3903,9 @@ void GPU_HW::DispatchRenderCommand()
       }
     }
   }
+
+  if (m_hud_wipe) [[unlikely]]
+    PSXRHudWipe();
 
   LoadVertices();
 }
@@ -4945,6 +4952,9 @@ void GPU_HW::PSXRHudReset()
   m_hud_spacing_on = false;
   PSXRStereo::GetStatus().hud_menu_weight = 0.0f;
   m_hud_pieces.Reset();
+  PSXRHudWipeSoon();
+  for (std::vector<GSVector4i>& drawn : m_hud_drawn)
+    drawn.clear();
   if (m_hud_clip_on)
     PSXRHudClip(PSXRHudPlace());
   INFO_LOG("PSXR: HUD Spacing off");
@@ -4989,6 +4999,11 @@ void GPU_HW::PSXRHudVBlank()
 
 void GPU_HW::PSXRHudEndFrame()
 {
+  if (m_hud_wipe_frames > 0)
+  {
+    m_hud_wipe_frames--;
+    m_hud_wipe = true;
+  }
   if (!m_hud_spacing_on)
     return;
 
@@ -5002,8 +5017,13 @@ void GPU_HW::PSXRHudEndFrame()
   m_hud_menu_weight = std::clamp(m_hud_menu_weight + (menu ? step : -step), 0.0f, 1.0f);
   PSXRStereo::GetStatus().hud_menu_weight = m_hud_menu_weight;
   const PSXRStereo::Config& cfg = PSXRStereo::GetConfig();
+  const float before[2] = {m_hud_scale[0], m_hud_scale[1]};
   for (u32 i = 0; i < 2; i++)
     m_hud_scale[i] = PSXRHudSpacing::ScaleForFrame(cfg.hud_spacing[i], m_hud_menu_weight);
+  if (before[0] != m_hud_scale[0] || before[1] != m_hud_scale[1])
+    PSXRHudWipeSoon();
+  m_hud_drawn[1].swap(m_hud_drawn[0]);
+  m_hud_drawn[0].clear();
 
   if ((++m_hud_frames % 300) == 2)
   {
@@ -5054,8 +5074,73 @@ GPU_HW::PSXRHudPlace GPU_HW::PSXRHudDraw(u8 primitive, bool textured, u32 texpag
   place.middle[0] = static_cast<float>(picture->left + picture->right) * 0.5f;
   place.middle[1] = static_cast<float>(picture->top + picture->bottom) * 0.5f;
   if (place.moves)
-    AddDrawnRectangle(place.Of(rect).rintersect(area));
+  {
+    const GSVector4i to = place.Of(rect).rintersect(area);
+    if (!to.rempty())
+    {
+      AddDrawnRectangle(to);
+      m_hud_drawn[0].push_back(to.sub32(picture->xyxy()));
+    }
+  }
   return place;
+}
+
+void GPU_HW::PSXRHudWipeSoon()
+{
+  m_hud_wipe_rects = m_hud_drawn[0];
+  m_hud_wipe_rects.insert(m_hud_wipe_rects.end(), m_hud_drawn[1].begin(), m_hud_drawn[1].end());
+  m_hud_wipe = !m_hud_wipe_rects.empty();
+  m_hud_wipe_frames = m_hud_wipe ? 1 : 0; // the other buffer
+}
+
+void GPU_HW::PSXRHudWipe()
+{
+  // The buffer the game draws into now, once it draws into the picture at all.
+  const GSVector4i& area = m_clamped_drawing_area;
+  const GSVector4i* picture = nullptr;
+  for (const GSVector4i& p : m_hud_pictures)
+  {
+    const GSVector4i in = p.rintersect(area);
+    if (!p.rempty() && !in.rempty() && in.width() * in.height() * 2 >= p.width() * p.height())
+    {
+      picture = &p;
+      break;
+    }
+  }
+  if (!picture)
+    return;
+  m_hud_wipe = false;
+
+  FlushRender();
+  DeactivateROV();
+  struct FillUBOData // FillVRAM's
+  {
+    u32 u_dst[2];
+    u32 u_end[2];
+    float u_fill_color[4];
+    u32 u_interlaced_displayed_field;
+  };
+  for (const GSVector4i& piece : m_hud_wipe_rects)
+  {
+    const GSVector4i rect =
+      piece.add32(picture->xyxy()).rintersect(*picture).rintersect(GSVector4i(0, 0, VRAM_WIDTH, VRAM_HEIGHT));
+    if (rect.rempty())
+      continue;
+    AddUnclampedDrawnRectangle(rect);
+    const GSVector4i scaled = rect.mul32l(GSVector4i(m_resolution_scale));
+    const FillUBOData uniforms = {{static_cast<u32>(scaled.left), static_cast<u32>(scaled.top)},
+                                  {static_cast<u32>(scaled.right), static_cast<u32>(scaled.bottom)},
+                                  {0.0f, 0.0f, 0.0f, 0.0f},
+                                  0};
+    ForEachEye([&]() {
+      g_gpu_device->SetPipeline(m_vram_fill_pipelines[0][0].get()); // both fields
+      g_gpu_device->SetViewportAndScissor(scaled);
+      g_gpu_device->PushUniformBuffer(&uniforms, sizeof(uniforms));
+      g_gpu_device->Draw(3, 0);
+    });
+  }
+  RestoreDeviceContext();
+  EnsureVertexBufferSpaceForCurrentCommand();
 }
 
 void GPU_HW::PSXRHudClip(const PSXRHudPlace& place)
