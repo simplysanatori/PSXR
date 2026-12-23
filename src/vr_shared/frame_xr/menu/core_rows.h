@@ -76,6 +76,10 @@ struct HostRules {
     /// The host draws Shader Custom inside the Diorama's layers too: Shader in Diorama shows
     /// under it.
     bool custom_shader_in_layers = false;
+    /// For a host that keeps the Graphics section short: the row this one is behind, one of
+    /// Id::More3dSettings, PictureSettings and PerformanceSettings, each a page of the rows behind it.
+    /// Id::None: in the section's own list. Null: no pages.
+    Id (*behind)(Id id, const CoreCaps& core) = nullptr;
 };
 void SetHostRules(const HostRules& rules);
 /// The host's rules leave out an item drawn for every console (a Main tab tile, the Controls
@@ -99,5 +103,7 @@ std::vector<std::string> HostTextureFilters(const CoreCaps& core);
 std::vector<std::string> HostScreenShapes(const CoreCaps& core);
 std::vector<std::string> HostEdgeFills(const CoreCaps& core);
 bool HostDrawsCustomInLayers();
+bool HostHasPages();
+Id HostBehind(Id id, const CoreCaps& core); ///< Id::None without pages
 
 } // namespace FrameXr::Menu

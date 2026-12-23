@@ -301,7 +301,10 @@ const std::vector<OtherPlace> kOtherPlaces = {
     {Id::None, "nothing under the beam"},
     {Id::TabButton, "menu_panel.cpp Click: the rail"},
     {Id::Continue, "menu_panel.cpp Click: closes the menu"},
-    {Id::SlotsBack, "menu_panel.cpp Click: the slot pages' back arrow"},
+    {Id::SlotsBack, "menu_panel.cpp Click: the slot pages' back arrow, and the Graphics pages'"},
+    {Id::More3dSettings, "menu_panel.cpp Click: opens its page (HostBehind has its rows)"},
+    {Id::PictureSettings, "menu_panel.cpp Click: opens its page"},
+    {Id::PerformanceSettings, "menu_panel.cpp Click: opens its page"},
     {Id::Slot, "menu_panel.cpp Click: Save State and Load State's slots"},
     {Id::AutosaveCard, "menu_panel.cpp Click: Load State's Autosave card (menu_host.cpp shows it)"},
     {Id::AutosaveEntry, "menu_panel.cpp Click: the card's list"},
@@ -571,6 +574,49 @@ std::vector<std::string> HostScreenShapes(const Menu::CoreCaps&) {
     return out;
 }
 
+// The Graphics section's pages (vr_shared 0180, notes/handoff/graphics-pages.md): what stays in the
+// list is what a game is set up with, the rest is behind More 3D Settings, Picture and Performance.
+// Each row keeps its setting, lock and tooltip; only its place is another. A row not named here stays
+// in the list, so a new one always shows.
+Id HostBehind(Id id, const Menu::CoreCaps&) {
+    switch (id) {
+    // More 3D Settings: a 3D game's, then a 2D game's layers'
+    case Id::HostGameType:
+    case Id::HoloWindow:
+    case Id::HudDepth:
+    case Id::Convergence:
+    case Id::EyeTrackedConvergence:
+    case Id::EyeConvergenceSpeed:
+    case Id::CameraZoom:
+    case Id::DominantEye:
+    case Id::DioramaVolume:
+    case Id::DioramaShadows:
+    case Id::DioramaAutoDepth:
+    case Id::InvertDepth:
+    case Id::DepthEdges:
+        return Id::More3dSettings;
+    case Id::TextureFilter:
+    case Id::SuperResolution:
+    case Id::SuperResolutionSharpness:
+        return Id::PictureSettings;
+    case Id::DynamicResolution:
+    case Id::RefreshRate:
+    case Id::OptimizePreset:
+    case Id::FrameGen:
+    case Id::ImportLosslessDll:
+    case Id::FrameGenFlow:
+    case Id::FoveatedRendering:
+    case Id::FoveationInnerRadius:
+    case Id::FoveationMiddleRadius:
+    case Id::FoveationMiddleRate:
+    case Id::FoveationOuterRate:
+    case Id::MotionClarityNormal:
+        return Id::PerformanceSettings;
+    default:
+        return Id::None;
+    }
+}
+
 bool HostTab(Menu::Tab tab, const Menu::CoreCaps& caps) {
     return TabShownByHost(caps, tab);
 }
@@ -635,6 +681,7 @@ void InstallHostRules() {
     rules.texture_filters = &HostTextureFilters;
     rules.screen_shapes = &HostScreenShapes;
     rules.edge_fills = &HostEdgeFills;
+    rules.behind = &HostBehind;
     rules.custom_shader_in_layers = true; // vr/diorama/layer_shader.cpp (vr_shared 0131)
     // Dynamic Resolution's floor is the Internal Resolution setting, its ceiling Immersive's two
     // steps over it: at 1x it still has steps (owner, PLAN-2).

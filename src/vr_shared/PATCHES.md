@@ -214,3 +214,17 @@ and nothing past it, so PSXR has Stretch, Crop and Black. Without it nothing cha
 Azahar leaves a Custom shader out of the Diorama's layers, and Shader in Diorama off the menu under
 it. PSXR draws it there; with `HostRules::custom_shader_in_layers` the row shows under Custom too.
 Without it nothing changes for Azahar VR.
+
+## 0180-rows-behind-pages.patch (menu/core_rows.h/.cpp, menu/tab_menu.h/.cpp)
+
+The Graphics section as a short list with pages behind it. `HostRules::behind` names the row each
+Graphics row is behind: More 3D Settings, Picture or Performance (`Id::More3dSettings`,
+`PictureSettings`, `PerformanceSettings`, new ids before `HostItem`; draft names). Those end the list
+while something is behind them, with the count of the game's own values there. Each opens its page as
+Save State opens its slots: `MenuView::page`, with the same back arrow (`Id::SlotsBack`) in the place
+of the section buttons, and Global / Per-Game beside it. The rows are the same rows on another page:
+`RowIds` still has all of them, `DrawnRowIds` those of one page. A page has its own scroll
+(`MenuView::page_scroll`), and Use Global Values for All on a page clears the page's rows. The list
+draws its rows down to 60 dp apart (`kRowCloseH`) where that shows them all without scrolling. Without
+`behind` there are no pages and nothing changes for Azahar VR. Which row goes where is PSXR's own
+(src/vr/shared_menu/menu_rows.cpp `HostBehind`).
