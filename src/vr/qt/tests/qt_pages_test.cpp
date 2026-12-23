@@ -6,6 +6,7 @@
 // side is Azahar VR's shared menu through PSXR's adapter (vr/shared_menu/menu_host.h): its rows
 // are read and written there; a setting it doesn't show is checked in the store it reads.
 #include <QtCore/QCoreApplication>
+#include <QtCore/QElapsedTimer>
 #include <QtWidgets/QAbstractButton>
 #include <QtWidgets/QApplication>
 #include <QtWidgets/QButtonGroup>
@@ -26,6 +27,7 @@
 #include "vr/qt/edit_controls_page.h"
 #include "vr/qt/games_folders_page.h"
 #include "vr/qt/settings_page.h"
+#include "vr/qt/vr_page.h"
 #include "vr/qt/store_bridge.h"
 #include "vr/settings_keys.h"
 
@@ -187,6 +189,31 @@ int main(int argc, char** argv)
     state.console = Console::PS1;
     display.SetContext(state, {});
     CHECK(!display.IsRowShown(SettingId::GameType));
+  }
+
+  // ---- The whole page over a running game: its rows go where the game's state goes ----
+  {
+    SettingState now;
+    now.console = Console::PS1;
+    now.three_d.known = true;
+    now.three_d.has_3d = false;
+    now.layers_ok = true;
+    store.Set(PSXR::VR::UI::PerGameKey(Keys::kGameType, "SLUS-00067"), static_cast<int64_t>(0));
+    VrPage page(&bridge, "SLUS-00067");
+    page.show();
+    page.Follow([&now] { return now; });
+    const auto shown = [&page](SettingId id) { return page.PageOf(id)->IsRowShown(id); };
+    CHECK(shown(SettingId::GameType));
+    CHECK(shown(SettingId::LayerSeparation));
+    CHECK(!shown(SettingId::ThreeDConversion));
+    now.three_d.has_3d = true; // the core found out, no setting changed
+    now.layers_ok = false;
+    now.game_3d = true;
+    QElapsedTimer clock;
+    clock.start();
+    while (!shown(SettingId::ThreeDConversion) && clock.elapsed() < 2000)
+      Pump();
+    CHECK(!shown(SettingId::LayerSeparation) && shown(SettingId::ThreeDConversion));
   }
 
   // ---- Quest-only rows: Face Buttons and Shoulders only with Quest's controllers ----
