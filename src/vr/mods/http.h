@@ -13,6 +13,8 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace PSXR::VR::Mods::Http {
 
@@ -25,6 +27,18 @@ struct Request {
     /// Bytes so far (with `resume`), and the whole size when the host says it (else 0).
     std::function<void(uint64_t done, uint64_t total)> progress;
     std::string accept;       ///< an Accept header ("" none)
+    // PSXR online: RomM and SteamGridDB (src/vr/online/online_http.cpp)
+    bool post = false;        ///< a POST of `post_body` in place of the GET
+    std::string post_body;
+    /// More headers. They can carry a key: never logged.
+    std::vector<std::pair<std::string, std::string>> headers;
+    /// Asked all through the request, for a body kept in memory too (bytes so far, the whole or 0):
+    /// false stops it, as `cancel` does. On Android also from another thread.
+    std::function<bool(uint64_t done, uint64_t total)> keep_going;
+    std::string proxy;        ///< curl's proxy URL ("" none; not on Android)
+    long connect_timeout_s = 10;
+    long timeout_s = 0;       ///< the whole request's (0: only a stall ends it)
+    int loopback_port = 0;    ///< tests: plain http to this port of 127.0.0.1 in place of the host
 };
 
 struct Reply {
@@ -36,6 +50,8 @@ struct Reply {
     std::string body;          ///< without `file`; with it, an HTML page the host sent instead
     bool is_file = false;      ///< a 200/206 that went into `file`
     bool cancelled = false;
+    bool too_large = false;    ///< past max_bytes
+    bool disk_error = false;   ///< `file` could not be written
     std::string error;         ///< why there is no reply ("Cancelled", a TLS error...)
 };
 

@@ -8,6 +8,7 @@
 
 #include <jni.h>
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -133,13 +134,16 @@ Reply Get(const Request& req) {
                   env->NewStringUTF(k), env->NewStringUTF(v.c_str()));
     };
     call_void("setInstanceFollowRedirects", "(Z)V", JNI_FALSE);
-    call_void("setConnectTimeout", "(I)V", jint{10000});
+    call_void("setConnectTimeout", "(I)V", static_cast<jint>(req.connect_timeout_s * 1000));
     call_void("setReadTimeout", "(I)V", jint{30000});
     call_void("setUseCaches", "(Z)V", JNI_FALSE);
     set_header("User-Agent", kUserAgent);
     set_header("Accept-Encoding", "identity");
     if (!req.accept.empty()) {
         set_header("Accept", req.accept);
+    }
+    for (const auto& [name, value] : req.headers) {
+        set_header(name.c_str(), value);
     }
     if (!req.file.empty() && req.resume > 0) {
         set_header("Range", "bytes=" + std::to_string(req.resume) + "-");
@@ -151,12 +155,16 @@ Reply Get(const Request& req) {
     std::condition_variable wcv;
     bool done = false;
     std::thread watcher;
-    if (req.cancel) {
+    std::atomic<uint64_t> so_far{0}, whole{0};
+    std::atomic_bool stopped{false}; // keep_going said no
+    if (req.cancel || req.keep_going) {
         watcher = std::thread([&] {
             std::unique_lock lock(wm);
             while (!done) {
                 wcv.wait_for(lock, std::chrono::milliseconds(100));
-                if (!done && req.cancel->load()) {
+                if (!done && ((req.cancel && req.cancel->load()) ||
+                              (req.keep_going && !req.keep_going(so_far.load(), whole.load())))) {
+                    stopped = true;
                     Env we;
                     if (we.env) {
                         jclass c = we.env->FindClass("java/net/HttpURLConnection");
@@ -177,8 +185,28 @@ Reply Get(const Request& req) {
         return Str(env, static_cast<jstring>(
                             env->CallObjectMethod(conn, header, env->NewStringUTF(name))));
     };
-    const jint code = env->CallIntMethod(conn, get_code);
-    std::string ex = TakeException(env);
+    std::string ex;
+    if (req.post) {
+        call_void("setRequestMethod", "(Ljava/lang/String;)V", env->NewStringUTF("POST"));
+        call_void("setDoOutput", "(Z)V", JNI_TRUE);
+        jmethodID get_out = env->GetMethodID(http_cls, "getOutputStream", "()Ljava/io/OutputStream;");
+        jobject body = env->CallObjectMethod(conn, get_out);
+        ex = TakeException(env);
+        if (body && ex.empty()) {
+            const auto size = static_cast<jsize>(req.post_body.size());
+            jbyteArray bytes = env->NewByteArray(size);
+            env->SetByteArrayRegion(bytes, 0, size, reinterpret_cast<const jbyte*>(req.post_body.data()));
+            jclass os_cls = env->FindClass("java/io/OutputStream");
+            env->CallVoidMethod(body, env->GetMethodID(os_cls, "write", "([B)V"), bytes);
+            ex = TakeException(env);
+            env->CallVoidMethod(body, env->GetMethodID(os_cls, "close", "()V"));
+            env->ExceptionClear();
+        }
+    }
+    const jint code = ex.empty() ? env->CallIntMethod(conn, get_code) : 0;
+    if (ex.empty()) {
+        ex = TakeException(env);
+    }
     std::FILE* out = nullptr;
     if (ex.empty()) {
         reply.status = code;
@@ -199,9 +227,17 @@ Reply Get(const Request& req) {
         jobject stream = env->CallObjectMethod(conn, get_stream);
         ex = TakeException(env);
         if (stream && ex.empty()) {
+            // Another part than the one asked for would be put in the wrong place.
+            if (const auto first = range.find_first_of("0123456789");
+                reply.is_file && code == 206 && first != std::string::npos &&
+                std::strtoull(range.c_str() + first, nullptr, 10) != req.resume) {
+                ex = "The site sent another part of the file";
+                reply.is_file = false;
+            }
             if (reply.is_file) {
                 out = std::fopen(req.file.c_str(), code == 206 ? "ab" : "wb");
                 if (!out) {
+                    reply.disk_error = true;
                     ex = "Not enough free space";
                 }
             }
@@ -212,7 +248,7 @@ Reply Get(const Request& req) {
             const uint64_t base = code == 206 ? req.resume : 0;
             uint64_t got = 0;
             while (ex.empty()) {
-                if (req.cancel && req.cancel->load()) {
+                if (stopped || (req.cancel && req.cancel->load())) {
                     break;
                 }
                 const jint n = env->CallIntMethod(stream, read, buf);
@@ -225,13 +261,17 @@ Reply Get(const Request& req) {
                 }
                 env->GetByteArrayRegion(buf, 0, n, reinterpret_cast<jbyte*>(chunk.data()));
                 got += static_cast<uint64_t>(n);
+                so_far = base + got;
+                whole = reply.total.value_or(0);
                 if (req.max_bytes > 0 && base + got > req.max_bytes) {
+                    reply.too_large = true;
                     ex = "Reply too large";
                     break;
                 }
                 if (out) {
                     if (std::fwrite(chunk.data(), 1, static_cast<size_t>(n), out) !=
                         static_cast<size_t>(n)) {
+                        reply.disk_error = true;
                         ex = "Not enough free space";
                         break;
                     }
@@ -247,8 +287,11 @@ Reply Get(const Request& req) {
             env->ExceptionClear();
         }
     }
-    if (out) {
-        std::fclose(out);
+    if (out && std::fclose(out) != 0) { // a full disk can show only here
+        reply.disk_error = true;
+        if (ex.empty()) {
+            ex = "Not enough free space";
+        }
     }
     {
         std::lock_guard lock(wm);
@@ -262,7 +305,7 @@ Reply Get(const Request& req) {
     env->ExceptionClear();
     env->DeleteGlobalRef(conn_g);
     env->PopLocalFrame(nullptr);
-    if (req.cancel && req.cancel->load()) {
+    if (stopped || (req.cancel && req.cancel->load())) {
         reply.cancelled = true;
         reply.error = "Cancelled";
     } else if (!ex.empty()) {

@@ -247,7 +247,9 @@ std::string ExtractZip(const std::string& path, const std::string& out_dir, uint
                 *percent = static_cast<int>(std::min<uint64_t>(100, at * 100 / packed_total));
             }
         }
-        std::fclose(out);
+        if (std::fclose(out) != 0 && error.empty()) { // a full disk can show only here
+            error = "Not enough free space to unpack";
+        }
         zip_fclose(in);
         packed_done += (st.valid & ZIP_STAT_COMP_SIZE) ? st.comp_size : 0;
     }

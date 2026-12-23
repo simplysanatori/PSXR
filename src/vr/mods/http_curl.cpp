@@ -26,6 +26,9 @@ struct Ctx {
     bool too_large = false;
     bool write_failed = false;
     std::string range_total;
+    std::optional<uint64_t> range_start; ///< a 206's first byte
+    bool wrong_range = false;
+    bool stopped = false; ///< keep_going said no
 };
 
 std::string Lower(std::string s) {
@@ -47,6 +50,7 @@ size_t OnHeader(char* data, size_t size, size_t n, void* user) {
         ctx->reply->content_type.clear();
         ctx->content_length = 0;
         ctx->range_total.clear();
+        ctx->range_start.reset();
         return size * n;
     }
     if (colon == std::string::npos) {
@@ -69,6 +73,9 @@ size_t OnHeader(char* data, size_t size, size_t n, void* user) {
     } else if (key == "content-length") {
         ctx->content_length = std::strtoull(value.c_str(), nullptr, 10);
     } else if (key == "content-range") {
+        if (const auto digit = value.find_first_of("0123456789"); digit != std::string::npos && value[digit ? digit - 1 : 0] == ' ') {
+            ctx->range_start = std::strtoull(value.c_str() + digit, nullptr, 10);
+        }
         const auto slash = value.find('/');
         if (slash != std::string::npos) {
             ctx->range_total = value.substr(slash + 1);
@@ -85,6 +92,11 @@ size_t OnBody(char* data, size_t size, size_t n, void* user) {
         const int s = ctx->reply->status;
         const bool html = Lower(ctx->reply->content_type).find("text/html") != std::string::npos;
         ctx->to_file = !ctx->req->file.empty() && (s == 200 || s == 206) && !html;
+        // Another part than the one asked for would be put in the wrong place.
+        if (ctx->to_file && s == 206 && ctx->range_start.value_or(ctx->req->resume) != ctx->req->resume) {
+            ctx->wrong_range = true;
+            return 0;
+        }
         if (ctx->to_file) {
             ctx->out = std::fopen(ctx->req->file.c_str(), s == 206 ? "ab" : "wb");
             if (!ctx->out) {
@@ -115,15 +127,21 @@ int OnProgress(void* user, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
     if (ctx->req->cancel && ctx->req->cancel->load()) {
         return 1;
     }
-    if (ctx->req->progress && ctx->to_file) {
-        const uint64_t base = ctx->reply->status == 206 ? ctx->req->resume : 0;
+    if ((ctx->req->progress && ctx->to_file) || ctx->req->keep_going) {
+        const uint64_t base = ctx->to_file && ctx->reply->status == 206 ? ctx->req->resume : 0;
         uint64_t total = 0;
         if (!ctx->range_total.empty() && ctx->range_total != "*") {
             total = std::strtoull(ctx->range_total.c_str(), nullptr, 10);
         } else if (ctx->content_length > 0) {
             total = base + ctx->content_length;
         }
-        ctx->req->progress(base + ctx->got, total);
+        if (ctx->req->progress && ctx->to_file) {
+            ctx->req->progress(base + ctx->got, total);
+        }
+        if (ctx->req->keep_going && !ctx->req->keep_going(base + ctx->got, total)) {
+            ctx->stopped = true;
+            return 1;
+        }
     }
     return 0;
 }
@@ -162,6 +180,12 @@ Reply Get(const Request& req) {
         url = "http://127.0.0.1:" + std::string(local_port) + url.substr(std::strlen("https://127.0.0.1"));
         local = true;
     }
+    if (req.loopback_port > 0) { // tests: the host's place is taken by a server on this machine
+        const std::size_t path = url.find('/', std::strlen("https://"));
+        url = "http://127.0.0.1:" + std::to_string(req.loopback_port) +
+              (path == std::string::npos ? std::string("/") : url.substr(path));
+        local = true;
+    }
     if (req.cancel && req.cancel->load()) {
         reply.cancelled = true;
         reply.error = "Cancelled";
@@ -182,7 +206,13 @@ Reply Get(const Request& req) {
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, kUserAgent);
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "identity");
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, req.connect_timeout_s);
+    if (req.timeout_s > 0) {
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, req.timeout_s);
+    }
+    if (!req.proxy.empty()) {
+        curl_easy_setopt(curl, CURLOPT_PROXY, req.proxy.c_str());
+    }
     // A stall: under 1 byte/s for 30 s (Azahar's kStallTimeoutS)
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1L);
     curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 30L);
@@ -198,6 +228,14 @@ Reply Get(const Request& req) {
     if (!req.accept.empty()) {
         headers = curl_slist_append(headers, ("Accept: " + req.accept).c_str());
     }
+    for (const auto& [name, value] : req.headers) {
+        headers = curl_slist_append(headers, (name + ": " + value).c_str());
+    }
+    if (req.post) {
+        curl_easy_setopt(curl, CURLOPT_POST, 1L);
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(req.post_body.size()));
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, req.post_body.c_str());
+    }
     if (!req.file.empty() && req.resume > 0) {
         const std::string range = std::to_string(req.resume) + "-";
         curl_easy_setopt(curl, CURLOPT_RANGE, range.c_str());
@@ -211,8 +249,9 @@ Reply Get(const Request& req) {
     if (code > 0) {
         reply.status = static_cast<int>(code);
     }
-    if (ctx.out) {
-        std::fclose(ctx.out);
+    // A full disk can show only here, with the last of it.
+    if (ctx.out && std::fclose(ctx.out) != 0) {
+        ctx.write_failed = true;
     }
     if (headers) {
         curl_slist_free_all(headers);
@@ -224,9 +263,14 @@ Reply Get(const Request& req) {
     } else if (ctx.content_length > 0 && (reply.status == 200 || reply.status == 206)) {
         reply.total = (reply.status == 206 ? req.resume : 0) + ctx.content_length;
     }
-    if (req.cancel && req.cancel->load()) {
+    reply.too_large = ctx.too_large;
+    reply.disk_error = ctx.write_failed;
+    if (ctx.stopped || (req.cancel && req.cancel->load())) {
         reply.cancelled = true;
         reply.error = "Cancelled";
+    } else if (ctx.wrong_range) {
+        reply.error = "The site sent another part of the file";
+        reply.status = 0;
     } else if (ctx.too_large) {
         reply.error = "Reply too large";
     } else if (ctx.write_failed) {
