@@ -54,10 +54,10 @@
 #include <QtGui/QAction>
 #include <QtWidgets/QAbstractButton>
 #include <QtWidgets/QCheckBox>
+#include <QtWidgets/QListWidget>
 #include <QtWidgets/QMainWindow>
 #include <QtWidgets/QMenu>
 #include <QtWidgets/QPushButton>
-#include <QtWidgets/QStackedWidget>
 #include <QtWidgets/QTabBar>
 #include <QtWidgets/QTabWidget>
 #include <QtWidgets/QTableView>
@@ -609,9 +609,9 @@ void RunScript(const QString& path)
 						continue;
 					for (auto* page : w->findChildren<PSXR::VR::QtUi::VrPage*>())
 					{
-						for (QWidget* p = page; p && p != w; p = p->parentWidget())
-							if (auto* stack = qobject_cast<QStackedWidget*>(p->parentWidget()))
-								stack->setCurrentWidget(p);
+						if (auto* pages = w->findChild<QListWidget*>(QStringLiteral("settingsCategory")))
+							for (int r = 0; r < pages->count() && !page->isVisible(); r++)
+								pages->setCurrentRow(r);
 						QTabWidget* tabs = page->Tabs();
 						for (int i = 0; i < tabs->count(); i++)
 							if (tabs->tabText(i) == arg)

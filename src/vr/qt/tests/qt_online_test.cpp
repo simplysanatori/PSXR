@@ -12,6 +12,7 @@
 #include <QtWidgets/QLabel>
 #include <QtWidgets/QLineEdit>
 #include <QtWidgets/QPushButton>
+#include <QtWidgets/QTabBar>
 #include <QtWidgets/QTabWidget>
 #include <QtWidgets/QVBoxLayout>
 
@@ -179,11 +180,17 @@ int main(int argc, char** argv)
     window.show();
     window.activateWindow();
     CHECK(vr->Tabs()->count() == 5 && vr->Tabs()->tabText(4) == QLatin1String("Online"));
-    vr->Tabs()->setCurrentIndex(4);
+    PadNav nav(&window);
+    vr->Tabs()->setCurrentIndex(3);
+    vr->Tabs()->tabBar()->setFocus();
+    nav.Apply(NavAction::NextTab); // the bumper, then down to the first row
     Rest(50);
     auto* page = window.findChild<OnlinePage*>();
     CHECK(page && page->isVisible());
-    PadNav nav(&window);
+    nav.Apply(NavAction::Down);
+    CHECK(window.focusWidget() == page->KeyButton());
+    nav.Apply(NavAction::Down);
+    CHECK(window.focusWidget() == page->ServerButton());
 
     CHECK(!page->GamesButton()->isEnabled());
     CHECK(page->GamesButton()->toolTip().contains(QLatin1String("Add a server first.")));

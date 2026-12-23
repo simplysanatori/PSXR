@@ -571,6 +571,7 @@ int main() {
     // ---- PSXR online: the keyboard for a key: no capital first, dots in its field ----
     {
         FrameXr::Swkbd::Spec spec;
+        spec.max_length = 10;
         spec.buttons = {{"Cancel", 0, false}, {"Done", 1, true}};
         FrameXr::Swkbd::Model plain{spec};
         spec.no_capital = true;
