@@ -395,6 +395,7 @@ TEST_CASE(SettingsAsConfig, "[psxr][diorama]") {
 }
 
 TEST_CASE(ShaderGains, "[psxr][diorama]") {
+    using namespace PSXR::VR;
     g_case = "PSXR: the Shader's gains over a console pixel's 3x3 texels";
     const auto at = [](const Diorama::LayerGain& g, int x, int y, int ch, float lum) {
         const auto i = static_cast<std::size_t>(x), j = static_cast<std::size_t>(y),

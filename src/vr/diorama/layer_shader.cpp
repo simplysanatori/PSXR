@@ -411,6 +411,7 @@ void LayerShader::Record(VkCommandBuffer cmd, uint32_t slot, const Source& in,
         FreeSlot(s);
         return;
     }
+    const bool was_drawn = s.drawn;
     s.drawn = false;
     const uint32_t count = std::min<uint32_t>(in.count, 8);
     if (!in.srgb_view || count == 0 || in.console_w == 0 || in.console_h == 0 || !Prepare()) {
@@ -525,6 +526,9 @@ void LayerShader::Record(VkCommandBuffer cmd, uint32_t slot, const Source& in,
         s.timed = true;
     }
     s.drawn = true;
+    if (!was_drawn) {
+        s.generation++; // it may have been bound without its picture
+    }
     std::scoped_lock lock{stats_mutex};
     log_shader = params.shader;
     log_w = s.out.width;

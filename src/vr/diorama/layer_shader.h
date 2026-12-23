@@ -68,7 +68,7 @@ public:
     VkImageView View(uint32_t slot) const {
         return slots[slot].drawn ? slots[slot].out_view : VK_NULL_HANDLE;
     }
-    /// Goes up when the slot's image is made again or freed.
+    /// Goes up when the slot's image is made again or freed, or drawn after a set without it.
     uint64_t Generation(uint32_t slot) const {
         return slots[slot].generation;
     }
