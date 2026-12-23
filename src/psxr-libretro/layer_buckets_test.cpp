@@ -66,6 +66,23 @@ struct Frame
         Add(Kind::Sprite, tex, {x, y, x + 16, y + 16});
   }
 
+  /// With targets: drawn into a buffer at (x, y) of the console's memory, and what earlier frames left there counts.
+  std::vector<uint8_t> RunInto(Buckets& b, int x, int y) const
+  {
+    std::vector<uint8_t> groups;
+    b.BeginFrame(W, H);
+    for (Draw d : draws)
+    {
+      d.has_target = true;
+      const Rect& r = d.rect;
+      d.target = {std::max(r.x0, 0) + x, std::max(r.y0, 0) + y, std::min(r.x1, W) + x, std::min(r.y1, H) + y};
+      groups.push_back(b.AddDraw(d));
+    }
+    const Rect buffer{x, y, x + W, y + H};
+    b.EndFrame(&buffer);
+    return groups;
+  }
+
   std::vector<uint8_t> Run(Buckets& b) const
   {
     std::vector<uint8_t> groups;
@@ -597,6 +614,236 @@ void TestTokimekiClassroom()
   CHECK_EQ(b.GroupLayer(g[box + 7]), kHud);                        // shadow
 }
 
+/// A game that draws its screen once and leaves it: room, box, frame and text stay what they are while only a
+/// cursor moves (the scene put back under it), and for as long as nothing at all is drawn.
+void TestScreenDrawnOnce()
+{
+  std::printf("screen drawn once\n");
+  Buckets b;
+  Frame scene;
+  scene.Add(Kind::Fill, 0, {0, 0, W, H});
+  scene.Add(Kind::Sprite, kSky, {0, 0, 160, H});
+  scene.Add(Kind::Sprite, kSky + 1, {160, 0, W, H});
+  scene.Add(Kind::Sprite, kPortrait, {100, 30, 180, 160});
+  scene.Add(Kind::Polygon, 0, {16, 170, 304, 232});            // the box
+  for (int i = 0; i < 12; i++)
+    scene.Add(Kind::Sprite, kFont, {24 + i * 12, 180, 36 + i * 12, 194});
+  const std::vector<uint8_t> g = scene.RunInto(b, 0, 0);
+  const size_t sky = 1, girl = 3, box = 4, text = 5;
+  const auto check = [&] {
+    CHECK_EQ(b.GroupLayer(g[sky]), kBackdrop);
+    CHECK_EQ(b.GroupLayer(g[girl]), kFarSprites);
+    CHECK_EQ(b.GroupLayer(g[box]), kHud);
+    CHECK_EQ(b.GroupLayer(g[text]), kHud);
+    const uint32_t used = b.VisibleLayers({0, 0, W, H});
+    CHECK(used & (1u << kHud));
+    CHECK(used & (1u << kFarSprites));
+  };
+  check();
+  // Nothing drawn: settles, and stays.
+  const Rect buffer{0, 0, W, H};
+  for (int t = 0; t < 400; t++)
+  {
+    b.BeginFrame(W, H);
+    b.EndFrame(&buffer);
+    check();
+  }
+  // A cursor hopping about: the piece of the room it was on, then the cursor.
+  for (int t = 0; t < 400; t++)
+  {
+    Frame f;
+    const int old_x = 20 + ((t + 15) / 16 % 4) * 32, x = 20 + (t / 16 % 4) * 32;
+    f.Add(Kind::Sprite, kSky, {old_x, 20, old_x + 16, 36});
+    f.Add(Kind::Sprite, kHero, {x, 20, x + 16, 36});
+    const std::vector<uint8_t> c = f.RunInto(b, 0, 0);
+    check();
+    CHECK_EQ(b.GroupLayer(c[0]), kBackdrop);
+    CHECK(b.GroupLayer(c[1]) != kBackdrop);
+    CHECK(b.GetStats().kept_groups >= 3);
+  }
+  // Hundreds of other textures elsewhere on the screen: what stays keeps its id.
+  for (int t = 0; t < 100; t++)
+  {
+    Frame f;
+    f.Add(Kind::Fill, 0, {200, 20, 280, 100});
+    for (int i = 0; i < 10; i++)
+      f.Add(Kind::Sprite, 0x40000 + t * 10 + i, {200 + i * 8, 20, 208 + i * 8, 40});
+    for (uint8_t id : f.RunInto(b, 0, 0))
+      for (size_t k = 1; k < g.size(); k++)
+        CHECK(id != g[k]);
+    check();
+  }
+  // A new scene over it all: nothing is kept.
+  SideScroller(0).RunInto(b, 0, 0);
+  CHECK_EQ(b.GetStats().kept_groups, 0);
+  CHECK_EQ(b.GetStats().bucket_changes, 0);
+}
+
+/// Text typed one glyph at a time over a box that was drawn once, in two buffers in turn.
+void TestTypedOnce()
+{
+  std::printf("text typed once\n");
+  Buckets b;
+  Frame scene;
+  scene.Add(Kind::Upload, 0, {0, 0, W, H});
+  scene.Add(Kind::Polygon, 0, {16, 170, 304, 232});
+  scene.RunInto(b, 0, 0);
+  const std::vector<uint8_t> g = scene.RunInto(b, 0, 256);
+  uint8_t text = 0;
+  for (int t = 0; t < 40; t++)
+  {
+    Frame f;
+    f.Add(Kind::Sprite, kFont, {24 + t / 2 * 12, 180, 36 + t / 2 * 12, 194});
+    text = f.RunInto(b, 0, (t & 1) ? 256 : 0)[0];
+    CHECK_EQ(b.GroupLayer(text), kHud);
+    CHECK_EQ(b.GroupLayer(g[1]), kHud);
+    CHECK_EQ(b.GroupLayer(g[0]), kBackdrop);
+  }
+  for (int t = 0; t < 300; t++) // long after
+  {
+    b.BeginFrame(W, H);
+    const Rect buffer{0, 0, W, H};
+    b.EndFrame(&buffer);
+  }
+  CHECK_EQ(b.GroupLayer(text), kHud);
+  CHECK(b.VisibleLayers({0, 0, W, H}) & (1u << kHud));
+  // The box and text painted over by the scene: that layer isn't needed any more.
+  Frame over;
+  over.Add(Kind::Upload, 0, {0, 0, W, H});
+  over.RunInto(b, 0, 0);
+  CHECK(!(b.VisibleLayers({0, 0, W, H}) & (1u << kHud)));
+  CHECK(b.VisibleLayers({0, 256, W, 256 + H}) & (1u << kHud)); // the other buffer still has it
+  // Copied over: it goes along.
+  b.Copy({0, 256, W, 256 + H}, 0, 0);
+  CHECK(b.VisibleLayers({0, 0, W, H}) & (1u << kHud));
+  b.Overwrite({0, 0, W, H});
+  CHECK_EQ(b.VisibleLayers({0, 0, W, H}), 1u << kBackdrop);
+}
+
+/// A pointer drawn last, over the scene, doesn't make the box and text before it scenery.
+void TestPointerAfterHud()
+{
+  std::printf("pointer after the HUD\n");
+  Buckets b;
+  std::vector<uint8_t> g;
+  for (int t = 0; t < 120; t++)
+  {
+    Frame f;
+    f.Add(Kind::Upload, 0, {0, 0, W, H});
+    f.Add(Kind::Polygon, 0, {16, 170, 304, 232});
+    for (int i = 0; i < 8; i++)
+      f.Add(Kind::Sprite, kFont, {24 + i * 12, 180, 36 + i * 12, 194});
+    f.Add(Kind::Sprite, kHero, {100 + t, 80, 124 + t, 104});
+    g = f.Run(b);
+  }
+  CHECK_EQ(b.GroupLayer(g[1]), kHud);
+  CHECK_EQ(b.GroupLayer(g[2]), kHud);
+  CHECK_EQ(b.GetStats().bucket_changes, 0);
+}
+
+/// Castlevania: a 3D sky of many textures behind the tiles, a 3D gear in front of them, the HUD.
+void Test3DPiecesIn2D()
+{
+  std::printf("3D pieces in a 2D game\n");
+  Buckets b;
+  std::vector<uint8_t> g;
+  const auto solid = [](Frame& f, uint64_t tex, Rect r) {
+    Draw& d = f.Add(Kind::Polygon, tex, r);
+    d.projection = Projection::Perspective;
+    d.solid = false;
+  };
+  for (int t = 0; t < 90; t++)
+  {
+    Frame f;
+    f.Add(Kind::Fill, 0, {0, 0, W, H});
+    for (int i = 0; i < 40; i++)
+      solid(f, 0xE000 + i % 5, {(i % 8) * 40 + t % 3, (i / 8) * 24, (i % 8) * 40 + 40, (i / 8) * 24 + 24});
+    f.Tiles(kTileset, {0, 176, W, H});
+    f.Add(Kind::Sprite, kHero, {100 + t, 144, 124 + t, 176});
+    for (int i = 0; i < 20; i++)
+      solid(f, 0xF000 + i % 3, {200 + (i % 5) * 8, 60 + (i / 5) * 8, 216 + (i % 5) * 8, 80 + (i / 5) * 8});
+    for (int i = 0; i < 6; i++)
+      f.Add(Kind::Sprite, kFont, {8 + i * 8, 8, 16 + i * 8, 16});
+    g = f.Run(b);
+  }
+  const size_t gear = 41 + 20 * 4 + 1;
+  CHECK_EQ(g[1], g[40]);        // the sky: one group
+  CHECK_EQ(g[gear], g[gear + 19]);
+  CHECK(g[1] != g[gear]);
+  CHECK_EQ(b.GroupLayer(g[1]), kFarPlane);
+  CHECK_EQ(b.GroupLayer(g[41]), kNearPlane);        // the ground in front of it
+  CHECK_EQ(b.GroupLayer(g[gear]), kNearSprites);    // the gear on that
+  CHECK_EQ(b.GroupLayer(g.back()), kHud);
+  CHECK_EQ(b.GetStats().bucket_changes, 0);
+}
+
+/// A tile set whose palette the game turns every four frames (Castlevania), and the lone medallion of the HUD.
+void TestPaletteCycle()
+{
+  std::printf("palette cycle\n");
+  Buckets b;
+  int jumps = 0;
+  uint8_t layer = 255;
+  for (int t = 0; t < 400; t++)
+  {
+    Frame f;
+    f.Add(Kind::Fill, 0, {0, 0, W, H});
+    f.Tiles(kTileset, {0, 40, W, 120});
+    const size_t cycled = f.draws.size();
+    f.Tiles(kTileset + 0x7100 + ((t < 100 || t > 200) ? t / 4 % 2 : 0), {0, 120, W, 200});
+    f.Add(Kind::Sprite, kHero, {100 + t % 60, 144, 124 + t % 60, 176});
+    f.Add(Kind::Sprite, kFont + 1, {2, 2, 34, 31});
+    for (int i = 0; i < 6; i++)
+      f.Add(Kind::Sprite, kFont, {34 + i * 8, 8, 42 + i * 8, 16});
+    const std::vector<uint8_t> g = f.Run(b);
+    const uint8_t now = b.GroupLayer(g[cycled]);
+    jumps += (t > 30 && now != layer) ? 1 : 0;
+    layer = now;
+    if (t > 60)
+    {
+      CHECK_EQ(b.GroupLayer(g[g.size() - 7]), kHud);
+      CHECK_EQ(b.GroupLayer(g.back()), kHud);
+    }
+  }
+  CHECK_EQ(jumps, 0);
+}
+
+/// Tokimeki Memorial's conversations: a scene in two big pieces and a strip of tiles, a person in front in a few big
+/// pieces, a box. The person is never behind the scene, nor in two depths.
+void TestPersonOverScene()
+{
+  std::printf("person over a scene\n");
+  Buckets b;
+  for (int t = 0; t < 200; t++)
+  {
+    const int page = (t / 100) << 8; // another scene
+    Frame f;
+    f.Add(Kind::Fill, 0, {0, 0, W, H});
+    f.Tiles(kTileset, {0, 160, W, H});
+    f.Add(Kind::Polygon, kSky + page, {192, 0, W, 160});
+    f.Add(Kind::Polygon, kHills + page, {0, 0, 192, 160});
+    const size_t body = f.draws.size();
+    const bool person = t % 100 >= 40;
+    if (person)
+    {
+      f.Add(Kind::Sprite, kHero + 1, {86, 8, 214, 136}, true);
+      f.Add(Kind::Sprite, kHero + 2, {86, 136, 214, 160}, true);
+      f.Add(Kind::Sprite, kHero + 3, {134, 48, 182, 94});
+    }
+    const size_t box = f.draws.size();
+    f.Add(Kind::Fill, 0, {26, 166, 292, 218});
+    f.Add(Kind::Sprite, kFont, {30, 170, 38, 178});
+    const std::vector<uint8_t> g = f.RunInto(b, 0, 0);
+    if (t % 100 < 60)
+      continue;
+    CHECK_EQ(b.GroupLayer(g[box]), kHud);
+    CHECK(b.GroupLayer(g[body]) > b.GroupLayer(g[body - 1]));
+    CHECK(b.GroupLayer(g[body]) > b.GroupLayer(g[body - 2]));
+    CHECK_EQ(b.GroupLayer(g[body]), b.GroupLayer(g[body + 1]));
+    CHECK_EQ(b.GroupLayer(g[body]), b.GroupLayer(g[body + 2]));
+  }
+}
+
 void TestDeterministic()
 {
   std::printf("same input, same table\n");
@@ -636,6 +883,12 @@ int main()
   TestPaletteTilesAndTexturedWindow();
   TestStandingCharacterAtEdge();
   TestTokimekiClassroom();
+  TestScreenDrawnOnce();
+  TestTypedOnce();
+  TestPointerAfterHud();
+  Test3DPiecesIn2D();
+  TestPaletteCycle();
+  TestPersonOverScene();
   TestDeterministic();
   std::printf("%d checks, %d failed\n", s_checks, s_failures);
   return s_failures == 0 ? 0 : 1;

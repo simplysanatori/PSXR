@@ -2646,7 +2646,8 @@ void GPU_HW::LoadVertices()
         const bool sprite_like = !(pgxp && valid_w && is_3d) && IsPossibleSpritePolygon(vertices.data());
         psxr_alpha = PSXRLayerDraw(sprite_like ? PSXRLayerKind::Sprite : PSXRLayerKind::Polygon, textured,
                                    rc.transparency_enable, pgxp && valid_w && is_3d,
-                                   r); // a quad's vertices are its pixel edges: 16x16 is 16 wide
+                                   r, // a quad's vertices are its pixel edges: 16x16 is 16 wide
+                                   sprite_like || (num_vertices == 4 && !is_3d));
       }
       if (pgxp && valid_w && m_stereo_wanted)
         PSXRProbeConvergence(vertices.data(), num_vertices);
@@ -4864,7 +4865,7 @@ bool GPU_HW::PSXRRenderEyes(GPUTexture* color, GPUTexture* depth, bool sbs)
 //////////////////////////////////////////////////////////////////////////
 
 static constexpr GPUTexture::Format PSXR_TAG_FORMAT = GPUTexture::Format::R8;
-static constexpr u32 PSXR_LAYER_RECENT_FRAMES = 120; // a layer whose groups weren't drawn for this long isn't sent
+static constexpr u32 PSXR_LAYER_RECENT_FRAMES = 120; // a layer the picture has had nothing in for this long isn't sent
 
 void GPU_HW::PSXRLayersDestroy()
 {
@@ -5081,7 +5082,9 @@ void GPU_HW::PSXRLayersEndFrame()
   }();
   const bool explain = explain_every && ((m_psxr_buckets->GetStats().frames + 1) % explain_every) == 0;
   m_psxr_buckets->SetExplain(explain);
-  m_psxr_buckets->EndFrame();
+  const GSVector4i in = m_psxr_buffer.rempty() ? PSXRDisplayRect() : m_psxr_buffer;
+  const LayerBuckets::Rect buffer = {in.left, in.top, in.right, in.bottom};
+  m_psxr_buckets->EndFrame(&buffer);
   if (explain)
     INFO_LOG("PSXR layers, groups:\n{}", m_psxr_buckets->Explain());
   const LayerBuckets::Stats& st = m_psxr_buckets->GetStats();
@@ -5091,6 +5094,7 @@ void GPU_HW::PSXRLayersEndFrame()
   m_psxr_layer_stats.groups_live = st.groups_live;
   m_psxr_layer_stats.draws = st.draws;
   m_psxr_layer_stats.no_claim = st.no_claim_draws;
+  m_psxr_layer_stats.kept = st.kept_groups;
   m_psxr_buckets->BeginFrame(std::max<s32>(m_crtc_state.display_vram_width, 1),
                              std::max<s32>(m_crtc_state.display_vram_height, 1));
   m_psxr_layer_draws = 0;
@@ -5126,12 +5130,38 @@ GSVector4i GPU_HW::PSXRDisplayRect() const
                     top + std::max<s32>(m_crtc_state.display_vram_height, 1));
 }
 
-u32 GPU_HW::PSXRLayerDraw(PSXRLayerKind kind, bool textured, bool semi_transparent, bool perspective, GSVector4i rect)
+u32 GPU_HW::PSXRLayerDraw(PSXRLayerKind kind, bool textured, bool semi_transparent, bool perspective, GSVector4i rect,
+                          bool solid)
 {
-  // One draw for the buckets: its rectangle in the drawing area (fills and uploads: their own), whether that area
-  // is shown at all, and its texture page and CLUT. Returns the group in the colour's alpha byte.
-  if (kind != PSXRLayerKind::Upload)
-    PSXRLayersBuffer(kind == PSXRLayerKind::Fill ? rect : m_clamped_drawing_area);
+  // One draw for the buckets: its rectangle on the screen, whether it is on the screen at all, and its texture page
+  // and CLUT. Returns the group in the colour's alpha byte. Fills and uploads outside the picture have none.
+  const bool write = (kind == PSXRLayerKind::Fill || kind == PSXRLayerKind::Upload);
+  GSVector4i origin;
+  if (write)
+  {
+    if (kind == PSXRLayerKind::Fill)
+      PSXRLayersBuffer(rect);
+    // On the frame's buffer, or straight on the shown picture: most of it is there, or it covers most of that.
+    const auto on = [&rect](const GSVector4i& picture) {
+      const GSVector4i both = rect.rintersect(picture);
+      const s64 area = both.rempty() ? 0 : s64{both.width()} * both.height();
+      return area * 10 >= s64{rect.width()} * rect.height() * 9 ||
+             area * 2 >= s64{picture.width()} * picture.height();
+    };
+    if (!m_psxr_buffer.rempty() && on(m_psxr_buffer))
+      origin = m_psxr_buffer;
+    else if (on(PSXRDisplayRect()))
+      origin = PSXRDisplayRect();
+    else
+    {
+      m_psxr_buckets->Overwrite({rect.left, rect.top, rect.right, rect.bottom});
+      return 0;
+    }
+  }
+  else
+  {
+    PSXRLayersBuffer(m_clamped_drawing_area);
+  }
 
   LayerBuckets::Draw d;
   d.index = m_psxr_layer_draws++;
@@ -5145,19 +5175,17 @@ u32 GPU_HW::PSXRLayerDraw(PSXRLayerKind kind, bool textured, bool semi_transpare
     const u64 clut = m_draw_mode.mode_reg.IsUsingPalette() ? (u64{m_draw_mode.palette_reg.bits} + 1) : 0;
     d.texture_key = 1 + page + (clut << 8);
   }
-  if (kind == PSXRLayerKind::Fill || kind == PSXRLayerKind::Upload)
+  GSVector4i target = rect;
+  if (!write)
   {
-    d.rect = {0, 0, rect.width(), rect.height()};
+    d.offscreen = !PSXRDrawnOnScreen(&origin);
+    target = rect.rintersect(m_clamped_drawing_area);
   }
-  else
-  {
-    const GSVector4i area = m_clamped_drawing_area;
-    const s32 disp_w = std::max<s32>(m_crtc_state.display_vram_width, 1);
-    const s32 disp_h = std::max<s32>(m_crtc_state.display_vram_height, 1);
-    d.offscreen = (area.width() * 2 < disp_w || area.height() * 2 < disp_h);
-    // Not clipped here: the buckets clip to the screen, and see a tile's whole size.
-    d.rect = {rect.left - area.left, rect.top - area.top, rect.right - area.left, rect.bottom - area.top};
-  }
+  // Not clipped here: the buckets clip to the screen, and see a tile's whole size.
+  d.rect = {rect.left - origin.left, rect.top - origin.top, rect.right - origin.left, rect.bottom - origin.top};
+  d.has_target = !target.rempty();
+  d.target = {target.left, target.top, target.right, target.bottom};
+  d.solid = solid;
   return static_cast<u32>(m_psxr_buckets->AddDraw(d)) << 24;
 }
 
@@ -5185,7 +5213,7 @@ void GPU_HW::PSXRLayerWrite(PSXRLayerKind kind, GSVector4i vram_rect)
 
 void GPU_HW::PSXRLayerCopy(u32 src_x, u32 src_y, u32 dst_x, u32 dst_y, u32 width, u32 height)
 {
-  // The ids go along with a VRAM copy; one that wraps or overlaps itself takes an upload's group instead.
+  // The ids go along with a VRAM copy (so do the buckets' notes of what is where); one that wraps or overlaps itself takes an upload's group instead.
   if ((!m_psxr_tag_texture || !m_psxr_tag_fill_pipeline) && !PSXRLayersEnsure())
     return;
   const GSVector4i src = GSVector4i(src_x, src_y, src_x + width, src_y + height);
@@ -5199,6 +5227,7 @@ void GPU_HW::PSXRLayerCopy(u32 src_x, u32 src_y, u32 dst_x, u32 dst_y, u32 width
   const u32 s = m_resolution_scale;
   g_gpu_device->CopyTextureRegion(m_psxr_tag_texture.get(), dst_x * s, dst_y * s, 0, 0, m_psxr_tag_texture.get(),
                                   src_x * s, src_y * s, 0, 0, width * s, height * s);
+  m_psxr_buckets->Copy({src.left, src.top, src.right, src.bottom}, dst.left, dst.top);
 }
 
 void GPU_HW::PSXRTagBatch(u32 index_count, u32 base_index, u32 base_vertex)
@@ -5257,9 +5286,29 @@ bool GPU_HW::PSXRRenderLayers(GPUTexture* shown, GPUTexture* layers, PSXRStereo:
   const float scale = static_cast<float>(m_resolution_scale);
 
   // Each layer's groups. A 24-bit picture (an FMV) is all backdrop: the ids don't follow 24-bit pixels.
-  const u8* table = m_psxr_buckets->GroupTable();
+  // Sent: the layers the picture may have pixels in, and those it had until lately (the list of layers stays put). The
+  // groups of one that isn't sent go with the layer under it, so no pixel is ever missing.
+  const u8* groups = m_psxr_buckets->GroupTable();
   const bool all_backdrop = m_GPUSTAT.display_area_color_depth_24;
-  const u32 used = all_backdrop ? 1u : m_psxr_buckets->UsedLayers(PSXR_LAYER_RECENT_FRAMES);
+  const GSVector4i dr = PSXRDisplayRect();
+  const u32 visible = m_psxr_buckets->VisibleLayers({dr.left, dr.top, dr.right, dr.bottom});
+  u8 sent_as[LayerBuckets::kMaxLayers] = {}; // layer id -> the id it is sent as
+  u32 used = 0;
+  for (u32 id = 0, below = 0, n = 0; id < LayerBuckets::kMaxLayers; id++)
+  {
+    u32& hold = m_psxr_layer_hold[id];
+    hold = (visible & (1u << id)) ? PSXR_LAYER_RECENT_FRAMES : (hold ? hold - 1 : 0);
+    if (id == 0 || (hold && !all_backdrop && n < layers->GetLayers()))
+    {
+      used |= 1u << id;
+      below = id;
+      n++;
+    }
+    sent_as[id] = static_cast<u8>(below);
+  }
+  u8 table[256];
+  for (u32 g = 0; g < 256; g++)
+    table[g] = all_backdrop ? 0 : sent_as[groups[g] & (LayerBuckets::kMaxLayers - 1)];
 
   struct Uniforms
   {
@@ -5290,7 +5339,7 @@ bool GPU_HW::PSXRRenderLayers(GPUTexture* shown, GPUTexture* layers, PSXRStereo:
     std::memset(u.mask, 0, sizeof(u.mask));
     for (u32 g = 0; g < 256; g++)
     {
-      if (all_backdrop ? (id == LayerBuckets::kBackdrop) : (table[g] == id))
+      if (table[g] == id)
         u.mask[g >> 5] |= 1u << (g & 31);
     }
     // The shader reads the mask as two uint4: words 0-3, then 4-7.

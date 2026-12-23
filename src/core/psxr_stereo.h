@@ -224,7 +224,7 @@ struct LayerStack
   float depth[8] = {};    // 0 back .. 1 front
   u32 flags[8] = {};      // RETRO_PSXR_LAYER_* bits
   // Stats since the layers were turned on.
-  u32 frames = 0, bucket_changes = 0, settle_changes = 0, groups_live = 0, draws = 0, no_claim = 0;
+  u32 frames = 0, bucket_changes = 0, settle_changes = 0, groups_live = 0, draws = 0, no_claim = 0, kept = 0;
 };
 
 } // namespace PSXRStereo

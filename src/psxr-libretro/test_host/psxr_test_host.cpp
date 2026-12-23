@@ -915,6 +915,9 @@ struct Session
   std::map<unsigned, unsigned> layers_count_hist; // layer count -> frames
   unsigned checks = 0, checks_bad = 0;
   size_t check_overlap = 0, check_uncovered = 0, check_mismatch = 0;
+  size_t check_same = 0, check_jumped = 0;
+  unsigned checks_jump = 0;
+  std::vector<uint8_t> last_ids, last_rgba; // the last check's layer of each pixel, and its picture
 };
 Session* s_session = nullptr;
 
@@ -1454,6 +1457,7 @@ void CheckLayers(const Picture& pic, const std::string& png)
   static const uint8_t kMapColour[8][3] = {{40, 40, 120},  {40, 120, 40}, {120, 200, 120}, {160, 120, 40},
                                            {240, 200, 80}, {200, 60, 60}, {255, 140, 140}, {255, 255, 255}};
   std::vector<uint8_t> map(static_cast<size_t>(w) * h * 4, 0);
+  std::vector<uint8_t> ids(static_cast<size_t>(w) * h, 255);
   std::vector<size_t> opaque(n, 0);
   size_t overlap = 0, uncovered = 0, mismatch = 0;
   for (size_t p = 0; p < static_cast<size_t>(w) * h; p++)
@@ -1480,6 +1484,7 @@ void CheckLayers(const Picture& pic, const std::string& png)
     if (c[0] != f[0] || c[1] != f[1] || c[2] != f[2])
       mismatch++;
     const unsigned id = s.layers[top].id & 7u;
+    ids[p] = static_cast<uint8_t>(id);
     map[p * 4 + 0] = kMapColour[id][0];
     map[p * 4 + 1] = kMapColour[id][1];
     map[p * 4 + 2] = kMapColour[id][2];
@@ -1488,6 +1493,23 @@ void CheckLayers(const Picture& pic, const std::string& png)
   s.checks++;
   if (overlap || uncovered || mismatch)
     s.checks_bad++;
+  // Pixels that look as they did at the last check but are in another layer: a layer that jumped.
+  size_t jumped = 0, same = 0;
+  if (s.last_ids.size() == static_cast<size_t>(w) * h && s.last_rgba.size() == pic.rgba.size())
+  {
+    for (size_t p = 0; p < s.last_ids.size(); p++)
+    {
+      if (std::memcmp(&s.last_rgba[p * 4], &pic.rgba[p * 4], 3) != 0)
+        continue;
+      same++;
+      jumped += s.last_ids[p] != ids[p];
+    }
+  }
+  s.last_ids = ids;
+  s.last_rgba = pic.rgba;
+  s.check_same += same;
+  s.check_jumped += jumped;
+  s.checks_jump += (jumped * 200 > same) ? 1 : 0; // over half a percent of what stood still
   s.check_overlap += overlap;
   s.check_uncovered += uncovered;
   s.check_mismatch += mismatch;
@@ -1503,8 +1525,8 @@ void CheckLayers(const Picture& pic, const std::string& png)
     line += part;
   }
   Log("layers at frame %u (serial %llu, sent at frame %u): %u layers%s; %zu pixels in two layers, %zu in none, %zu "
-      "not the frame's colour",
-      s.frame, s.layers_serial, s.layers_frame, n, line.c_str(), overlap, uncovered, mismatch);
+      "not the frame's colour, %zu of %zu that stood still in another layer",
+      s.frame, s.layers_serial, s.layers_frame, n, line.c_str(), overlap, uncovered, mismatch, jumped, same);
   if (png.empty())
     return;
   const std::string base = png.substr(0, png.size() - 4);
@@ -2971,9 +2993,10 @@ bool RunCore(const RunSpec& spec)
       for (const auto& [count, frames] : session.layers_count_hist)
         hist += " " + std::to_string(count) + " layers: " + std::to_string(frames);
       Log("LAYERS SUMMARY: %u calls,%s; %u checks, %u with errors (%zu pixels in two layers, %zu in none, %zu not "
-          "the frame's colour)",
+          "the frame's colour); %.4f%% of what stood still changed layer, over 0.5%% of it in %u checks",
           session.layers_calls, hist.c_str(), session.checks, session.checks_bad, session.check_overlap,
-          session.check_uncovered, session.check_mismatch);
+          session.check_uncovered, session.check_mismatch,
+          session.check_same ? 100.0 * session.check_jumped / session.check_same : 0.0, session.checks_jump);
     }
   }
 

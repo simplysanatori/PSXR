@@ -36,6 +36,16 @@
 // - Semi-transparent draws over most of the screen (fades, glows, fog) make no claim (kNoClaim): their pixels
 //   keep the group below them, or one fade would flatten the whole picture into one layer. A fade drawn in
 //   pieces makes no claim from its second frame on.
+// - What stays on the screen stays in the picture: many games draw a text box, its text or a whole menu once and
+//   leave it in the frame buffer. With Draw::target and EndFrame(buffer) the buckets keep a coarse map of which
+//   groups may still have pixels where (16x16 cells of the console's memory). In a frame that draws only a part of
+//   the screen, the groups still there count with the place in the order they had, so a lone cursor isn't taken
+//   for the scene and text keeps the layer of its box; a group still on the screen keeps its id, and VisibleLayers
+//   says which layers the shown picture needs.
+// - A HUD box, its frame and its text are one thing: what is drawn in or right around a box gets groups of its own
+//   for that box (the same font or frame texture is used all over the screen) and always its layer.
+// - 3D pieces in a 2D game (a castle turning behind the tiles, a gear) are one group per run, whatever their
+//   textures: big ones are a plane, small ones stand on the plane before them. Never the HUD.
 // - Decisions are made in integers (pixels, permille), so x86_64 and aarch64 give the same buckets.
 //
 // Layer ids are fixed by role, back to front, and are what the host's router indexes by:
@@ -48,12 +58,15 @@
 
 namespace LayerBuckets {
 
+constexpr int kMemoryWidth = 1024; // console memory the targets are in (PS1 VRAM; an EFB fits too)
+constexpr int kMemoryHeight = 512;
 constexpr int kMaxLayers = 8;
 constexpr int kMaxGroups = 254;   // group ids 1..254
 constexpr uint8_t kNoGroup = 0;   // a pixel no draw has tagged: backdrop
 constexpr uint8_t kNoClaim = 255; // the draw keeps the ids below it: don't write its pixels' id
 constexpr int kHysteresisFrames = 15; // frames a settled group must want a new layer before it moves
 constexpr int kSettleFrames = 24;      // a new group follows its proposal this long (no hysteresis yet)
+constexpr int kSettleHold = 4;         // ...once it is the same this many frames
 constexpr float kSpriteLift = 0.05f;
 
 enum Layer : uint8_t
@@ -108,6 +121,10 @@ struct Draw
   bool semi_transparent = false;      // blended with what is below
   bool offscreen = false;             // drawn somewhere not shown (render to texture): no claim, not counted
   Rect rect;                          // screen pixels, not clipped (the buckets clip it; a tile's size counts)
+  bool has_target = false;            // target is set
+  Rect target;                        // where its pixels go in the console's memory (kMemoryWidth x kMemoryHeight),
+                                      // clipped to the drawing area
+  bool solid = true;                  // fills its rect (a triangle doesn't)
   bool has_scroll = false;            // scroll since the last frame is known (a background layer's scroll)
   int32_t scroll_dx = 0, scroll_dy = 0;
 };
@@ -130,6 +147,7 @@ struct Stats
   uint32_t settle_changes = 0;   // a new group's layer changed in its first kSettleFrames frames
   uint32_t evictions = 0;        // groups dropped to make room
   uint32_t no_claim_draws = 0;   // last frame
+  uint32_t kept_groups = 0;      // last frame: groups counted that an earlier frame drew
   uint32_t draws = 0;            // last frame
 };
 
@@ -148,8 +166,17 @@ public:
   /// GroupLayer(group) right away (the last frame's decision) and after EndFrame.
   uint8_t AddDraw(const Draw& draw);
 
-  /// The frame is done (the game flipped): bucket this frame's groups. A frame with no draws changes nothing.
-  void EndFrame();
+  /// The frame is done (the game flipped): bucket this frame's groups. `buffer`: where in the console's memory the
+  /// frame was drawn; what other frames left there counts too, when this one drew only a part of it. A frame with
+  /// no draws changes nothing (once what is on the screen has settled).
+  void EndFrame(const Rect* buffer = nullptr);
+
+  /// Pixels written straight to memory outside any frame (an upload), or a copy: keeps the map of what is where.
+  void Overwrite(const Rect& target);
+  void Copy(const Rect& from, int32_t to_x, int32_t to_y);
+
+  /// Layers the picture at `shown` may have pixels in (bit per id; the backdrop always).
+  uint32_t VisibleLayers(const Rect& shown);
 
   /// Layer id of a group (kNoGroup: backdrop). For kNoClaim: kBackdrop, but such pixels never carry it.
   uint8_t GroupLayer(uint8_t group) const { return m_table[group]; }
@@ -177,6 +204,7 @@ private:
   struct FrameGroup;
   struct Impl;
   void Commit(uint8_t g, uint8_t proposed);
+  bool AddKept(const Rect& buffer);
 
   std::unique_ptr<Impl> m;
   uint8_t m_table[256];

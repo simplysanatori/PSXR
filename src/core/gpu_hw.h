@@ -294,7 +294,8 @@ private:
   void PSXRLayersUpdate();
   void PSXRLayersDestroy();
   bool PSXRLayersEnsure();
-  u32 PSXRLayerDraw(PSXRLayerKind kind, bool textured, bool semi_transparent, bool perspective, GSVector4i rect);
+  u32 PSXRLayerDraw(PSXRLayerKind kind, bool textured, bool semi_transparent, bool perspective, GSVector4i rect,
+                    bool solid = true);
   void PSXRLayerWrite(PSXRLayerKind kind, GSVector4i vram_rect);
   void PSXRLayerCopy(u32 src_x, u32 src_y, u32 dst_x, u32 dst_y, u32 width, u32 height);
   void PSXRTagBatch(u32 index_count, u32 base_index, u32 base_vertex);
@@ -472,6 +473,7 @@ private:
   std::unique_ptr<GPUPipeline> m_psxr_split_pipeline;
   std::unique_ptr<LayerBuckets::Buckets> m_psxr_buckets;
   bool m_psxr_layers_on = false;     // tagging this frame
+  u32 m_psxr_layer_hold[8] = {};     // shown frames each layer is still sent for
   u32 m_psxr_layer_draws = 0;        // draws handed to the buckets this frame
   bool m_psxr_frame_in_back = false;  // this frame has drawn into a buffer that isn't shown
   bool m_psxr_frame_in_shown = false; // ... into the shown one
