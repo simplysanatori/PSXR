@@ -43,6 +43,8 @@ const char* CommandName(Command c) {
     case Command::TexturePart: return "TexturePart";
     case Command::MoveTexturePart: return "MoveTexturePart";
     case Command::TexturePartsAll: return "TexturePartsAll";
+    case Command::TextureLayer: return "TextureLayer";
+    case Command::MoveTextureLayer: return "MoveTextureLayer";
     case Command::TurnBackOn: return "TurnBackOn";
     }
     return "?";

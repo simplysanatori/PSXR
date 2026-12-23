@@ -7,7 +7,7 @@
 // function). This file is what Azahar's packs.cpp and layers.cpp tell frame_mods_optimize.cpp, for
 // PSXR's library (textures.h), and the converter's request for PCSX2:
 // - a pack's format (CustomTex::Format::Png): it has a PNG texture;
-// - one row a pair (Layers::PackRows), for PSXR's one pack in use at a time;
+// - one row a pair (Layers::PackRows), by the packs' `active`;
 // - where it is offered: PS2 only (PCSX2 reads the copies; DuckStation reads PNG-type images only,
 //   PPSSPP no KTX 1), and only a pack whose folder is in the library (the copy goes beside it);
 // - the request: rows top first, KTXorientation, 7 levels at most, an RGB PNG's alpha 0x80 and
@@ -36,7 +36,7 @@ namespace Menu = FrameXr::Menu;
 /// optimized copy that kept none, is not one: its files go to the GPU as they are).
 bool HasPng(const std::string& folder);
 
-/// Layers::PackRows for one pack in use at a time: one row a pack, and a pair (an optimized copy
+/// Layers::PackRows by the packs' `active`: one row a pack, and a pair (an optimized copy
 /// and the pack its marker names, both listed) one row, where its first copy is. The row shows the
 /// one in use, else the optimized copy; `on` when either is in use.
 struct PackRow {

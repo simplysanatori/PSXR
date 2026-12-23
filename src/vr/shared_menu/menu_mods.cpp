@@ -390,6 +390,18 @@ bool ModsClick(Target t, const Menu::MenuModel& model, Menu::MenuView& view,
             Ask(Command::MoveTexturePart, t.id == Id::PartUp ? "up" : "down", t.index);
         }
         return true;
+    // Azahar's texlayers: Enabled Textures
+    case Id::TextureLayer:
+        if (t.index >= 0 && t.index < static_cast<int>(model.mods.textures.layers.size())) {
+            Ask(Command::TextureLayer, {}, t.index);
+        }
+        return true;
+    case Id::LayerUp:
+    case Id::LayerDown:
+        if (t.index >= 0 && t.index < static_cast<int>(model.mods.textures.layers.size())) {
+            Ask(Command::MoveTextureLayer, t.id == Id::LayerUp ? "up" : "down", t.index);
+        }
+        return true;
     case Id::OptimizeNudge:
         if (!model.mods.textures.nudge_pack.empty()) {
             view.textures_page = Menu::TexturesPage::Parts;

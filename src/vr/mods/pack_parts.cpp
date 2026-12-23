@@ -6,10 +6,14 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
+#include <set>
 #include <sstream>
 #include <system_error>
+#include <utility>
 
 #include "common/atomic_file.h"
 #include "pcsx2/GS/Renderers/HW/PsxrTextureParts.h"
@@ -114,12 +118,193 @@ Pack::Preview MakePreview(const std::string& path, int px, bool half_alpha) {
     return out;
 }
 
-std::string ListText(const P::Layout& layout, const P::State& state) {
+// ---- PPSSPP's textures.ini ----
+
+constexpr const char* kIni = "textures.ini";
+constexpr const char* kIniTexture = "psp-"; ///< Files()' names: this, the texture's 24 digits, the extension
+constexpr uint64_t kPreviewBytes = 1536 * 1024;
+
+std::string_view Strip(std::string_view s) {
+    while (!s.empty() && static_cast<unsigned char>(s.front()) <= ' ') {
+        s.remove_prefix(1);
+    }
+    while (!s.empty() && static_cast<unsigned char>(s.back()) <= ' ') {
+        s.remove_suffix(1);
+    }
+    return s;
+}
+
+/// A line's key and value as PPSSPP reads them (Common/Data/Format/IniFile.cpp ParseLine): a "#" starts a
+/// comment unless it is "\\#" or the value is in quotes, spaces and quotes around the value go.
+bool IniLine(std::string_view line, std::string& key, std::string& value) {
+    line = Strip(line);
+    if (line.size() < 2 || line[0] == ';' || line[0] == '#') {
+        return false;
+    }
+    const auto take = [&line](std::size_t& at, char end, std::string& out) {
+        for (out.clear(); at < line.size(); at++) {
+            if (line[at] == '#') {
+                if (out.empty() || out.back() != '\\') {
+                    return false;
+                }
+                out.back() = '#';
+            } else if (line[at] == end) {
+                at++;
+                return true;
+            } else {
+                out += line[at];
+            }
+        }
+        return false;
+    };
+    std::size_t at = 0;
+    if (!take(at, '=', key)) {
+        return false;
+    }
+    key = std::string(Strip(key));
+    const std::string_view rest = Strip(line.substr(at));
+    if (rest.size() >= 2 && rest.front() == '"' && rest.back() == '"') {
+        value = std::string(rest.substr(1, rest.size() - 2));
+        return true;
+    }
+    take(at, '\0', value);
+    value = std::string(Strip(value));
+    if (value.size() >= 2 && value.front() == '"' && value.back() == '"') {
+        value = value.substr(1, value.size() - 2);
+    }
+    return true;
+}
+
+using IniValues = std::vector<std::pair<std::string, std::string>>;
+
+/// The values of a section, in the file's order.
+IniValues IniSection(const std::string& path, std::string_view section) {
+    IniValues out;
+    std::ifstream in(fs::path(path), std::ios::binary);
+    bool inside = false;
+    for (std::string line; std::getline(in, line);) {
+        std::string_view t = Strip(line);
+        if (t.starts_with("\xEF\xBB\xBF")) {
+            t.remove_prefix(3);
+        }
+        if (!t.empty() && t[0] == '[') {
+            const std::size_t end = t.find(']');
+            inside = end != std::string_view::npos && Lower(t.substr(1, end - 1)) == section;
+            continue;
+        }
+        std::string key, value;
+        if (inside && IniLine(t, key, value)) {
+            out.emplace_back(std::move(key), std::move(value));
+        }
+    }
+    return out;
+}
+
+/// The game a pack is for, by the folder it is in: <textures>/.psxr-packs/<GAME>/<pack>, or <textures>/<GAME>.
+std::string GameOf(const std::string& pack) {
+    const fs::path p(pack);
+    return p.parent_path().parent_path().filename() == ".psxr-packs" ? p.parent_path().filename().string()
+                                                                     : p.filename().string();
+}
+
+bool ReadsIni(const std::string& pack) {
+    std::error_code ec;
+    return !fs::is_directory(fs::path(pack) / kFolder, ec) && fs::is_regular_file(fs::path(pack) / kIni, ec);
+}
+
+struct IniTexture {
+    std::string texture; ///< 24 hex digits
+    std::string file;    ///< its path in the pack, as it is on disk
+    uint64_t size = 0;
+};
+
+/// The textures of textures.ini that have a file, their base levels, and what the other levels add.
+std::vector<IniTexture> IniTextures(const std::string& pack) {
+    std::map<std::string, std::pair<std::string, uint64_t>> disk; // PPSSPP finds them whatever their case
+    for (const P::File& f : P::ListFiles(pack)) {
+        disk.emplace(Lower(f.path), std::make_pair(f.path, f.size));
+    }
+    IniValues hashes = IniSection((fs::path(pack) / kIni).string(), "hashes");
+    const std::string game = Lower(GameOf(pack));
+    for (const auto& [id, file] : IniSection((fs::path(pack) / kIni).string(), "games")) {
+        if (Lower(id) == game && !file.empty() && file.find("..") == std::string::npos && Lower(file) != kIni) {
+            const IniValues more = IniSection((fs::path(pack) / file).string(), "hashes");
+            hashes.insert(hashes.end(), more.begin(), more.end());
+            break;
+        }
+    }
+    std::vector<IniTexture> out;
+    // Files in the pack's own folder named after their texture, which textures.ini needn't name
+    for (auto& [name, file] : disk) {
+        const std::string hash = name.substr(0, name.rfind('.'));
+        const bool level = hash.size() > 25 && hash[24] == '_';
+        if (name.find('/') == std::string::npos && (hash.size() == 24 || level) && AllHex(hash.substr(0, 24)) &&
+            (name.ends_with(".png") || name.ends_with(".dds") || name.ends_with(".ktx2") || name.ends_with(".zim"))) {
+            out.push_back({level && hash.substr(25) != "0" ? "" : hash.substr(0, 24), file.first,
+                           std::exchange(file.second, 0)});
+        }
+    }
+    const std::size_t named = out.size();
+    for (const auto& [key, value] : hashes) {
+        unsigned long long address = 0;
+        unsigned hash = 0;
+        int level = 0;
+        if (value.empty() || value.find("..") != std::string::npos || value.find('|') != std::string::npos ||
+            std::sscanf(key.c_str(), "%16llx%8x_%d", &address, &hash, &level) < 1) {
+            continue;
+        }
+        std::string path = Lower(value);
+        std::replace(path.begin(), path.end(), '\\', '/');
+        while (path.starts_with("./")) {
+            path.erase(0, 2);
+        }
+        const auto it = disk.find(path);
+        if (it == disk.end()) {
+            continue;
+        }
+        char name[32];
+        std::snprintf(name, sizeof(name), "%016llx%08x", address, hash);
+        for (std::size_t i = 0; i < named; i++) { // textures.ini has the last word
+            if (level == 0 && out[i].texture == name) {
+                out[i].texture.clear();
+            }
+        }
+        out.push_back({level == 0 ? name : "", it->second.first, std::exchange(it->second.second, 0)});
+    }
+    return out;
+}
+
+/// Each part's picture: its biggest PNG that isn't too big (Azahar's PickPreviews).
+std::map<std::string, std::string> IniPreviews(const std::string& pack, const P::Layout& layout) {
+    std::map<std::string, std::pair<uint64_t, std::string>> best;
+    for (const IniTexture& t : IniTextures(pack)) {
+        if (t.texture.empty() || t.size == 0 || t.size > kPreviewBytes || !Lower(t.file).ends_with(".png")) {
+            continue;
+        }
+        for (std::size_t at = t.file.rfind('/'); at != std::string::npos && at > 0; at = t.file.rfind('/', at - 1)) {
+            const std::string key = t.file.substr(0, at);
+            if (layout.FindPart(key) != nullptr) {
+                auto& b = best[key];
+                if (t.size > b.first) {
+                    b = {t.size, (fs::path(pack) / t.file).string()};
+                }
+                break;
+            }
+        }
+    }
+    std::map<std::string, std::string> out;
+    for (auto& [key, b] : best) {
+        out[key] = std::move(b.second);
+    }
+    return out;
+}
+
+std::string ListText(const std::string& folder, const P::Layout& layout, const P::State& state) {
     std::string out = std::string(PsxrTextureParts::kHeader) + "\n";
     for (const std::size_t i : P::Order(layout, state)) {
         const P::Group& g = layout.groups[i];
         for (const P::Part& p : g.parts) {
-            out += (P::IsOn(layout, state, g, p) ? "+" : "-") + std::string(kFolder) + "/" + p.key + "\n";
+            out += (P::IsOn(layout, state, g, p) ? "+" : "-") + folder + p.key + "\n";
         }
     }
     return out;
@@ -128,13 +313,44 @@ std::string ListText(const P::Layout& layout, const P::State& state) {
 } // namespace
 
 bool OfferedFor(const std::string& console) {
-    return console == "PS2" || console == "PS1";
+    return console == "PS2" || console == "PS1" || console == "PSP";
+}
+
+std::string CoreFolder(const std::string& pack) {
+    return ReadsIni(pack) ? std::string{} : std::string(kFolder) + "/";
+}
+
+std::vector<P::File> Files(const std::string& pack) {
+    if (!ReadsIni(pack)) {
+        const std::string dir = (fs::path(pack) / kFolder).string();
+        std::error_code ec;
+        return fs::is_directory(dir, ec) ? P::ListFiles(dir) : std::vector<P::File>{};
+    }
+    std::vector<P::File> out;
+    std::set<std::string> seen;
+    for (const IniTexture& t : IniTextures(pack)) {
+        const std::size_t slash = t.file.rfind('/');
+        const std::string name = (slash == std::string::npos ? "" : t.file.substr(0, slash + 1)) + kIniTexture +
+                                 t.texture + ".png";
+        if (!t.texture.empty() && seen.insert(name).second) {
+            out.push_back({name, t.size});
+        }
+    }
+    return out;
+}
+
+P::Layout Build(const std::vector<P::File>& files, const P::Hints& hints) {
+    UseNames();
+    return P::Build(files, hints);
 }
 
 bool IsTexture(std::string_view file_name) {
     const std::string stem = Stem(file_name);
     if (stem.empty()) {
         return false;
+    }
+    if (stem.rfind(kIniTexture, 0) == 0) { // PPSSPP: Files()' names
+        return stem.size() == 4 + 24 && AllHex(std::string_view(stem).substr(4));
     }
     if (stem.rfind("vram-write-", 0) == 0) { // DuckStation: vram-write-<128 bit hash>
         return stem.size() == 11 + 32 && AllHex(std::string_view(stem).substr(11));
@@ -161,14 +377,17 @@ Pack Read(const std::string& pack, const std::string& original, bool previews, b
     Pack r;
     const std::string dir = (fs::path(pack) / kFolder).string();
     std::error_code ec;
-    if (!fs::is_directory(dir, ec)) {
+    const bool ini = ReadsIni(pack);
+    if (!ini && !fs::is_directory(dir, ec)) {
         return r;
     }
     r.state = P::ReadState(pack);
-    r.layout = previews ? P::Scan(dir, r.state.hints) : P::Build(P::ListFiles(dir), r.state.hints);
+    r.layout = previews && !ini ? P::Scan(dir, r.state.hints) : P::Build(Files(pack), r.state.hints);
     if (!previews) {
         return r;
     }
+    const std::map<std::string, std::string> ini_previews =
+        ini ? IniPreviews(pack, r.layout) : std::map<std::string, std::string>{};
     // An optimized copy has KTX files: the pictures come from the pack it was made from
     P::Layout from;
     const std::string from_dir = original.empty() ? "" : (fs::path(original) / kFolder).string();
@@ -178,6 +397,9 @@ Pack Read(const std::string& pack, const std::string& original, bool previews, b
     for (const P::Group& g : r.layout.groups) {
         for (const P::Part& p : g.parts) {
             std::string path = p.preview;
+            if (const auto it = ini_previews.find(p.key); it != ini_previews.end()) {
+                path = it->second;
+            }
             if (const P::Part* o = path.empty() ? from.FindPart(p.key) : nullptr) {
                 path = o->preview;
             }
@@ -205,7 +427,7 @@ void SyncList(const std::string& pack, const P::Layout& layout, const P::State& 
         fs::remove(path, ec);
         return;
     }
-    const std::string text = ListText(layout, state);
+    const std::string text = ListText(CoreFolder(pack), layout, state);
     if (fs::exists(path, ec) && Load(path) == text) {
         return;
     }

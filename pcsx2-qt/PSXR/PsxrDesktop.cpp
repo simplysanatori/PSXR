@@ -754,6 +754,50 @@ void RunScript(const QString& path)
 						w->raise();
 					}
 			}
+			else if (action == QLatin1String("texlayers"))
+			{
+				// The Texture Packs page's packs (PsxrTextureLayers.h): "texlayers open" (Settings on the
+				// page), "pack N" and "row N" (a checkbox pressed), "select N", "up", "down", "log".
+				if (arg == QLatin1String("open"))
+				{
+					for (QWidget* w : QApplication::topLevelWidgets())
+						if (w->inherits("MainWindow"))
+							if (auto* settings = w->findChild<QAction*>(QStringLiteral("actionSettings")))
+								settings->trigger();
+				}
+				const QString what = arg.section(QLatin1Char(' '), 0, 0);
+				const int n = arg.section(QLatin1Char(' '), 1, 1).toInt();
+				for (QWidget* w : QApplication::topLevelWidgets())
+				{
+					if (!w->inherits("SettingsWindow") || !w->isVisible())
+						continue;
+					if (auto* pages = w->findChild<QListWidget*>(QStringLiteral("settingsCategory")); pages && what == QLatin1String("open"))
+						for (QListWidgetItem* item : pages->findItems(QStringLiteral("Texture Packs"), Qt::MatchExactly))
+							pages->setCurrentItem(item);
+					auto* packs = w->findChild<QListWidget*>(QStringLiteral("psxrTexturePacks"));
+					auto* order = w->findChild<QListWidget*>(QStringLiteral("psxrEnabledTextures"));
+					if (!packs || !order)
+						continue;
+					QListWidget* list = what == QLatin1String("pack") ? packs : order;
+					if (what == QLatin1String("pack") || what == QLatin1String("row"))
+					{
+						if (QListWidgetItem* item = list->item(n))
+							item->setCheckState(item->checkState() == Qt::Checked ? Qt::Unchecked : Qt::Checked);
+					}
+					else if (what == QLatin1String("select"))
+						order->setCurrentRow(n);
+					else if (what == QLatin1String("up") || what == QLatin1String("down"))
+						w->findChild<QAbstractButton*>(what == QLatin1String("up") ? QStringLiteral("psxrLayerUp") : QStringLiteral("psxrLayerDown"))->click();
+					const auto text = [](const QListWidget* l) {
+						QString t;
+						for (int i = 0; i < l->count(); i++)
+							t += (l->item(i)->checkState() == Qt::Checked ? QStringLiteral("[x] ") : QStringLiteral("[ ] ")) + l->item(i)->text() + QStringLiteral("; ");
+						return t;
+					};
+					Console.WriteLn("PSXR script: texlayers %s: packs %s", arg.toUtf8().constData(), packs->isVisible() ? text(packs).toUtf8().constData() : "not shown");
+					Console.WriteLn("PSXR script: texlayers %s: order %s", arg.toUtf8().constData(), order->isVisible() ? text(order).toUtf8().constData() : "not shown");
+				}
+			}
 			else if (action == QLatin1String("closewindows"))
 			{
 				for (QWidget* w : QApplication::topLevelWidgets())

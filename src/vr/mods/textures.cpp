@@ -894,6 +894,7 @@ Result BackUpRealFolder(const Place& place, const fs::path& load) {
     }
     VR_LOG_INFO("mods: textures: moved %s to %s", load.c_str(), target.c_str());
     r.ok = true;
+    r.moved = target.string();
     return r;
 }
 
@@ -997,6 +998,7 @@ Result Activate(const Place& place, const Pack& pack) {
     if (!clear.ok) {
         return clear;
     }
+    r.moved = clear.moved;
     const fs::path tmp = load.parent_path() / ("." + place.folder + ".tmp");
     fs::remove(tmp, ec);
     ec.clear();
@@ -1567,23 +1569,33 @@ void Downloader::Run(Entry entry, Place place, std::string update_folder) {
     }
     fs::path dst = lib / SanitizeFolderName(entry.folder);
     bool was_active = false;
+    const fs::path old = lib / ("." + entry.id + ".old"); // removed once the new one is in its place
     if (!update_folder.empty()) {
-        // The old copy: switched off if in use (put back on below), then replaced
-        for (const Pack& p : ListPacks(place, GetCatalog())) {
-            if (p.catalog_id == entry.id && p.active) {
-                was_active = true;
-            }
-        }
+        // The old copy: switched off if in use (put back on below), then replaced. A link goes on naming the
+        // folder, so the game's packs stay on as they are (Enabled Textures).
+        const bool linked = IsLink(place.Load());
+        const std::vector<Pack> before = ListPacks(place, GetCatalog());
+        const auto is_it = [&entry](const Pack& p) { return p.catalog_id == entry.id; };
+        // An optimized copy beside its original stays (it is of the version before, and says so)
+        const bool original = std::any_of(before.begin(), before.end(),
+                                          [&](const Pack& p) { return is_it(p) && p.managed && !p.optimized; });
+        was_active = !linked && std::any_of(before.begin(), before.end(),
+                                            [&](const Pack& p) { return is_it(p) && p.active; });
         if (was_active) {
             Deactivate(place);
         }
-        for (const Pack& p : ListPacks(place, GetCatalog())) {
-            if (p.catalog_id == entry.id && p.managed && !p.active) {
+        fs::remove_all(old, ec);
+        for (const Pack& p : was_active ? ListPacks(place, GetCatalog()) : before) {
+            if (is_it(p) && p.managed && (linked || !p.active) && !(original && p.optimized)) {
                 dst = p.path;
                 if (fs::exists(dst / kPartsFile, ec)) {
                     fs::copy_file(dst / kPartsFile, staged / kPartsFile, fs::copy_options::overwrite_existing, ec);
                 }
-                fs::remove_all(dst, ec);
+                fs::create_directories(old, ec);
+                fs::rename(dst, old / dst.filename(), ec);
+                if (ec) {
+                    fs::remove_all(dst, ec);
+                }
             }
         }
     }
@@ -1594,6 +1606,8 @@ void Downloader::Run(Entry entry, Place place, std::string update_folder) {
     if (ec) {
         return Fail("Cannot move the pack into the library");
     }
+    std::error_code old_ec;
+    fs::remove_all(old, old_ec);
     if (was_active) {
         Pack p;
         p.path = dst.string();
@@ -1662,8 +1676,10 @@ LocalInstall InstallLocalPack(const std::string& archive, const Place& place, Pa
     }
     if (replace) {
         // The old copy: switched off if in use, then replaced (Azahar's replace)
+        // (a link goes on naming the folder: the game's packs stay on as they are)
+        const bool linked = IsLink(place.Load());
         for (const Pack& p : ListPacks(place, {})) {
-            if (fs::path(p.path).filename() == out.name && p.active) {
+            if (!linked && fs::path(p.path).filename() == out.name && p.active) {
                 Deactivate(place);
             }
         }

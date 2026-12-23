@@ -1056,6 +1056,13 @@ void Panel::LogPlaces() {
         } else if (h.t.id == Id::TexturePack && h.t.index >= 0 &&
                    h.t.index < static_cast<int>(model.mods.textures.packs.size())) {
             name = model.mods.textures.packs[static_cast<std::size_t>(h.t.index)].name;
+        } else if ((h.t.id == Id::TextureLayer || h.t.id == Id::LayerUp || h.t.id == Id::LayerDown) &&
+                   h.t.index >= 0 && h.t.index < static_cast<int>(model.mods.textures.layers.size())) {
+            const auto& row = model.mods.textures.layers[static_cast<std::size_t>(h.t.index)];
+            name = std::string(h.t.id == Id::LayerUp     ? "Move Up: "
+                               : h.t.id == Id::LayerDown ? "Move Down: "
+                                                         : "Enabled Textures: ") +
+                   row.name;
         } else if (h.t.id == Id::GameTile && layout.games && h.t.index >= 0 &&
                    h.t.index < static_cast<int>(layout.games->games.size())) {
             name = "Game: " + layout.games->games[static_cast<std::size_t>(h.t.index)].title;

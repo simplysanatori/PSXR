@@ -42,6 +42,7 @@
 #include "core/custom_tex/convert.h"
 #include "core/custom_tex/optimize.h"
 #include "vr/mods/optimize_packs.h"
+#include "vr/mods/pack_layers.h"
 #include "vr/mods/pack_parts.h"
 #endif
 
@@ -657,9 +658,9 @@ private:
                     off = true;
                 }
             } else if (const auto place = PlaceFor(g, DiscSerial(g))) {
-                for (const Tex::Pack& p : Tex::ListPacks(*place, {})) {
+                for (const Tex::Pack& p : PacksAt(*place, {})) {
                     if (p.active && p.id == item.id) {
-                        const Tex::Result r = Tex::Deactivate(*place);
+                        const Tex::Result r = SetPackOn(*place, p, false); // the others stay on
                         off = r.ok;
                         if (!r.ok) {
                             VR_LOG_WARNING("mods: crash guard: pack %s not turned off: %s",
@@ -698,7 +699,7 @@ private:
         std::vector<CrashItem> items = ActiveMods(LoadState(StatePath(config.data_dir, g.key)));
         if (crash.HasNew(g.console, g.key, CrashItem::Kind::Pack)) {
             if (const auto place = PlaceFor(g, DiscSerial(g))) {
-                for (const Tex::Pack& p : Tex::ListPacks(*place, {})) {
+                for (const Tex::Pack& p : PacksAt(*place, {})) {
                     if (p.active) {
                         items.push_back({CrashItem::Kind::Pack, p.id, p.name});
                     }
@@ -719,17 +720,58 @@ private:
         return items;
     }
 
-    /// A pack became the one in use (null: none is): the one before is no longer new.
-    void NotePack(const Tex::Pack* on) {
-        for (const Tex::Pack& p : packs) {
-            if (p.active && (!on || p.id != on->id)) {
+    /// The packs on changed from `before`'s: those off now are no longer new, those on now are.
+    void NotePacks(const std::vector<Tex::Pack>& before) {
+        const auto was_on = [](const std::vector<Tex::Pack>& list, const std::string& id) {
+            return std::any_of(list.begin(), list.end(),
+                               [&id](const Tex::Pack& p) { return p.active && p.id == id; });
+        };
+        for (const Tex::Pack& p : before) {
+            if (p.active && !was_on(packs, p.id)) {
                 crash.TurnedOff(cur.console, cur.key, CrashItem::Kind::Pack, p.id);
             }
         }
-        if (on && !on->active) { // PCSX2 has it at once, the other cores at their next start
-            crash.TurnedOn(cur.console, cur.key, {CrashItem::Kind::Pack, on->id, on->name},
-                           cur.console == "PS2");
+        for (const Tex::Pack& p : packs) {
+            if (p.active && !was_on(before, p.id)) { // PCSX2 has it at once, the other cores at their next start
+                crash.TurnedOn(cur.console, cur.key, {CrashItem::Kind::Pack, p.id, p.name},
+                               cur.console == "PS2");
+            }
         }
+    }
+
+    /// The packs of a place, `active` on every one that is on.
+    static std::vector<Tex::Pack> PacksAt(const Tex::Place& place, const Tex::Catalog& catalog) {
+#ifdef PSXR_OPTIMIZE_PACKS
+        return PackLayers::ListPacks(place, catalog);
+#else
+        return Tex::ListPacks(place, catalog);
+#endif
+    }
+
+    /// One pack on or off. The others stay as they are where several can be on (pack_layers.h); a pair's
+    /// copies take each other's place.
+    static Tex::Result SetPackOn(const Tex::Place& place, const Tex::Pack& p, bool on) {
+#ifdef PSXR_OPTIMIZE_PACKS
+        if (!on) {
+            return PackLayers::TurnOff(place, p.id);
+        }
+        PackLayers::L::Game g = PackLayers::Load(place);
+        if (g.Find(p.id) == nullptr) {
+            return {false, "The texture pack folder is missing: " + p.path};
+        }
+        g.SetOn(p.id, true);
+        return PackLayers::Save(place, g);
+#else
+        return on ? Tex::Activate(place, p) : Tex::Deactivate(place);
+#endif
+    }
+
+    /// The files of the packs that are on changed, or their order: PCSX2 looks every texture up again at
+    /// once (PsxrModsSink), the other cores read them as the game starts.
+    void PacksTouched() {
+        tex_needs_restart = cur.console != "PS2";
+        packs_changed++;
+        PublishWanted();
     }
 
     void NoticeTurnedOff() {
@@ -822,9 +864,7 @@ private:
         pending_optimize.clear();
         pending_remove.clear();
         pack_png.clear();
-#ifdef PSXR_OPTIMIZE_PACKS
-        pack_parts.clear();
-#endif
+        ForgetParts();
         if (zip.target != Menu::ZipTarget::Shaders && zip.target != Menu::ZipTarget::LosslessDll) {
             zip = {}; // PSXR next-files: another game: its page goes (Azahar's tid checks)
             zip_question = ZipQuestion::None;
@@ -1305,23 +1345,27 @@ private:
             png[p.id] = it != pack_png.end() ? it->second : Optimize::HasPng(p.path);
         }
         pack_png = std::move(png);
-        // Azahar's pack_parts: two or more parts have the page (looked at once a pack, as above), and the
-        // list its core reads follows the choices saved in it (an update, a new optimized copy)
-        std::map<std::string, PartsInfo> seen;
-        for (const Tex::Pack& p : packs) {
-            if (!PackParts::OfferedFor(cur.console)) {
-                break;
+        // Azahar's pack_parts: two or more parts have the page; the lists the cores read follow the
+        // choices saved in the packs and in the game's list (an update, a new optimized copy)
+        pack_parts.clear();
+        layers = {};
+        layer_rows.clear();
+        if (const auto place = PlaceOf(); place && PackParts::OfferedFor(cur.console)) {
+            PackLayers::SetCatalog(downloader.GetCatalog());
+            layers = PackLayers::Load(*place);
+            for (Tex::Pack& p : packs) {
+                p.active = layers.IsOn(p.id);
+                if (const auto d = layers.data.find(p.id); d != layers.data.end()) {
+                    PackParts::SyncList(p.path, d->second.layout, d->second.state);
+                    pack_parts[p.id] = {d->second.layout.PartCount(),
+                                        PackParts::P::PartsOnText(d->second.layout, d->second.state)};
+                }
             }
-            const auto it = pack_parts.find(p.id);
-            if (it != pack_parts.end()) {
-                seen[p.id] = it->second;
-                continue;
+            PackLayers::SyncCore(*place, layers);
+            if (PackLayers::L::Packs(layers.list).size() >= 2) {
+                layer_rows = layers.Rows();
             }
-            const PackParts::Pack read = PackParts::Read(p.path, {}, false, false);
-            PackParts::SyncList(p.path, read.layout, read.state);
-            seen[p.id] = {read.layout.PartCount(), PackParts::P::PartsOnText(read.layout, read.state)};
         }
-        pack_parts = std::move(seen);
         sizes.clear();
         CheckNudge();
 #endif
@@ -1330,7 +1374,7 @@ private:
     /// A pack's files changed (an update, a zip): RefreshPacks looks at its parts again.
     void ForgetParts() {
 #ifdef PSXR_OPTIMIZE_PACKS
-        pack_parts.clear();
+        PackLayers::Forget();
 #endif
     }
 
@@ -1351,14 +1395,12 @@ private:
         if (!place) {
             return;
         }
+        const std::vector<Tex::Pack> before = packs;
         for (const Tex::Pack& p : packs) {
             if (p.id != id) {
                 continue;
             }
-            const Tex::Result r = on ? Tex::Activate(*place, p) : Tex::Deactivate(*place);
-            if (r.ok) {
-                NotePack(on ? &p : nullptr);
-            }
+            const Tex::Result r = SetPackOn(*place, p, on);
             VR_LOG_INFO("mods: texture pack %s %s: %s", p.name.c_str(), on ? "on" : "off",
                         r.ok ? "done" : r.error.c_str());
             if (r.ok && on && state.custom_textures != 1) {
@@ -1376,6 +1418,7 @@ private:
             }
         }
         RefreshPacks();
+        NotePacks(before);
         PublishWanted();
     }
 
@@ -1384,7 +1427,14 @@ private:
         const std::string other = PairedWith(id); // PSXR next-optimize: the pair's other copy too
         for (const Tex::Pack& p : packs) {
             if ((p.id == id || (!other.empty() && p.id == other)) && place) {
-                const Tex::Result r = Tex::DeletePack(*place, p);
+                Tex::Pack gone = p;
+#ifdef PSXR_OPTIMIZE_PACKS
+                if (p.active) { // off the game's list first, the others stay on
+                    gone.active = !SetPackOn(*place, p, false).ok;
+                }
+#endif
+                const Tex::Result r = Tex::DeletePack(*place, gone);
+                tex_needs_restart |= p.active && cur.console != "PS2";
                 if (r.ok) {
                     crash.TurnedOff(cur.console, cur.key, CrashItem::Kind::Pack, p.id);
                 }
@@ -1393,6 +1443,7 @@ private:
                 packs_changed++;
             }
         }
+        ForgetParts();
         RefreshPacks();
         ListOffers();
         PublishWanted();
@@ -1413,6 +1464,12 @@ private:
         pack_error.clear();
     }
 
+    bool PackOnAt(const std::string& folder) const {
+        return !folder.empty() && std::any_of(packs.begin(), packs.end(), [&](const Tex::Pack& p) {
+            return p.active && fs::path(p.path).filename() == fs::path(folder).filename();
+        });
+    }
+
     void PollPack() {
         if (!tex_downloading) {
             return;
@@ -1422,11 +1479,13 @@ private:
             return;
         }
         tex_downloading = false;
+        std::string done;
         if (st.phase == Tex::State::Phase::Done) {
             VR_LOG_INFO("mods: texture packs: %s downloaded (%s)", st.pack_id.c_str(),
                         st.installed.c_str());
             PackDownloaded(st.installed); // PSXR next-optimize
             ForgetParts();
+            done = st.installed;
         } else if (st.phase == Tex::State::Phase::Failed) {
             VR_LOG_WARNING("mods: texture packs: download %s failed: %s", st.pack_id.c_str(),
                            st.error.c_str());
@@ -1438,6 +1497,9 @@ private:
         downloader.Acknowledge();
         RefreshPacks();
         ListOffers();
+        if (PackOnAt(done)) { // an update of a pack that is on
+            PacksTouched();
+        }
     }
 
     // ---- PSXR next-files: Add Cheat (Azahar's FrameCheats::StoreCheat) ----
@@ -1592,6 +1654,9 @@ private:
             packs_changed++;
             ForgetParts();
             RefreshPacks();
+            if (PackOnAt(out.folder)) { // replaced while it is on
+                PacksTouched();
+            }
             TheBus().Toast("Texture Pack Installed");
             return;
         case Tex::LocalInstall::Result::Conflict:
@@ -1934,6 +1999,12 @@ private:
         case Command::TexturePartsAll:
             AllParts(r.value != 0);
             break;
+        case Command::TextureLayer:
+            LayerChanged(r.value, 0);
+            break;
+        case Command::MoveTextureLayer:
+            LayerChanged(r.value, r.text == "up" ? -1 : 1);
+            break;
         case Command::TurnBackOn:
             TurnBackOn(r.value != 0);
             break;
@@ -2089,10 +2160,66 @@ private:
         return it != sizes.end() ? it->second : 0;
     }
 
-    /// Azahar's ActiveLink: what the running game reads (Place::Load, the link).
-    std::string ActiveLink() const {
+    /// Azahar's ActiveLink: what the running game reads, asked about a pair's original: that pack when it is
+    /// one of those on, else the link to the top one (Place::Load).
+    std::string ActiveLink(const std::string& png) const {
+        if (const Tex::Pack* p = png.empty() ? nullptr : PackByPath(png); p != nullptr && p->active) {
+            return p->path;
+        }
         const auto place = PlaceOf();
         return place ? place->Load() : std::string{};
+    }
+
+    // ---- Enabled Textures (Azahar's Id::TextureLayer, LayerUp, LayerDown; pack_layers.h) ----
+
+    /// A row of the list: its checkbox (`delta` 0), or one place up (-1) or down (1).
+    void LayerChanged(int row, int delta) {
+        const auto place = PlaceOf();
+        if (!place || row < 0 || row >= static_cast<int>(layer_rows.size())) {
+            return;
+        }
+        const PackLayers::L::Entry shown{layer_rows[static_cast<std::size_t>(row)].pack,
+                                         layer_rows[static_cast<std::size_t>(row)].key};
+        PackLayers::L::Game g = PackLayers::Load(*place);
+        const auto it = std::find(g.list.entries.begin(), g.list.entries.end(), shown);
+        if (it == g.list.entries.end()) {
+            RefreshPacks(); // the list changed meanwhile
+            return;
+        }
+        const std::size_t index = static_cast<std::size_t>(it - g.list.entries.begin());
+        if (!(delta == 0 ? g.Toggle(index) : g.Move(index, delta))) {
+            return;
+        }
+        // The pack's own choices changed too: its optimized copy or original has the same, and its page
+        // when it is open (as PartsChanged)
+        for (const std::string& id : std::set<std::string>(g.dirty)) {
+            const auto d = g.data.find(id);
+            if (d == g.data.end()) {
+                continue;
+            }
+            const std::string other = PairedWith(id);
+            if (const Tex::Pack* partner = other.empty() ? nullptr : PackById(other)) {
+                PackParts::Write(partner->path, d->second.layout, d->second.state);
+            }
+            if (!parts.rows.empty() && !parts.pack_id.empty() && (parts.pack_id == id || parts.pack_id == other)) {
+                parts_state = d->second.state;
+                BuildPartRows();
+            }
+        }
+        const Tex::Result r = PackLayers::Save(*place, g);
+        std::string order;
+        for (const auto& e : g.list.entries) {
+            order += (order.empty() ? "" : ", ") + fs::path(e.pack).filename().string() +
+                     (e.key.empty() ? "" : "/" + e.key);
+        }
+        VR_LOG_INFO("mods: enabled textures: row %d %s: %s; top first: %s", row,
+                    delta == 0 ? "clicked" : delta < 0 ? "up" : "down", r.ok ? "done" : r.error.c_str(),
+                    order.c_str());
+        if (!r.ok) {
+            TheBus().Toast("Texture Pack Not Changed");
+        }
+        RefreshPacks();
+        PacksTouched();
     }
 
     // ---- A pack's parts: Azahar's Customize page (citra_qt/frame_mods.cpp 1370-1600; pack_parts.h) ----
@@ -2262,9 +2389,13 @@ private:
         BuildPartRows();
         pack_parts[parts.pack_id].on_text = P::PartsOnText(parts_layout, parts_state);
         if (pack->active || (partner != nullptr && partner->active)) {
-            tex_needs_restart = cur.console != "PS2"; // as SelectPack
-            packs_changed++;
-            PublishWanted();
+            if (const auto place = PlaceOf()) { // the game's list follows the pack's order
+                PackLayers::L::Game g = PackLayers::Load(*place);
+                g.PackChanged(pack->active ? pack->id : partner->id, parts_state);
+                PackLayers::Save(*place, g);
+            }
+            RefreshPacks(); // (`pack` is another's now)
+            PacksTouched();
         }
     }
 
@@ -2435,20 +2566,10 @@ private:
             const std::string copy = Optimize::Canon(CO::OptimizedPath(png));
             VR_LOG_INFO("mods: optimize: %s done: %s", png.c_str(), copy.c_str());
             sizes.clear();
-            // Azahar puts the copy in its pair's place, other packs left on. PSXR has one pack a
-            // game: the copy only takes the place of its PNG pack, or of none; another pack in use
-            // stays (the copy is on its row, to turn on)
-            std::optional<Tex::Pack> active;
-            for (const Tex::Pack& p : Tex::ListPacks(optimize_place, {})) {
-                if (p.active) {
-                    active = p;
-                }
-            }
-            if (!CO::IsOptimized(copy)) {
-            } else if (!active || Optimize::Canon(active->path) == png) {
+            // Azahar's: the copy goes in its pair's place, or on top when neither is on; other packs stay on
+            ForgetParts();
+            if (CO::IsOptimized(copy)) {
                 ChoosePack(optimize_place, optimize_key, copy);
-            } else {
-                VR_LOG_INFO("mods: optimize: %s stays in use (not the pack optimized)", active->path.c_str());
             }
         }
         if (optimize_key == cur.key) {
@@ -2458,17 +2579,18 @@ private:
 
     /// Azahar's ChoosePack and ApplyPendingPack in one: the pack of the pair is the game's now.
     void ChoosePack(const Tex::Place& place, const std::string& key, const std::string& path) {
-        for (const Tex::Pack& p : Tex::ListPacks(place, downloader.GetCatalog())) {
+        for (const Tex::Pack& p : PacksAt(place, downloader.GetCatalog())) {
             if (p.id != path && Optimize::Canon(p.path) != path) {
                 continue;
             }
-            const Tex::Result r = Tex::Activate(place, p);
+            const std::vector<Tex::Pack> before = packs;
+            const Tex::Result r = SetPackOn(place, p, true);
             VR_LOG_INFO("mods: optimize: %s uses %s%s", key.c_str(), p.path.c_str(),
                         r.ok ? "" : (" (failed: " + r.error + ")").c_str());
             if (r.ok && key == cur.key) {
-                NotePack(&p);
                 packs_changed++; // PCSX2 looks every texture up again (PsxrModsSink)
                 RefreshPacks();
+                NotePacks(before);
                 PublishWanted();
             }
             return;
@@ -2502,7 +2624,7 @@ private:
         if (pair.png.empty() || pair.optimized.empty()) {
             return;
         }
-        const CO::RemoveCheck check = CO::CheckRemoveOriginal(pair.optimized, {place->Library()}, ActiveLink());
+        const CO::RemoveCheck check = CO::CheckRemoveOriginal(pair.optimized, {place->Library()}, ActiveLink(pair.png));
         if (!check.Ok()) {
             VR_LOG_WARNING("mods: optimize: Remove Original refused for %s: %s", pair.png.c_str(),
                            check.error.c_str());
@@ -2532,8 +2654,8 @@ private:
         }
         removing = true;
         const std::vector<std::string> roots = {place->Library()};
-        const std::string active = ActiveLink();
         const std::string png = Optimize::Canon(CustomTex::Optimize::PairOf(optimized, false).png);
+        const std::string active = ActiveLink(png);
         VR_LOG_INFO("mods: optimize: Remove Original of %s", optimized.c_str());
         const std::shared_ptr<OptimizeMail> mail = optimize_mail;
         std::thread([this, mail, optimized, png, roots, active, key = cur.key] {
@@ -2627,7 +2749,7 @@ private:
         in.progress = optimize_progress;
         in.checking = optimize_checking;
         in.states = optimize_states;
-        in.active_link = ActiveLink();
+        in.active_link = ActiveLink(CustomTex::Optimize::PairOf(in.page->path, in.page_png).png);
         in.size_of = [this](const std::string& path) { return PackSizeText(path); };
         return Optimize::OptimizeRow(in);
     }
@@ -2691,6 +2813,7 @@ private:
     void OptimizeAsk(const std::string&) {}
     void OptimizeStart(const std::string&) {}
     void OptimizeStop() {}
+    void LayerChanged(int, int) {}
     void UseOriginal(const std::string&) {}
     void RemoveOriginalAsk(const std::string&) {}
     void RemoveOriginalDo(const std::string&) {}
@@ -2831,6 +2954,9 @@ private:
             }
             t.packs.push_back(std::move(item));
         }
+        for (const PackLayers::L::Row& r : layer_rows) {
+            t.layers.push_back({r.name, r.detail, r.value, r.up, r.down});
+        }
         t.parts = parts;
         t.parts.optimize = OptimizeRow();
         t.nudge_pack = nudge_pack;
@@ -2924,43 +3050,69 @@ private:
         size_t files = 0;
         const auto opts = fs::directory_options::follow_directory_symlink |
                           fs::directory_options::skip_permission_denied;
-        const PsxrTextureParts::List pack_list = PsxrTextureParts::List::Read(place->Load());
-        fs::recursive_directory_iterator it(place->Load(), opts, ec);
-        for (const fs::recursive_directory_iterator end; !ec && it != end; it.increment(ec)) {
-            const fs::path& p = it->path();
-            if (it->is_directory(ec)) {
-                const std::string name = Lower(p.filename().string());
-                if (name == "dumps" || name == "dump" || name == "new") {
-                    it.disable_recursion_pending();
+        // One pack, or every pack that is on: a texture two of them have is held once, the higher one's
+        PsxrTextureParts::Packs several = PsxrTextureParts::Packs::Read(place->Load());
+        const bool one = several.Empty();
+        if (one) {
+            several.All().push_back({place->Load(), PsxrTextureParts::List::Read(place->Load())});
+        }
+        std::map<uint64_t, std::pair<std::size_t, uint64_t>> held; // by name: its place, its cost
+        for (PsxrTextureParts::Packs::Pack& pack : several.All()) {
+            if (cur.console == "PSP") {
+                pack.parts.IgnoreCase();
+            }
+            ec.clear();
+            fs::recursive_directory_iterator it(pack.dir, opts, ec);
+            for (const fs::recursive_directory_iterator end; !ec && it != end; it.increment(ec)) {
+                const fs::path& p = it->path();
+                if (it->is_directory(ec)) {
+                    const std::string name = Lower(p.filename().string());
+                    if (name == "dumps" || name == "dump" || name == "new") {
+                        it.disable_recursion_pending();
+                    }
+                    continue;
                 }
-                continue;
-            }
-            const std::string ext = Lower(p.extension().string());
-            const bool decoded = ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" ||
-                                 ext == ".bmp" || ext == ".tga";
-            const bool packed = ext == ".dds" || ext == ".ktx" || ext == ".ktx2" || ext == ".astc" ||
-                                ext == ".zim";
-            if (!decoded && !packed) {
-                continue;
-            }
-            if (!pack_list.Empty() && !pack_list.Rank(p.lexically_relative(place->Load()).generic_string())) {
-                continue; // its part is off
-            }
-            std::error_code size_ec;
-            const uint64_t size = it->file_size(size_ec);
-            if (size_ec) {
-                continue;
-            }
-            uint32_t width = 0, height = 0;
-            if (ext == ".png") {
-                std::ifstream f(p, std::ios::binary);
-                uint8_t head[24] = {};
-                if (f.read(reinterpret_cast<char*>(head), sizeof(head))) {
-                    PreloadBudget::ParsePngSize(head, width, height);
+                const std::string ext = Lower(p.extension().string());
+                const bool decoded = ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" ||
+                                     ext == ".bmp" || ext == ".tga";
+                const bool packed = ext == ".dds" || ext == ".ktx" || ext == ".ktx2" || ext == ".astc" ||
+                                    ext == ".zim";
+                if (!decoded && !packed) {
+                    continue;
                 }
+                const std::optional<std::size_t> rank = pack.parts.Rank(p.lexically_relative(pack.dir).generic_string());
+                if (!rank) {
+                    continue; // its part is off
+                }
+                std::error_code size_ec;
+                const uint64_t size = it->file_size(size_ec);
+                if (size_ec) {
+                    continue;
+                }
+                uint32_t width = 0, height = 0;
+                if (ext == ".png") {
+                    std::ifstream f(p, std::ios::binary);
+                    uint8_t head[24] = {};
+                    if (f.read(reinterpret_cast<char*>(head), sizeof(head))) {
+                        PreloadBudget::ParsePngSize(head, width, height);
+                    }
+                }
+                const uint64_t cost = PreloadBudget::FileCost(decoded, size, width, height);
+#ifdef PSXR_OPTIMIZE_PACKS
+                if (const uint64_t name = one ? 0 : PackParts::NameHash(p.filename().string())) {
+                    const auto [known, first] = held.try_emplace(name, *rank, cost);
+                    if (!first) {
+                        if (*rank < known->second.first) {
+                            total = total - known->second.second + cost;
+                            known->second = {*rank, cost};
+                        }
+                        continue;
+                    }
+                }
+#endif
+                total += cost;
+                ++files;
             }
-            total += PreloadBudget::FileCost(decoded, size, width, height);
-            ++files;
         }
         if (files > 0) {
             estimate = total;
@@ -3184,6 +3336,8 @@ private:
         std::string on_text; ///< "6 of 7 Parts"
     };
     std::map<std::string, PartsInfo> pack_parts; ///< by pack id
+    PackLayers::L::Game layers;                  ///< the game's packs and their list (RefreshPacks)
+    std::vector<PackLayers::L::Row> layer_rows;  ///< Enabled Textures, with two or more packs on
     struct PartAction {
         enum class Kind { None, Part, Folder, Choose } kind = Kind::None;
         std::size_t group = 0;

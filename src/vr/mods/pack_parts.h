@@ -8,7 +8,9 @@
 // - the textures are in the pack's replacements/, so the parts are its folders;
 // - the default order is the one PCSX2 finds the folders in, which is what an untouched pack loads;
 // - the cores read a plain list (PsxrTextureParts.h) made from the choices.
-// PS2 and PS1. PPSSPP's packs name their files in textures.ini.
+// PPSSPP's packs have no replacements/ and their files have any name: textures.ini says which file is which
+// texture's. Files() lists those textures as files named after their hash, in the folders the pack's own files
+// are in, so the parts are those folders and two parts with one texture show it as on the other consoles.
 
 #pragma once
 
@@ -30,6 +32,13 @@ bool OfferedFor(const std::string& console);
 bool IsTexture(std::string_view file_name);
 /// The same for two files the core takes for one texture.
 uint64_t NameHash(std::string_view file_name);
+
+/// The pack's textures, by their paths from the folder its parts are in.
+std::vector<P::File> Files(const std::string& pack);
+/// Azahar's Parts::Build with these names.
+P::Layout Build(const std::vector<P::File>& files, const P::Hints& hints);
+/// What comes before a part's folder in the core's lists: "replacements/", or nothing (PPSSPP).
+std::string CoreFolder(const std::string& pack);
 
 struct Pack {
     P::Layout layout;

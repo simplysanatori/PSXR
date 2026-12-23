@@ -11,6 +11,10 @@
 #include "pcsx2/Config.h"
 #include "pcsx2/GameList.h"
 
+#ifdef PSXR_DESKTOP
+#include "PSXR/PsxrTextureLayers.h"
+#endif
+
 #include <QtCore/QDateTime>
 #include <QtCore/QPointer>
 #include <QtCore/QSignalBlocker>
@@ -153,6 +157,10 @@ TexturePacksSettingsWidget::TexturePacksSettingsWidget(SettingsWindow* dialog, Q
 	, m_per_game(dialog->isPerGameSettings())
 {
 	setupTab(m_ui);
+#ifdef PSXR_DESKTOP
+	// PSXR: the running game's packs, as the VR menu's Textures has them.
+	m_ui.verticalLayout->insertWidget(0, new PsxrTextureLayers(m_per_game ? dialog->getSerial() : std::string(), this));
+#endif
 
 	// What the catalog says is untrusted text: show it as plain text, and build the few rich text
 	// labels from escaped pieces.

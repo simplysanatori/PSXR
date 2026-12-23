@@ -63,6 +63,9 @@ enum class Command : uint8_t {
     TexturePart,      ///< value: the row clicked (a checkbox or a radio button)
     MoveTexturePart,  ///< value: the row; text: "up" or "down"
     TexturePartsAll,  ///< value: 1 All On, 0 All Off
+    // Azahar's texlayers: Enabled Textures' rows
+    TextureLayer,     ///< value: the row (its checkbox)
+    MoveTextureLayer, ///< value: the row; text: "up" or "down"
     TurnBackOn,       ///< the "Turned Off" notice: value: 1 on again, 0 it is dismissed (Flat's OK)
 };
 

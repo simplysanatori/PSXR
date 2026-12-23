@@ -719,28 +719,44 @@ void GSTextureReplacements::ReloadReplacementMap()
 			Host::OSD_WARNING_DURATION);
 	}
 
-	if (!FileSystem::FindFiles(replacement_dir.c_str(), "*", FILESYSTEM_FIND_FILES | FILESYSTEM_FIND_HIDDEN_FILES | FILESYSTEM_FIND_RECURSIVE, &files))
+	static constexpr u32 FIND_FLAGS = FILESYSTEM_FIND_FILES | FILESYSTEM_FIND_HIDDEN_FILES | FILESYSTEM_FIND_RECURSIVE;
+	const auto path_of = [](const FILESYSTEM_FIND_DATA& fd) { return std::string_view(fd.FileName); };
+	// PSXR: several packs of the game on (the VR menu's Enabled Textures): all of their files, the higher pack's
+	// first, so that its file is the one kept for a name (emplace below).
+	if (const PsxrTextureParts::Packs packs = PsxrTextureParts::Packs::Read(texture_dir); !packs.Empty())
+	{
+		files = packs.Files<FILESYSTEM_FIND_DATA>([](const std::string& dir) {
+			FileSystem::FindResultsArray found;
+			FileSystem::FindFiles(Path::Combine(dir, TEXTURE_REPLACEMENT_SUBDIRECTORY_NAME).c_str(), "*", FIND_FLAGS, &found);
+			return found;
+		}, path_of);
+		Console.WriteLnFmt("Texture replacements: {} packs on, {} files, {} on top", packs.All().size(), files.size(),
+			packs.All()[0].dir);
+	}
+	else if (!FileSystem::FindFiles(replacement_dir.c_str(), "*", FIND_FLAGS, &files))
 	{
 		// PSXR mods: a pack switched off or deleted leaves no folder; the count says the maps are empty
 		Console.WriteLnFmt("Texture replacements: 0 indexed for '{}' (no folder at {})", s_current_serial, replacement_dir);
 		return;
 	}
-
-	// PSXR next-optimize: the first file of a name wins (emplace below), and a pack may hold a name in
-	// two folders (two authors' work merged, "A-..." and "Z-..."). readdir's order is the filesystem's
-	// (creation on btrfs, a hash on ext4), so a pack and its Optimize for Frame copy, or one pack on two
-	// drives, could pick different files. In Windows' order the pick is the one PCSX2 makes there,
-	// whatever wrote the folders.
-	std::sort(files.begin(), files.end(),
-		[](const FILESYSTEM_FIND_DATA& a, const FILESYSTEM_FIND_DATA& b) {
-			return PsxrTextureParts::InWindowsOrder(a.FileName, b.FileName);
-		});
-	// PSXR: the pack's parts as the VR menu's Customize page left them (no list: every file, as sorted)
-	const size_t files_found = files.size();
-	const PsxrTextureParts::List parts = PsxrTextureParts::List::Read(texture_dir);
-	parts.Apply(texture_dir, files, [](const FILESYSTEM_FIND_DATA& fd) { return std::string_view(fd.FileName); });
-	if (!parts.Empty())
-		Console.WriteLnFmt("Texture replacements: the pack's parts: {} of {} files", files.size(), files_found);
+	else
+	{
+		// PSXR next-optimize: the first file of a name wins (emplace below), and a pack may hold a name in
+		// two folders (two authors' work merged, "A-..." and "Z-..."). readdir's order is the filesystem's
+		// (creation on btrfs, a hash on ext4), so a pack and its Optimize for Frame copy, or one pack on two
+		// drives, could pick different files. In Windows' order the pick is the one PCSX2 makes there,
+		// whatever wrote the folders.
+		std::sort(files.begin(), files.end(),
+			[](const FILESYSTEM_FIND_DATA& a, const FILESYSTEM_FIND_DATA& b) {
+				return PsxrTextureParts::InWindowsOrder(a.FileName, b.FileName);
+			});
+		// PSXR: the pack's parts as the VR menu's Customize page left them (no list: every file, as sorted)
+		const size_t files_found = files.size();
+		const PsxrTextureParts::List parts = PsxrTextureParts::List::Read(texture_dir);
+		parts.Apply(texture_dir, files, path_of);
+		if (!parts.Empty())
+			Console.WriteLnFmt("Texture replacements: the pack's parts: {} of {} files", files.size(), files_found);
+	}
 
 	std::string filename;
 	for (FILESYSTEM_FIND_DATA& fd : files)

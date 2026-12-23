@@ -187,6 +187,7 @@ std::vector<Pack> ListPacks(const Place& place, const Catalog& catalog);
 struct Result {
     bool ok = false;
     std::string error;
+    std::string moved = {}; ///< where a real folder found at the load place went (Azahar's backed_up)
 };
 Result Activate(const Place& place, const Pack& pack);
 Result Deactivate(const Place& place);
