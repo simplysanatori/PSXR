@@ -14,6 +14,7 @@
 // Each is marked PORT below where it changes the shape of the surrounding code.
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <optional>
 #include <span>
@@ -28,6 +29,7 @@
 
 #include "LosslessDll.h"
 #include "LsfgTranslate.h"
+#include "../../../../../src/vr/framegen/lsfg/lsfg_dxbc.h" // PSXR: the DLL of 2026-12-20 on
 
 namespace VideoCore::FrameGen {
 
@@ -339,6 +341,13 @@ template <typename Map>
     if (allow_fp16 && HasNativeVariant(resources, ShaderVariant::NativeFp16)) {
         return ShaderVariant::NativeFp16;
     }
+    // PSXR: no SPIR-V in the DLL of 2026-12-20 on: its DXBC is translated, in either precision.
+    if (std::ranges::all_of(PerformanceShaderIds(), [&](u32 id) {
+            const auto hit = resources.find(id);
+            return hit != resources.end() && lsfg_dxbc_is(hit->second.data(), hit->second.size());
+        })) {
+        return allow_fp16 && prefer_fp16 ? ShaderVariant::NativeFp16 : ShaderVariant::NativeFp32;
+    }
     return std::nullopt;
 }
 
@@ -349,10 +358,18 @@ template <typename Map>
     out_modules.clear();
     for (const u32 id : PerformanceShaderIds()) {
         const auto hit = resources.find(id + offset);
-        if (hit == resources.end()) {
+        std::vector<u32> adopted;
+        if (hit != resources.end() && IsSpirvModule(hit->second)) {
+            adopted = AdoptSpirvModule(hit->second);
+        } else if (const auto dxbc = resources.find(id); dxbc != resources.end()) { // PSXR
+            u32 count = 0;
+            u32* const words = lsfg_dxbc_translate(id, dxbc->second.data(), dxbc->second.size(),
+                                                   variant == ShaderVariant::NativeFp16, &count);
+            adopted = AdoptSpirvModule(std::span(reinterpret_cast<const u8*>(words), count * sizeof(u32)));
+            std::free(words);
+        } else {
             return LosslessStatus::MissingShaders;
         }
-        std::vector<u32> adopted = AdoptSpirvModule(hit->second);
         if (adopted.empty()) {
             return LosslessStatus::TranslationFailed;
         }

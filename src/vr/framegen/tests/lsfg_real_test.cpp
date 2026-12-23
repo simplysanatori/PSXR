@@ -10,9 +10,14 @@
 // unwritten), between the two real positions in order; and the two eyes' generated squares keep
 // the real frames' 12 px between them (both eyes interpolate alike). Plus the GPU time a generated
 // frame takes (both eyes).
+//
+// With a second DLL in PSXR_LSFG_DLL_OLD everything runs with each, and the frames they make are
+// compared: an older DLL's shaders are Lossless Scaling's own SPIR-V, a newer one's are translated
+// (lsfg_dxbc.c). There is a busier scene for that, four game frames long.
 
 #include <dlfcn.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -46,7 +51,8 @@ PFN_vkGetDeviceProcAddr gdpa = nullptr;
 
 #define FN(name) auto name = reinterpret_cast<PFN_##name>(gdpa(device, #name))
 
-std::vector<uint8_t> Scene(int frame, int eye) {
+/// `busy`: every pixel its own pattern, moving at three speeds, instead of the checker.
+std::vector<uint8_t> Scene(int frame, int eye, bool busy = false) {
     std::vector<uint8_t> px(kW * kH * 4);
     const int sx = static_cast<int>(kX0) + frame * static_cast<int>(kMove) -
                    eye * static_cast<int>(kParallax);
@@ -60,6 +66,11 @@ std::vector<uint8_t> Scene(int frame, int eye) {
             p[1] = sq ? 240 : v;
             p[2] = sq ? 40 : v;
             p[3] = 255;
+            for (int c = 0; c < 3 && busy && !sq; c++) {
+                const float at = float(x) + float(frame * (2 + 3 * c) - eye * 4 * c);
+                p[c] = uint8_t(128 + 60 * std::sin(at * 0.13f + float(y) * 0.05f * float(c + 1)) +
+                               50 * std::cos(at * 0.041f - float(y) * 0.17f));
+            }
         }
     }
     return px;
@@ -98,11 +109,15 @@ int main() {
         std::printf("lsfg_real_test: skipped (PSXR_LSFG_DLL names no Lossless.dll)\n");
         return 0;
     }
-    lsfg_modules mods{};
-    const int lr = lsfg_dll_load(dll, &mods);
-    if (lr != LSFG_OK) {
-        std::printf("lsfg_real_test: %s\n", lsfg_status_name(lr));
-        return 1;
+    const char* old_dll = std::getenv("PSXR_LSFG_DLL_OLD");
+    const int ndlls = old_dll && *old_dll ? 2 : 1;
+    lsfg_modules all_mods[2]{};
+    for (int i = 0; i < ndlls; i++) {
+        const int lr = lsfg_dll_load(i ? old_dll : dll, &all_mods[i]);
+        if (lr != LSFG_OK) {
+            std::printf("lsfg_real_test: %s\n", lsfg_status_name(lr));
+            return 1;
+        }
     }
     void* lib = dlopen("libvulkan.so.1", RTLD_NOW);
     if (!lib) {
@@ -150,7 +165,7 @@ int main() {
     get_mem(gpu, &mp);
     VkPhysicalDeviceProperties props{};
     get_props(gpu, &props);
-    std::printf("lsfg_real_test: %s, %d shaders from the DLL\n", props.deviceName, mods.n);
+    std::printf("lsfg_real_test: %s, %d shaders from the DLL\n", props.deviceName, all_mods[0].n);
 
     // What lsfg_chain.c needs on (the runner's CheckDeviceCaps).
     VkPhysicalDeviceRobustness2FeaturesEXT rob{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT};
@@ -202,7 +217,6 @@ int main() {
     FN(vkCmdWriteTimestamp);
     FN(vkGetQueryPoolResults);
     FN(vkDeviceWaitIdle);
-    FN(vkDestroyDevice);
     VkQueue queue = VK_NULL_HANDLE;
     vkGetDeviceQueue(device, family, 0, &queue);
 
@@ -299,12 +313,16 @@ int main() {
     struct Case {
         int ngen;
         std::vector<float> ts; ///< empty: the chain's own (g + 1) / (ngen + 1)
+        bool busy = false;     ///< four frames of the busier scene (with two DLLs only)
     };
-    for (const Case& cs : {Case{1, {}}, Case{3, {}}, Case{5, {}}, Case{2, {0.2f, 0.625f}},
-                           Case{3, {0.1f, 0.45f, 0.9f}}}) {
+    std::vector<uint8_t> made; // what the first DLL's shaders made
+    const auto run_case = [&](const Case& cs, int which) {
+        const lsfg_modules& mods = all_mods[which];
         const int ngen = cs.ngen;
-        std::printf("-- %d generated frame%s%s\n", ngen, ngen > 1 ? "s" : "",
-                    cs.ts.empty() ? " at the chain's own times" : " at chosen times");
+        const int last = cs.busy ? 3 : 1;
+        std::printf("-- %d generated frame%s%s%s%s\n", ngen, ngen > 1 ? "s" : "",
+                    cs.ts.empty() ? " at the chain's own times" : " at chosen times",
+                    cs.busy ? ", the busier scene" : "", which ? ", the older DLL" : "");
         lsfg_chain* chains[2] = {};
         VkImage outs[2][LSFG_MAX_GENERATIONS] = {};
         for (int e = 0; e < 2; e++) {
@@ -330,12 +348,12 @@ int main() {
             CHECK(chains[e] != nullptr);
         }
         if (!chains[0] || !chains[1]) {
-            break;
+            return;
         }
         double gen_ms = 0;
-        for (int frame = 0; frame < 2; frame++) {
+        for (int frame = 0; frame <= last; frame++) {
             for (int e = 0; e < 2; e++) {
-                const auto px = Scene(frame, e);
+                const auto px = Scene(frame, e, cs.busy);
                 std::memcpy(mapped + e * frame_bytes, px.data(), frame_bytes);
             }
             begin();
@@ -348,7 +366,7 @@ int main() {
             for (int e = 0; e < 2; e++) {
                 lsfg_chain_shared(chains[e], cb, frame);
             }
-            if (frame == 1) {
+            if (frame == last) {
                 for (int e = 0; e < 2 && !cs.ts.empty(); e++) {
                     for (int g = 0; g < ngen; g++) {
                         lsfg_chain_set_timestamp(chains[e], ngen, g, cs.ts[g]);
@@ -379,7 +397,7 @@ int main() {
                 }
             }
             submit();
-            if (frame == 1) {
+            if (frame == last) {
                 uint64_t ts[2] = {};
                 vkGetQueryPoolResults(device, ts_pool, 0, 2, sizeof(ts), ts, sizeof(uint64_t),
                                       VK_QUERY_RESULT_64_BIT);
@@ -389,7 +407,40 @@ int main() {
         const double real[2][2] = {{SquareX(Scene(0, 0).data()), SquareX(Scene(1, 0).data())},
                                    {SquareX(Scene(0, 1).data()), SquareX(Scene(1, 1).data())}};
         double prev[2] = {real[0][0], real[1][0]};
-        for (int g = 0; g < ngen; g++) {
+        const uint8_t* const out = mapped + 2 * frame_bytes;
+        const size_t out_bytes = 2 * LSFG_MAX_GENERATIONS * frame_bytes;
+        if (!which) {
+            made.assign(out, out + out_bytes);
+        } else {
+            for (int e = 0; e < 2; e++) {
+                for (int g = 0; g < ngen; g++) {
+                    const size_t at = (e * LSFG_MAX_GENERATIONS + g) * frame_bytes;
+                    double sum = 0;
+                    int worst = 0;
+                    size_t off = 0;
+                    for (size_t i = at; i < at + frame_bytes; i++) {
+                        const int d = std::abs(int(made[i]) - int(out[i]));
+                        sum += d;
+                        worst = std::max(worst, d);
+                        off += d > 2;
+                    }
+                    std::printf("   %s eye, frame %d, the two DLLs: average %.4f/255 apart, worst %d, "
+                                "over two steps %.4f %%\n",
+                                e ? "right" : "left", g + 1, sum / double(frame_bytes), worst,
+                                100.0 * double(off) / double(frame_bytes));
+                    // The busier scene has patterns a flow can match in more than one place, so a
+                    // last bit in 16-bit floats can move a texel: Lossless Scaling's own 16 and
+                    // 32-bit shaders are up to 1.8/255 apart on it (0.04 on the plain one).
+                    // Printed only on a software driver: on lavapipe one DLL does not make the same
+                    // frames twice either.
+                    if (props.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU) {
+                        CHECK(sum / double(frame_bytes) <= (cs.busy ? 0.9 : 0.04));
+                        CHECK(double(off) <= (cs.busy ? 0.1 : 0.002) * double(frame_bytes));
+                    }
+                }
+            }
+        }
+        for (int g = 0; g < ngen && !cs.busy; g++) {
             double x[2];
             for (int e = 0; e < 2; e++) {
                 x[e] = SquareX(mapped + (2 + e * LSFG_MAX_GENERATIONS + g) * frame_bytes);
@@ -412,9 +463,17 @@ int main() {
         for (lsfg_chain* c : chains) {
             lsfg_chain_free(c);
         }
+    };
+    for (const Case& cs : {Case{1, {}}, Case{3, {}}, Case{5, {}}, Case{2, {0.2f, 0.625f}},
+                           Case{3, {0.1f, 0.45f, 0.9f}}, Case{1, {}, true}, Case{3, {}, true}}) {
+        for (int which = 0; which < ndlls && (!cs.busy || ndlls == 2); which++) {
+            run_case(cs, which);
+        }
     }
     vkDeviceWaitIdle(device);
-    lsfg_modules_free(&mods);
+    for (lsfg_modules& m : all_mods) {
+        lsfg_modules_free(&m);
+    }
     std::printf("lsfg_real_test: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed == 0 ? 0 : 1;
 }

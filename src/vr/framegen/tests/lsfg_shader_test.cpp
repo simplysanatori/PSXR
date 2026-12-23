@@ -6,7 +6,7 @@
 // 2. LSFG's 25 shaders from two Lossless.dll files on the same inputs: PSXR_LSFG_DLL_OLD names one
 //    with SPIR-V (Lossless Scaling's own translation), PSXR_LSFG_DLL one with DXBC only
 //    (lsfg_dxbc.c's). Skipped without both: nothing of Lossless Scaling is in the tree.
-//    Inputs: made-up textures (noise, soft shapes, signed 16-bit floats) and three constant blocks.
+//    Inputs: made-up textures (noise, soft shapes, signed 16-bit floats) and five constant blocks.
 //    Compared: every texel of every output, in steps of 1/255 (8-bit outputs) or as floats. Two
 //    compilations of 16-bit float code may round differently, so the limits are on the average and
 //    on how many texels are off by more than two steps.
@@ -59,7 +59,10 @@ constexpr Block kBlocks[] = {
     {{0, 0}, 0, 0, 0, 0, 1.0f, 0.5f, 0.5f, {}},
     {{0, 0}, 1, 1, 0, 0, 1.25f, 0.2f, 0.5f, {}},
     {{0, 0}, 1, 0, 1, 1, 1.0f, 0.75f, 0.3f, {}},
+    {{0, 0}, 0, 0, 0, 0, 1.0f, 0.25f, 0.5f, {}},
+    {{0, 0}, 0, 1, 0, 0, 1.25f, 0.9f, 0.5f, {}},
 };
+constexpr uint32_t kBlockCount = sizeof(kBlocks) / sizeof(kBlocks[0]);
 
 PFN_vkGetDeviceProcAddr gdpa = nullptr;
 VkDevice device = VK_NULL_HANDLE;
@@ -308,8 +311,8 @@ int main() {
     const VkBuffer down_buf = MakeBuffer(kSlot * 7, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &down);
     const VkDeviceSize ubo_step =
         std::max<VkDeviceSize>(props.limits.minUniformBufferOffsetAlignment, 64);
-    const VkBuffer ubo_buf = MakeBuffer(ubo_step * 3, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &ubo);
-    for (int i = 0; i < 3; i++) {
+    const VkBuffer ubo_buf = MakeBuffer(ubo_step * kBlockCount, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &ubo);
+    for (uint32_t i = 0; i < kBlockCount; i++) {
         std::memcpy(ubo + i * ubo_step, &kBlocks[i], sizeof(Block));
     }
     VkSampler samplers[2] = {};
@@ -543,7 +546,7 @@ int main() {
                 const auto px = Texture(set, t);
                 std::memcpy(up + t * kSlot, px.data(), px.size());
             }
-            for (uint32_t block = 0; block < (p.ubo ? 3u : 1u); block++) {
+            for (uint32_t block = 0; block < (p.ubo ? kBlockCount : 1u); block++) {
                 const Image* tex = textures[set == 2];
                 const VkDescriptorSet ds = make_set(p, l, tex, outs, block);
                 std::vector<uint8_t> got[2];

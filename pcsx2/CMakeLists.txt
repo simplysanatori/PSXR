@@ -926,7 +926,9 @@ if(USE_VULKAN)
 			GS/Renderers/Vulkan/FrameGen/LsfgTranslate.cpp
 			GS/Renderers/Vulkan/FrameGen/LsfgUtil.cpp
 			GS/Renderers/Vulkan/FrameGen/LsfgVkCompat.cpp
+			../src/vr/framegen/lsfg/lsfg_dxbc.c # PSXR: reads the Lossless.dll of 2026-12-20 on
 		)
+		set_source_files_properties(../src/vr/framegen/lsfg/lsfg_dxbc.c PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 		list(APPEND pcsx2GSHeaders
 			GS/Renderers/Vulkan/FrameGen/FrameGen.h
 			GS/Renderers/Vulkan/FrameGen/FrameGenPacer.h

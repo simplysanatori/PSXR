@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // PSXR frame gen: copied from Azahar VR src/frame_xr/vis/lsfg/ (fix/super-res-stabilise 3bb6fc016),
-// unchanged.
+// plus the DXBC half.
 // Adapted from Peanuts Native / Eden (src/video_core/frame_gen/lossless_dll.cpp and
 // lsfg_translate.cpp): reads the user's own Lossless.dll (PE image), extracts the 25 native-FP16
 // SPIR-V compute shaders (resource ID + 49) from RCDATA resources, and renumbers their bindings

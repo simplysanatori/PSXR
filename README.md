@@ -75,6 +75,7 @@ https://ko-fi.com/sana748653
 - [PPSSPP](https://github.com/hrydgard/ppsspp) by Henrik Rydgård and contributors: PSP emulation and its VR support
 - [pcsx2-stereoscopic](https://github.com/AndrewGDX/pcsx2-stereoscopic) by AndrewGDX: PS2 stereo 3D
 - [Azahar VR](https://github.com/simplysanatori/AzaharVR): the VR layer and menu
+- [lsfg-vk](https://lsfg-vk.dev) and the Eden emulator: Frame Generation's compute chain and Lossless.dll reader (GPL-3.0-or-later), by way of Azahar VR. The DXBC translator beside them is my own (`src/vr/framegen/lsfg/lsfg_dxbc.c`, GPL-2.0-or-later)
 - [Exo 2](https://github.com/google/fonts/tree/main/ofl/exo2) (SIL OFL 1.1): the PSXR wordmark
 
 ## Licence
