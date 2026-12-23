@@ -270,6 +270,9 @@ void Fill(Menu::MenuModel& m, Id id, double stored, const HostState& host) {
     case Id::ScreenCurve:
         m.screen_curve = NearestIndex(kCurveDegrees, stored);
         break;
+    case Id::ScreenShape: // HostScreenShapes' index is VR/aspect_ratio's value
+        m.screen_shape = std::clamp(v, 0, 2);
+        break;
     case Id::PrimaryScreenSize: // PSXR's Size is the screen's height: 1.0 m is 100 %
         m.primary_screen_size = static_cast<int>(std::lround(stored / Keys::kScreenHeightDefault * 100.0));
         break;

@@ -1,0 +1,57 @@
+--- a/frame_xr/menu/core_rows.h
++++ b/frame_xr/menu/core_rows.h
+@@ -67,6 +67,9 @@
+     /// Texture Filter's choices for the host's console, the row's index their order (empty or
+     /// null: Azahar's filters).
+     std::vector<std::string> (*texture_filters)(const CoreCaps& core) = nullptr;
++    /// Aspect Ratio's choices (Id::ScreenShape), the row's index their order (empty or null:
++    /// Azahar's, the 3DS's shape first).
++    std::vector<std::string> (*screen_shapes)(const CoreCaps& core) = nullptr;
+ };
+ void SetHostRules(const HostRules& rules);
+ /// The host's rules leave out an item drawn for every console (a Main tab tile, the Controls
+@@ -87,5 +90,6 @@
+ std::string HostConsoleButton();
+ int HostFullModeFrom();
+ std::vector<std::string> HostTextureFilters(const CoreCaps& core);
++std::vector<std::string> HostScreenShapes(const CoreCaps& core);
+ 
+ } // namespace FrameXr::Menu
+--- a/frame_xr/menu/core_rows.cpp
++++ b/frame_xr/menu/core_rows.cpp
+@@ -322,6 +322,11 @@
+                                         : std::vector<std::string>{};
+ }
+ 
++std::vector<std::string> HostScreenShapes(const CoreCaps& core) {
++    return g_host_rules.screen_shapes ? g_host_rules.screen_shapes(core)
++                                      : std::vector<std::string>{};
++}
++
+ bool RowApplies(Id id, const CoreCaps& core) {
+     if (g_host_rules.row) {
+         return g_host_rules.row(id, core);
+--- a/frame_xr/menu/tab_menu.cpp
++++ b/frame_xr/menu/tab_menu.cpp
+@@ -5499,6 +5499,7 @@
+         case RowKind::MenuButton: {
+             const std::vector<std::string> host_modes =
+                 r.id == Id::ImmersiveMode ? HostImmersiveChoices(model.core)
++                : r.id == Id::ScreenShape ? HostScreenShapes(model.core)
+                                           : std::vector<std::string>();
+             const std::vector<std::string> own_opts =
+                 r.id == Id::InternalResolution ? ResolutionOptions(model.core)
+@@ -5573,9 +5574,10 @@
+     if (view.open_menu != Id::None && open_anchor.W() > 0.0f) {
+         const bool resolution = view.open_menu == Id::InternalResolution;
+         const bool shader_menu = view.open_menu == Id::Shader;
+-        const std::vector<std::string> host_modes = view.open_menu == Id::ImmersiveMode
+-                                                        ? HostImmersiveChoices(model.core)
+-                                                        : std::vector<std::string>();
++        const std::vector<std::string> host_modes =
++            view.open_menu == Id::ImmersiveMode ? HostImmersiveChoices(model.core)
++            : view.open_menu == Id::ScreenShape ? HostScreenShapes(model.core)
++                                                : std::vector<std::string>();
+         const std::vector<std::string> own_opts =
+             resolution ? ResolutionOptions(model.core)
+             : shader_menu ? ShaderOptions(model.core)

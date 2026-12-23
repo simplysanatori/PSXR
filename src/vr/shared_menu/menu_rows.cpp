@@ -78,6 +78,8 @@ const std::vector<RowEntry> kRows = {
      "vr_shell.cpp recentre -> session.cpp Recentre (screen back in front of the head)", kGate},
     {Id::PrimaryScreenSize, SettingId::Size, Kind::Slider,
      "session.cpp place_screen (VR/screen_height, % of 1.0 m)", kGate},
+    {Id::ScreenShape, SettingId::AspectRatio, Kind::Menu,
+     "session.cpp place_screen (VR/aspect_ratio): the screen's and the Diorama's shape", kGate},
     {Id::ScreenCurve, SettingId::ScreenCurve, Kind::Slider,
      "session.cpp cylinder layer (VR/screen_curve, degrees)", kGate},
     // Controls: Show Controllers (the drawing is the window lane's).
@@ -213,9 +215,6 @@ const std::vector<LeftOut> kLeftOut = {
      "Position tab: Swap Screens, Screen Layout, Secondary Screen Size, Detach Screens, Move "
      "Screens, Screen Gap, the gaze-dimmed secondary screen, the wrist screen",
      kOneScreen},
-    {{Id::ScreenShape}, "Position tab: Screen Shape",
-     "Azahar's choices are the 3DS's shapes; PSXR's Aspect Ratio (VR/aspect_ratio, Automatic, "
-     "4:3, 16:9) has other choices and nothing reads it yet"},
     {{Id::ImmersiveOffset, Id::ImmersiveOffsetReset}, "Position tab: Immersive Offset and its Reset",
      "it moves Azahar's immersive screen; PSXR's Immersive picture is a projection layer drawn "
      "for the eyes, with no screen to move"},
@@ -470,6 +469,8 @@ std::string HostExplain(Id id, const Menu::CoreCaps&) {
         return UI::GetSettingRow(SettingId::ImmersiveMode).tooltip;
     case Id::ScreenCurve:
         return UI::GetSettingRow(SettingId::ScreenCurve).tooltip;
+    case Id::ScreenShape:
+        return UI::GetSettingRow(SettingId::AspectRatio).tooltip;
     case Id::PrimaryScreenSize:
         return UI::GetSettingRow(SettingId::Size).tooltip;
     case Id::InternalResolution: // Azahar's for the 3DS (its GBA one says "Higher is sharper.")
@@ -528,6 +529,15 @@ std::vector<std::string> HostTextureFilters(const Menu::CoreCaps& caps) {
     const SettingId id = UI::TextureFilterRow(UI::ConsoleFromName(ConsoleName(caps)));
     for (const UI::SettingOption& o :
          UI::GetSettingRow(id == SettingId::None ? SettingId::TextureFilterPs2 : id).options) {
+        out.push_back(o.label);
+    }
+    return out;
+}
+
+// Aspect Ratio: a PlayStation game is 4:3 or 16:9 (Azahar's list starts with the 3DS's shape).
+std::vector<std::string> HostScreenShapes(const Menu::CoreCaps&) {
+    std::vector<std::string> out;
+    for (const UI::SettingOption& o : UI::GetSettingRow(SettingId::AspectRatio).options) {
         out.push_back(o.label);
     }
     return out;
@@ -595,6 +605,7 @@ void InstallHostRules() {
     rules.immersive_choices = &HostImmersiveChoices;
     rules.shaders = &HostShaders;
     rules.texture_filters = &HostTextureFilters;
+    rules.screen_shapes = &HostScreenShapes;
     // Dynamic Resolution's floor is the Internal Resolution setting, its ceiling Immersive's two
     // steps over it: at 1x it still has steps (owner, PLAN-2).
     rules.own_dynamic_resolution_lock = true;

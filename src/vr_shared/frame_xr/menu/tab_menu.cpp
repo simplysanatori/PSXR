@@ -5499,6 +5499,7 @@ float TabMenu::DrawRowItems(Kit& kit, const MenuModel& model, const MenuView& vi
         case RowKind::MenuButton: {
             const std::vector<std::string> host_modes =
                 r.id == Id::ImmersiveMode ? HostImmersiveChoices(model.core)
+                : r.id == Id::ScreenShape ? HostScreenShapes(model.core)
                                           : std::vector<std::string>();
             const std::vector<std::string> own_opts =
                 r.id == Id::InternalResolution ? ResolutionOptions(model.core)
@@ -5573,9 +5574,10 @@ void TabMenu::DrawOpenMenu(Kit& kit, const MenuModel& model, const MenuView& vie
     if (view.open_menu != Id::None && open_anchor.W() > 0.0f) {
         const bool resolution = view.open_menu == Id::InternalResolution;
         const bool shader_menu = view.open_menu == Id::Shader;
-        const std::vector<std::string> host_modes = view.open_menu == Id::ImmersiveMode
-                                                        ? HostImmersiveChoices(model.core)
-                                                        : std::vector<std::string>();
+        const std::vector<std::string> host_modes =
+            view.open_menu == Id::ImmersiveMode ? HostImmersiveChoices(model.core)
+            : view.open_menu == Id::ScreenShape ? HostScreenShapes(model.core)
+                                                : std::vector<std::string>();
         const std::vector<std::string> own_opts =
             resolution ? ResolutionOptions(model.core)
             : shader_menu ? ShaderOptions(model.core)

@@ -155,3 +155,9 @@ own: which files are textures, the number two files for one texture share, and t
 PSXR's are PCSX2's and DuckStation's names, and the order PCSX2 finds folders in
 (src/vr/mods/pack_parts.cpp), so an untouched pack's page shows what it loads. Without it nothing
 changes for Azahar VR.
+
+## 0090-host-screen-shapes.patch (menu/core_rows.h/.cpp, menu/tab_menu.cpp)
+
+Aspect Ratio's choices are the 3DS's shape and the ones its games' mods use. `HostRules::screen_shapes`
+gives a host's own; PSXR's are Automatic, Standard (4:3) and Widescreen (16:9). Without it nothing
+changes for Azahar VR.

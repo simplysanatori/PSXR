@@ -67,6 +67,9 @@ struct HostRules {
     /// Texture Filter's choices for the host's console, the row's index their order (empty or
     /// null: Azahar's filters).
     std::vector<std::string> (*texture_filters)(const CoreCaps& core) = nullptr;
+    /// Aspect Ratio's choices (Id::ScreenShape), the row's index their order (empty or null:
+    /// Azahar's, the 3DS's shape first).
+    std::vector<std::string> (*screen_shapes)(const CoreCaps& core) = nullptr;
 };
 void SetHostRules(const HostRules& rules);
 /// The host's rules leave out an item drawn for every console (a Main tab tile, the Controls
@@ -87,5 +90,6 @@ bool HostLocksDynamicResolution();
 std::string HostConsoleButton();
 int HostFullModeFrom();
 std::vector<std::string> HostTextureFilters(const CoreCaps& core);
+std::vector<std::string> HostScreenShapes(const CoreCaps& core);
 
 } // namespace FrameXr::Menu

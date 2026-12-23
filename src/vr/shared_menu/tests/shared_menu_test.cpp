@@ -162,9 +162,10 @@ void Look(const Menu::MenuModel& m, Menu::MenuView v, Seen* seen,
             seen->texts.insert(Menu::LabelFor(h.t.id));
             seen->texts.insert(Menu::ExplainFor(h.t.id, m.core));
             // The choices as the menu has them for the host's console (Immersive Mode's own).
-            const std::vector<std::string> own = h.t.id == Id::ImmersiveMode
-                                                     ? Menu::HostImmersiveChoices(m.core)
-                                                     : std::vector<std::string>{};
+            const std::vector<std::string> own =
+                h.t.id == Id::ImmersiveMode ? Menu::HostImmersiveChoices(m.core)
+                : h.t.id == Id::ScreenShape ? Menu::HostScreenShapes(m.core)
+                                            : std::vector<std::string>{};
             for (const std::string& o : own.empty() ? Menu::OptionsFor(h.t.id) : own) {
                 seen->texts.insert(o);
             }
@@ -716,6 +717,13 @@ int main() {
         host.three_d.world_scale = true;
         CHECK(lock(1) == host_lock(UI::Lock::ImmersiveOff));
         std::vector<SM::Event> ev;
+        // Aspect Ratio: the menu's items are VR/aspect_ratio's values, in order
+        CHECK(Menu::HostScreenShapes(SM::CapsFor(host.console)) ==
+              (std::vector<std::string>{"Automatic", "Standard (4:3)", "Widescreen (16:9)"}));
+        for (const int shape : {1, 2, 0}) {
+            SM::SetSetting(store, host, 1, Id::ScreenShape, shape, &ev);
+            CHECK(IntFor(store, host.game, Keys::kAspectRatio, -1) == shape);
+        }
         SM::SetSetting(store, host, 1, Id::ImmersiveMode, 1, &ev);
         CHECK(lock(1) == Menu::Lock::None);
         Menu::MenuModel m;

@@ -322,6 +322,11 @@ std::vector<std::string> HostTextureFilters(const CoreCaps& core) {
                                         : std::vector<std::string>{};
 }
 
+std::vector<std::string> HostScreenShapes(const CoreCaps& core) {
+    return g_host_rules.screen_shapes ? g_host_rules.screen_shapes(core)
+                                      : std::vector<std::string>{};
+}
+
 bool RowApplies(Id id, const CoreCaps& core) {
     if (g_host_rules.row) {
         return g_host_rules.row(id, core);

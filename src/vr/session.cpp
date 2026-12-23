@@ -1193,7 +1193,15 @@ void Runtime::FrameLoop() {
         const bool cylinder_ok = HasExtension(XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
         // PSXR display: where a grip left the screen, else the settings' place (after Reset
         // Position too).
-        const auto place_screen = [&](float aspect) {
+        // Aspect Ratio (Azahar's Screen Shape): a shape of the player's own for the screen and the
+        // Diorama, whatever the game says its picture is; the picture stretches to it.
+        const int shape_choice = static_cast<int>(
+            std::lround(number(Keys::kAspectRatio, Keys::kAspectRatioDefault)));
+        const float own_shape = shape_choice == Keys::kAspectStandard ? 4.0f / 3.0f
+                                : shape_choice == Keys::kAspectWide   ? 16.0f / 9.0f
+                                                                      : 0.0f;
+        const auto place_screen = [&](float game_shape) {
+            const float aspect = own_shape > 0.0f ? own_shape : game_shape;
             if (!screen_moved) {
                 return Anchored(anchor, Screen::PlaceScreen(distance, offset_y, height, aspect));
             }
