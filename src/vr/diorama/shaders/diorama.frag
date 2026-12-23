@@ -1,6 +1,8 @@
 #version 450
 // PSXR diorama: Azahar VR src/frame_xr/vis/diorama_renderer.h Shaders::kDioramaFrag (fix/super-res-stabilise db2951904),
-// unchanged; compiled to SPIR-V by compile.sh (PSXR has no shader compiler at run time).
+// compiled to SPIR-V by compile.sh (PSXR has no shader compiler at run time). Changed for PSXR: the
+// Shader's patterns (Azahar's ApplyDioramaShader, a computation for every eye pixel) are drawn on the
+// layers once per layer set by layer_shader.comp; here its picture of the layer is sampled.
 // Copyright 2026 AzaharVR contributors. Licensed under GPLv3 or any later version.
 layout(push_constant) uniform PC {
     mat4 mvp;
@@ -11,6 +13,7 @@ layout(push_constant) uniform PC {
 } pc;
 
 layout(set = 0, binding = 0) uniform sampler2DArray u_layers;
+layout(set = 0, binding = 1) uniform sampler2DArray u_styled; // PSXR: layer_shader.h, colour only
 
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) in float v_layer;
@@ -65,55 +68,8 @@ vec3 ApplyHandheldColorCorrection(vec3 rgb, int cc_mode) {
     return clamp(m * (rgb * lum), 0.0, 1.0);
 }
 
-vec3 ApplyDioramaShader(vec3 rgb, vec2 uv, int shader_id, float strength) {
-    if (shader_id <= 0 || strength <= 0.001) {
-        return rgb;
-    }
-    float tex_scale = max(pc.volume.z, 1.0);
-    vec2 base = max(vec2(textureSize(u_layers, 0).xy) / tex_scale, vec2(1.0));
-    vec2 pix = uv * base;
-    vec2 cell = fract(pix);
-    vec3 styled = rgb;
-    if (shader_id == 1) { // Dot Matrix
-        vec2 d = abs(cell - 0.5);
-        float m = mix(0.62, 1.0, smoothstep(0.47, 0.35, d.x) * smoothstep(0.47, 0.35, d.y));
-        styled = rgb * m * 1.04;
-    } else if (shader_id == 2) { // LCD (lcd3x)
-        vec2 angle = 2.0 * 3.141592654 * pix;
-        float yf = (16.0 + sin(angle.y)) / 17.0;
-        vec3 xf = (4.0 + sin(angle.x + 3.141592654 * vec3(0.5, -1.0 / 6.0, -5.0 / 6.0))) / 5.0;
-        styled = rgb * yf * xf * 1.08;
-    } else if (shader_id == 3) { // LCD Grid (zfast)
-        float bx = smoothstep(0.0, 0.14, cell.x) * smoothstep(1.0, 0.86, cell.x);
-        float by = smoothstep(0.0, 0.14, cell.y) * smoothstep(1.0, 0.86, cell.y);
-        int tri = int(floor(cell.x * 3.0));
-        vec3 mask = tri == 0 ? vec3(1.06, 0.96, 0.96)
-                  : tri == 1 ? vec3(0.96, 1.06, 0.96)
-                             : vec3(0.96, 0.96, 1.06);
-        styled = rgb * mix(0.74, 1.0, bx * by) * mask * 1.04;
-    } else if (shader_id == 4) { // SimpleTex LCD
-        float gx = smoothstep(0.0, 0.16, cell.x) * smoothstep(1.0, 0.84, cell.x);
-        float gy = smoothstep(0.0, 0.16, cell.y) * smoothstep(1.0, 0.84, cell.y);
-        styled = rgb * mix(0.82, 1.0, gx * gy);
-    } else if (shader_id == 5 || shader_id == 6 || shader_id == 8) { // CRT scanlines + triad
-        float fy = cell.y - 0.5;
-        float lum = dot(rgb, vec3(0.299, 0.587, 0.114));
-        float scan = mix(0.36, 1.18, exp(-fy * fy * mix(11.0, 6.0, lum)));
-        float mx = mod(floor(pix.x * 3.0), 3.0);
-        vec3 mask = mx < 0.5 ? vec3(1.06, 0.94, 0.94)
-                  : mx < 1.5 ? vec3(0.94, 1.06, 0.94)
-                             : vec3(0.94, 0.94, 1.06);
-        styled = rgb * scan * mask;
-        if (shader_id == 8) { // CRT Geom: subtle glass-tube vignette per plane
-            vec2 vig_d = uv * 2.0 - 1.0;
-            float vig = clamp(1.0 - dot(vig_d, vig_d) * 0.14, 0.72, 1.0);
-            styled *= vig;
-        }
-    }
-    return clamp(mix(rgb, styled, clamp(strength, 0.0, 1.0)), 0.0, 1.0);
-}
-
 void main() {
+    vec2 uv_dx = dFdx(v_uv), uv_dy = dFdy(v_uv); // before the discard
     vec4 c = texture(u_layers, vec3(v_uv, v_layer));
     if (c.a < 0.02) {
         discard;
@@ -124,8 +80,10 @@ void main() {
     int sh_id = (flags_bits >> 7) & 15;
     int casters = (flags_bits >> 11) & 255;
     int shadow_mode = (flags_bits >> 19) & 3;
-    vec3 rgb = ApplyHandheldColorCorrection(c.rgb, cc_mode);
-    rgb = ApplyDioramaShader(rgb, v_uv, sh_id, pc.volume.w) * v_slice_shade;
+    if (sh_id != 0) {
+        c.rgb = textureGrad(u_styled, vec3(v_uv, v_layer), uv_dx, uv_dy).rgb;
+    }
+    vec3 rgb = ApplyHandheldColorCorrection(c.rgb, cc_mode) * v_slice_shade;
 
     // Shadows: the layers in front, offset away from a light at the top left. Soft: one tap per
     // caster; Strong: four taps (a softer, wider edge) and darker.

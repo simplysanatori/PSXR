@@ -66,6 +66,7 @@ add_library(psxr_vr STATIC
 	diorama/diorama_settings.cpp
 	diorama/diorama_vk.cpp
 	diorama/layer_intake.cpp
+	diorama/layer_shader.cpp
 	# PSXR foveation: the eye gaze action and each frame's answer for the cores
 	foveation/foveation_xr.cpp
 	# PSXR next-scale: World Scale eased for the cores (PSXR_GET_WORLD_SCALE)

@@ -25,6 +25,7 @@
 #include "common/diorama_layers.h"
 #include "vr/core_frame.h"
 #include "vr/diorama/diorama_vk.h"
+#include "vr/diorama/layer_shader.h"
 #include "vr/diorama/pass_scale.h"
 #include "vr/diorama/slot_ring.h"
 #include "vr/queue_lock.h"
@@ -41,7 +42,8 @@ public:
     struct View {
         uint32_t slot = 0;
         VkImageView srgb_view = VK_NULL_HANDLE; ///< 2D array, sRGB
-        uint64_t generation = 0;  ///< changes when the slot's image is made again
+        VkImageView styled_view = VK_NULL_HANDLE; ///< layer_shader.h's; null: none
+        uint64_t generation = 0;  ///< changes when one of the slot's images is made again
         /// The layers at the console's resolution, alpha only (Azahar's OwnedStack, depth_norm
         /// Azahar's way, layer_id the core's id). Its serial is the intake's.
         const Common::Diorama::OwnedStack* stack = nullptr;
@@ -54,12 +56,13 @@ public:
     LayerIntake(const LayerIntake&) = delete;
     LayerIntake& operator=(const LayerIntake&) = delete;
 
-    bool Init(const Vk& vk, QueueLock* queue_lock);
+    bool Init(const Vk& vk, QueueLock* queue_lock, PFN_vkGetInstanceProcAddr gipa = nullptr);
     void Shutdown();
 
     /// The core's thread: copies and fills `layers` into a slot and submits. False: not taken (or
-    /// left out: the GPU is still on the sets before it).
-    bool Submit(const CoreLayers& layers);
+    /// left out: the GPU is still on the sets before it). `look`: the Shader on the layers, drawn
+    /// in the same submit.
+    bool Submit(const CoreLayers& layers, const LayerShaderParams& look = {});
     /// The core stops: waits for its passes, forgets the views of its images, and the XR thread
     /// shows nothing until new layers come.
     void CoreStopped();
@@ -90,6 +93,8 @@ public:
         uint32_t detail = 0; ///< blocks of more than one colour in the last finished one
     };
     Stats TakeStats();
+
+    LayerShader shader; ///< Shader in the Diorama
 
     /// Tests: the newest submitted slot's array image (8 layers, R8G8B8A8, SHADER_READ_ONLY after
     /// its pass; it can be copied from) and its alpha copy (Acquire's stack); null: none.

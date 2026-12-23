@@ -375,9 +375,40 @@ TEST_CASE(SettingsAsConfig, "[psxr][diorama]") {
     store.Set(Keys::kDominantEye, int64_t{2});
     CHECK(Diorama::ReadStereoScreen(store, "").edge_fill == 1u);
     CHECK(Diorama::ReadStereoScreen(store, "").dominant_eye == 2u);
+    // Shader in Diorama: on by default, the Shader's id and Shader Strength / 100 for the layers.
+    CHECK(Diorama::ReadConfig(store, "").shader_id == 0u); // Shader Off
+    store.Set(Keys::kShader, int64_t{8});
+    store.Set(Keys::kShaderStrength, 40.0);
+    CHECK(Diorama::ReadConfig(store, "").shader_id == 8u);
+    CHECK(std::abs(Diorama::ReadConfig(store, "").shader_strength - 0.4f) < 1e-6f);
+    store.Set(Keys::kShader, int64_t{7}); // Custom, which Azahar leaves out
+    CHECK(Diorama::ReadConfig(store, "").shader_id == 7u);
+    store.Set(Keys::kDioramaShader, false);
+    CHECK(Diorama::ReadConfig(store, "").shader_id == 0u);
+    store.Set(UI::PerGameKey(Keys::kDioramaShader, "SLPS-01234"), true); // the game's own
+    CHECK(Diorama::ReadConfig(store, "SLPS-01234").shader_id == 7u);
+    store.Set(Keys::kStereoStyle, int64_t{0}); // Stereo Screen is the screen: always
+    CHECK(Diorama::ReadConfig(store, "").shader_id == 7u);
     // Out of range: clamped to Azahar's 6.
     store.Set(Keys::kLayerSeparation, int64_t{9});
     CHECK(Diorama::ReadConfig(store, "").depth_level == 6u);
+}
+
+TEST_CASE(ShaderGains, "[psxr][diorama]") {
+    g_case = "PSXR: the Shader's gains over a console pixel's 3x3 texels";
+    const auto at = [](const Diorama::LayerGain& g, int x, int y, int ch, float lum) {
+        const auto i = static_cast<std::size_t>(x), j = static_cast<std::size_t>(y),
+                   c = static_cast<std::size_t>(ch);
+        return g.base[i][c] + g.amp[i][c] * (g.row_dark[j] + (g.row_bright[j] - g.row_dark[j]) * lum);
+    };
+    const Diorama::LayerGain crt = Diorama::GainOf(8);
+    CHECK(at(crt, 0, 1, 0, 0.5f) > 1.1f);                        // a scanline's middle, its red stripe
+    CHECK(at(crt, 0, 0, 0, 0.5f) < at(crt, 0, 1, 0, 0.5f) - 0.2f); // between two lines
+    CHECK(at(crt, 0, 0, 0, 1.0f) > at(crt, 0, 0, 0, 0.0f));      // a bright line is wider
+    CHECK(at(crt, 0, 1, 0, 0.5f) > at(crt, 1, 1, 0, 0.5f));      // red is brightest in the red stripe
+    const Diorama::LayerGain dots = Diorama::GainOf(1);
+    CHECK(at(dots, 1, 1, 1, 0.5f) > at(dots, 0, 0, 1, 0.5f) + 0.1f);
+    CHECK(std::abs(at(Diorama::GainOf(0), 2, 0, 1, 0.3f) - 1.0f) < 1e-5f);
 }
 
 TEST_CASE(CoreSays2D, "[psxr][diorama]") {
@@ -493,6 +524,27 @@ TEST_CASE(MenuRows, "[psxr][diorama]") {
     CHECK(shown(SettingId::LayerThickness));
     CHECK(shown(SettingId::DioramaShadows));
     CHECK(shown(SettingId::AutoDepth));
+    // Shader in Diorama: only while there is a Shader and the layers are a Diorama.
+    CHECK_FALSE(shown(SettingId::DioramaShader)); // Shader Off
+    const SettingRow& in_layers = GetSettingRow(SettingId::DioramaShader);
+    CHECK(in_layers.label == "Shader in Diorama");
+    CHECK(in_layers.default_value == 1.0);
+    for (const double shader : {1.0, 7.0, 8.0}) {
+        st.Set(SettingId::Shader, shader);
+        CHECK(shown(SettingId::DioramaShader));
+    }
+    CHECK(GetLock(in_layers, st) == Lock::None);
+    st.Set(SettingId::StereoStyle, PSXR::VR::Keys::kStereoStyleScreen);
+    CHECK_FALSE(shown(SettingId::DioramaShader));
+    st.Set(SettingId::StereoStyle, PSXR::VR::Keys::kStereoStyleDiorama);
+    st.Set(SettingId::LayerSeparation, 0);
+    CHECK_FALSE(shown(SettingId::DioramaShader));
+    st.Set(SettingId::LayerSeparation, 3);
+    const auto was = st.three_d; // a 3D game: with the other layer rows
+    st.three_d.known = st.three_d.has_3d = true;
+    CHECK_FALSE(shown(SettingId::DioramaShader));
+    st.three_d = was;
+    st.Set(SettingId::Shader, 0);
     // Key Colour still shows only under Chroma Key (shown_with without shown_unless).
     CHECK_FALSE(shown(SettingId::KeyColor));
 
@@ -520,6 +572,7 @@ int main() {
     ShadowCasters();
     FillHiddenReference();
     SettingsAsConfig();
+    ShaderGains();
     CoreSays2D();
     DioramaOptionsSetsCore();
     MenuRows();

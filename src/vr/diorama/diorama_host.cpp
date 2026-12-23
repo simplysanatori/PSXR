@@ -108,7 +108,7 @@ bool DioramaHost::Init(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, VkPh
     queue_lock = queue_lock_;
     settings = settings_;
     if (!vk.Load(gipa, instance, gpu, device, queue_family, queue) ||
-        !intake.Init(vk, queue_lock)) {
+        !intake.Init(vk, queue_lock, gipa)) {
         VR_LOG_ERROR("diorama: not available");
         return false;
     }
@@ -180,11 +180,11 @@ void DioramaHost::Shutdown() {
     vk.device = VK_NULL_HANDLE;
 }
 
-bool DioramaHost::SubmitLayers(const CoreLayers& layers) {
+bool DioramaHost::SubmitLayers(const CoreLayers& layers, const std::string& game) {
     if (!ready) {
         return false;
     }
-    const bool ok = intake.Submit(layers);
+    const bool ok = intake.Submit(layers, settings ? ReadLayerShader(*settings, game) : LayerShaderParams{});
     if (ok && !logged_first.exchange(true)) {
         VR_LOG_INFO("diorama: first layers, %u of %ux%u", layers.count, layers.width,
                     layers.height);
@@ -578,8 +578,11 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
     }
     if (bound_generation[view.slot] != view.generation) {
         // No draw is on the GPU here (Finish).
-        renderer.BindLayers(view.slot, view.srgb_view);
+        renderer.BindLayers(view.slot, view.srgb_view, view.styled_view);
         bound_generation[view.slot] = view.generation;
+    }
+    if (!view.styled_view) {
+        cfg.shader_id = 0; // not drawn (yet): the layers as they are
     }
 
     // Azahar: By Role's biases added to the layers' own (by layer id).
@@ -935,6 +938,7 @@ void DioramaHost::LogSecond(double seconds) {
                 st.width, st.height, st.scale, st.factor, st.detail, st.left_out,
                 s_draws ? static_cast<double>(s_pixels) / s_draws / 1e6 : 0.0, s_same + s_busy, s_same,
                 s_busy);
+    intake.shader.LogSecond(seconds);
     s_draws = s_frames = s_same = s_busy = 0;
     s_pixels = 0;
     s_gpu_sum = s_gpu_max = s_cpu_sum = s_router_sum = 0;

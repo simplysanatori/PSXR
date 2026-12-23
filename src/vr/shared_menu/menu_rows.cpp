@@ -191,6 +191,8 @@ const std::vector<RowEntry> kRows = {
     {Id::Shader, SettingId::Shader, Kind::Menu, "post/post_process (VR/shader)", kGate},
     {Id::ShaderStrength, SettingId::ShaderStrength, Kind::Slider, "post/post_process (VR/shader_strength)", kGate},
     {Id::CrtCurvature, SettingId::CrtCurvature, Kind::Slider, "post/post_process (VR/crt_curvature)", kGate},
+    {Id::DioramaShader, SettingId::DioramaShader, Kind::Switch,
+     "diorama/layer_shader (VR/diorama_shader)", kGate},
     // Settings, Graphics: a 2D game's layers (the Diorama)
     {Id::LayerDepth, SettingId::LayerSeparation, Kind::Slider, "diorama (VR/layer_separation)", kGate},
     {Id::StereoStyle, SettingId::StereoStyle, Kind::Choice, "diorama (VR/stereo_style)", kGate},
@@ -259,13 +261,12 @@ const std::vector<LeftOut> kLeftOut = {
      "Quest's XR_FB_composition_layer_settings; PSXR's Android host doesn't ask for it"},
     // A choice or a stat, not a row (the row is in): no id.
     {{}, "Settings, Graphics: Edge Fill's Overscan",
-     "no PSXR value: the choice writes nothing (the row itself is in)"},
+     "the cores hand over the shown picture, nothing past its edge: not offered (HostEdgeFills; "
+     "the row itself is in)"},
     {{Id::SeeThroughSky}, "Settings, Graphics: See-Through Sky",
      "the cores mark no sky in their pictures"},
     {{Id::StereoDebugTint}, "Settings, Graphics: the Diorama's debug tint",
      "a debug view PSXR's Diorama hasn't"},
-    {{Id::DioramaShader}, "Settings, Graphics: Shader in the Diorama",
-     "PSXR's shaders go over the screen; the Diorama draws its layers without them"},
     {{Id::ShaderSecondary}, "Settings, Graphics: Shader on the secondary screen", kOneScreen},
     {{Id::ExperimentalHeader}, "Settings, Graphics and Immersive: the Experimental subheader",
      "PSXR's Graphics layout has no subheader over the 3D rows: a 2D game shows its layers' rows "
@@ -548,6 +549,15 @@ std::vector<std::string> HostTextureFilters(const Menu::CoreCaps& caps) {
     return out;
 }
 
+// Edge Fill without Azahar's Overscan (settings_keys.h): vr_shared 0130.
+std::vector<std::string> HostEdgeFills(const Menu::CoreCaps&) {
+    std::vector<std::string> out;
+    for (const UI::SettingOption& o : UI::GetSettingRow(SettingId::EdgeFill).options) {
+        out.push_back(o.label);
+    }
+    return out;
+}
+
 // Aspect Ratio: a PlayStation game is 4:3 or 16:9 (Azahar's list starts with the 3DS's shape).
 std::vector<std::string> HostScreenShapes(const Menu::CoreCaps&) {
     std::vector<std::string> out;
@@ -620,6 +630,8 @@ void InstallHostRules() {
     rules.shaders = &HostShaders;
     rules.texture_filters = &HostTextureFilters;
     rules.screen_shapes = &HostScreenShapes;
+    rules.edge_fills = &HostEdgeFills;
+    rules.custom_shader_in_layers = true; // vr/diorama/layer_shader.cpp (vr_shared 0131)
     // Dynamic Resolution's floor is the Internal Resolution setting, its ceiling Immersive's two
     // steps over it: at 1x it still has steps (owner, PLAN-2).
     rules.own_dynamic_resolution_lock = true;

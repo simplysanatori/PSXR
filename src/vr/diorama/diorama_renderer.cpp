@@ -6,7 +6,8 @@
 // PSXR: C Vulkan calls through Diorama::Vk instead of vulkan.hpp; shaders from diorama_spv.h; one
 // descriptor set per LayerIntake slot instead of the uploaded texture (Upload, the MMPX pool and
 // the PokeDaisy HUD texture and its draw are gone: PSXR's layers come in on the GPU, a HUD is one
-// of them); tex_scale is the caller's; Record takes a sideways shift per layer (3D Style Stereo
+// of them); tex_scale is the caller's; BindLayers takes a second view (layer_shader.h's
+// pictures, diorama.frag's u_styled); Record takes a sideways shift per layer (3D Style Stereo
 // Screen, which Azahar's cores do themselves).
 
 #include "vr/diorama/diorama_renderer.h"
@@ -125,6 +126,7 @@ struct DioramaRenderer::Impl {
     VkRenderPass render_pass = VK_NULL_HANDLE;
 
     VkSampler nearest_sampler = VK_NULL_HANDLE; ///< crisp pixel-art sampling (no alpha-bleed halos)
+    VkSampler linear_sampler = VK_NULL_HANDLE;  ///< PSXR: layer_shader.h's pictures
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
     VkDescriptorPool desc_pool = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, kSlots> sets{};
@@ -182,19 +184,30 @@ bool DioramaRenderer::Init(const PSXR::VR::Diorama::Vk& vk, VkRenderPass render_
         return false;
     }
 
-    VkDescriptorSetLayoutBinding binding{};
-    binding.binding = 0;
-    binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    binding.descriptorCount = 1;
-    binding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
+    sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    sci.maxLod = VK_LOD_CLAMP_NONE;
+    if (vk.vkCreateSampler(device, &sci, nullptr, &impl->linear_sampler) != VK_SUCCESS) {
+        Destroy();
+        return false;
+    }
+
+    VkDescriptorSetLayoutBinding binding[2]{};
+    binding[0].binding = 0;
+    binding[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    binding[0].descriptorCount = 1;
+    binding[0].stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    binding[1] = binding[0];
+    binding[1].binding = 1;
+    binding[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
     VkDescriptorSetLayoutCreateInfo dlci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    dlci.bindingCount = 1;
-    dlci.pBindings = &binding;
+    dlci.bindingCount = 2;
+    dlci.pBindings = binding;
     if (vk.vkCreateDescriptorSetLayout(device, &dlci, nullptr, &impl->set_layout) != VK_SUCCESS) {
         Destroy();
         return false;
     }
-    VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSlots};
+    VkDescriptorPoolSize pool_size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * kSlots};
     VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dpci.maxSets = kSlots;
     dpci.poolSizeCount = 1;
@@ -380,6 +393,9 @@ void DioramaRenderer::Destroy() {
     if (impl->nearest_sampler) {
         vk.vkDestroySampler(d, impl->nearest_sampler, nullptr);
     }
+    if (impl->linear_sampler) {
+        vk.vkDestroySampler(d, impl->linear_sampler, nullptr);
+    }
     impl = std::make_unique<Impl>();
 }
 
@@ -387,17 +403,24 @@ bool DioramaRenderer::Ready() const {
     return impl->ready;
 }
 
-void DioramaRenderer::BindLayers(uint32_t slot, VkImageView view) {
+void DioramaRenderer::BindLayers(uint32_t slot, VkImageView view, VkImageView styled) {
     if (!impl->ready || slot >= kSlots || !view) {
         return;
     }
-    VkDescriptorImageInfo info{impl->nearest_sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-    w.dstSet = impl->sets[slot];
-    w.descriptorCount = 1;
-    w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    w.pImageInfo = &info;
-    impl->vk->vkUpdateDescriptorSets(impl->vk->device, 1, &w, 0, nullptr);
+    // No shaded pictures: the binding still needs a view, the shader doesn't read it.
+    const VkDescriptorImageInfo info[2] = {
+        {impl->nearest_sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {impl->linear_sampler, styled ? styled : view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+    VkWriteDescriptorSet w[2]{};
+    for (uint32_t i = 0; i < 2; i++) {
+        w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[i].dstSet = impl->sets[slot];
+        w[i].dstBinding = i;
+        w[i].descriptorCount = 1;
+        w[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        w[i].pImageInfo = &info[i];
+    }
+    impl->vk->vkUpdateDescriptorSets(impl->vk->device, 2, w, 0, nullptr);
     impl->bound[slot] = true;
     impl->wall_key = {}; // a new image: the walls are built again
 }

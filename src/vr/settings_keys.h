@@ -238,8 +238,10 @@ inline constexpr const char* kInvertDepth = "VR/invert_depth";
 inline constexpr bool kInvertDepthDefault = false;
 /// Dominant Eye: host3d's kDominantEye above, one key for both (the Diorama's 3D Style Stereo
 /// Screen reads it as Common::LayerDepth::DominantEye: the same 0 Both, 1 Left, 2 Right).
-/// Edge Fill (Stereo Screen), Azahar's values: 0 Stretch, 1 Crop, (2 Overscan: not offered, the
-/// host has nothing beyond the game's picture), 3 Black.
+/// Edge Fill (Stereo Screen), Azahar's values: 0 Stretch, 1 Crop, 3 Black. 2, Overscan, isn't
+/// offered: it shows what Azahar's GBA, Game Boy and DS cores have past the screen's edge (their
+/// tile maps go on there), and PSXR's cores hand over the shown picture split by depth, cut at its
+/// edge. A stored 2 reads as Black, which is what Azahar shows where a layer has nothing there.
 inline constexpr const char* kEdgeFill = "VR/edge_fill";
 inline constexpr int kEdgeFillStretch = 0;
 inline constexpr int kEdgeFillCrop = 1;
@@ -256,6 +258,9 @@ inline constexpr double kShaderStrengthDefault = 100.0;
 /// CRT Curvature, percent (the CRTs only).
 inline constexpr const char* kCrtCurvature = "VR/crt_curvature";
 inline constexpr double kCrtCurvatureDefault = 50.0;
+/// Shader in the Diorama: the Shader is drawn on each layer (Azahar's gba_/ds_diorama_shader).
+inline constexpr const char* kDioramaShader = "VR/diorama_shader";
+inline constexpr bool kDioramaShaderDefault = true;
 /// Custom Shader: the file's name in the shader folders (vr/post/shader_files.h); a string.
 inline constexpr const char* kCustomShader = "VR/custom_shader";
 

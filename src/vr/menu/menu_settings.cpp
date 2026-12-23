@@ -448,6 +448,22 @@ std::vector<SettingRow> MakeRows() {
                 static_cast<Post::PostShaderId>(std::lround(state.Get(Shader))));
         };
         rows.push_back(std::move(curvature));
+        // PSXR diorama: Azahar's row, last of the block; under Custom too, which PSXR draws there.
+        // It comes and goes with the Diorama's rows (Layer Separation, 3D Style, DioramaShown).
+        SettingRow in_layers =
+            Row(DioramaShader, Keys::kDioramaShader, MenuSection::Display, RowKind::Switch,
+                "Shader in Diorama", "Runs the screen shader on each layer.", Stored::Bool,
+                Keys::kDioramaShaderDefault ? 1.0 : 0.0, Scope::PerGame);
+        in_layers.shown_with = LayerSeparation;
+        in_layers.shown_value = 0;
+        in_layers.shown_unless = true;
+        in_layers.also_shown_with = StereoStyle;
+        in_layers.also_shown_value = Keys::kStereoStyleDiorama;
+        in_layers.shown_if = [](const SettingState& state) {
+            return static_cast<Post::PostShaderId>(std::lround(state.Get(Shader))) !=
+                   Post::PostShaderId::Off;
+        };
+        rows.push_back(std::move(in_layers));
     }
 
     // PSXR next-picture: Settings, General and per game, as Azahar's (tab_menu.cpp, PerGameSetting)
@@ -662,6 +678,7 @@ bool IsDioramaRow(SettingId id) {
     case SettingId::AutoDepth:
     case SettingId::InvertDepth:
     case SettingId::EdgeFill:
+    case SettingId::DioramaShader:
         return true;
     default:
         return false;

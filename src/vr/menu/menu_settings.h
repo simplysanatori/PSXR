@@ -77,6 +77,7 @@ enum class SettingId : int {
     CustomShader, ///< a file name in the store, a number on the row (vr/post/shader_files.h)
     ShaderStrength,
     CrtCurvature,
+    DioramaShader, ///< PSXR diorama: the Shader on the Diorama's layers
     // PSXR super resolution: Settings, Display, the Picture block before Shader (Azahar's rows)
     SuperResolution,
     SuperResolutionSharpness,

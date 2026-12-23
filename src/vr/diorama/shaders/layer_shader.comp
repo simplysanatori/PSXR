@@ -1,0 +1,105 @@
+// SPDX-FileCopyrightText: 2026 PSXR contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+// PSXR diorama: Shader in the Diorama, once per layer set (layer_shader.h). Reads the layers (sRGB view, so
+// linear) at whatever size they come and writes their colour at `scale` texels per console pixel. Azahar's
+// diorama.frag draws its patterns per eye pixel, every headset frame; each is
+//   rgb * (base(x) + amp(x) * row(y, brightness))
+// with x and y the place in a console pixel, so the host averages them over each of the 3x3 texels of a
+// console pixel once (GainOf) and this only looks them up. Colour only: diorama.frag takes the alpha from
+// the layer itself, so an edge stays where it was.
+//
+// An empty texel takes the colour of the opaque console pixel beside it, so what samples between texels finds
+// no black past a layer's edge. `pad` above 1 (the custom chain's sources, at the console's resolution): the
+// nearest one up to that far, for chains that blur.
+#version 450
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2DArray src;
+layout(set = 0, binding = 1, rgba8) writeonly uniform image2DArray dst;
+
+layout(push_constant) uniform PC {
+    vec4 base[3]; // rgb: base(x), w: row(y) at brightness 0
+    vec4 amp[3];  // rgb: amp(x), w: row(y) at brightness 1
+    vec4 look;    // x: strength, y: vignette (CRT Geom), z: scale (texels per console pixel), w: pad
+    uvec4 size;   // the console's width and height, x: width, y: height, z: HUD layers (bits), w: 0
+} pc;
+
+vec3 ToSrgb(vec3 c) {
+    return mix(1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, c * 12.92,
+               lessThanEqual(c, vec3(0.0031308)));
+}
+
+vec4 At(ivec2 console, vec2 in_pixel, int layer) {
+    vec2 uv = (vec2(console) + in_pixel) / vec2(pc.size.xy);
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThanEqual(uv, vec2(1.0)))) {
+        return vec4(0.0);
+    }
+    return textureLod(src, vec3(uv, float(layer)), 0.0); // nearest
+}
+
+bool Beside(ivec2 console, ivec2 d, int layer, inout vec3 rgb) {
+    // The near side of the pixel beside it.
+    vec4 c = At(console + d, vec2(0.5) - 0.4 * vec2(sign(d)), layer);
+    if (c.a >= 0.02) {
+        rgb = c.rgb;
+        return true;
+    }
+    return false;
+}
+
+vec3 Pad(ivec2 console, ivec2 sub, int layer) {
+    vec3 rgb = vec3(0.0);
+    if (pc.look.w > 1.0) {
+        const ivec2 dirs[8] = ivec2[8](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1),
+                                       ivec2(-1, -1), ivec2(1, -1), ivec2(-1, 1), ivec2(1, 1));
+        for (int d = 1; d <= int(pc.look.w); d++) {
+            for (int k = 0; k < 8; k++) {
+                if (Beside(console, dirs[k] * d, layer, rgb)) {
+                    return rgb;
+                }
+            }
+        }
+        return rgb;
+    }
+    ivec2 to = sub - 1; // which third of the pixel: the neighbours on that side
+    if (to == ivec2(0)) {
+        if (Beside(console, ivec2(-1, 0), layer, rgb) || Beside(console, ivec2(1, 0), layer, rgb) ||
+            Beside(console, ivec2(0, -1), layer, rgb) || Beside(console, ivec2(0, 1), layer, rgb)) {
+            return rgb;
+        }
+        return rgb;
+    }
+    if ((to.x != 0 && Beside(console, ivec2(to.x, 0), layer, rgb)) ||
+        (to.y != 0 && Beside(console, ivec2(0, to.y), layer, rgb)) ||
+        (to.x != 0 && to.y != 0 && Beside(console, to, layer, rgb))) {
+        return rgb;
+    }
+    return rgb;
+}
+
+void main() {
+    int layer = int(gl_WorkGroupID.z);
+    if ((pc.size.z & (1u << layer)) != 0u) {
+        return; // the HUD: never sampled
+    }
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    int scale = int(pc.look.z);
+    if (any(greaterThanEqual(p, ivec2(pc.size.xy) * scale))) {
+        return;
+    }
+    ivec2 console = p / scale;
+    ivec2 sub = p - console * scale;
+    vec4 c = At(console, (vec2(sub) + 0.5) / float(scale), layer);
+    vec3 rgb = c.a >= 0.02 ? c.rgb : Pad(console, sub, layer);
+    if (pc.look.x > 0.0) {
+        float lum = dot(rgb, vec3(0.299, 0.587, 0.114));
+        float row = mix(pc.base[sub.y].w, pc.amp[sub.y].w, lum);
+        vec3 styled = rgb * (pc.base[sub.x].rgb + pc.amp[sub.x].rgb * row);
+        if (pc.look.y > 0.0) { // Azahar's glass-tube vignette per plane
+            vec2 d = (vec2(p) + 0.5) / vec2(ivec2(pc.size.xy) * scale) * 2.0 - 1.0;
+            styled *= clamp(1.0 - dot(d, d) * 0.14, 0.72, 1.0);
+        }
+        rgb = clamp(mix(rgb, styled, pc.look.x), 0.0, 1.0);
+    }
+    imageStore(dst, ivec3(p, layer), vec4(ToSrgb(rgb), 1.0));
+}

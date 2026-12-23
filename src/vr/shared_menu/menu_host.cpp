@@ -256,8 +256,11 @@ void Fill(Menu::MenuModel& m, Id id, double stored, const HostState& host) {
     case Id::InvertDepth:
         m.invert_depth = v != 0;
         break;
-    case Id::DepthEdges:
-        m.depth_edges = v;
+    case Id::DioramaShader:
+        m.diorama_shader = v != 0;
+        break;
+    case Id::DepthEdges: // the choice's place in the row's (Overscan isn't one)
+        m.depth_edges = std::max(0, UI::FindOption(UI::GetSettingRow(SettingId::EdgeFill).options, v));
         break;
     case Id::ImmersiveMode:
         m.immersive_mode = std::clamp(v, 0, 1);
@@ -343,11 +346,11 @@ bool ToStored(Id id, int value, const HostState& host, const UI::SettingRow& row
         *out = stops[static_cast<std::size_t>(std::clamp(value, 0, static_cast<int>(stops.size()) - 1))];
         return true;
     }
-    case Id::DepthEdges: // Overscan: PSXR has only the game's picture, nothing beyond its edge
-        if (value == 2) {
+    case Id::DepthEdges: // the choice's place in the row's
+        if (value < 0 || value >= static_cast<int>(row.options.size())) {
             return false;
         }
-        *out = value;
+        *out = row.options[static_cast<std::size_t>(value)].value;
         return true;
     default:
         break;

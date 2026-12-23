@@ -9,6 +9,7 @@
 
 #include "common/layer_depth.h"
 #include "vr/log.h"
+#include "vr/post/shader_files.h"
 #include "vr/settings_keys.h"
 
 namespace PSXR::VR::Diorama {
@@ -39,7 +40,31 @@ Common::Diorama::Config ReadConfig(const SettingsStore& s, const std::string& ga
                        ? AutoDepthMode::Dynamic
                        : AutoDepthMode::Off;
     c.invert_depth = BoolFor(s, game, Keys::kInvertDepth, Keys::kInvertDepthDefault);
+    // Azahar's rule (citra_qt.cpp): the Shader inside the layers while Shader in the Diorama is on,
+    // at Shader Strength. 3D Style Stereo Screen is the screen itself, which the Shader always is on.
+    // Azahar leaves Custom out; layer_shader.cpp draws it.
+    const bool in_layers = c.style != StereoStyle::Diorama3D ||
+                           BoolFor(s, game, Keys::kDioramaShader, Keys::kDioramaShaderDefault);
+    const long shader = std::lround(DoubleFor(s, game, Keys::kShader, Keys::kShaderDefault));
+    c.shader_id = in_layers && shader > 0 && shader <= 8 ? static_cast<uint32_t>(shader) : 0u;
+    c.shader_strength = std::clamp(
+        static_cast<float>(DoubleFor(s, game, Keys::kShaderStrength, Keys::kShaderStrengthDefault) / 100.0),
+        0.0f, 1.0f);
     return c;
+}
+
+LayerShaderParams ReadLayerShader(const SettingsStore& s, const std::string& game) {
+    const Common::Diorama::Config c = ReadConfig(s, game);
+    LayerShaderParams p;
+    if (!LayersShown(c)) {
+        return p;
+    }
+    p.shader = c.shader_id;
+    p.strength = c.shader_strength;
+    if (p.shader == static_cast<uint32_t>(Post::PostShaderId::Custom)) {
+        p.custom = Post::ResolveCustomShader(StringFor(s, game, Keys::kCustomShader, ""));
+    }
+    return p;
 }
 
 StereoScreenRows ReadStereoScreen(const SettingsStore& s, const std::string& game) {
@@ -49,7 +74,7 @@ StereoScreenRows ReadStereoScreen(const SettingsStore& s, const std::string& gam
     r.edge_fill = static_cast<uint32_t>(std::clamp<long>(
         std::lround(DoubleFor(s, game, Keys::kEdgeFill, Keys::kEdgeFillDefault)), 0, 3));
     if (r.edge_fill == 2) {
-        r.edge_fill = Keys::kEdgeFillBlack; // Overscan: nothing beyond the picture here
+        r.edge_fill = Keys::kEdgeFillBlack; // Overscan, which isn't offered (settings_keys.h)
     }
     return r;
 }

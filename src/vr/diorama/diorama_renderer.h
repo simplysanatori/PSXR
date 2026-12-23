@@ -154,8 +154,9 @@ public:
     void Destroy();
     bool Ready() const;
 
-    /// The slot's layers (a 2D array view, sRGB), sampled nearest.
-    void BindLayers(uint32_t slot, VkImageView view);
+    /// The slot's layers (a 2D array view, sRGB), sampled nearest; `styled`:
+    /// layer_shader.h's pictures of them (the same, sampled linear), null: none (the shader_id is 0 then).
+    void BindLayers(uint32_t slot, VkImageView view, VkImageView styled = VK_NULL_HANDLE);
 
     /// Records back-to-front 3D diorama draw calls inside the active projection render pass.
     /// `slot`: the layers BindLayers gave; `tex_scale`: image pixels per console pixel (Azahar's

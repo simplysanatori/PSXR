@@ -14,6 +14,7 @@
 #include "vr/post/post_process.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -68,7 +69,7 @@ struct PostProcess::CustomPass {
     VkShaderModule frag = VK_NULL_HANDLE;
     VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
     VkDescriptorPool pool = VK_NULL_HANDLE;
-    VkDescriptorSet sets[2] = {}; ///< per eye
+    VkDescriptorSet sets[kMaxPictures] = {}; ///< per eye, or per slot's layer (DrawLayer)
     VkPipelineLayout pipe_layout = VK_NULL_HANDLE;
     VkPipeline pipeline = VK_NULL_HANDLE;
     VkBuffer ubo_buf = VK_NULL_HANDLE;
@@ -136,6 +137,14 @@ bool ReadInPlace(VkImageLayout layout) {
     return layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL || layout == VK_IMAGE_LAYOUT_GENERAL;
 }
 
+/// A chain's curvature, by the names the RetroArch CRT shaders give it (CURVATURE, CURVATURE_X,
+/// warpX, ...).
+bool IsCurvatureParam(std::string name) {
+    std::transform(name.begin(), name.end(), name.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return name.find("curvature") != std::string::npos || name.rfind("warp", 0) == 0;
+}
+
 std::size_t Idx(PostShaderId id) {
     return static_cast<std::size_t>(id);
 }
@@ -150,7 +159,8 @@ PostProcess::~PostProcess() {
 
 bool PostProcess::Init(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, VkPhysicalDevice gpu_,
                        VkDevice device_, uint32_t queue_family_, VkQueue queue_,
-                       QueueLock* queue_lock_) {
+                       QueueLock* queue_lock_, bool layers) {
+    for_layers = layers;
     device = device_;
     gpu = gpu_;
     queue = queue_;
@@ -295,7 +305,7 @@ bool PostProcess::Init(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, VkPh
             timestamps = VK_NULL_HANDLE;
         }
     }
-    spv_thread = std::thread([this] {
+    if (!for_layers) spv_thread = std::thread([this] {
         const auto start = std::chrono::steady_clock::now();
         spv_vert = CompileGLSL(BuiltinVertSource(), ShaderStage::Vertex);
         using enum PostShaderId;
@@ -644,6 +654,9 @@ bool PostProcess::LoadCustomChain(const std::filesystem::path& path) {
         custom_failed = false;
         if (custom_chain) {
             Idle();
+            if (for_layers) { // the slots' submits aren't this class's
+                queue_lock->With([&] { return vk->vkQueueWaitIdle(queue); });
+            }
             FreeChain(std::exchange(custom_chain, nullptr));
         }
         if (path.empty()) {
@@ -693,7 +706,9 @@ bool PostProcess::LoadCustomChain(const std::filesystem::path& path) {
         CustomPass& pass = chain->passes.back();
         pass.filter_linear = compiled_pass.filter_linear;
         for (const auto& [k, v] : compiled_pass.meta.params) {
-            pass.param_map[k] = v;
+            // In the Diorama the layers are flat pictures at their own places: a chain that bends its
+            // picture would move the colours away from the layer's own edges.
+            pass.param_map[k] = for_layers && IsCurvatureParam(k) ? 0.0f : v;
         }
         pass.meta = std::move(compiled_pass.meta);
         pass.vert = Module(compiled_pass.vert);
@@ -724,16 +739,19 @@ bool PostProcess::LoadCustomChain(const std::filesystem::path& path) {
             custom_failed = true;
             return false;
         }
-        const VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4},
-                                               {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 2}};
+        const uint32_t pictures = for_layers ? kMaxPictures : 2;
+        const VkDescriptorPoolSize sizes[2] = {
+            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * pictures},
+            {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, pictures}};
         VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        dpci.maxSets = 2;
+        dpci.maxSets = pictures;
         dpci.poolSizeCount = 2;
         dpci.pPoolSizes = sizes;
-        const VkDescriptorSetLayout set_layouts[2] = {pass.set_layout, pass.set_layout};
+        std::array<VkDescriptorSetLayout, kMaxPictures> set_layouts;
+        set_layouts.fill(pass.set_layout);
         VkDescriptorSetAllocateInfo dsai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        dsai.descriptorSetCount = 2;
-        dsai.pSetLayouts = set_layouts;
+        dsai.descriptorSetCount = pictures;
+        dsai.pSetLayouts = set_layouts.data();
         if (vk->vkCreateDescriptorPool(device, &dpci, nullptr, &pass.pool) != VK_SUCCESS ||
             (dsai.descriptorPool = pass.pool,
              vk->vkAllocateDescriptorSets(device, &dsai, pass.sets) != VK_SUCCESS)) {
@@ -762,7 +780,7 @@ bool PostProcess::LoadCustomChain(const std::filesystem::path& path) {
             pass.ubo_size = 512;
             pass.ubo_stride = ((pass.ubo_size + ubo_align - 1) / ubo_align) * ubo_align;
             void* mapped = nullptr;
-            if (!MakeBuffer(VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, pass.ubo_stride * 2, &pass.ubo_buf,
+            if (!MakeBuffer(VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, pass.ubo_stride * pictures, &pass.ubo_buf,
                             &pass.ubo_mem, &mapped)) {
                 custom_failed = true;
                 return false;
@@ -886,16 +904,143 @@ bool PostProcess::EnsureTargets(uint32_t width, uint32_t height, uint32_t src_w,
     return ok;
 }
 
-void PostProcess::BeginPass(VkFramebuffer fb, uint32_t w, uint32_t h) {
+void PostProcess::BeginPass(VkCommandBuffer into, VkFramebuffer fb, uint32_t w, uint32_t h) {
     VkRenderPassBeginInfo rpbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rpbi.renderPass = render_pass;
     rpbi.framebuffer = fb;
     rpbi.renderArea = {{0, 0}, {w, h}};
-    vk->vkCmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
+    vk->vkCmdBeginRenderPass(into, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     const VkViewport vp{0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h), 0.0f, 1.0f};
     const VkRect2D area{{0, 0}, {w, h}};
-    vk->vkCmdSetViewport(cmd, 0, 1, &vp);
-    vk->vkCmdSetScissor(cmd, 0, 1, &area);
+    vk->vkCmdSetViewport(into, 0, 1, &vp);
+    vk->vkCmdSetScissor(into, 0, 1, &area);
+}
+
+void PostProcess::DrawChain(VkCommandBuffer into, uint32_t set, VkImageView original,
+                            uint32_t src_w, uint32_t src_h, VkFramebuffer out, uint32_t dst_w,
+                            uint32_t dst_h) {
+    const auto write_sampler = [&](VkDescriptorSet ds, uint32_t binding, VkImageView view,
+                                   VkSampler sampler, VkImageLayout lay) {
+        VkDescriptorImageInfo dii{sampler, view, lay};
+        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        w.dstSet = ds;
+        w.dstBinding = binding;
+        w.descriptorCount = 1;
+        w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        w.pImageInfo = &dii;
+        vk->vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
+    };
+    // Azahar's DrawCustom: each pass into the next ping-pong target, the last into the eye's.
+    const std::size_t n = custom_chain->passes.size();
+    const std::array<float, 4> orig_sz{static_cast<float>(src_w), static_cast<float>(src_h),
+                                       1.0f / std::max(1.0f, static_cast<float>(src_w)),
+                                       1.0f / std::max(1.0f, static_cast<float>(src_h))};
+    const std::array<float, 4> out_sz{static_cast<float>(dst_w), static_cast<float>(dst_h),
+                                      1.0f / std::max(1.0f, static_cast<float>(dst_w)),
+                                      1.0f / std::max(1.0f, static_cast<float>(dst_h))};
+    VkImageView cur_src = original;
+    uint32_t cur_w = src_w;
+    uint32_t cur_h = src_h;
+    std::vector<uint8_t> pack_scratch;
+    pack_scratch.reserve(512);
+    for (std::size_t i = 0; i < n; ++i) {
+        CustomPass& pass = custom_chain->passes[i];
+        const bool last = (i + 1 == n);
+        const VkFramebuffer dst = last ? out : ping[i & 1]->framebuffer;
+        const std::array<float, 4> s_sz{static_cast<float>(cur_w), static_cast<float>(cur_h),
+                                        1.0f / std::max(1.0f, static_cast<float>(cur_w)),
+                                        1.0f / std::max(1.0f, static_cast<float>(cur_h))};
+        const VkDescriptorSet ds = pass.sets[set];
+        if (pass.meta.has_ubo && pass.ubo_mapped) {
+            PackSlangMembers(pass.meta.ubo_members, pass.param_map, s_sz, orig_sz, out_sz,
+                             frame_count, pack_scratch);
+            const std::size_t slot_off = static_cast<std::size_t>(set) * pass.ubo_stride;
+            uint8_t* dst_ptr = pass.ubo_mapped + slot_off;
+            std::memset(dst_ptr, 0, pass.ubo_size);
+            std::memcpy(dst_ptr, pack_scratch.data(),
+                        std::min(pack_scratch.size(), pass.ubo_size));
+            VkDescriptorBufferInfo dbi{pass.ubo_buf, slot_off, pass.ubo_size};
+            VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            w.dstSet = ds;
+            w.dstBinding = pass.meta.ubo_binding;
+            w.descriptorCount = 1;
+            w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            w.pBufferInfo = &dbi;
+            vk->vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
+        }
+        std::array<uint8_t, 128> pc_fixed{};
+        if (pass.meta.has_push) {
+            PackSlangMembers(pass.meta.push_members, pass.param_map, s_sz, orig_sz, out_sz,
+                             frame_count, pack_scratch);
+            std::memcpy(pc_fixed.data(), pack_scratch.data(),
+                        std::min(pack_scratch.size(), pc_fixed.size()));
+        }
+        const VkSampler samp = pass.filter_linear ? linear_sampler : nearest_sampler;
+        write_sampler(ds, pass.meta.source_binding, cur_src, samp,
+                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (pass.meta.original_binding != pass.meta.source_binding) {
+            write_sampler(ds, pass.meta.original_binding, original, samp,
+                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        }
+        BeginPass(into, dst, dst_w, dst_h);
+        vk->vkCmdBindPipeline(into, VK_PIPELINE_BIND_POINT_GRAPHICS, pass.pipeline);
+        vk->vkCmdBindDescriptorSets(into, VK_PIPELINE_BIND_POINT_GRAPHICS, pass.pipe_layout, 0,
+                                    1, &ds, 0, nullptr);
+        if (pass.meta.has_push) {
+            vk->vkCmdPushConstants(into, pass.pipe_layout,
+                                   VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                                   0, static_cast<uint32_t>(pc_fixed.size()), pc_fixed.data());
+        }
+        const VkDeviceSize off = 0;
+        vk->vkCmdBindVertexBuffers(into, 0, 1, &custom_chain->quad_vb, &off);
+        vk->vkCmdDraw(into, 6, 1, 0, 0);
+        vk->vkCmdEndRenderPass(into);
+        if (!last) {
+            cur_src = ping[i & 1]->view;
+            cur_w = dst_w;
+            cur_h = dst_h;
+        }
+    }
+}
+
+// ---- PSXR diorama: Shader Custom on the layers ----
+
+VkFramebuffer PostProcess::MakeLayerFramebuffer(VkImageView view, uint32_t width, uint32_t height) {
+    VkFramebufferCreateInfo fbci{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    fbci.renderPass = render_pass;
+    fbci.attachmentCount = 1;
+    fbci.pAttachments = &view;
+    fbci.width = width;
+    fbci.height = height;
+    fbci.layers = 1;
+    VkFramebuffer fb = VK_NULL_HANDLE;
+    return vk->vkCreateFramebuffer(device, &fbci, nullptr, &fb) == VK_SUCCESS ? fb : VK_NULL_HANDLE;
+}
+
+bool PostProcess::LayerChainReady(const std::filesystem::path& custom, uint32_t width,
+                                  uint32_t height) {
+    if (!vk || !LoadCustomChain(custom)) {
+        return false;
+    }
+    if (ping[0]->width != width || ping[0]->height != height) {
+        // The slots' submits may still draw to the old ones.
+        queue_lock->With([&] { return vk->vkQueueWaitIdle(queue); });
+        for (auto& p : ping) {
+            if (!MakeImage(*p, width, height)) {
+                VR_LOG_ERROR("post: no %ux%u targets for the layers", width, height);
+                return false;
+            }
+        }
+    }
+    frame_count++;
+    return true;
+}
+
+void PostProcess::DrawLayer(VkCommandBuffer into, uint32_t picture, VkImageView source,
+                            uint32_t src_w, uint32_t src_h, VkFramebuffer out) {
+    if (custom_chain && picture < kMaxPictures) {
+        DrawChain(into, picture, source, src_w, src_h, out, ping[0]->width, ping[0]->height);
+    }
 }
 
 bool PostProcess::Apply(const CoreFrame& in, const PostParams& params, CoreFrame* out) {
@@ -1021,7 +1166,7 @@ bool PostProcess::Apply(const CoreFrame& in, const PostParams& params, CoreFrame
             write_sampler(sets[e], 0, views[e],
                           BuiltinFilterLinear(params.shader) ? linear_sampler : nearest_sampler,
                           read_layout[e]);
-            BeginPass(eyes[e]->framebuffer, dst_w, dst_h);
+            BeginPass(cmd, eyes[e]->framebuffer, dst_w, dst_h);
             vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, builtin);
             vk->vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
                                         &sets[e], 0, nullptr);
@@ -1043,7 +1188,7 @@ bool PostProcess::Apply(const CoreFrame& in, const PostParams& params, CoreFrame
         push.dst_h = static_cast<float>(src_h);
         push.strength = 1.0f;
         write_sampler(sets[2 + e], 0, views[e], nearest_sampler, read_layout[e]);
-        BeginPass(copies[e]->framebuffer, src_w, src_h);
+        BeginPass(cmd, copies[e]->framebuffer, src_w, src_h);
         vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, copy);
         vk->vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
                                     &sets[2 + e], 0, nullptr);
@@ -1051,77 +1196,8 @@ bool PostProcess::Apply(const CoreFrame& in, const PostParams& params, CoreFrame
         vk->vkCmdDraw(cmd, 3, 1, 0, 0);
         vk->vkCmdEndRenderPass(cmd);
 
-        // Azahar's DrawCustom: each pass into the next ping-pong target, the last into the eye's.
-        const std::size_t n = custom_chain->passes.size();
-        const std::array<float, 4> orig_sz{static_cast<float>(src_w), static_cast<float>(src_h),
-                                           1.0f / std::max(1.0f, static_cast<float>(src_w)),
-                                           1.0f / std::max(1.0f, static_cast<float>(src_h))};
-        const std::array<float, 4> out_sz{static_cast<float>(dst_w), static_cast<float>(dst_h),
-                                          1.0f / std::max(1.0f, static_cast<float>(dst_w)),
-                                          1.0f / std::max(1.0f, static_cast<float>(dst_h))};
-        VkImageView cur_src = copies[e]->view;
-        uint32_t cur_w = src_w;
-        uint32_t cur_h = src_h;
-        std::vector<uint8_t> pack_scratch;
-        pack_scratch.reserve(512);
-        for (std::size_t i = 0; i < n; ++i) {
-            CustomPass& pass = custom_chain->passes[i];
-            const bool last = (i + 1 == n);
-            Image& dst = last ? *eyes[e] : *ping[i & 1];
-            const std::array<float, 4> s_sz{static_cast<float>(cur_w), static_cast<float>(cur_h),
-                                            1.0f / std::max(1.0f, static_cast<float>(cur_w)),
-                                            1.0f / std::max(1.0f, static_cast<float>(cur_h))};
-            const VkDescriptorSet ds = pass.sets[e];
-            if (pass.meta.has_ubo && pass.ubo_mapped) {
-                PackSlangMembers(pass.meta.ubo_members, pass.param_map, s_sz, orig_sz, out_sz,
-                                 frame_count, pack_scratch);
-                const std::size_t slot_off = static_cast<std::size_t>(e) * pass.ubo_stride;
-                uint8_t* dst_ptr = pass.ubo_mapped + slot_off;
-                std::memset(dst_ptr, 0, pass.ubo_size);
-                std::memcpy(dst_ptr, pack_scratch.data(),
-                            std::min(pack_scratch.size(), pass.ubo_size));
-                VkDescriptorBufferInfo dbi{pass.ubo_buf, slot_off, pass.ubo_size};
-                VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-                w.dstSet = ds;
-                w.dstBinding = pass.meta.ubo_binding;
-                w.descriptorCount = 1;
-                w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-                w.pBufferInfo = &dbi;
-                vk->vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
-            }
-            std::array<uint8_t, 128> pc_fixed{};
-            if (pass.meta.has_push) {
-                PackSlangMembers(pass.meta.push_members, pass.param_map, s_sz, orig_sz, out_sz,
-                                 frame_count, pack_scratch);
-                std::memcpy(pc_fixed.data(), pack_scratch.data(),
-                            std::min(pack_scratch.size(), pc_fixed.size()));
-            }
-            const VkSampler samp = pass.filter_linear ? linear_sampler : nearest_sampler;
-            write_sampler(ds, pass.meta.source_binding, cur_src, samp,
-                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            if (pass.meta.original_binding != pass.meta.source_binding) {
-                write_sampler(ds, pass.meta.original_binding, copies[e]->view, samp,
-                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            }
-            BeginPass(dst.framebuffer, dst_w, dst_h);
-            vk->vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pass.pipeline);
-            vk->vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pass.pipe_layout, 0,
-                                        1, &ds, 0, nullptr);
-            if (pass.meta.has_push) {
-                vk->vkCmdPushConstants(cmd, pass.pipe_layout,
-                                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                                       0, static_cast<uint32_t>(pc_fixed.size()), pc_fixed.data());
-            }
-            const VkDeviceSize off = 0;
-            vk->vkCmdBindVertexBuffers(cmd, 0, 1, &custom_chain->quad_vb, &off);
-            vk->vkCmdDraw(cmd, 6, 1, 0, 0);
-            vk->vkCmdEndRenderPass(cmd);
-            if (!last) {
-                cur_src = ping[i & 1]->view;
-                cur_w = dst_w;
-                cur_h = dst_h;
-            }
-        }
+        DrawChain(cmd, static_cast<uint32_t>(e), copies[e]->view, src_w, src_h,
+                  eyes[e]->framebuffer, dst_w, dst_h);
     }
 
     if (n_after) {

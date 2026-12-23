@@ -55,7 +55,7 @@ public:
     void Shutdown();
 
     // The core's thread.
-    bool SubmitLayers(const CoreLayers& layers);
+    bool SubmitLayers(const CoreLayers& layers, const std::string& game);
     void CoreStopped();
 
     // The XR thread.

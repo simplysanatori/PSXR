@@ -51,8 +51,9 @@ LayerIntake::~LayerIntake() {
     Shutdown();
 }
 
-bool LayerIntake::Init(const Vk& vk_, QueueLock* queue_lock_) {
+bool LayerIntake::Init(const Vk& vk_, QueueLock* queue_lock_, PFN_vkGetInstanceProcAddr gipa) {
     vk = &vk_;
+    shader.Init(vk_, queue_lock_, gipa);
     queue_lock = queue_lock_;
     const VkDevice d = vk->device;
 
@@ -156,6 +157,7 @@ void LayerIntake::Shutdown() {
         }
     }
     FreeCoreViews();
+    shader.Shutdown();
     for (Slot& s : slots) {
         FreeSlot(s);
         if (s.fence) {
@@ -352,7 +354,7 @@ void LayerIntake::ReadStats(uint32_t index) {
     }
 }
 
-bool LayerIntake::Submit(const CoreLayers& in) {
+bool LayerIntake::Submit(const CoreLayers& in, const LayerShaderParams& look) {
     if (!vk || !pipeline || !in.image || in.count == 0 || in.width == 0 || in.height == 0) {
         return false;
     }
@@ -525,6 +527,11 @@ bool LayerIntake::Submit(const CoreLayers& in) {
     if (queries) {
         vk->vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, queries, 2 * index + 1);
     }
+    uint32_t hud = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        hud |= in.layers[i].hud ? 1u << i : 0u;
+    }
+    shader.Record(cmd, index, {s.srgb_view, s.mask_w, s.mask_h, count, hud}, look);
     vk->vkEndCommandBuffer(cmd);
     vk->vkResetFences(d, 1, &s.fence);
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
@@ -641,7 +648,8 @@ bool LayerIntake::Acquire(View* out) {
     }
     out->slot = static_cast<uint32_t>(index);
     out->srgb_view = s.srgb_view;
-    out->generation = s.generation;
+    out->styled_view = shader.View(out->slot);
+    out->generation = s.generation + shader.Generation(out->slot); // both only go up
     out->stack = &s.stack;
     out->tex_scale = static_cast<float>(s.mask_step);
     out->aspect = s.aspect;

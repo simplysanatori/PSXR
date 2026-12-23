@@ -922,6 +922,37 @@ int main() {
         }
     }
 
+    // ---- Edge Fill has no Overscan: three choices, each writes its own value and comes back; and
+    // Shader in Diorama writes its key ----
+    {
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        SM::HostState host = HostFor(UI::Console::PS1, true);
+        std::vector<SM::Event> ev;
+        Menu::MenuModel m;
+        SM::BuildModel(store, host, 0, &m);
+        const std::vector<std::string> edges = Menu::HostEdgeFills(m.core);
+        CHECK((edges == std::vector<std::string>{"Stretch", "Crop", "Black"}));
+        CHECK(m.depth_edges == 2); // Black
+        const int stored[3] = {0, 1, 3};
+        const char* tips[3] = {"Repeats the edge.", "Trims both sides.", "Leaves it black."};
+        for (int i = 0; i < 3; i++) {
+            SM::SetSetting(store, host, 0, Id::DepthEdges, i, &ev);
+            CHECK(store.GetInt(Keys::kEdgeFill, -1) == stored[i]);
+            SM::BuildModel(store, host, 0, &m);
+            CHECK(m.depth_edges == i);
+            CHECK(Menu::HostExplainOption(Id::DepthEdges, i, m.core) == tips[i]);
+        }
+        CHECK(m.diorama_shader);
+        store.Set(Keys::kShader, int64_t{5}); // else locked or not shown
+        store.Set(Keys::kThreeDDepth, 100.0);
+        SM::SetSetting(store, host, 0, Id::DioramaShader, 0, &ev);
+        CHECK(!store.GetBool(Keys::kDioramaShader, true));
+        SM::BuildModel(store, host, 0, &m);
+        CHECK(!m.diorama_shader);
+        CHECK(Menu::HostDrawsCustomInLayers());
+    }
+
     // ---- The table: one entry per row, each with its reader and proof ----
     {
         std::set<Id> ids;

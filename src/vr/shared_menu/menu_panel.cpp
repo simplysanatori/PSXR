@@ -1071,6 +1071,7 @@ void Panel::LogPlaces() {
             const std::vector<std::string> own =
                 h.t.id == Id::ImmersiveMode        ? Menu::HostImmersiveChoices(model.core)
                 : h.t.id == Id::ScreenShape        ? Menu::HostScreenShapes(model.core)
+                : h.t.id == Id::DepthEdges         ? Menu::HostEdgeFills(model.core)
                 : h.t.id == Id::Shader             ? Menu::ShaderOptions(model.core)
                 : h.t.id == Id::InternalResolution ? Menu::ResolutionOptions(model.core)
                 : h.t.id == Id::RefreshRate        ? Menu::RefreshRateOptions(model.refresh_rates)

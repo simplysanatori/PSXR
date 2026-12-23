@@ -20,6 +20,7 @@
 
 #include "common/diorama_layers.h"
 #include "vr/diorama/core_layers_state.h"
+#include "vr/diorama/layer_shader.h"
 #include "vr/settings_store.h"
 
 namespace PSXR::VR::Diorama {
@@ -31,10 +32,12 @@ inline constexpr const char* kOff = "disabled";
 
 /// The settings as Azahar's Config (`game`: the per-game key; empty: the global values).
 Common::Diorama::Config ReadConfig(const SettingsStore& settings, const std::string& game);
+/// The same shader for layer_shader.h, with Custom's file.
+LayerShaderParams ReadLayerShader(const SettingsStore& settings, const std::string& game);
 /// 3D Style Stereo Screen's own rows (Azahar's Config has none: its cores do it).
 struct StereoScreenRows {
     uint32_t dominant_eye = 0; ///< Common::LayerDepth::DominantEye
-    uint32_t edge_fill = 3;    ///< Common::LayerDepth::EdgeMode (Overscan read as Black)
+    uint32_t edge_fill = 3;    ///< Common::LayerDepth::EdgeMode (a stored Overscan reads as Black)
 };
 StereoScreenRows ReadStereoScreen(const SettingsStore& settings, const std::string& game);
 

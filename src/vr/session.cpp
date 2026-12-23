@@ -1832,7 +1832,15 @@ void Runtime::CoreStopped() {
 
 bool Runtime::SubmitLayers(const CoreLayers& layers) {
     // PSXR diorama: the core's thread; the XR thread draws them (FrameLoop).
-    return diorama && WantsFrames() && diorama->SubmitLayers(layers);
+    if (!diorama || !WantsFrames()) {
+        return false;
+    }
+    std::string game;
+    {
+        std::scoped_lock lock{game_mutex};
+        game = game_key;
+    }
+    return diorama->SubmitLayers(layers, game);
 }
 
 void Runtime::CoreStarting() {

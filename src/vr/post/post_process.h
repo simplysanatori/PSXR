@@ -51,8 +51,11 @@ public:
     PostProcess(const PostProcess&) = delete;
     PostProcess& operator=(const PostProcess&) = delete;
 
+    /// `layers`: for DrawLayer only (Shader in the Diorama): no curated shaders are compiled, and
+    /// a custom chain's curvature is off.
     bool Init(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, VkPhysicalDevice gpu,
-              VkDevice device, uint32_t queue_family, VkQueue queue, QueueLock* queue_lock);
+              VkDevice device, uint32_t queue_family, VkQueue queue, QueueLock* queue_lock,
+              bool layers = false);
     void Shutdown();
 
     /// Runs the shader over each eye of `in` and submits. True: `out` is the frame to show (this
@@ -69,6 +72,17 @@ public:
 
     /// GPU time of the pass (both eyes), the average since the last call, in ms; -1 when none ran.
     double TakeGpuMs();
+
+    // PSXR diorama: Shader Custom on the Diorama's layers (vr/diorama/layer_shader.h, Init's `layers`).
+    static constexpr uint32_t kMaxPictures = 24; ///< its three slots of eight layers
+    /// A framebuffer for DrawLayer's `out` (an RGBA8 UNORM view); the caller destroys it.
+    VkFramebuffer MakeLayerFramebuffer(VkImageView view, uint32_t width, uint32_t height);
+    /// Whether the file's chain is compiled and made, for targets of this size.
+    bool LayerChainReady(const std::filesystem::path& custom, uint32_t width, uint32_t height);
+    /// Records the chain from `source` (2D, SHADER_READ_ONLY) into `out`, which it leaves readable.
+    /// `picture`: 0..kMaxPictures - 1, whose last use is done with. After LayerChainReady only.
+    void DrawLayer(VkCommandBuffer into, uint32_t picture, VkImageView source, uint32_t src_w,
+                   uint32_t src_h, VkFramebuffer out);
 
 private:
     struct Fns;
@@ -101,7 +115,11 @@ private:
     VkPipeline MakePipeline(VkShaderModule vert, VkShaderModule frag, VkPipelineLayout layout,
                             bool vertex_input);
     VkImageView SourceView(const ScreenImage& image);
-    void BeginPass(VkFramebuffer fb, uint32_t w, uint32_t h);
+    void BeginPass(VkCommandBuffer into, VkFramebuffer fb, uint32_t w, uint32_t h);
+    /// Azahar's DrawCustom: `original` through the chain into `out`; `set`: the picture's
+    /// descriptor sets and uniforms (0..kMaxPictures - 1, one use a submit).
+    void DrawChain(VkCommandBuffer into, uint32_t set, VkImageView original, uint32_t src_w,
+                   uint32_t src_h, VkFramebuffer out, uint32_t dst_w, uint32_t dst_h);
     void FreeFrameViews();
 
     Fns* vk = nullptr;
@@ -146,6 +164,7 @@ private:
 
     std::filesystem::path loaded_custom_path;
     bool custom_failed = false;
+    bool for_layers = false; ///< Init's `layers`
     std::future<CompiledChain> custom_pending;
     CustomChain* custom_chain = nullptr; ///< FreeChain
     std::vector<VkImageView> frame_views;
