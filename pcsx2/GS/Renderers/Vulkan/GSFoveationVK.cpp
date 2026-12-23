@@ -584,11 +584,11 @@ namespace GSFoveationVK
 		}
 		if (s_uploads <= 3 || (s_uploads % 600) == 0)
 		{
-			Console.WriteLn("VK: foveation: rate image %ux%u: level %u, rings %.2f/%.2f, rates %s/%s, centre %.2f,%.2f "
-							"(%s); %u uploads, %u passes",
+			// Never the centre: with eye tracking it is where the player looks.
+			Console.WriteLn("VK: foveation: rate image %ux%u: level %u, rings %.2f/%.2f, rates %s/%s (%s); %u uploads, "
+							"%u passes",
 				width, height, f.level, f.inner, f.middle, RateName(f.middle_rate), RateName(f.outer_rate),
-				0.5f * (f.u[0] + f.u[1]), 0.5f * (f.v[0] + f.v[1]), key ? (f.gaze ? "gaze" : "fixed") : "full rate",
-				s_uploads, s_passes);
+				key ? (f.gaze ? "gaze" : "fixed") : "full rate", s_uploads, s_passes);
 		}
 	}
 
