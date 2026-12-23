@@ -57,6 +57,7 @@ constant bool PS_COLCLIP_HW         [[function_constant(GSMTLConstantIndex_PS_CO
 constant bool PS_RTA_CORRECTION     [[function_constant(GSMTLConstantIndex_PS_RTA_CORRECTION)]];
 constant bool PS_RTA_SRC_CORRECTION [[function_constant(GSMTLConstantIndex_PS_RTA_SRC_CORRECTION)]];
 constant bool PS_REPLACEMENT_ALPHA_SNAP [[function_constant(GSMTLConstantIndex_PS_REPLACEMENT_ALPHA_SNAP)]];
+constant bool PS_REPLACEMENT_ALPHA_CAP [[function_constant(GSMTLConstantIndex_PS_REPLACEMENT_ALPHA_CAP)]];
 constant bool PS_COLCLIP            [[function_constant(GSMTLConstantIndex_PS_COLCLIP)]];
 constant uint PS_BLEND_MIX          [[function_constant(GSMTLConstantIndex_PS_BLEND_MIX)]];
 constant bool PS_ROUND_INV          [[function_constant(GSMTLConstantIndex_PS_ROUND_INV)]];
@@ -1297,6 +1298,8 @@ float2 packed_uv(float2 uv)
 		// A pack texture's opaque alpha, which ASTC moves off 0x80 (GSReplacementAlphaSnap.h).
 		if (PS_REPLACEMENT_ALPHA_SNAP && abs(t.a - 128.f) <= 8.f)
 			t.a = 128.f;
+		if (PS_REPLACEMENT_ALPHA_CAP)
+			t.a = min(t.a, 128.f); // the game's own texture has none past 0x80
 
 		return t;
 	}

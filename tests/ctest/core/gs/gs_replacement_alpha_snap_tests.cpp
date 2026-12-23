@@ -47,6 +47,15 @@ namespace
 		EXPECT_FALSE(GSReplacementAlphaSnap::Wanted(true, true, true, ATST_GREATER, 0));
 	}
 
+	// The cap: only where the game's own texture has no alpha past 0x80 (Dragon Quest VIII's glow).
+	TEST(GSReplacementAlphaSnapRule, CapOnlyWhereTheGameHasNoAlphaPastOpaque)
+	{
+		EXPECT_TRUE(GSReplacementAlphaSnap::CapWanted(0));
+		EXPECT_TRUE(GSReplacementAlphaSnap::CapWanted(0x80));
+		EXPECT_FALSE(GSReplacementAlphaSnap::CapWanted(0x81));
+		EXPECT_FALSE(GSReplacementAlphaSnap::CapWanted(0xFF));
+	}
+
 	constexpr u32 kDstFBP = 0x40;
 	// Well clear of the frame and the Z buffer, so the texture cache reads GS memory.
 	constexpr u32 kMemoryTBP = 0x3000;

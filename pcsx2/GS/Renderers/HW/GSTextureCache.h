@@ -499,6 +499,8 @@ public:
 		bool m_repeating = false;
 		bool m_valid_alpha_minmax = false;
 		std::pair<u8, u8> m_alpha_minmax = {0u, 255u};
+		/// A pack's texture here is read with no alpha past 0x80, as the game's own has none (GSReplacementAlphaSnap.h).
+		bool m_cap_pack_alpha = false;
 		std::vector<GSVector2i>* m_p2t = nullptr;
 		// Keep a trace of the target origin. There is no guarantee that pointer will
 		// still be valid on future. However it ought to be good when the source is created

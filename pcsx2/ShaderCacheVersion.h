@@ -46,4 +46,5 @@
 // 130: the Vulkan expanded-line vertex shader reads the first vertex's own slot instead of the slot
 // before it, so a cached 129 shader would still fault on the draw whose vertices start the ring.
 // 131: Vulkan shaders take texture sizes from push constants instead of textureSize().
-static constexpr u32 SHADER_CACHE_VERSION = 131;
+// 132: every backend's tfx shader gains PS_REPLACEMENT_ALPHA_CAP (pack texture alpha past 0x80).
+static constexpr u32 SHADER_CACHE_VERSION = 132;

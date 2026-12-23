@@ -8,6 +8,7 @@
 #include "GS/GSGL.h"
 #include "GS/GSPerfMon.h"
 #include "GS/GSUtil.h"
+#include "GS/Renderers/Common/GSReplacementAlphaSnap.h"
 #include "GS/GSBlockId.h"
 #include "GS/GSXXH.h"
 #include "GSTargetRebase.h"
@@ -7733,6 +7734,20 @@ GSTextureCache::Source* GSTextureCache::CreateSource(const GIFRegTEX0& TEX0, con
 			src->m_texture = src->m_from_hash_cache->texture;
 			src->m_alpha_minmax = src->m_from_hash_cache->alpha_minmax;
 			src->m_valid_alpha_minmax = src->m_from_hash_cache->valid_alpha_minmax;
+
+			// Asked now, whether a pack's texture is in yet or not: one may be swapped in while this source lives.
+			if (GSConfig.LoadTextureReplacements && !gpu_clut && (psm.pal > 0 || psm.fmt != 0))
+			{
+				int guest_min = 0, guest_max = std::max<int>(TEXA.TA0, (psm.fmt == 2) ? TEXA.TA1 : 0);
+				if (psm.pal > 0)
+					g_gs_renderer->m_mem.m_clut.GetAlphaMinMax32(guest_min, guest_max);
+				src->m_cap_pack_alpha = GSReplacementAlphaSnap::CapWanted(static_cast<u32>(guest_max));
+				if (src->m_cap_pack_alpha && src->m_valid_alpha_minmax && src->m_from_hash_cache->is_replacement)
+				{
+					src->m_alpha_minmax.first = std::min<u8>(src->m_alpha_minmax.first, 0x80);
+					src->m_alpha_minmax.second = std::min<u8>(src->m_alpha_minmax.second, 0x80);
+				}
+			}
 
 			if (gpu_clut)
 				AttachPaletteToSource(src, gpu_clut);
