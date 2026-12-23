@@ -20,6 +20,7 @@
 #include "video_core/vr_dynamic_resolution.h"
 #include "vr/dynamic_resolution_link.h"
 #include "vr/log.h"
+#include "vr/test_gpu.h"
 
 namespace {
 
@@ -221,6 +222,7 @@ void NoteGameFrame(bool new_picture) {
     g_emu_frames.fetch_add(1, std::memory_order_relaxed);
     if (new_picture) {
         g_pictures.fetch_add(1, std::memory_order_relaxed);
+        PSXR::VR::TestGpu::GamePicture();
     }
 }
 

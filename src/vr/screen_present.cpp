@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "vr/log.h"
+#include "vr/test_gpu.h"
 #include "vr/screen_spv.h"
 
 namespace PSXR::VR {
@@ -392,6 +393,7 @@ bool ScreenPresenter::Wait(uint64_t timeout_ns) {
         VR_LOG_ERROR("screen: the screen pass did not finish (%d)", static_cast<int>(r));
         return false;
     }
+    TestGpu::Wait(test_done_ns);
     in_flight = false;
     return true;
 }
@@ -545,6 +547,7 @@ bool ScreenPresenter::Draw(const CoreFrame& frame, VkImage target_image, const R
         return false;
     }
     in_flight = true;
+    test_done_ns = TestGpu::Queue(TestGpu::Work::Screen, uint64_t{target.width} * target.height * target.layers);
     return true;
 }
 

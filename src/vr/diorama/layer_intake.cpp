@@ -11,6 +11,7 @@
 
 #include "vr/diorama/diorama_spv.h"
 #include "vr/log.h"
+#include "vr/test_gpu.h"
 
 namespace PSXR::VR::Diorama {
 namespace {
@@ -354,6 +355,7 @@ bool LayerIntake::Submit(const CoreLayers& in) {
     const VkDevice d = vk->device;
     if (s.submitted) {
         vk->vkWaitForFences(d, 1, &s.fence, VK_TRUE, UINT64_MAX);
+        TestGpu::Wait(s.test_done_ns);
         s.submitted = false;
         ReadStats(index);
     }
@@ -491,6 +493,7 @@ bool LayerIntake::Submit(const CoreLayers& in) {
         VR_LOG_ERROR("diorama: layer pass submit failed: %d", static_cast<int>(r));
         return false;
     }
+    s.test_done_ns = TestGpu::Queue(TestGpu::Work::Layers, uint64_t{in.width} * in.height);
     s.submitted = true;
     s.stats_pending = queries != VK_NULL_HANDLE;
     const double cpu_ms =
@@ -578,6 +581,7 @@ bool LayerIntake::Acquire(View* out) {
     {
         std::scoped_lock lock{mutex};
         if (latest >= 0 && latest != drawn &&
+            TestGpu::Done(slots[static_cast<std::size_t>(latest)].test_done_ns) &&
             vk->vkGetFenceStatus(vk->device, slots[static_cast<std::size_t>(latest)].fence) ==
                 VK_SUCCESS) {
             drawn = latest;

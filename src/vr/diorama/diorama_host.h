@@ -68,6 +68,10 @@ public:
                                               const std::string& game, bool may_create);
     /// The session goes: its swapchain too.
     void DestroySwapchain();
+    /// The layers on view: LayerIntake's serial.
+    uint64_t ShownSerial() const {
+        return shown_serial;
+    }
     /// One line per second (Runtime::LogSummary).
     void LogSecond(double seconds);
 
@@ -107,6 +111,7 @@ private:
     VkFence fence = VK_NULL_HANDLE;
     VkQueryPool queries = VK_NULL_HANDLE;
     bool swapchain_failed = false;
+    uint64_t shown_serial = 0;
 
     XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     std::array<XrCompositionLayerProjectionView, 2> proj_views{};

@@ -25,6 +25,7 @@
 #include "vr/retired_swapchains.h"
 #include "vr/screen_geometry.h"
 #include "vr/settings_keys.h"
+#include "vr/test_gpu.h"
 #include "vr/xr_loader.h"
 #include "vr/xr_pacer.h"
 
@@ -1671,6 +1672,11 @@ void Runtime::FrameLoop() {
             pacing.NoteLatch(shown_serial, fs.predictedDisplayPeriod, shown);
             // Azahar's DropOldScreens: the one before goes once the new one was on view (on the
             // core's thread, SubmitFrame).
+            on_view.Note(diorama_layer  ? diorama->ShownSerial() | (uint64_t{1} << 63)
+                         : fg_shown     ? fg_chain.serial | (uint64_t{1} << 62)
+                         : shown        ? shown_serial
+                                        : 0,
+                         DynamicRes::GameFrames(), TestGpu::NowNs());
             if (old_chain.handle && shown && (c == &chain || fg_shown) && r == XR_SUCCESS) {
                 old_chain_done = true;
             }
@@ -1717,6 +1723,12 @@ void Runtime::LogSummary(double seconds) {
                 unfinished, w, h, stereo ? (layered ? "stereo, an eye a layer" : "stereo") : "mono",
                 queue_lock.TakeMaxWaitUs() / 1000.0);
     VR_LOG_INFO("xr: XR thread %.1fs: %s", seconds, frame_times.TakeLine().c_str());
+    {
+        const double longest = on_view.TakeMaxMs();
+        if (const uint32_t n = on_view.TakePictures(); n > 0 || longest > 0.0) {
+            VR_LOG_INFO("xr: %.1fs on view: %u pictures, one for %.0f ms at the longest", seconds, n, longest);
+        }
+    }
     if (const std::string line = pose_lead.TakeLine(p); !line.empty()) {
         VR_LOG_INFO("xr: %.1fs %s", seconds, line.c_str()); // imm-polish
     }

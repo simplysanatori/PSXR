@@ -89,6 +89,7 @@ private:
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
     bool in_flight = false;
+    int64_t test_done_ns = 0; ///< test_gpu.h
 
     std::map<VkFormat, VkRenderPass> render_passes;
     std::map<VkFormat, VkPipeline> pipelines;

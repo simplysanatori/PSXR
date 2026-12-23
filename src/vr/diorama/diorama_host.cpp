@@ -13,6 +13,7 @@
 #include "vr/diorama/diorama_settings.h"
 #include "vr/dynamic_res.h"
 #include "vr/log.h"
+#include "vr/test_gpu.h"
 #include "vr/xr_loader.h"
 
 namespace PSXR::VR::Diorama {
@@ -697,6 +698,7 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
     // Azahar's rule: an image goes to the runtime only once its GPU work finished.
     if (sr == VK_SUCCESS) {
         vk.vkWaitForFences(vk.device, 1, &fence, VK_TRUE, 2'000'000'000ull);
+        TestGpu::Wait(TestGpu::Queue(TestGpu::Work::Draw, uint64_t{eye_w} * 2 * eye_h));
     }
     XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
     queue_lock->With([&] { return xr.xrReleaseSwapchainImage(swapchain, &ri); });
@@ -720,6 +722,7 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
     layer.space = space;
     layer.viewCount = 2;
     layer.views = proj_views.data();
+    shown_serial = view.stack->serial;
     s_draws++;
     s_router_sum += router_ms;
     s_cpu_sum += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -

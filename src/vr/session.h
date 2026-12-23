@@ -30,6 +30,7 @@
 #include "vr/refresh_rate.h"
 #include "vr/settings_keys.h"
 #include "vr/frame_passes.h"
+#include "vr/on_view.h"
 #include "vr/pacing.h"
 #include "vr/pose_lead.h"
 #include "vr/post/post_process.h"
@@ -381,6 +382,7 @@ private:
     std::atomic<uint32_t> s_frames{0}, s_shown{0}, s_layers{0}, s_releases{0}, s_draws{0},
         s_timeouts{0}, s_dropped{0}, s_unfinished{0};
     std::atomic<int64_t> period_ns{0};
+    OnView on_view; ///< the XR thread's
     std::atomic<double> core_fps{0.0};
 };
 

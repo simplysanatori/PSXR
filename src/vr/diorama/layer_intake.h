@@ -104,6 +104,7 @@ private:
         VkFence fence = VK_NULL_HANDLE;
         bool submitted = false; ///< the fence will signal
         bool stats_pending = false;
+        int64_t test_done_ns = 0; ///< test_gpu.h
         uint64_t generation = 0;
         // What it holds.
         uint64_t serial = 0;
