@@ -1,0 +1,146 @@
+--- a/frame_xr/menu/swkbd_model.cpp
++++ b/frame_xr/menu/swkbd_model.cpp
+@@ -225,6 +225,9 @@
+         page = Page::Digits;
+         shift = Shift::Off;
+     }
++    if (spec.no_capital) {
++        shift = Shift::Off;
++    }
+     if (!spec.initial.empty()) { // AzaharFrame crashreport
+         text = FromUtf8(spec.initial);
+         while (spec.max_length > 0 && Utf16Length(text) > spec.max_length) {
+--- a/frame_xr/menu/swkbd_model.h
++++ b/frame_xr/menu/swkbd_model.h
+@@ -40,6 +40,8 @@
+     int max_length = 0; ///< UTF-16 units, as the 3DS counts
+     bool multiline = false;
+     bool numpad = false; ///< digits only (KeyboardType::NumPad)
++    bool secret = false; ///< a password or key: the field shows a dot for each character
++    bool no_capital = false; ///< starts without Shift: an address, a key
+     std::vector<Button> buttons;
+     /// While typing: "" if the text may be typed, else why not (a key that breaks the game's
+     /// filters is refused). Empty function: anything.
+--- a/frame_xr/menu/swkbd_view.cpp
++++ b/frame_xr/menu/swkbd_view.cpp
+@@ -86,7 +86,7 @@
+                  error ? Tok::kError : Tok::kPrimary, kit.Fit(Type::Tooltip, spec.hint, inner_w));
+     }
+ 
+-    const std::u32string& text = m.Text();
++    const std::u32string text = spec.secret ? std::u32string(m.Text().size(), U'\u2022') : m.Text();
+     const std::vector<Line> lines = Lines(kit, text, inner_w, spec.multiline);
+     int caret_line = 0;
+     for (int i = 0; i < static_cast<int>(lines.size()); i++) {
+--- a/frame_xr/menu/tab_menu.cpp
++++ b/frame_xr/menu/tab_menu.cpp
+@@ -64,11 +64,12 @@
+     {"Homebrew", Sym::kDeployedCode}, // AzaharFrame ui3
+     {"Settings", Sym::kSettings},
+     {"Games", 0}, // AzaharVR: DrawGamesIcon
++    {"", 0},      // the host's own (HostPage)
+ }};
+ /// AzaharVR: the rail's order, Games after Main.
+ constexpr std::array<Tab, static_cast<int>(Tab::Count)> kRailOrder{
+-    Tab::Main, Tab::Games,    Tab::Position, Tab::Controls,
+-    Tab::Mods, Tab::Homebrew, Tab::Stats,    Tab::Settings};
++    Tab::Main,     Tab::Games, Tab::Position, Tab::Controls, Tab::Mods,
++    Tab::Homebrew, Tab::Host,  Tab::Stats,    Tab::Settings};
+ constexpr float kRailItemSmallH = 64.0f; ///< AzaharVR: with more tabs than fit at kRailItemH
+ 
+ } // namespace
+@@ -3777,6 +3778,15 @@
+     case Tab::Games: // AzaharVR
+         DrawGames(kit, model, view, pane);
+         break;
++    case Tab::Host:
++        if (model.host_page) {
++            const HostPage& page = *model.host_page;
++            page.Draw(kit, view, pane, [&](const Rect& r, int item) {
++                AddHit(r, {Id::HostItem, item}, pane);
++                anchors.push_back({Id::HostItem, r.x0, r.y0, Lock::None, item, r.Cx(), page.Tip(item)});
++            });
++        }
++        break;
+     default:
+         DrawRows(kit, model, view, pane);
+         break;
+@@ -3793,6 +3803,9 @@
+ }
+ 
+ bool TabShown(Tab tab, const MenuModel& model) {
++    if (tab == Tab::Host && !model.host_page) {
++        return false;
++    }
+     return tab == Tab::Games ? GamesTabApplies(model.games.list) : TabApplies(tab, model.core);
+ }
+ 
+@@ -3818,11 +3831,14 @@
+         const Target t{Id::TabButton, i};
+         const bool active = static_cast<int>(view.tab) == i;
+         // (a DS game with PokeDaisy's segment keeps the name Mods)
+-        const char* label = static_cast<Tab>(i) == Tab::Mods && !model.core.has_mods &&
+-                                    !model.mods.pokedaisy.shown
+-                                ? "Cheats"
+-                                : kTabs[static_cast<std::size_t>(i)].label;
+-        kit.RailItem(r, kTabs[static_cast<std::size_t>(i)].icon, label, active, StateOf(view, t));
++        const bool host = tab == Tab::Host && model.host_page;
++        const std::string label = host ? model.host_page->label
++                                  : static_cast<Tab>(i) == Tab::Mods && !model.core.has_mods &&
++                                          !model.mods.pokedaisy.shown
++                                      ? "Cheats"
++                                      : kTabs[static_cast<std::size_t>(i)].label;
++        kit.RailItem(r, host ? model.host_page->icon : kTabs[static_cast<std::size_t>(i)].icon, label,
++                     active, StateOf(view, t));
+         if (tab == Tab::Games) {
+             DrawGamesIcon(kit, r.Cx(), r.Cy() - 11.8f, active); // where RailItem has its symbol
+         }
+--- a/frame_xr/menu/tab_menu.h
++++ b/frame_xr/menu/tab_menu.h
+@@ -42,7 +42,7 @@
+ 
+ // AzaharFrame cheatstab: Mods; ui3: Homebrew (was a segment of Mods)
+ // AzaharVR: Games last here (saved nowhere, but others count on the numbers); second on the rail
+-enum class Tab : int { Main, Position, Stats, Controls, Mods, Homebrew, Settings, Games, Count };
++enum class Tab : int { Main, Position, Stats, Controls, Mods, Homebrew, Settings, Games, Host, Count };
+ 
+ /// Everything on the menu a beam can point at.
+ enum class Id : int {
+@@ -476,6 +476,7 @@
+     /// A button of the host's own, first in the Console section (HostRules::console_button names
+     /// it; there is none without it)
+     HostConsoleButton,
++    HostItem, ///< an item of the host's own tab (HostPage), index its number
+     Count
+ };
+ constexpr int kIdCount = static_cast<int>(Id::Count);
+@@ -604,6 +605,21 @@
+     bool operator==(const EditPad&) const = default;
+ };
+ 
++struct MenuView;
++
++/// A tab of the host's own (Tab::Host, while MenuModel::host_page is set): its name on the rail and
++/// what it draws in the pane. What it shows never changes: the host makes a new one, and the menu
++/// draws again.
++struct HostPage {
++    virtual ~HostPage() = default;
++    std::string label;
++    char32_t icon = 0; ///< md3_fonts.h Icon::
++    /// An item of the page as the beam finds it: Target{Id::HostItem, item}, its tooltip Tip(item).
++    using Hit = std::function<void(const Rect& r, int item)>;
++    virtual void Draw(Kit& kit, const MenuView& view, const Rect& pane, const Hit& hit) const = 0;
++    virtual std::string Tip(int item) const = 0; ///< "" none
++};
++
+ struct MenuModel {
+     std::string game_title;
+     bool quick_load_available = true;
+@@ -652,6 +668,7 @@
+     bool reticle_edge_cstick = false; ///< AzaharFrame kiu: C-Stick at Edge
+     EditDevices devices;    ///< AzaharFrame padsui: Edit Controls' devices
+     EditPad edit_pad;       ///< a host's own controller on Edit Controls (none: the 3DS)
++    std::shared_ptr<const HostPage> host_page; ///< the host's own tab (none: no such tab)
+     // Settings
+     int scope = 0; ///< 0 Global, 1 Per-Game (AzaharFrame autosave: the menu opens on Per-Game)
+     int background = 0; ///< vr_background's value (0 Black, 1 Passthrough, 2 Chroma Key)

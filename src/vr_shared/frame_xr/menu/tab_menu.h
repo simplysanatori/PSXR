@@ -42,7 +42,7 @@ constexpr float kAutosaveItemH = 56.0f;  ///< and a row of its list
 
 // AzaharFrame cheatstab: Mods; ui3: Homebrew (was a segment of Mods)
 // AzaharVR: Games last here (saved nowhere, but others count on the numbers); second on the rail
-enum class Tab : int { Main, Position, Stats, Controls, Mods, Homebrew, Settings, Games, Count };
+enum class Tab : int { Main, Position, Stats, Controls, Mods, Homebrew, Settings, Games, Host, Count };
 
 /// Everything on the menu a beam can point at.
 enum class Id : int {
@@ -476,6 +476,7 @@ enum class Id : int {
     /// A button of the host's own, first in the Console section (HostRules::console_button names
     /// it; there is none without it)
     HostConsoleButton,
+    HostItem, ///< an item of the host's own tab (HostPage), index its number
     Count
 };
 constexpr int kIdCount = static_cast<int>(Id::Count);
@@ -604,6 +605,21 @@ struct EditPad {
     bool operator==(const EditPad&) const = default;
 };
 
+struct MenuView;
+
+/// A tab of the host's own (Tab::Host, while MenuModel::host_page is set): its name on the rail and
+/// what it draws in the pane. What it shows never changes: the host makes a new one, and the menu
+/// draws again.
+struct HostPage {
+    virtual ~HostPage() = default;
+    std::string label;
+    char32_t icon = 0; ///< md3_fonts.h Icon::
+    /// An item of the page as the beam finds it: Target{Id::HostItem, item}, its tooltip Tip(item).
+    using Hit = std::function<void(const Rect& r, int item)>;
+    virtual void Draw(Kit& kit, const MenuView& view, const Rect& pane, const Hit& hit) const = 0;
+    virtual std::string Tip(int item) const = 0; ///< "" none
+};
+
 struct MenuModel {
     std::string game_title;
     bool quick_load_available = true;
@@ -652,6 +668,7 @@ struct MenuModel {
     bool reticle_edge_cstick = false; ///< AzaharFrame kiu: C-Stick at Edge
     EditDevices devices;    ///< AzaharFrame padsui: Edit Controls' devices
     EditPad edit_pad;       ///< a host's own controller on Edit Controls (none: the 3DS)
+    std::shared_ptr<const HostPage> host_page; ///< the host's own tab (none: no such tab)
     // Settings
     int scope = 0; ///< 0 Global, 1 Per-Game (AzaharFrame autosave: the menu opens on Per-Game)
     int background = 0; ///< vr_background's value (0 Black, 1 Passthrough, 2 Chroma Key)

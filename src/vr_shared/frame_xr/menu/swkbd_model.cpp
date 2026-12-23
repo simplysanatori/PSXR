@@ -225,6 +225,9 @@ Model::Model(Spec s) : spec(std::move(s)) {
         page = Page::Digits;
         shift = Shift::Off;
     }
+    if (spec.no_capital) {
+        shift = Shift::Off;
+    }
     if (!spec.initial.empty()) { // AzaharFrame crashreport
         text = FromUtf8(spec.initial);
         while (spec.max_length > 0 && Utf16Length(text) > spec.max_length) {

@@ -40,6 +40,8 @@ struct Spec {
     int max_length = 0; ///< UTF-16 units, as the 3DS counts
     bool multiline = false;
     bool numpad = false; ///< digits only (KeyboardType::NumPad)
+    bool secret = false; ///< a password or key: the field shows a dot for each character
+    bool no_capital = false; ///< starts without Shift: an address, a key
     std::vector<Button> buttons;
     /// While typing: "" if the text may be typed, else why not (a key that breaks the game's
     /// filters is refused). Empty function: anything.

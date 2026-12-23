@@ -64,11 +64,12 @@ constexpr std::array<TabInfo, static_cast<int>(Tab::Count)> kTabs{{
     {"Homebrew", Sym::kDeployedCode}, // AzaharFrame ui3
     {"Settings", Sym::kSettings},
     {"Games", 0}, // AzaharVR: DrawGamesIcon
+    {"", 0},      // the host's own (HostPage)
 }};
 /// AzaharVR: the rail's order, Games after Main.
 constexpr std::array<Tab, static_cast<int>(Tab::Count)> kRailOrder{
-    Tab::Main, Tab::Games,    Tab::Position, Tab::Controls,
-    Tab::Mods, Tab::Homebrew, Tab::Stats,    Tab::Settings};
+    Tab::Main,     Tab::Games, Tab::Position, Tab::Controls, Tab::Mods,
+    Tab::Homebrew, Tab::Host,  Tab::Stats,    Tab::Settings};
 constexpr float kRailItemSmallH = 64.0f; ///< AzaharVR: with more tabs than fit at kRailItemH
 
 } // namespace
@@ -3778,6 +3779,15 @@ void TabMenu::Draw(Kit& kit, const MenuModel& model, const MenuView& view) {
     case Tab::Games: // AzaharVR
         DrawGames(kit, model, view, pane);
         break;
+    case Tab::Host:
+        if (model.host_page) {
+            const HostPage& page = *model.host_page;
+            page.Draw(kit, view, pane, [&](const Rect& r, int item) {
+                AddHit(r, {Id::HostItem, item}, pane);
+                anchors.push_back({Id::HostItem, r.x0, r.y0, Lock::None, item, r.Cx(), page.Tip(item)});
+            });
+        }
+        break;
     default:
         DrawRows(kit, model, view, pane);
         break;
@@ -3794,6 +3804,9 @@ void TabMenu::Draw(Kit& kit, const MenuModel& model, const MenuView& view) {
 }
 
 bool TabShown(Tab tab, const MenuModel& model) {
+    if (tab == Tab::Host && !model.host_page) {
+        return false;
+    }
     return tab == Tab::Games ? GamesTabApplies(model.games.list) : TabApplies(tab, model.core);
 }
 
@@ -3819,11 +3832,14 @@ void TabMenu::DrawRail(Kit& kit, const MenuModel& model, const MenuView& view) {
         const Target t{Id::TabButton, i};
         const bool active = static_cast<int>(view.tab) == i;
         // (a DS game with PokeDaisy's segment keeps the name Mods)
-        const char* label = static_cast<Tab>(i) == Tab::Mods && !model.core.has_mods &&
-                                    !model.mods.pokedaisy.shown
-                                ? "Cheats"
-                                : kTabs[static_cast<std::size_t>(i)].label;
-        kit.RailItem(r, kTabs[static_cast<std::size_t>(i)].icon, label, active, StateOf(view, t));
+        const bool host = tab == Tab::Host && model.host_page;
+        const std::string label = host ? model.host_page->label
+                                  : static_cast<Tab>(i) == Tab::Mods && !model.core.has_mods &&
+                                          !model.mods.pokedaisy.shown
+                                      ? "Cheats"
+                                      : kTabs[static_cast<std::size_t>(i)].label;
+        kit.RailItem(r, host ? model.host_page->icon : kTabs[static_cast<std::size_t>(i)].icon, label,
+                     active, StateOf(view, t));
         if (tab == Tab::Games) {
             DrawGamesIcon(kit, r.Cx(), r.Cy() - 11.8f, active); // where RailItem has its symbol
         }

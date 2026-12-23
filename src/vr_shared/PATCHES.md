@@ -176,3 +176,13 @@ Without the call `kFastSteps` decides as before, so nothing changes for Azahar V
 the copy is taken from a commit that has it. What PSXR adds is in its own code: 3D Depth above 0
 turns 3D Conversion on again (src/vr/menu/menu_settings_3d.cpp `AfterThreeDWrite`), and a game shows
 its layers' rows or its 3D rows, whichever it has (`ThreeDShown`, `DioramaShown`).
+
+## 0110-host-page.patch (menu/tab_menu.h/.cpp, menu/swkbd_model.h/.cpp, menu/swkbd_view.cpp)
+
+A tab of the host's own: `Tab::Host`, on the rail between Homebrew and Stats while
+`MenuModel::host_page` is set. `HostPage` has its name and symbol, draws the pane and says where
+its items are (`Id::HostItem`, the index its own, each with its tooltip). PSXR's is Online
+(src/vr/shared_menu/menu_online.cpp), the tab Boto VR's menu has. `Swkbd::Spec::secret`: the game
+keyboard's field shows a dot for each character (SteamGridDB's key); `no_capital`: it starts without
+Shift (that key, a server's address). Without a host page and with
+both off nothing changes for Azahar VR.

@@ -86,7 +86,7 @@ void DrawField(Kit& kit, const Model& m) {
                  error ? Tok::kError : Tok::kPrimary, kit.Fit(Type::Tooltip, spec.hint, inner_w));
     }
 
-    const std::u32string& text = m.Text();
+    const std::u32string text = spec.secret ? std::u32string(m.Text().size(), U'\u2022') : m.Text();
     const std::vector<Line> lines = Lines(kit, text, inner_w, spec.multiline);
     int caret_line = 0;
     for (int i = 0; i < static_cast<int>(lines.size()); i++) {
