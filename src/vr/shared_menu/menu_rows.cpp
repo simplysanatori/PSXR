@@ -194,6 +194,8 @@ const std::vector<RowEntry> kRows = {
     {Id::DioramaShader, SettingId::DioramaShader, Kind::Switch,
      "diorama/layer_shader (VR/diorama_shader)", kGate},
     // Settings, Graphics: a 2D game's layers (the Diorama)
+    {Id::HostGameType, SettingId::GameType, Kind::Choice,
+     "stereo_screen.cpp GameType, diorama_settings.cpp StateNow (VR/game_type)", kGate},
     {Id::LayerDepth, SettingId::LayerSeparation, Kind::Slider, "diorama (VR/layer_separation)", kGate},
     {Id::StereoStyle, SettingId::StereoStyle, Kind::Choice, "diorama (VR/stereo_style)", kGate},
     {Id::DioramaVolume, SettingId::LayerThickness, Kind::Choice, "diorama (VR/layer_thickness)", kGate},
@@ -474,6 +476,8 @@ std::string HostExplain(Id id, const Menu::CoreCaps&) {
     switch (id) {
     case Id::HostConsoleButton: // draft
         return "Presses the controller's Analog button.";
+    case Id::HostGameType: // draft
+        return UI::GetSettingRow(SettingId::GameType).tooltip;
     case Id::ImmersiveMode:
         return UI::GetSettingRow(SettingId::ImmersiveMode).tooltip;
     case Id::ScreenCurve:

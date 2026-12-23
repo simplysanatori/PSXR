@@ -113,6 +113,11 @@ DioramaOptions::DioramaOptions(SettingsStore& settings_, std::string game_)
             subscriptions.push_back(settings.Subscribe(PerGameKey(key, game), changed));
         }
     }
+    if (!game.empty()) { // the menu's next look has the other rows already: no wait for a Poll
+        subscriptions.push_back(
+            settings.Subscribe(PerGameKey(Keys::kGameType, game),
+                               [this](const std::string&, const SettingValue&) { Decide(); }));
+    }
 }
 
 DioramaOptions::~DioramaOptions() {
@@ -128,7 +133,7 @@ void DioramaOptions::Attach(SetCoreOption set, GetCoreOptions get) {
         set_option = std::move(set);
         get_options = std::move(get);
         applied = -1;
-        state = CoreLayersState::None;
+        said = state = CoreLayersState::None;
     }
     if (!set_option) {
         CoreState().store(static_cast<int>(CoreLayersState::None));
@@ -143,17 +148,39 @@ void DioramaOptions::Poll() {
         if (!get_options) {
             return;
         }
-        CoreLayersState now = StateFromOptions(get_options());
-        // A 3D game's title screens and menus come before the core has seen its 3D: no layers there
-        // that would go when the game starts (stereo_screen.cpp keeps what it was the last time).
-        if (now == CoreLayersState::Is2D && !game.empty() &&
-            settings.GetBool(PerGameKey(Keys::kSeen3D, game), false)) {
-            now = CoreLayersState::Has3D;
-        }
+        said = StateFromOptions(get_options());
+    }
+    Decide();
+}
+
+CoreLayersState DioramaOptions::StateNow() const {
+    if (said == CoreLayersState::None) {
+        return said;
+    }
+    switch (GameTypeOf(settings, game)) {
+    case Keys::kGameType2D:
+        return CoreLayersState::Is2D;
+    case Keys::kGameType3D:
+        return CoreLayersState::Has3D;
+    default:
+        break;
+    }
+    // A 3D game's title screens and menus come before the core has seen its 3D: no layers there
+    // that would go when the game starts (stereo_screen.cpp keeps what it was the last time).
+    if (!game.empty() && settings.GetBool(PerGameKey(Keys::kSeen3D, game), false)) {
+        return CoreLayersState::Has3D;
+    }
+    return said;
+}
+
+void DioramaOptions::Decide() {
+    {
+        std::scoped_lock lock{mutex};
+        const CoreLayersState now = StateNow();
         if (now != state) {
-            VR_LOG_INFO("diorama: the core says %s", now == CoreLayersState::Is2D   ? "2D, layers"
-                                                     : now == CoreLayersState::Has3D ? "3D"
-                                                                                     : "nothing");
+            VR_LOG_INFO("diorama: the game is %s", now == CoreLayersState::Is2D   ? "2D, layers"
+                                                   : now == CoreLayersState::Has3D ? "3D"
+                                                                                   : "nothing yet");
         }
         state = now;
         CoreState().store(static_cast<int>(state));

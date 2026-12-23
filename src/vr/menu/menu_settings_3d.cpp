@@ -48,6 +48,18 @@ SettingRow Slider(SettingId id, const char* key, const char* label, const char* 
 void AddThreeDHeader(std::vector<SettingRow>& rows) {
     rows.push_back(Base(SettingId::ThreeDHeader, "", RowKind::Header, "Stereoscopic 3D", "",
                         Stored::Bool, 0));
+    // Always there while a PS1 game runs: its core goes by the picture, which a game with 3D people on
+    // painted backgrounds can take a while to settle. All drafts.
+    SettingRow row = Base(SettingId::GameType, Keys::kGameType, RowKind::Segmented, "Game Type",
+                          "Which 3D settings this game gets.", Stored::Int, Keys::kGameTypeAuto);
+    row.options = {{"Auto", Keys::kGameTypeAuto, "Goes by how much of the picture is 3D."},
+                   {"2D", Keys::kGameType2D, "Splits the picture into layers."},
+                   {"3D", Keys::kGameType3D, "Uses the game's own 3D."}};
+    row.consoles = Consoles::PS1;
+    row.shown_if = [](const SettingState& state) {
+        return state.has_game && state.console == Console::PS1;
+    };
+    rows.push_back(std::move(row));
 }
 
 void AddThreeDRows(std::vector<SettingRow>& rows) {

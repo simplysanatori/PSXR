@@ -1,0 +1,77 @@
+--- a/frame_xr/menu/tab_menu.cpp
++++ b/frame_xr/menu/tab_menu.cpp
+@@ -838,6 +838,10 @@ std::vector<Row> AllRowsFor(Tab tab, const MenuModel& m, SettingsSection section
+             rows.push_back(row(Id::AccurateImageCopies, RowKind::Segmented, // accxfer, xfergpu
+                                m.accurate_image_copies));
+             rows.push_back(row(Id::ExperimentalHeader, RowKind::Header));
++            if (HostShows(Id::HostGameType, m.core)) { // over the layers' rows or the 3D ones
++                rows.push_back(row(Id::HostGameType, RowKind::Segmented,
++                                   std::clamp(m.game_type, 0, 2)));
++            }
+             // AzaharVR: DS, GBA and Game Boy games
+             Row layers = row(Id::LayerDepth, RowKind::Slider);
+             const SliderRange lr = SliderFor(Id::LayerDepth);
+@@ -1159,6 +1163,7 @@ SettingsSection SectionOf(Id id) {
+     case Id::DepthEdges:
+     case Id::DepthOn:
+     case Id::DepthFollows:
++    case Id::HostGameType:
+     case Id::StereoStyle:
+     case Id::DominantEye:
+     case Id::DioramaVolume:
+@@ -1434,6 +1439,7 @@ bool PerGameSetting(Id id) {
+     case Id::DepthEdges:
+     case Id::DepthOn:
+     case Id::DepthFollows:
++    case Id::HostGameType:
+     case Id::StereoStyle:
+     case Id::DominantEye:
+     case Id::DioramaVolume:
+@@ -1982,6 +1988,10 @@ const std::vector<std::string>& OptionsFor(Id id) {
+         static const std::vector<std::string> kDepthEdges{"Stretch", "Crop", "Overscan", "Black"};
+         return kDepthEdges;
+     }
++    case Id::HostGameType: { // draft
++        static const std::vector<std::string> kGameType{"Auto", "2D", "3D"};
++        return kGameType;
++    }
+     case Id::StereoStyle: {
+         static const std::vector<std::string> kStereoStyle{"Stereo Screen", "Diorama"};
+         return kStereoStyle;
+@@ -2804,6 +2814,8 @@ std::string LabelFor(Id id) {
+         return "Import Save";
+     case Id::HostConsoleButton:
+         return HostConsoleButton();
++    case Id::HostGameType: // draft
++        return "Game Type";
+     default:
+         return {};
+     }
+@@ -3028,6 +3040,7 @@ bool HasOptionTips(Id id) {
+            id == Id::TriggerLayout ||      // AzaharFrame kiufire
+            id == Id::DepthEdges ||
+            id == Id::DominantEye || id == Id::Synthetic3d || id == Id::StereoStyle ||
++           id == Id::HostGameType ||
+            id == Id::DioramaVolume || id == Id::DioramaAutoDepth || id == Id::GbaMapSplit ||
+            id == Id::ScreenLayout || id == Id::MoveScreens || id == Id::SuperResolution ||
+            id == Id::FrameGen;
+--- a/frame_xr/menu/tab_menu.h
++++ b/frame_xr/menu/tab_menu.h
+@@ -476,6 +476,9 @@ enum class Id : int {
+     /// A button of the host's own, first in the Console section (HostRules::console_button names
+     /// it; there is none without it)
+     HostConsoleButton,
++    /// Whether the game is 2D or 3D, for a host whose cores can't always tell (index: Auto, 2D, 3D);
++    /// its rules show it (HostShows)
++    HostGameType,
+     HostItem, ///< an item of the host's own tab (HostPage), index its number
+     Count
+ };
+@@ -839,6 +842,7 @@ struct MenuModel {
+     int ds_primary_screen = 0;    ///< AzaharVR ds-follow3d: 0 Top Screen, 1 3D Screen
+     bool ds_lid_closed = false;   ///< DS lid closed toggle
+     // Next-gen 3D graphics settings (per system)
++    int game_type = 0;            ///< 0 Auto, 1 2D, 2 3D (Id::HostGameType)
+     int stereo_style = 0;         ///< 0 Flat Stereo, 1 3D Diorama
+     int dominant_eye = 0;         ///< 0 Balanced, 1 Left, 2 Right
+     int diorama_volume = 0;       ///< 0 Flat, 1 Slices, 2 Bas-Relief, 3 Extruded

@@ -160,6 +160,35 @@ int main(int argc, char** argv)
     CHECK(v.global[static_cast<std::size_t>(SettingId::AspectRatio)] == Keys::kAspectRatioDefault);
   }
 
+  // ---- Game Type: a PS1 game's own, over the block it picks, also from the global scope ----
+  {
+    SettingsPage display(&bridge, {MenuSection::Display});
+    display.show();
+    SettingState state;
+    state.console = Console::PS1;
+    state.three_d.known = true;
+    state.three_d.has_3d = false;
+    state.layers_ok = true;
+    display.SetContext(state, "SLUS-00067");
+    CHECK(display.IsRowShown(SettingId::GameType) && display.IsRowShown(SettingId::LayerSeparation) &&
+          !display.IsRowShown(SettingId::ThreeDConversion));
+    CHECK(display.FindChoices(SettingId::GameType)->checkedId() == 0);
+    display.FindChoices(SettingId::GameType)->button(2)->click();
+    Pump();
+    CHECK(PSXR::VR::GameTypeOf(store, "SLUS-00067") == Keys::kGameType3D);
+    CHECK(display.FindChoices(SettingId::GameType)->checkedId() == 2);
+    state.three_d.has_3d = true; // what StereoScreen::Caps then says
+    display.SetContext(state, "SLUS-00067");
+    CHECK(display.IsRowShown(SettingId::GameType) && !display.IsRowShown(SettingId::LayerSeparation) &&
+          display.IsRowShown(SettingId::ThreeDConversion));
+    state.console = Console::PSP;
+    display.SetContext(state, "ULUS-10000");
+    CHECK(!display.IsRowShown(SettingId::GameType));
+    state.console = Console::PS1;
+    display.SetContext(state, {});
+    CHECK(!display.IsRowShown(SettingId::GameType));
+  }
+
   // ---- Quest-only rows: Face Buttons and Shoulders only with Quest's controllers ----
   {
     SettingsPage buttons(&bridge, {MenuSection::Buttons});
@@ -334,8 +363,8 @@ int main(int argc, char** argv)
                                 : !control->isEnabled();
       if (greyed)
       {
-        // Immersive Mode is a game's own: with no game it is locked and nothing writes it.
-        CHECK(vr_to_qt || id == SettingId::ImmersiveMode);
+        // Immersive Mode and Game Type are a game's own: with no game they are locked and nothing writes them.
+        CHECK(vr_to_qt || id == SettingId::ImmersiveMode || id == SettingId::GameType);
         both++;
         continue;
       }

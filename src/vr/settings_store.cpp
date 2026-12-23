@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "vr/settings_store.h"
+#include "vr/settings_keys.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -393,6 +394,14 @@ std::string StringFor(const SettingsStore& settings, const std::string& game,
 
 bool ImmersiveModeOn(const SettingsStore& settings, const std::string& game) {
     return !game.empty() && settings.GetBool(PerGameKey("VR/immersive_mode", game), false);
+}
+
+int GameTypeOf(const SettingsStore& settings, const std::string& game) {
+    if (game.empty()) {
+        return Keys::kGameTypeAuto;
+    }
+    const int64_t v = settings.GetInt(PerGameKey(Keys::kGameType, game), Keys::kGameTypeAuto);
+    return v == Keys::kGameType2D || v == Keys::kGameType3D ? static_cast<int>(v) : Keys::kGameTypeAuto;
 }
 
 } // namespace PSXR::VR

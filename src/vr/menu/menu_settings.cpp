@@ -958,7 +958,7 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
     if (const Lock lock = Foveation::RowLock(row, state); lock != Lock::None) { // PSXR foveation
         return lock;
     }
-    if (row.id == SettingId::ImmersiveMode && !state.has_game) {
+    if ((row.id == SettingId::ImmersiveMode || row.id == SettingId::GameType) && !state.has_game) {
         return Lock::NoGame; // a game's own choice: nothing to set without one
     }
     // PSXR next-scale: World Scale is Immersive's (Azahar's FullOnly: its Full modes'): a game
@@ -1216,6 +1216,8 @@ SettingValues ReadSettings(const SettingsStore& store, const std::string& game) 
         double global = row.default_value;
         if (row.id == SettingId::ImmersiveMode) { // the game's own only: both scopes show it
             global = ImmersiveModeOn(store, game) ? 1.0 : 0.0;
+        } else if (row.id == SettingId::GameType) { // the same
+            global = GameTypeOf(store, game);
         } else {
             ReadNumber(store, row.key, &global);
         }
@@ -1244,7 +1246,7 @@ void WriteSetting(SettingsStore& store, SettingId id, double value, Scope scope,
             : ToStored(row, value);
     const double before = DoubleFor(store, scope == Scope::PerGame ? game : std::string(), row.key.c_str(),
                                     row.default_value);
-    if (row.id == SettingId::ImmersiveMode) {
+    if (row.id == SettingId::ImmersiveMode || row.id == SettingId::GameType) {
         // Immersive Mode is a game's own choice, never a value for every game: a game that was
         // never given it starts on the screen (owner, 2026-12-17). Global scope writes the game's too.
         if (!game.empty()) {

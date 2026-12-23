@@ -125,14 +125,14 @@ bool VrEnvironment(VrSide& v, unsigned cmd, void* data, unsigned frame, VR::Runt
         *result = false;
         return true;
       }
-      // Only the read-backs the host reads (<prefix>_has_3d, _immersive_ok, _immersive_3d, _pad_mode); a core setting
+      // Only the read-backs the host reads (<prefix>_has_3d, _known_3d, _immersive_ok, _immersive_3d, _pad_mode); a core setting
       // its other options this way (PPSSPP's ppsspp_change_mac_address01..12) is answered quietly.
       const std::string key = var->key;
       const auto ends = [&key](const char* tail) {
         const size_t n = std::strlen(tail);
         return key.size() >= n && key.compare(key.size() - n, n, tail) == 0;
       };
-      if (!ends("_has_3d") && !ends("_immersive_ok") && !ends("_immersive_3d") && !ends("_pad_mode"))
+      if (!ends("_has_3d") && !ends("_known_3d") && !ends("_immersive_ok") && !ends("_immersive_3d") && !ends("_pad_mode"))
       {
         *result = true;
         return true;

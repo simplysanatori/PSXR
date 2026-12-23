@@ -47,6 +47,7 @@ enum class SettingId : int {
     KeyColor,
     // Edit Controls
     ShareButtons,
+    GameType,         ///< PS1: Auto, 2D or 3D, over the layers' rows or the 3D ones
     ThreeDHeader,     ///< PSXR host3d: "Stereoscopic 3D", heading the 3D rows
     ThreeDDepth,      ///< first, as Azahar's; 0 is Off (plain 2D)
     ThreeDConversion, ///< was vr-stereo's Geometry 3D switch

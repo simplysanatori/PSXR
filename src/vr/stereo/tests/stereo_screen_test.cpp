@@ -395,8 +395,8 @@ void CapsAndRows() {
     CHECK(s.Chosen() == StereoScreen::Mode::Off);
     s.Poll();
     CHECK(core.values["psxr_ps1_stereo"] == "disabled" && core.values["psxr_depth"] == "disabled");
-    s.known_after = {}; // it takes minutes of 3D to be known the next time
     core.read_back["psxr_ps1_has_3d"] = "true";
+    core.read_back["psxr_ps1_known_3d"] = "true"; // for good: the next time too
     CHECK(s.Chosen() != StereoScreen::Mode::Off);
     s.Poll();
     // A video or a title screen: nothing is drawn in 3D, the menu keeps the game's 3D rows, now
@@ -533,37 +533,66 @@ void DepthTurnsConversionOn() {
 }
 
 // What made a game 3D for good before counted a 2D game's few 3D pieces: dropped. The core taking its
-// word back (a 2D game's scene in 3D) counts too, on the PS1; a game that was 3D for a while stays one.
+// word back (a 2D game's scene in 3D) counts too, on the PS1; a game it knows as 3D stays one, and the
+// core is told so. Game Type goes over all of it.
 void GameIs3D() {
     g_name = "game is 3D";
     MemorySettingsStore store;
     UI::SetDefaults(store);
-    const std::string key = UI::PerGameKey(Keys::kSeen3D, "SLUS-00067");
-    store.Set(UI::PerGameKey(Keys::kSeen3DOld, "SLUS-00067"), true);
+    const std::string game = "SLUS-00067";
+    const std::string key = UI::PerGameKey(Keys::kSeen3D, game);
+    store.Set(UI::PerGameKey(Keys::kSeen3DOld, game), true);
     FakeCore core;
     core.options[StereoScreen::kPs1Option] = {"disabled", "geometry"};
     core.options["psxr_layers"] = {"disabled", "enabled"};
+    core.options["psxr_ps1_game_type"] = {"auto", "2d", "3d"};
     core.read_back["psxr_ps1_has_3d"] = "false";
-    StereoScreen s(store, "SLUS-00067", "PS1");
+    core.read_back["psxr_ps1_known_3d"] = "false";
+    StereoScreen s(store, game, "PS1");
     SettingValue v;
-    CHECK(!store.Get(UI::PerGameKey(Keys::kSeen3DOld, "SLUS-00067"), &v));
+    CHECK(!store.Get(UI::PerGameKey(Keys::kSeen3DOld, game), &v));
     s.Attach(core.Access());
     s.Poll();
     CHECK(!s.Caps().has_3d && !store.GetBool(key, false));
+    CHECK(core.values["psxr_ps1_game_type"] == "auto");
     core.read_back["psxr_ps1_has_3d"] = "true";
     s.Poll();
     CHECK(s.Caps().has_3d && !store.GetBool(key, false));
     core.read_back["psxr_ps1_has_3d"] = "false";
     s.Poll();
     CHECK(!s.Caps().has_3d && !store.GetBool(key, false));
-    s.known_after = std::chrono::seconds(0);
+
+    // Game Type 3D and 2D: the core, the 3D and the rows at once, whatever the core says.
+    const auto type = [&](int t) {
+        UI::WriteSetting(store, UI::SettingId::GameType, t, UI::Scope::PerGame, game);
+    };
+    type(Keys::kGameType3D);
+    CHECK(core.values["psxr_ps1_game_type"] == "3d" && core.values[StereoScreen::kPs1Option] == "geometry");
+    CHECK(s.Caps().has_3d && s.Chosen() == StereoScreen::Mode::Geometry);
     core.read_back["psxr_ps1_has_3d"] = "true";
+    core.read_back["psxr_ps1_immersive_ok"] = "true";
+    CHECK(s.Caps().immersive_ok);
+    type(Keys::kGameType2D);
+    CHECK(core.values["psxr_ps1_game_type"] == "2d" && core.values[StereoScreen::kPs1Option] == "disabled");
+    CHECK(!s.Caps().has_3d && !s.Caps().immersive_ok && s.Chosen() == StereoScreen::Mode::Off);
+    type(Keys::kGameTypeAuto);
+    CHECK(core.values["psxr_ps1_game_type"] == "auto" && s.Caps().has_3d);
+
+    core.read_back["psxr_ps1_known_3d"] = "true";
     s.Poll();
     CHECK(s.Caps().has_3d && store.GetBool(key, false));
+    CHECK(core.values["psxr_ps1_game_type"] == "3d");
     core.read_back["psxr_ps1_has_3d"] = "false";
     s.Poll();
     CHECK(s.Caps().has_3d);
+    type(Keys::kGameType2D); // known as 3D, and the player wants its layers
+    CHECK(!s.Caps().has_3d && core.values["psxr_ps1_game_type"] == "2d");
     s.Attach(StereoScreen::CoreAccess{});
+
+    // The game's own only: the global scope writes the game's too, another game stays on Auto.
+    UI::WriteSetting(store, UI::SettingId::GameType, Keys::kGameType3D, UI::Scope::Global, game);
+    CHECK(GameTypeOf(store, game) == Keys::kGameType3D && store.GetInt(Keys::kGameType, 0) == 0);
+    CHECK(GameTypeOf(store, "SLUS-00594") == Keys::kGameTypeAuto && GameTypeOf(store, "") == Keys::kGameTypeAuto);
 }
 
 void ZBufferSink() {

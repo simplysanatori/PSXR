@@ -615,6 +615,7 @@ int main() {
             std::vector<Id> out;
             for (const Id id : Menu::RowIds(Menu::Tab::Settings, m, Menu::SettingsSection::Graphics)) {
                 switch (id) {
+                case Id::HostGameType:
                 case Id::LayerDepth: case Id::StereoStyle: case Id::DominantEye: case Id::InvertDepth:
                 case Id::DepthEdges: case Id::Synthetic3d: case Id::Depth3d: case Id::HoloWindow:
                 case Id::HudDepth: case Id::Convergence: case Id::CameraZoom: case Id::ExperimentalHeader:
@@ -628,12 +629,32 @@ int main() {
         };
         host.three_d.known = true;
         host.three_d.has_3d = true;
-        CHECK(order(host) == std::vector<Id>({Id::Synthetic3d, Id::Depth3d, Id::HoloWindow, Id::HudDepth,
-                                              Id::Convergence, Id::CameraZoom, Id::DominantEye}));
+        CHECK(order(host) == std::vector<Id>({Id::HostGameType, Id::Synthetic3d, Id::Depth3d, Id::HoloWindow,
+                                              Id::HudDepth, Id::Convergence, Id::CameraZoom, Id::DominantEye}));
         host.three_d.has_3d = false;
         host.layers_ok = true;
-        CHECK(order(host) == std::vector<Id>({Id::LayerDepth, Id::StereoStyle, Id::DominantEye,
+        CHECK(order(host) == std::vector<Id>({Id::HostGameType, Id::LayerDepth, Id::StereoStyle, Id::DominantEye,
                                               Id::InvertDepth, Id::DepthEdges}));
+        // Game Type (vr_shared 0171): PS1 games only, the game's own in both scopes.
+        CHECK(Menu::LabelFor(Id::HostGameType) == "Game Type");
+        CHECK(Menu::OptionsFor(Id::HostGameType) == std::vector<std::string>({"Auto", "2D", "3D"}));
+        {
+            Menu::MenuModel psp;
+            SM::BuildModel(store, HostFor(UI::Console::PSP, true), 1, &psp);
+            CHECK(!LookEverywhere(psp).ids.count(Id::HostGameType));
+            Menu::MenuModel none;
+            SM::BuildModel(store, HostFor(UI::Console::PS1, false), 0, &none);
+            CHECK(!LookEverywhere(none).ids.count(Id::HostGameType));
+            std::vector<SM::Event> picked;
+            SM::SetSetting(store, host, 0, Id::HostGameType, 2, &picked);
+            CHECK(store.GetInt(PerGameKey(Keys::kGameType, host.game), 0) == Keys::kGameType3D);
+            for (const int scope : {0, 1}) {
+                Menu::MenuModel m;
+                SM::BuildModel(store, host, scope, &m);
+                CHECK(m.game_type == 2);
+                CHECK(m.locked[static_cast<std::size_t>(Id::HostGameType)] == Menu::Lock::None);
+            }
+        }
         // 3D Depth with 3D Conversion Off (the owner's Dragon Quest VIII): the slider turns it on, and
         // the row shows it.
         host.three_d.has_3d = true;

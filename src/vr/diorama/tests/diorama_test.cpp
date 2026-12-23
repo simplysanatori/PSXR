@@ -463,6 +463,20 @@ TEST_CASE(DioramaOptionsSetsCore, "[psxr][diorama]") {
         options.Poll();
         CHECK(Diorama::CurrentCoreState() == Diorama::CoreLayersState::Has3D);
         CHECK_FALSE(options.LayersOn());
+        // Game Type 2D: the layers, whatever the core says; 3D: never.
+        const std::string type = UI::PerGameKey(Keys::kGameType, "GAME");
+        store.Set(type, int64_t{Keys::kGameType2D});
+        CHECK(Diorama::CurrentCoreState() == Diorama::CoreLayersState::Is2D && options.LayersOn());
+        declared[1].value = "false";
+        store.Set(type, int64_t{Keys::kGameType3D});
+        options.Poll();
+        CHECK(Diorama::CurrentCoreState() == Diorama::CoreLayersState::Has3D);
+        CHECK_FALSE(options.LayersOn());
+        store.Set(UI::PerGameKey(Keys::kSeen3D, "GAME"), true); // known as 3D from an earlier time
+        store.Set(type, int64_t{Keys::kGameTypeAuto});
+        CHECK_FALSE(options.LayersOn());
+        store.Set(type, int64_t{Keys::kGameType2D});
+        CHECK(options.LayersOn());
         options.Attach({}, {});
         CHECK(Diorama::CurrentCoreState() == Diorama::CoreLayersState::None);
     }

@@ -138,5 +138,7 @@ std::string StringFor(const SettingsStore& settings, const std::string& game,
 /// Immersive Mode is each game's own choice, never a value for every game (owner, 2026-12-17: a
 /// game never given it starts on the screen). No game: off.
 bool ImmersiveModeOn(const SettingsStore& settings, const std::string& game);
+/// The game's own Game Type (Keys::kGameType; Auto without one).
+int GameTypeOf(const SettingsStore& settings, const std::string& game);
 
 } // namespace PSXR::VR

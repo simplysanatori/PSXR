@@ -25,6 +25,7 @@ namespace {
 
 /// Every key a 3D setting is kept under (the global one; each has the game's own too).
 constexpr const char* kWatched[] = {
+    Keys::kGameType,
     Keys::kThreeDConversion, Keys::kGeometry3D, Keys::kThreeDDepth,   Keys::kConvergence,
     Keys::kHudDepth,         Keys::kDominantEye, Keys::kThreeDFov,    Keys::kWindowParallax,
     Keys::kDisplay,          Keys::kImmersiveMode,
@@ -173,7 +174,7 @@ StereoScreen::Mode StereoScreen::Chosen() const {
     std::scoped_lock lock{mutex};
     // A 2D game (the core's <prefix>_has_3d read-back "false"): no 3D to convert; its layers have
     // the Diorama instead (the menu offers only Off for it too).
-    if (core.read_back && core.read_back(prefix + "_has_3d") == "false") {
+    if (!GameHas3D()) {
         return Mode::Off;
     }
     if (core.values) {
@@ -191,12 +192,24 @@ StereoScreen::Mode StereoScreen::Chosen() const {
     return static_cast<Mode>(stored);
 }
 
+bool StereoScreen::GameHas3D() const {
+    switch (GameTypeOf(settings, game)) {
+    case Keys::kGameType2D:
+        return false;
+    case Keys::kGameType3D:
+        return true;
+    default:
+        return !core.read_back || core.read_back(prefix + "_has_3d") != "false";
+    }
+}
+
 bool StereoScreen::ImmersiveActive() const {
     if (!ImmersiveModeOn(settings, game)) {
         return false;
     }
     std::scoped_lock lock{mutex};
-    return core.read_back && core.read_back(prefix + "_immersive_ok") == "true";
+    return core.read_back && core.read_back(prefix + "_immersive_ok") == "true" &&
+           GameTypeOf(settings, game) != Keys::kGameType2D;
 }
 
 bool StereoScreen::HasZBuffer() const {
@@ -256,6 +269,11 @@ std::map<std::string, std::string> StereoScreen::OptionsFor(Mode mode, bool imme
         // from the head camera (psxr_stereo.h), and 3D Depth and Convergence don't apply.
         o[kPs1Option] = geometry || immersive ? "geometry" : zbuffer ? "zbuffer" : kOff;
         o[kPs1Immersive] = immersive ? kOn : kOff;
+        // Known as a 3D game from an earlier time: its fields and menus are in 3D from the start.
+        const int type = GameTypeOf(settings, game);
+        o[prefix + "_game_type"] = type == Keys::kGameType2D                ? "2d"
+                                   : type == Keys::kGameType3D || known_3d ? "3d"
+                                                                           : "auto";
     } else if (console == "PSP") {
         o[kPspOption] = immersive ? "immersive" : geometry ? "stereo" : kOff;
     } else {
@@ -346,7 +364,6 @@ void StereoScreen::Attach(CoreAccess access) {
         sent.clear();
         live_sent.reset();
         last_read_back.clear();
-        last_has_3d.clear();
         last_max_shift = -1.0f;
     }
     if (core.set) {
@@ -539,15 +556,10 @@ void StereoScreen::Poll() {
         std::string rb;
         if (core.read_back) {
             const std::string has_3d = core.read_back(prefix + "_has_3d");
-            const auto now = std::chrono::steady_clock::now();
-            if (has_3d == "true" && last_has_3d != "true") {
-                has_3d_since = now;
-            }
-            last_has_3d = has_3d;
-            // The PS1 core goes by the picture (picture_3d.h) and takes it back after a 2D game's scene
-            // in 3D: kept for the next time only once it has said so for a while.
+            // The PS1 core goes by the picture (picture_3d.h) and can take it back after a 2D game's
+            // scene in 3D: kept for the next time once it says that it is one for good.
             const bool ps1 = console == "PS1";
-            if (has_3d == "true" && !known_3d && (!ps1 || now - has_3d_since >= known_after)) {
+            if (!known_3d && (ps1 ? core.read_back(prefix + "_known_3d") == "true" : has_3d == "true")) {
                 known_3d = true;
                 first_3d = true;
             }
@@ -581,6 +593,7 @@ void StereoScreen::Poll() {
                                static_cast<int>(g_drawn_scale.load(std::memory_order_relaxed)),
                                ImmersiveResolution(4, immersive) - 4, InternalResolutionFor(console).max);
     }
+    changed |= first_3d;
     if (first_3d && !game.empty()) {
         const std::string key = UI::PerGameKey(Keys::kSeen3D, game);
         if (!settings.GetBool(key, false)) {
@@ -610,9 +623,12 @@ ThreeDCaps StereoScreen::Caps() const {
     if (core.read_back) {
         // What the game can do, not the scene on screen: a 3D game's videos and title screens are 2D
         // too. A core without layers (PS2) has no Diorama to offer instead, so it keeps the rows.
-        c.has_3d = seen_3d || !CoreHas("psxr_layers", {}) ||
-                   core.read_back(prefix + "_has_3d") != "false";
-        c.immersive_ok = core.read_back(prefix + "_immersive_ok") == "true";
+        // The game's own Game Type goes over all of it.
+        const int type = GameTypeOf(settings, game);
+        c.has_3d = type == Keys::kGameType3D ||
+                   (type != Keys::kGameType2D && (seen_3d || !CoreHas("psxr_layers", {}) || GameHas3D()));
+        c.immersive_ok =
+            type != Keys::kGameType2D && core.read_back(prefix + "_immersive_ok") == "true";
     }
     // PSXR next-scale: a core with World Scale, and (PS2) a game whose Immersive has a scale.
     c.immersive_eyes = !(core.read_back && core.read_back(prefix + "_immersive_3d") == "false");

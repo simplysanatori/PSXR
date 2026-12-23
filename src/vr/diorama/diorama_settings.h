@@ -75,12 +75,16 @@ public:
 
 private:
     void Apply();
+    /// `said` with the game's Game Type and what is known of it, `mutex` held.
+    CoreLayersState StateNow() const;
+    void Decide();
 
     SettingsStore& settings;
     const std::string game;
     mutable std::mutex mutex;
     SetCoreOption set_option;
     GetCoreOptions get_options;
+    CoreLayersState said = CoreLayersState::None; ///< the core's word, as Poll read it last
     CoreLayersState state = CoreLayersState::None;
     int applied = -1; ///< the value last set: 0 off, 1 on
     std::vector<int> subscriptions;

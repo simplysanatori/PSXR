@@ -130,6 +130,13 @@ inline constexpr int kThreeDConversionDefault = kThreeDGeometry;
 /// The kind 3D Conversion had before it was turned Off (absent: the default): what 3D Depth turns on
 /// again when it goes above 0 (menu_settings_3d.h AfterThreeDWrite). Per game or global, as the row.
 inline constexpr const char* kThreeDConversionLast = "VR/3d_conversion_last";
+/// Game Type, per game only (PS1): which 3D rows and modes the game gets. Auto: 3D once the core has
+/// seen enough of it (<prefix>_has_3d, _known_3d); 2D: its layers, whatever the core sees; 3D: 3D
+/// Conversion and Immersive, never the layers. The core is told (<prefix>_game_type).
+inline constexpr const char* kGameType = "VR/game_type";
+inline constexpr int kGameTypeAuto = 0;
+inline constexpr int kGameType2D = 1;
+inline constexpr int kGameType3D = 2;
 /// Per game only: the core has drawn this game in 3D once. Its 3D rows then stay on the menu in
 /// 2D scenes too (videos, title screens).
 /// The name is new (2026-12-22): VR/seen_3d was also set for 2D games with a few 3D pieces

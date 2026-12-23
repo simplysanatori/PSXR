@@ -106,6 +106,7 @@ RowNow Evaluate(const RowEntry& r, const UI::SettingState& s, const HostState& h
     }
     now.stored = in.Get(id);
     now.own = !host.game.empty() && row.scope == UI::Scope::PerGame &&
+              id != SettingId::GameType && // the game's in both scopes; Auto is its way back
               s.values.own.test(static_cast<std::size_t>(id));
     return now;
 }
@@ -240,6 +241,9 @@ void Fill(Menu::MenuModel& m, Id id, double stored, const HostState& host) {
         break;
     case Id::LayerDepth:
         m.layer_depth = v;
+        break;
+    case Id::HostGameType:
+        m.game_type = std::clamp(v, 0, 2);
         break;
     case Id::StereoStyle:
         m.stereo_style = v;

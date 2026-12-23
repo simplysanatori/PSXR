@@ -476,6 +476,9 @@ enum class Id : int {
     /// A button of the host's own, first in the Console section (HostRules::console_button names
     /// it; there is none without it)
     HostConsoleButton,
+    /// Whether the game is 2D or 3D, for a host whose cores can't always tell (index: Auto, 2D, 3D);
+    /// its rules show it (HostShows)
+    HostGameType,
     HostItem, ///< an item of the host's own tab (HostPage), index its number
     Count
 };
@@ -839,6 +842,7 @@ struct MenuModel {
     int ds_primary_screen = 0;    ///< AzaharVR ds-follow3d: 0 Top Screen, 1 3D Screen
     bool ds_lid_closed = false;   ///< DS lid closed toggle
     // Next-gen 3D graphics settings (per system)
+    int game_type = 0;            ///< 0 Auto, 1 2D, 2 3D (Id::HostGameType)
     int stereo_style = 0;         ///< 0 Flat Stereo, 1 3D Diorama
     int dominant_eye = 0;         ///< 0 Balanced, 1 Left, 2 Right
     int diorama_volume = 0;       ///< 0 Flat, 1 Slices, 2 Bas-Relief, 3 Extruded

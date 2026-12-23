@@ -113,8 +113,6 @@ public:
     /// The core's thread, once a frame: a read-back or the screen's limit changed, the options
     /// follow.
     void Poll();
-    /// How long the PS1 core has to call a game 3D for it to be one from the start the next time (tests).
-    std::chrono::steady_clock::duration known_after = std::chrono::minutes(5);
     /// What the core can do (the menu's 3D rows).
     ThreeDCaps Caps() const;
 
@@ -138,6 +136,8 @@ private:
     int Number(const char* key, int fallback) const;
     std::string Snap(const std::string& key, int value) const;
     bool CoreHas(const std::string& key, const std::string& value) const;
+    /// Game Type, else the core's word (a core that doesn't say: yes); `mutex` held.
+    bool GameHas3D() const;
     bool HasGeometry() const;
     bool HasZBuffer() const;
     bool HasImmersive() const;
@@ -157,10 +157,8 @@ private:
     std::function<void(int)> took_effect_fn;
     std::map<std::string, std::string> sent;
     std::string last_read_back;
-    std::string last_has_3d; ///< <prefix>_has_3d as Poll read it last
     bool known_3d = false; ///< Keys::kSeen3D: a 3D game since an earlier time, `mutex` held
     bool seen_3d = false;  ///< known_3d, or the core says it is one now, `mutex` held
-    std::chrono::steady_clock::time_point has_3d_since{};
     mutable float last_max_shift = -1.0f; ///< the largest shift as taken (2 % dead band)
     bool dynamic_res = false; ///< AttachDynamicResolution
     int last_drop = 0;        ///< the drop Poll saw last, `mutex` held

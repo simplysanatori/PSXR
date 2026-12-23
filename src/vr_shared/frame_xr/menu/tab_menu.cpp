@@ -841,6 +841,10 @@ std::vector<Row> AllRowsFor(Tab tab, const MenuModel& m, SettingsSection section
             rows.push_back(row(Id::AccurateImageCopies, RowKind::Segmented, // accxfer, xfergpu
                                m.accurate_image_copies));
             rows.push_back(row(Id::ExperimentalHeader, RowKind::Header));
+            if (HostShows(Id::HostGameType, m.core)) { // over the layers' rows or the 3D ones
+                rows.push_back(row(Id::HostGameType, RowKind::Segmented,
+                                   std::clamp(m.game_type, 0, 2)));
+            }
             // AzaharVR: DS, GBA and Game Boy games
             Row layers = row(Id::LayerDepth, RowKind::Slider);
             const SliderRange lr = SliderFor(Id::LayerDepth);
@@ -1162,6 +1166,7 @@ SettingsSection SectionOf(Id id) {
     case Id::DepthEdges:
     case Id::DepthOn:
     case Id::DepthFollows:
+    case Id::HostGameType:
     case Id::StereoStyle:
     case Id::DominantEye:
     case Id::DioramaVolume:
@@ -1437,6 +1442,7 @@ bool PerGameSetting(Id id) {
     case Id::DepthEdges:
     case Id::DepthOn:
     case Id::DepthFollows:
+    case Id::HostGameType:
     case Id::StereoStyle:
     case Id::DominantEye:
     case Id::DioramaVolume:
@@ -1984,6 +1990,10 @@ const std::vector<std::string>& OptionsFor(Id id) {
     case Id::DepthEdges: {
         static const std::vector<std::string> kDepthEdges{"Stretch", "Crop", "Overscan", "Black"};
         return kDepthEdges;
+    }
+    case Id::HostGameType: { // draft
+        static const std::vector<std::string> kGameType{"Auto", "2D", "3D"};
+        return kGameType;
     }
     case Id::StereoStyle: {
         static const std::vector<std::string> kStereoStyle{"Stereo Screen", "Diorama"};
@@ -2807,6 +2817,8 @@ std::string LabelFor(Id id) {
         return "Import Save";
     case Id::HostConsoleButton:
         return HostConsoleButton();
+    case Id::HostGameType: // draft
+        return "Game Type";
     default:
         return {};
     }
@@ -3031,6 +3043,7 @@ bool HasOptionTips(Id id) {
            id == Id::TriggerLayout ||      // AzaharFrame kiufire
            id == Id::DepthEdges ||
            id == Id::DominantEye || id == Id::Synthetic3d || id == Id::StereoStyle ||
+           id == Id::HostGameType ||
            id == Id::DioramaVolume || id == Id::DioramaAutoDepth || id == Id::GbaMapSplit ||
            id == Id::ScreenLayout || id == Id::MoveScreens || id == Id::SuperResolution ||
            id == Id::FrameGen;
