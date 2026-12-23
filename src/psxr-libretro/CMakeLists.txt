@@ -17,6 +17,12 @@ target_include_directories(psxr_hud_spacing_test PRIVATE "${CMAKE_CURRENT_SOURCE
 set_target_properties(psxr_hud_spacing_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME psxr_hud_spacing_test COMMAND psxr_hud_spacing_test)
 
+# Optimize for Frame's textures (core/psxr_ktx.h).
+add_executable(psxr_ktx_test ktx_test.cpp)
+target_include_directories(psxr_ktx_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+set_target_properties(psxr_ktx_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME psxr_ktx_test COMMAND psxr_ktx_test)
+
 add_library(psxr-libretro SHARED
   host_backends.cpp
   libretro_core.cpp

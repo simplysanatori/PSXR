@@ -3139,13 +3139,15 @@ bool GPU_HW::BlitVRAMReplacementTexture(const TextureReplacements::ReplacementIm
                                         u32 width, u32 height)
 {
   if (!m_vram_replacement_texture || m_vram_replacement_texture->GetWidth() < tex->GetWidth() ||
-      m_vram_replacement_texture->GetHeight() < tex->GetHeight() || g_gpu_device->GetFeatures().prefer_unused_textures)
+      m_vram_replacement_texture->GetHeight() < tex->GetHeight() ||
+      m_vram_replacement_texture->GetFormat() != tex->GetFormat() || GPUTexture::IsCompressedFormat(tex->GetFormat()) ||
+      g_gpu_device->GetFeatures().prefer_unused_textures)
   {
     g_gpu_device->RecycleTexture(std::move(m_vram_replacement_texture));
 
     if (!(m_vram_replacement_texture =
             g_gpu_device->FetchTexture(tex->GetWidth(), tex->GetHeight(), 1, 1, 1, GPUTexture::Type::DynamicTexture,
-                                       GPUTexture::Format::RGBA8, tex->GetPixels(), tex->GetPitch())))
+                                       tex->GetFormat(), tex->GetPixels(), tex->GetPitch())))
     {
       return false;
     }

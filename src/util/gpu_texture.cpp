@@ -52,6 +52,7 @@ const char* GPUTexture::GetFormatName(Format format)
     "RGBA16F", // RGBA16F
     "RGBA32F", // RGBA32F
     "RGB10A2", // RGB10A2
+    "ASTC4x4", // ASTC4x4
   };
 
   return format_names[static_cast<u8>(format)];
@@ -64,7 +65,9 @@ u32 GPUTexture::GetCompressedBytesPerBlock() const
 
 u32 GPUTexture::GetCompressedBytesPerBlock(Format format)
 {
-  // TODO: Implement me
+  if (IsCompressedFormat(format)) // PSXR: ASTC, 16 bytes a block
+    return 16;
+
   return GetPixelSize(format);
 }
 
@@ -75,19 +78,13 @@ u32 GPUTexture::GetCompressedBlockSize() const
 
 u32 GPUTexture::GetCompressedBlockSize(Format format)
 {
-  // TODO: Implement me
-  /*if (format >= Format::BC1 && format <= Format::BC7)
-    return 4;
-  else*/
-  return 1;
+  return IsCompressedFormat(format) ? 4 : 1;
 }
 
 u32 GPUTexture::CalcUploadPitch(Format format, u32 width)
 {
-  /*
-  if (format >= Format::BC1 && format <= Format::BC7)
+  if (IsCompressedFormat(format))
     width = Common::AlignUpPow2(width, 4) / 4;
-  */
   return width * GetCompressedBytesPerBlock(format);
 }
 
@@ -171,6 +168,7 @@ u32 GPUTexture::GetPixelSize(GPUTexture::Format format)
     8,  // RGBA16F
     16, // RGBA32F
     4,  // RGB10A2
+    1,  // ASTC4x4
   }};
 
   return sizes[static_cast<size_t>(format)];
@@ -188,8 +186,7 @@ bool GPUTexture::IsDepthStencilFormat(Format format)
 
 bool GPUTexture::IsCompressedFormat(Format format)
 {
-  // TODO: Implement me
-  return false;
+  return (format == Format::ASTC4x4);
 }
 
 bool GPUTexture::ValidateConfig(u32 width, u32 height, u32 layers, u32 levels, u32 samples, Type type, Format format)

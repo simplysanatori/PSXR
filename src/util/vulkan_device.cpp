@@ -98,6 +98,7 @@ const std::array<VkFormat, static_cast<u32>(GPUTexture::Format::MaxCount)> Vulka
   VK_FORMAT_R16G16B16A16_SFLOAT,      // RGBA16F
   VK_FORMAT_R32G32B32A32_SFLOAT,      // RGBA32F
   VK_FORMAT_A2R10G10B10_UNORM_PACK32, // RGB10A2
+  VK_FORMAT_ASTC_4x4_UNORM_BLOCK,     // ASTC4x4
 };
 
 // Handles are always 64-bit, even on 32-bit platforms.
@@ -700,6 +701,8 @@ bool VulkanDevice::CreateDevice(VkSurfaceKHR surface, bool enable_validation_lay
   enabled_features.sampleRateShading = available_features.sampleRateShading;
   enabled_features.geometryShader = available_features.geometryShader;
   enabled_features.fragmentStoresAndAtomics = available_features.fragmentStoresAndAtomics;
+  enabled_features.textureCompressionASTC_LDR = available_features.textureCompressionASTC_LDR; // PSXR
+  m_psxr_astc = (available_features.textureCompressionASTC_LDR != VK_FALSE);
   device_info.pEnabledFeatures = &enabled_features;
 
   // Enable debug layer on debug builds
@@ -2517,7 +2520,8 @@ void VulkanDevice::DestroySurface()
 
 bool VulkanDevice::SupportsTextureFormat(GPUTexture::Format format) const
 {
-  return (TEXTURE_FORMAT_MAPPING[static_cast<u8>(format)] != VK_FORMAT_UNDEFINED);
+  return (TEXTURE_FORMAT_MAPPING[static_cast<u8>(format)] != VK_FORMAT_UNDEFINED &&
+          (!GPUTexture::IsCompressedFormat(format) || m_psxr_astc));
 }
 
 std::string VulkanDevice::GetDriverInfo() const

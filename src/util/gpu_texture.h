@@ -60,6 +60,7 @@ public:
     RGBA16F,
     RGBA32F,
     RGB10A2,
+    ASTC4x4, // PSXR: a compressed replacement texture
     MaxCount
   };
 
