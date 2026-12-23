@@ -30,6 +30,7 @@ constexpr float kPad = 24.0f;
 constexpr float kButtonW = 144.0f;
 constexpr float kButtonH = 48.0f;
 constexpr float kGameH = 62.0f;
+constexpr int kConsoles = RomM::ConsoleCount;
 
 /// The game keyboard over the menu, as the Games tab's Search.
 void Ask(const char* hint, const char* yes, int max, bool address, bool secret, void (*take)(const std::string&)) {
@@ -106,7 +107,7 @@ public:
         const Rect chooser{left, c.y0, left + 264.0f, c.y0 + kButtonH};
         const auto on_console = [](const Menu::Target& t) {
             const bool is = t.id == Menu::Id::HostItem && t.index >= ConsoleFirst &&
-                            t.index < ConsoleFirst + RomM::ConsoleCount;
+                            t.index < ConsoleFirst + kConsoles;
             return is ? t.index - ConsoleFirst : -1;
         };
         kit.Segmented(chooser, consoles, v.console, on_console(view.hover), on_console(view.pressed));
@@ -302,7 +303,7 @@ bool OnlinePage::Click(Menu::Target t) {
         break;
     }
     default:
-        if (t.index >= ConsoleFirst && t.index < ConsoleFirst + RomM::ConsoleCount) {
+        if (t.index >= ConsoleFirst && t.index < ConsoleFirst + kConsoles) {
             if (t.index - ConsoleFirst != v.console) {
                 RomM::Browse(t.index - ConsoleFirst, 0, v.search);
             }
@@ -329,7 +330,7 @@ std::string OnlinePage::PlaceName(int item) const {
     if (item >= RowFirst && item < Label && n < now.romm.games.size()) {
         return "RomM: " + now.romm.games[n].name + ": " + Words::LineFor(now.romm, item - RowFirst).value;
     }
-    if (item >= ConsoleFirst && item < ConsoleFirst + RomM::ConsoleCount) {
+    if (item >= ConsoleFirst && item < ConsoleFirst + kConsoles) {
         return RomM::kConsoleNames[item - ConsoleFirst];
     }
     static constexpr const char* kNames[] = {"Back",     "SteamGridDB Key", "Server",   "RomM Games", "RomM Sign In",

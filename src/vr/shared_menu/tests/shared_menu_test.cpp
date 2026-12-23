@@ -18,6 +18,7 @@
 
 #include "frame_xr/menu/core_rows.h"
 #include "frame_xr/menu/md3.h"
+#include "frame_xr/menu/swkbd_model.h"
 #include "frame_xr/menu/tab_menu.h"
 #include "vr/menu/menu_settings.h"
 #include "vr/settings_keys.h"
@@ -565,6 +566,22 @@ int main() {
         }
         PSXR::VR::Online::RomM::Shutdown();
         std::filesystem::remove_all(dir);
+    }
+
+    // ---- PSXR online: the keyboard for a key: no capital first, dots in its field ----
+    {
+        FrameXr::Swkbd::Spec spec;
+        spec.buttons = {{"Cancel", 0, false}, {"Done", 1, true}};
+        FrameXr::Swkbd::Model plain{spec};
+        spec.no_capital = true;
+        FrameXr::Swkbd::Model key{spec};
+        const auto q = [](FrameXr::Swkbd::Model& model) {
+            const auto& r = model.GetLayout().keys.at(0).r;
+            model.Press(model.KeyAt(r.Cx(), r.Cy()));
+            return model.TextUtf8();
+        };
+        CHECK(q(plain) == "Q");
+        CHECK(q(key) == "q");
     }
 
     // ---- A core without 3D: no 3D rows ----
