@@ -240,13 +240,28 @@ static void Execute_MVMVA(Instruction inst);
 static void Execute_SQR(Instruction inst);
 static void Execute_OP(Instruction inst);
 
-/// Camera Pullback adds the same depth to all there is, and a game that looks a polygon's depth up in a table of its
-/// own reads past the end of it (Spyro the Dragon at 200 cm crashed). So the depth the game reads is the one without
-/// the pullback, with half steps up to twice the pullback: the order stays, and what is in front of the pulled back
-/// camera stays in front. Never past the farthest the game's own camera gave.
+/// The depth the game reads (SZ) is its own camera's, also with the head moved: games look things up in tables of their
+/// own by depth (Spyro the Dragon ran past them and crashed). What only the moved camera has in front of it gets the
+/// nearest depths there are, in order, so the game doesn't drop it. Never past the farthest its own camera gave.
 static s32 s_own_depth_max = 0;
 
-static void SetDepthForGame(s64 z, s64 own_z, u8 shift);
+/// Spyro the Dragon sends its models and their shadows in units a quarter the size of the world's. On screen that
+/// is the same, and the game sorts by its own order. With a depth buffer, an eye distance or a moved head it isn't: the
+/// ground in front of the camera hid Spyro. So their depth is divided by `units`, and the head moves `units` as far.
+/// They have a translation of their own (the world never has one), or their code is in [code_begin, code_end).
+struct ObjectUnits
+{
+  const char* serial;
+  s32 units;
+  u32 code_begin, code_end;
+};
+static constexpr ObjectUnits OBJECT_UNITS[] = {
+  {"SCUS-94228", 4, 0x80058200u, 0x8005B000u}, // Spyro the Dragon (USA)
+};
+static const ObjectUnits* s_object_units = nullptr;
+
+static s32 GetVertexUnits();
+static s32 GetDepthForGame(s64 own_z, s64 moved_z, s32 units);
 static s64 CameraSpace(int row, const s16 V[3]);
 static HudVertex FindHud(const s16* const* V, u32 count);
 static void Execute_RTPS(Instruction inst);
@@ -295,6 +310,27 @@ void GTE::SetImmersiveView(const ImmersiveView& view)
   s_immersive_has_pending = false;
   if (!view.camera)
     s_immersive_shown_serial = 0; // off: the frontend stops treating the picture as tracked at once
+}
+
+void GTE::SetGame(std::string_view serial)
+{
+  s_object_units = nullptr;
+  for (const ObjectUnits& game : OBJECT_UNITS)
+  {
+    if (serial == game.serial)
+      s_object_units = &game;
+  }
+}
+
+/// How many of this vertex's depth units make one of the world's.
+ALWAYS_INLINE s32 GTE::GetVertexUnits()
+{
+  if (!s_object_units) [[likely]]
+    return 1;
+  const u32 pc = CPU::g_state.pc; // the block's, with the recompilers
+  const bool object = (REGS.TR[0] | REGS.TR[1] | REGS.TR[2]) != 0 ||
+                      (pc >= s_object_units->code_begin && pc < s_object_units->code_end);
+  return object ? s_object_units->units : 1;
 }
 
 void GTE::SetPendingImmersiveView(const ImmersiveView& view)
@@ -807,21 +843,22 @@ void GTE::Execute_OP(Instruction inst)
   REGS.FLAG.UpdateError();
 }
 
-void GTE::SetDepthForGame(s64 z, s64 own_z, u8 shift)
+s32 GTE::GetDepthForGame(s64 own_z, s64 moved_z, s32 units)
 {
-  s_own_depth_max = std::max(s_own_depth_max, static_cast<s32>(std::clamp<s64>(own_z >> 12, 0, 0xFFFF)));
-  const s64 back = (static_cast<s64>(s_immersive.rot[8]) * s_immersive.back) >> (16 + 12);
-  const s64 depth = z >> 12;
-  if (back <= 0 || depth <= 0 || s_hud_vertex != HudVertex::None)
-    return;
-  const s64 give = (depth < back * 2) ? ((depth + 1) / 2) : (depth - back);
-  const s32 read = static_cast<s32>(std::min<s64>(give, s_own_depth_max));
-  REGS.SZ3 = static_cast<u16>(read);
-  if (shift == 12)
-  {
-    REGS.MAC3 = read;
-    REGS.dr32[11] = std::min(read, IR123_MAX_VALUE);
-  }
+  const s64 own = own_z >> 12;
+  s_own_depth_max = std::max(s_own_depth_max, static_cast<s32>(std::clamp<s64>(own, 0, 0xFFFF)));
+  // The divide overflows, and the game drops the polygon, at H / 2 and nearer.
+  const s64 nearest = REGS.H / 2 + 1;
+  const s64 moved = moved_z >> 12;
+  // How far back the camera is on the game's own axis (Camera Pullback and the head): half steps up to twice that.
+  const s64 back = -(static_cast<s64>(s_immersive.trans[2]) * units) >> 12;
+  s64 give = own;
+  if (back > 0 && moved > 0 && own < back)
+    give = std::max<s64>((own + back + 1) / 2, 0);
+  if (give < nearest && moved >= nearest)
+    give = nearest;
+  return (give == own) ? static_cast<s32>(own) :
+                         static_cast<s32>(std::min<s64>(give, std::max<s64>(s_own_depth_max, nearest)));
 }
 
 /// The vertex in the game's camera space, no flags touched.
@@ -894,26 +931,30 @@ void GTE::RTPS(const s16 V[3], u8 shift, bool lm, bool last)
     s_shape_y += s_shape_now[1];
     s_shape_count++;
   }
-  const s64 own_z = z;
+  // The game keeps its own camera's x, y and z in the registers it can read (Spyro the Dragon makes the place of his
+  // head from them, and would move it twice); only where the vertex is on screen is the moved camera's.
+  const s32 units = GetVertexUnits();
+  s64 mx = x, my = y, mz = z;
   if (s_immersive.camera)
   {
-    s64 dx = x, dy = y, dz = z - s_immersive.trans[2];
+    s64 dx = x, dy = y, dz = z - s_immersive.trans[2] * units;
     if (s_hud_vertex != HudVertex::None) [[unlikely]]
     {
-      dz -= s_immersive.back;
+      dz -= s_immersive.back * units;
       if (s_hud_vertex == HudVertex::Moves)
       {
         dx = (dx * s_immersive.hud_scale[0]) >> 16;
         dy = (dy * s_immersive.hud_scale[1]) >> 16;
       }
     }
-    dx -= s_immersive.trans[0];
-    dy -= s_immersive.trans[1];
+    dx -= s_immersive.trans[0] * units;
+    dy -= s_immersive.trans[1] * units;
     const s32* m = s_immersive.rot;
-    x = (s64(m[0]) * dx + s64(m[1]) * dy + s64(m[2]) * dz) >> 16;
-    y = (s64(m[3]) * dx + s64(m[4]) * dy + s64(m[5]) * dz) >> 16;
-    z = (s64(m[6]) * dx + s64(m[7]) * dy + s64(m[8]) * dz) >> 16;
+    mx = (s64(m[0]) * dx + s64(m[1]) * dy + s64(m[2]) * dz) >> 16;
+    my = (s64(m[3]) * dx + s64(m[4]) * dy + s64(m[5]) * dz) >> 16;
+    mz = (s64(m[6]) * dx + s64(m[7]) * dy + s64(m[8]) * dz) >> 16;
   }
+  const bool moved = (mx != x || my != y || mz != z);
 
   TruncateAndSetMAC<1>(x, shift);
   TruncateAndSetMAC<2>(y, shift);
@@ -929,25 +970,60 @@ void GTE::RTPS(const s16 V[3], u8 shift, bool lm, bool last)
 #undef dot3
 
   // SZ3 = MAC3 SAR ((1-sf)*12)                           ;ScreenZ FIFO 0..+FFFFh
-  PushSZ(s32(z >> 12));
+  PushSZ((moved && s_hud_vertex == HudVertex::None) ? GetDepthForGame(z, mz, units) : s32(z >> 12));
 
   // MAC0=(((H*20000h/SZ3)+1)/2)*IR1+OFX, SX2=MAC0/10000h ;ScrX FIFO -400h..+3FFh
   // MAC0=(((H*20000h/SZ3)+1)/2)*IR2+OFY, SY2=MAC0/10000h ;ScrY FIFO -400h..+3FFh
   const s64 result = static_cast<s64>(ZeroExtend64(UNRDivide(REGS.H, REGS.SZ3)));
 
+  // What the screen position is made from: the registers' values, or the moved camera's.
+  s32 ir1 = REGS.IR1, ir2 = REGS.IR2;
+  u32 sz3 = REGS.SZ3;
+  if (moved)
+  {
+    const s32 min_ir = lm ? 0 : IR123_MIN_VALUE;
+    ir1 = std::clamp(static_cast<s32>(mx >> shift), min_ir, IR123_MAX_VALUE);
+    ir2 = std::clamp(static_cast<s32>(my >> shift), min_ir, IR123_MAX_VALUE);
+    sz3 = static_cast<u32>(std::clamp<s64>(mz >> 12, 0, 0xFFFF));
+  }
+
   s64 Sx;
-  if (s_immersive.fov) [[unlikely]]
+  if (s_immersive.fov || moved) [[unlikely]]
   {
     // PSXR Immersive: the headset's field of view. The game's divide above still sets the flags the game reads.
     const u32 saved_flag = REGS.FLAG.bits;
-    const s64 rx = static_cast<s64>(ZeroExtend64(UNRDivide(s_immersive.fov_h[0], REGS.SZ3)));
-    const s64 ry = static_cast<s64>(ZeroExtend64(UNRDivide(s_immersive.fov_h[1], REGS.SZ3)));
-    REGS.FLAG.bits = saved_flag;
-    Sx = rx * s64(REGS.IR1) + s64(REGS.OFX) + s_immersive.fov_offset[0];
-    const s64 Sy = ry * s64(REGS.IR2) + s64(REGS.OFY) + s_immersive.fov_offset[1];
+    s64 Sy;
+    if (s_immersive.fov)
+    {
+      const s64 rx = static_cast<s64>(ZeroExtend64(UNRDivide(s_immersive.fov_h[0], sz3)));
+      const s64 ry = static_cast<s64>(ZeroExtend64(UNRDivide(s_immersive.fov_h[1], sz3)));
+      Sx = rx * s64(ir1) + s64(REGS.OFX) + s_immersive.fov_offset[0];
+      Sy = ry * s64(ir2) + s64(REGS.OFY) + s_immersive.fov_offset[1];
+    }
+    else
+    {
+      const s64 r = static_cast<s64>(ZeroExtend64(UNRDivide(REGS.H, sz3)));
+      Sx = r * s64(ir1) + s64(REGS.OFX);
+      Sy = r * s64(ir2) + s64(REGS.OFY);
+    }
+    u32 own_flag = ~0u;
+    if (moved)
+    {
+      // Off the screen's range for the moved camera only: not for the game to drop.
+      REGS.FLAG.bits = 0;
+      const s64 own_x = result * s64(REGS.IR1) + s64(REGS.OFX), own_y = result * s64(REGS.IR2) + s64(REGS.OFY);
+      CheckMACOverflow<0>(own_x);
+      CheckMACOverflow<0>(own_y);
+      const s32 px = s32(own_x >> 16), py = s32(own_y >> 16);
+      REGS.FLAG.sx2_saturated = (px < -1024 || px > 1023);
+      REGS.FLAG.sy2_saturated = (py < -1024 || py > 1023);
+      own_flag = REGS.FLAG.bits;
+    }
+    REGS.FLAG.bits = 0;
     CheckMACOverflow<0>(Sx);
     CheckMACOverflow<0>(Sy);
-    PushSXY(s32(Sx >> 16), s32(Sy >> 16));
+    PushSXY(s32(std::clamp<s64>(Sx >> 16, -0x8000, 0x7FFF)), s32(std::clamp<s64>(Sy >> 16, -0x8000, 0x7FFF)));
+    REGS.FLAG.bits = saved_flag | (REGS.FLAG.bits & own_flag);
   }
   else
   {
@@ -992,9 +1068,9 @@ void GTE::RTPS(const s16 V[3], u8 shift, bool lm, bool last)
 
     if (g_settings.gpu_pgxp_preserve_proj_fp)
     {
-      precise_sz3 = float(z) / 4096.0f;
-      precise_ir1 = float(x) / (static_cast<float>(1 << shift));
-      precise_ir2 = float(y) / (static_cast<float>(1 << shift));
+      precise_sz3 = float(mz) / 4096.0f;
+      precise_ir1 = float(mx) / (static_cast<float>(1 << shift));
+      precise_ir2 = float(my) / (static_cast<float>(1 << shift));
       if (lm)
       {
         precise_ir1 = std::clamp(precise_ir1, float(IR123_MIN_VALUE), float(IR123_MAX_VALUE));
@@ -1008,9 +1084,9 @@ void GTE::RTPS(const s16 V[3], u8 shift, bool lm, bool last)
     }
     else
     {
-      precise_sz3 = float(REGS.SZ3);
-      precise_ir1 = float(REGS.IR1);
-      precise_ir2 = float(REGS.IR2);
+      precise_sz3 = float(sz3);
+      precise_ir1 = float(ir1);
+      precise_ir2 = float(ir2);
     }
 
     // this can potentially use increased precision on Z
@@ -1055,9 +1131,25 @@ void GTE::RTPS(const s16 V[3], u8 shift, bool lm, bool last)
     if (s_immersive.fov) [[unlikely]]
       precise_y = fofy + precise_ir2 * (s_immersive.fov_hf[1] / precise_z) + s_immersive.fov_offset_f[1];
 
+    u32 near_at = 0;
+    if (moved && s_hud_vertex == HudVertex::None && !REGS.FLAG.divide_overflow &&
+        (float(mz) / 4096.0f < precise_z || std::abs(precise_x) > 1023.0f || std::abs(precise_y) > 1023.0f)) [[unlikely]]
+    {
+      // PSXR Immersive: in front of the game's camera, but behind the moved one or beside it, past what the clamps can
+      // say. The GPU gets where it really is and clips the polygon there (GPU_HW::ClipNearPolygon).
+      const float cz = float(mz) / 4096.0f;
+      const float cx = float(mx) / static_cast<float>(1 << shift), cy = float(my) / static_cast<float>(1 << shift);
+      const float hx = s_immersive.fov ? s_immersive.fov_hf[0] : float(REGS.H);
+      const float hy = s_immersive.fov ? s_immersive.fov_hf[1] : float(REGS.H);
+      const float mid_x = fofx + (s_immersive.fov ? s_immersive.fov_offset_f[0] : 0.0f);
+      const float mid_y = fofy + (s_immersive.fov ? s_immersive.fov_offset_f[1] : 0.0f);
+      const float to_world = 1.0f / static_cast<float>(units);
+      near_at = CPU::PGXP::AddNearVertex((cx * hx + mid_x * cz) * to_world, (cy * hy + mid_y * cz) * to_world,
+                                         cz * to_world);
+    }
     precise_x = std::clamp<float>(precise_x, -1024.0f, 1023.0f);
     precise_y = std::clamp<float>(precise_y, -1024.0f, 1023.0f);
-    CPU::PGXP::GTE_RTPS(precise_x, precise_y, precise_z, REGS.dr32[14]);
+    CPU::PGXP::GTE_RTPS(precise_x, precise_y, precise_z / static_cast<float>(units), REGS.dr32[14], near_at);
   }
 
   if (last)
@@ -1067,9 +1159,6 @@ void GTE::RTPS(const s16 V[3], u8 shift, bool lm, bool last)
     TruncateAndSetMAC<0>(Sz, 0);
     TruncateAndSetIR<0>(s32(Sz >> 12), true);
   }
-
-  if (s_immersive.back > 0) [[unlikely]] // PSXR Immersive, Camera Pullback
-    SetDepthForGame(z, own_z, shift);
 }
 
 void GTE::Execute_RTPS(Instruction inst)

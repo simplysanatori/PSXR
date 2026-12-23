@@ -44,6 +44,8 @@ enum : u32
   VALID_Z = (1u << 2),
   VALID_LOWZ = (1u << 16),      // Valid Z from the low part of a 32-bit value.
   VALID_HIGHZ = (1u << 17),     // Valid Z from the high part of a 32-bit value.
+  NEAR_SHIFT = 18,              // PSXR: the vertex's place in s_near_vertices (12 bits, 0: none).
+  NEAR_MASK = (0xFFFu << 18),
   VALID_TAINTED_Z = (1u << 31), // X/Y has been changed, Z may not be accurate.
 
   VALID_XY = (VALID_X | VALID_Y),
@@ -117,6 +119,17 @@ static void LogValueStr(SmallStringBase& str, const char* name, u32 rval, const 
 // clang-format on
 
 static constexpr const PGXPValue INVALID_VALUE = {};
+
+/// PSXR Immersive: see AddNearVertex. x, y and z are the vertex's own (held to the clamps), to know it by.
+struct NearVertex
+{
+  float at[3];
+  float x, y, z;
+};
+static constexpr u32 NEAR_VERTICES = 4096;
+static std::array<NearVertex, NEAR_VERTICES> s_near_vertices = {};
+static u32 s_near_next = 0;
+static const NearVertex* GetNearVertex(const PGXPValue& v);
 
 static PGXPValue* s_mem = nullptr;
 static PGXPValue* s_vertex_cache = nullptr;
@@ -453,7 +466,7 @@ void CPU::PGXP::LogValueStr(SmallStringBase& str, const char* name, u32 rval, co
 
 #endif
 
-void CPU::PGXP::GTE_RTPS(float x, float y, float z, u32 value)
+void CPU::PGXP::GTE_RTPS(float x, float y, float z, u32 value, u32 near_at)
 {
   PGXPValue& pvalue = PushSXY();
   pvalue.x = x;
@@ -461,9 +474,33 @@ void CPU::PGXP::GTE_RTPS(float x, float y, float z, u32 value)
   pvalue.z = z;
   pvalue.value = value;
   pvalue.flags = VALID_ALL;
+  if (near_at != 0) [[unlikely]]
+  {
+    pvalue.flags |= near_at << NEAR_SHIFT;
+    s_near_vertices[near_at].x = x;
+    s_near_vertices[near_at].y = y;
+    s_near_vertices[near_at].z = z;
+  }
 
   if (g_settings.gpu_pgxp_vertex_cache)
     CacheVertex(value, pvalue);
+}
+
+u32 CPU::PGXP::AddNearVertex(float xz, float yz, float z)
+{
+  s_near_next = (s_near_next % (NEAR_VERTICES - 1)) + 1;
+  s_near_vertices[s_near_next] = {xz, yz, z, 0.0f, 0.0f, 0.0f};
+  return s_near_next;
+}
+
+/// The vertex's real place, if it has one and is as the GTE gave it (the game may have added it to another).
+const CPU::PGXP::NearVertex* CPU::PGXP::GetNearVertex(const PGXPValue& v)
+{
+  const u32 at = (v.flags & NEAR_MASK) >> NEAR_SHIFT;
+  if (at == 0) [[likely]]
+    return nullptr;
+  const NearVertex& n = s_near_vertices[at];
+  return (n.x == v.x && n.y == v.y && n.z == v.z) ? &n : nullptr;
 }
 
 bool CPU::PGXP::GTE_HasPreciseVertices(u32 sxy0, u32 sxy1, u32 sxy2)
@@ -484,6 +521,24 @@ float CPU::PGXP::GTE_NCLIP()
   const PGXPValue& SXY0 = GetSXY0();
   const PGXPValue& SXY1 = GetSXY1();
   const PGXPValue& SXY2 = GetSXY2();
+  if ((SXY0.flags | SXY1.flags | SXY2.flags) & NEAR_MASK) [[unlikely]]
+  {
+    // PSXR: which side of the triangle the camera is on. With all of it in front this is the sign of the usual sum.
+    double v[3][3];
+    const PGXPValue* const in[3] = {&SXY0, &SXY1, &SXY2};
+    for (u32 i = 0; i < 3; i++)
+    {
+      const NearVertex* const n = GetNearVertex(*in[i]);
+      v[i][0] = n ? n->at[0] : static_cast<double>(in[i]->x) * in[i]->z;
+      v[i][1] = n ? n->at[1] : static_cast<double>(in[i]->y) * in[i]->z;
+      v[i][2] = n ? n->at[2] : in[i]->z;
+    }
+    const double side = v[0][0] * (v[1][1] * v[2][2] - v[2][1] * v[1][2]) -
+                        v[0][1] * (v[1][0] * v[2][2] - v[2][0] * v[1][2]) +
+                        v[0][2] * (v[1][0] * v[2][1] - v[2][0] * v[1][1]);
+    return (side > 0.0) ? 1024.0f : ((side < 0.0) ? -1024.0f : 0.0f);
+  }
+
   float nclip = ((SXY0.x * SXY1.y) + (SXY1.x * SXY2.y) + (SXY2.x * SXY0.y) - (SXY0.x * SXY2.y) - (SXY1.x * SXY0.y) -
                  (SXY2.x * SXY1.y));
 
@@ -602,7 +657,7 @@ ALWAYS_INLINE_RELEASE bool CPU::PGXP::IsWithinTolerance(float precise_x, float p
 }
 
 bool CPU::PGXP::GetPreciseVertex(u32 addr, u32 value, int x, int y, int xOffs, int yOffs, float* out_x, float* out_y,
-                                 float* out_w)
+                                 float* out_w, float* out_near)
 {
   const PGXPValue* vert = GetPtr(addr);
   if (vert && ((vert->flags & VALID_XY) == VALID_XY) && (vert->value == value))
@@ -620,6 +675,13 @@ bool CPU::PGXP::GetPreciseVertex(u32 addr, u32 value, int x, int y, int xOffs, i
 
     if (IsWithinTolerance(*out_x, *out_y, x, y))
     {
+      if (const NearVertex* n = out_near ? GetNearVertex(*vert) : nullptr) [[unlikely]] // PSXR
+      {
+        out_near[0] = n->at[0] + static_cast<float>(xOffs) * n->at[2];
+        out_near[1] = n->at[1] + static_cast<float>(yOffs) * n->at[2];
+        out_near[2] = n->at[2];
+      }
+
       // check validity of z component
       return ((vert->flags & VALID_Z) == VALID_Z);
     }

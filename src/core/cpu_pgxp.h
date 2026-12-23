@@ -13,11 +13,17 @@ void Shutdown();
 
 /// Vertex lookup from GPU side.
 bool GetPreciseVertex(u32 addr, u32 value, int x, int y, int xOffs, int yOffs, float* out_x, float* out_y,
-                      float* out_w);
+                      float* out_w, float* out_near = nullptr);
+
+/// PSXR Immersive: a polygon with an AddNearVertex vertex is cut off here (world units).
+static constexpr float NEAR_PLANE = 16.0f;
 
 // GTE instruction hooks.
 
-void GTE_RTPS(float x, float y, float z, u32 value);
+/// PSXR Immersive: where a vertex behind the moved camera or far beside it really is: x and y times z, and z with its
+/// sign. Goes with the vertex as `near_at` for as long as the game doesn't change it.
+u32 AddNearVertex(float xz, float yz, float z);
+void GTE_RTPS(float x, float y, float z, u32 value, u32 near_at = 0);
 bool GTE_HasPreciseVertices(u32 sxy0, u32 sxy1, u32 sxy2);
 float GTE_NCLIP();
 

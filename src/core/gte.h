@@ -4,6 +4,8 @@
 #pragma once
 #include "gte_types.h"
 
+#include <string_view>
+
 class StateWrapper;
 
 namespace GTE {
@@ -59,6 +61,8 @@ struct ImmersiveView
 };
 void SetImmersiveView(const ImmersiveView& view); // now (turning Immersive off, tests)
 void SetPendingImmersiveView(const ImmersiveView& view); // at the game's next buffer swap (Azahar's FrameLatch)
+/// PSXR: games whose models are sent to the GTE in a finer unit than the world (see ObjectUnits in gte.cpp).
+void SetGame(std::string_view serial);
 void OnImmersiveBufferSwap(); // GPU: display start address changed
 void OnImmersiveVBlank();     // frontend: once per emulated frame
 /// Called when the GTE is about to take the pending view (the game's swap, or the VBlank fallback), so the frontend

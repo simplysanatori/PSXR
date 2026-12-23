@@ -4067,6 +4067,7 @@ void System::UpdateRunningGame(const std::string_view path, CDImage* image, bool
 
   if (!booting)
     TextureReplacements::SetGameID(s_running_game_serial);
+  GTE::SetGame(s_running_game_serial);
 
   if (booting)
     Achievements::ResetHardcoreMode(true);

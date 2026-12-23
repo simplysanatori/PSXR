@@ -2338,6 +2338,75 @@ void GPU_HW::ComputePolygonUVLimits(BatchVertex* vertices, u32 num_vertices)
     CheckForTexPageOverlap(GSVector4i(min).upl32(GSVector4i(max)).u16to32());
 }
 
+void GPU_HW::ClipNearPolygon(const BatchVertex* vertices, const std::array<std::array<float, 3>, 4>& at,
+                             u32 num_vertices)
+{
+  static constexpr std::array<std::array<u8, 3>, 2> TRIANGLES = {{{{0, 1, 2}}, {{2, 1, 3}}}};
+  static constexpr float NEAR_Z = CPU::PGXP::NEAR_PLANE;
+  for (u32 t = 0; t < num_vertices - 2; t++)
+  {
+    std::array<BatchVertex, 4> out;
+    u32 count = 0;
+    GSVector4 rect(1e9f, 1e9f, -1e9f, -1e9f);
+    const auto add = [&](const BatchVertex& v, float xz, float yz, float z) {
+      BatchVertex& o = out[count++];
+      o = v;
+      o.x = xz / z;
+      o.y = yz / z;
+      o.w = z / 32768.0f;
+      rect = GSVector4(std::min(rect.x, o.x), std::min(rect.y, o.y), std::max(rect.z, o.x), std::max(rect.w, o.y));
+    };
+    for (u32 i = 0; i < 3; i++)
+    {
+      const u32 a = TRIANGLES[t][i], b = TRIANGLES[t][(i + 1) % 3];
+      const bool a_in = at[a][2] >= NEAR_Z, b_in = at[b][2] >= NEAR_Z;
+      if (a_in)
+        add(vertices[a], at[a][0], at[a][1], at[a][2]);
+      if (a_in == b_in)
+        continue;
+      // Everything is linear along the edge here, before the division by z.
+      const float f = (NEAR_Z - at[a][2]) / (at[b][2] - at[a][2]);
+      const auto mix = [f](float p, float q) { return p + (q - p) * f; };
+      BatchVertex v = vertices[a];
+      v.u = static_cast<u16>(mix(vertices[a].u, vertices[b].u) + 0.5f);
+      v.v = static_cast<u16>(mix(vertices[a].v, vertices[b].v) + 0.5f);
+      u32 color = v.color & 0xFF000000u;
+      for (u32 c = 0; c < 24; c += 8)
+      {
+        const float p = static_cast<float>((vertices[a].color >> c) & 0xFF);
+        const float q = static_cast<float>((vertices[b].color >> c) & 0xFF);
+        color |= static_cast<u32>(mix(p, q) + 0.5f) << c;
+      }
+      v.color = color;
+      add(v, mix(at[a][0], at[b][0]), mix(at[a][1], at[b][1]), NEAR_Z);
+    }
+    if (count < 3)
+      continue;
+    const GSVector4 area(m_clamped_drawing_area);
+    rect = GSVector4(std::max(rect.x, area.x), std::max(rect.y, area.y), std::min(rect.z + 1.0f, area.z),
+                     std::min(rect.w + 1.0f, area.w));
+    if (rect.x >= rect.z || rect.y >= rect.w)
+      continue;
+
+    const u32 indices = (count - 2) * 3;
+    EnsureVertexBufferSpace(count, indices);
+    AddDrawnRectangle(GSVector4i(rect));
+    const u32 start_index = m_batch_vertex_count;
+    for (u32 i = 0; i < count - 2; i++)
+    {
+      *(m_batch_index_ptr++) = Truncate16(start_index);
+      *(m_batch_index_ptr++) = Truncate16(start_index + i + 1);
+      *(m_batch_index_ptr++) = Truncate16(start_index + i + 2);
+    }
+    m_batch_index_count += indices;
+    m_batch_index_space -= indices;
+    std::memcpy(m_batch_vertex_ptr, out.data(), sizeof(BatchVertex) * count);
+    m_batch_vertex_ptr += count;
+    m_batch_vertex_count += count;
+    m_batch_vertex_space -= count;
+  }
+}
+
 void GPU_HW::SetBatchDepthBuffer(bool enabled)
 {
   if (m_batch.use_depth_buffer == enabled)
@@ -2560,6 +2629,8 @@ void GPU_HW::LoadVertices()
       std::array<BatchVertex, 4> vertices;
       std::array<GSVector2i, 4> native_vertex_positions;
       std::array<u16, 4> native_texcoords;
+      std::array<std::array<float, 3>, 4> near_at; // PSXR Immersive: see ClipNearPolygon
+      u32 near_vertices = 0;
       bool valid_w = g_settings.gpu_pgxp_texture_correction;
       for (u32 i = 0; i < num_vertices; i++)
       {
@@ -2576,9 +2647,19 @@ void GPU_HW::LoadVertices()
 
         if (pgxp)
         {
+          near_at[i][2] = std::numeric_limits<float>::infinity();
           valid_w &= CPU::PGXP::GetPreciseVertex(Truncate32(maddr_and_pos >> 32), vp.bits, native_x, native_y,
                                                  m_drawing_offset.x, m_drawing_offset.y, &vertices[i].x, &vertices[i].y,
-                                                 &vertices[i].w);
+                                                 &vertices[i].w, near_at[i].data());
+          if (near_at[i][2] == std::numeric_limits<float>::infinity())
+          {
+            const float z = vertices[i].w * 32768.0f;
+            near_at[i] = {vertices[i].x * z, vertices[i].y * z, z};
+          }
+          else
+          {
+            near_vertices++;
+          }
         }
       }
       if (pgxp)
@@ -2614,7 +2695,8 @@ void GPU_HW::LoadVertices()
           }
           m_frame_3d_after_hud += BoolToUInt32(m_frame_hud_drawn);
           m_frame_last_3d_draw = m_frame_draws + 1;
-          CheckForDepthClear(vertices.data(), num_vertices);
+          if (near_vertices == 0)
+            CheckForDepthClear(vertices.data(), num_vertices);
         }
       }
 
@@ -2688,7 +2770,7 @@ void GPU_HW::LoadVertices()
                                    r, // a quad's vertices are its pixel edges: 16x16 is 16 wide
                                    sprite_like || (num_vertices == 4 && !is_3d));
       }
-      if (pgxp && valid_w && m_stereo_wanted)
+      if (pgxp && valid_w && m_stereo_wanted && near_vertices == 0)
         PSXRProbeConvergence(vertices.data(), num_vertices);
       if (pgxp && valid_w && m_stereo_active)
       {
@@ -2723,6 +2805,23 @@ void GPU_HW::LoadVertices()
         }
 
         m_sw_renderer->PushCommand(cmd);
+      }
+
+      if (near_vertices != 0 && valid_w) [[unlikely]]
+      {
+        if (textured && m_compute_uv_range)
+          ComputePolygonUVLimits(vertices.data(), num_vertices);
+        for (u32 i = 0; i < num_vertices; i++)
+          vertices[i].color |= psxr_alpha;
+        AddDrawTriangleTicks(native_vertex_positions[0], native_vertex_positions[1], native_vertex_positions[2],
+                             rc.shading_enable, rc.texture_enable, rc.transparency_enable);
+        if (num_vertices == 4)
+        {
+          AddDrawTriangleTicks(native_vertex_positions[2], native_vertex_positions[1], native_vertex_positions[3],
+                               rc.shading_enable, rc.texture_enable, rc.transparency_enable);
+        }
+        ClipNearPolygon(vertices.data(), near_at, num_vertices);
+        return;
       }
 
       // Cull polygons which are too large.

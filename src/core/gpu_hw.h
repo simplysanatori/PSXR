@@ -259,6 +259,10 @@ private:
   /// Computes polygon U/V boundaries, and for overlap with the current texture page.
   void ComputePolygonUVLimits(BatchVertex* vertices, u32 num_vertices);
 
+  /// PSXR Immersive: draws a polygon with vertices behind the moved camera (GTE::RTPS) up to a near plane. `at` is x and
+  /// y times z, and z, of each vertex.
+  void ClipNearPolygon(const BatchVertex* vertices, const std::array<std::array<float, 3>, 4>& at, u32 num_vertices);
+
   /// Sets the depth test flag for PGXP depth buffering.
   void SetBatchDepthBuffer(bool enabled);
   void CheckForDepthClear(const BatchVertex* vertices, u32 num_vertices);
