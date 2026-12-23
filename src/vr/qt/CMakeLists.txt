@@ -17,6 +17,8 @@ add_library(psxr_vr_qt STATIC
 	games_folders_page.h
 	menu_sweep.cpp
 	menu_sweep.h
+	online_page.cpp
+	online_page.h
 	pad_keyboard.cpp
 	pad_keyboard.h
 	pad_nav.cpp
@@ -33,7 +35,7 @@ set_target_properties(psxr_vr_qt PROPERTIES AUTOMOC ON)
 # The menu's headers have a member named `slots`: Q_SIGNALS and Q_EMIT here, not the keywords.
 # PRIVATE: pcsx2-qt links this and keeps its keywords (its PSXR files turn them off themselves).
 target_compile_definitions(psxr_vr_qt PRIVATE QT_NO_KEYWORDS)
-target_link_libraries(psxr_vr_qt PUBLIC Qt6::Widgets psxr_vr_menu psxr_vr_input psxr_vr_padart psxr_vr_controls psxr_vr_log)
+target_link_libraries(psxr_vr_qt PUBLIC Qt6::Widgets psxr_vr_menu psxr_vr_input psxr_vr_padart psxr_vr_controls psxr_vr_log psxr_vr_online)
 if(NOT MSVC)
 	target_compile_options(psxr_vr_qt PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 endif()
@@ -51,3 +53,17 @@ target_link_libraries(pad_sweep_test PRIVATE psxr_vr_qt psxr_vr_controls)
 target_compile_definitions(pad_sweep_test PRIVATE QT_NO_KEYWORDS)
 add_test(NAME pad_sweep COMMAND pad_sweep_test)
 set_tests_properties(pad_sweep PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# PSXR online: the Online page with the pad against the fake servers (vr/online/tests): the key, the
+# server, the code, the games and a download.
+if(NOT ANDROID)
+	find_package(Python3 COMPONENTS Interpreter QUIET)
+	if(Python3_Interpreter_FOUND)
+		add_executable(qt_online_test tests/qt_online_test.cpp)
+		target_link_libraries(qt_online_test PRIVATE psxr_vr_qt)
+		target_compile_definitions(qt_online_test PRIVATE QT_NO_KEYWORDS)
+		add_test(NAME qt_online COMMAND ${Python3_EXECUTABLE} -I
+			${PSXR_ROOT}/src/vr/online/tests/fake_servers.py --run $<TARGET_FILE:qt_online_test>)
+		set_tests_properties(qt_online PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
+	endif()
+endif()

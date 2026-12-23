@@ -7,7 +7,10 @@
 #include <QtWidgets/QTabWidget>
 #include <QtWidgets/QVBoxLayout>
 
+#include "vr/online/online_words.h"
+#include "vr/online/romm_session.h"
 #include "vr/qt/edit_controls_page.h"
+#include "vr/qt/online_page.h"
 #include "vr/qt/settings_page.h"
 
 namespace PSXR::VR::QtUi
@@ -70,6 +73,9 @@ VrPage::VrPage(StoreBridge* bridge, const std::string& game, QWidget* parent) : 
     }
     m_tabs->addTab(Scrolled(tab, m_tabs), QString::fromUtf8(info.title));
   }
+  // PSXR online: the VR menu's Online tab; the logins are the player's, not a game's.
+  if (game.empty() && Online::RomM::Running())
+    m_tabs->addTab(Scrolled(new OnlinePage(), m_tabs), QString::fromUtf8(Online::Words::kOnline));
   layout->addWidget(m_tabs, 1);
   SetContext({});
 }
