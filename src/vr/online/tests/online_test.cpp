@@ -160,7 +160,8 @@ int main() {
         auto rest = Get(alpha, file, 300000, 1234);
         CHECK(rest.status == 206 && rest.file_bytes == 300000 && Read(file) == bytes);
         CHECK(Get("/nothing", file + "2").status == 404 && !fs::exists(file + "2"));
-        CHECK(Get("/api/roms/13/content/x", file + "2").failure == TransportFailure::Other); // a web page
+        const auto page = Get("/api/roms/13/content/x", file + "2"); // a web page
+        CHECK(page.status == 200 && page.file_bytes == 0 && page.failure == TransportFailure::None);
         CHECK(!fs::exists(file + "2"));
         // A full disk (this process may write no file past 100000 bytes).
         rlimit old{};

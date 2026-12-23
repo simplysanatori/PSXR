@@ -182,7 +182,7 @@ OnlineLibrary::HttpResponse OnlineRequest(const OnlineLibrary::HttpRequest& requ
     } else if (!reply.error.empty() || reply.status == 0) {
         answer.failure = TransportFailure::NoConnection;
     } else if (to_file && !reply.is_file && reply.status == 200 && !reply.body.empty()) {
-        answer.failure = TransportFailure::Other; // a web page in place of the file
+        answer.file_bytes = 0; // a web page in place of the file: none of it came (BadResponse, not "no answer")
     }
     if (answer.failure != TransportFailure::None) {
         return answer;
