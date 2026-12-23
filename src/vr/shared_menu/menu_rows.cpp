@@ -283,9 +283,6 @@ const std::vector<LeftOut> kLeftOut = {
     // Mods tab
     {{Id::CheatsWindow}, "Mods tab: Azahar's cheat editor in its window",
      "Add Cheat and Install from File do it in the menu; pcsx2-qt's cheats are its own page"},
-    {{Id::TextureLayer, Id::LayerUp, Id::LayerDown},
-     "Mods tab: Enabled Textures' order",
-     "not in PSXR yet: one texture pack a game is on at a time"},
     {{Id::DialogCheck}, "Mods tab: a dialog's checkbox",
      "Azahar's CTGP-7 and homebrew dialogs only (Also Delete Save Data); PSXR's have none"},
 };
@@ -374,6 +371,9 @@ const std::vector<OtherPlace> kOtherPlaces = {
     {Id::PartsAllOn, "mods_service.cpp AllParts"},
     {Id::PartsAllOff, "mods_service.cpp AllParts"},
     {Id::TexturePart, "mods_service.cpp PartClicked"},
+    {Id::TextureLayer, "mods_service.cpp LayerChanged"},
+    {Id::LayerUp, "mods_service.cpp LayerChanged"},
+    {Id::LayerDown, "mods_service.cpp LayerChanged"},
     {Id::PartUp, "mods_service.cpp MovePart"},
     {Id::PartDown, "mods_service.cpp MovePart"},
     {Id::PartsBack, "menu_mods.cpp ModsClick, ModsBack: the page's back arrow, B"},
