@@ -113,6 +113,10 @@ private:
         VkImageView storage_view = VK_NULL_HANDLE; ///< UNORM
         VkImageView srgb_view = VK_NULL_HANDLE;
         uint32_t width = 0, height = 0;
+        /// The pass's: atomic writes, in the GPU's own memory (in the CPU's they took nine tenths of
+        /// the pass on the desktop). Copied to `mask` once after it.
+        VkBuffer mask_gpu = VK_NULL_HANDLE;
+        VkDeviceMemory mask_gpu_memory = VK_NULL_HANDLE;
         VkBuffer mask = VK_NULL_HANDLE;
         VkDeviceMemory mask_memory = VK_NULL_HANDLE;
         void* mask_mapped = nullptr;

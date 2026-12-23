@@ -26,7 +26,7 @@ namespace PSXR::VR::Diorama {
     X(vkGetFenceStatus) X(vkQueueSubmit) X(vkDeviceWaitIdle) X(vkCmdPipelineBarrier)               \
     X(vkCmdBeginRenderPass) X(vkCmdEndRenderPass) X(vkCmdBindPipeline) X(vkCmdBindDescriptorSets)  \
     X(vkCmdPushConstants) X(vkCmdSetViewport) X(vkCmdSetScissor) X(vkCmdDraw)                      \
-    X(vkCmdBindVertexBuffers) X(vkCmdDispatch) X(vkCmdFillBuffer) X(vkCreateQueryPool)             \
+    X(vkCmdBindVertexBuffers) X(vkCmdDispatch) X(vkCmdFillBuffer) X(vkCmdCopyBuffer) X(vkCreateQueryPool) \
     X(vkDestroyQueryPool) X(vkCmdResetQueryPool) X(vkCmdWriteTimestamp) X(vkGetQueryPoolResults) \
     X(vkCmdBindIndexBuffer) X(vkCmdDrawIndexed) X(vkCmdCopyBufferToImage) X(vkCmdBlitImage)
 

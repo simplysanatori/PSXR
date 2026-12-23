@@ -253,8 +253,15 @@ bool LayerIntake::MakeSlot(Slot& s, uint32_t width, uint32_t height) {
     // byte by byte took 40 ms a stack on the desktop's GPU), else any host-visible.
     // One word more: the pass's count of blocks of more than one colour.
     const VkDeviceSize mask_bytes = (VkDeviceSize{DetailWord(s)} + 1) * 4;
-    const VkBufferUsageFlags mask_usage =
-        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    const VkBufferUsageFlags mask_usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (!vk->MakeBuffer(mask_bytes,
+                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                            VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &s.mask_gpu, &s.mask_gpu_memory,
+                        nullptr)) {
+        FreeSlot(s);
+        return false;
+    }
     if (!vk->MakeBuffer(mask_bytes, mask_usage,
                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
                             VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
@@ -284,6 +291,7 @@ void LayerIntake::FreeSlot(Slot& s) {
     if (s.memory) {
         vk->vkFreeMemory(d, s.memory, nullptr);
     }
+    vk->FreeBuffer(&s.mask_gpu, &s.mask_gpu_memory, nullptr);
     vk->FreeBuffer(&s.mask, &s.mask_memory, &s.mask_mapped);
     s.srgb_view = s.storage_view = VK_NULL_HANDLE;
     s.image = VK_NULL_HANDLE;
@@ -400,7 +408,7 @@ bool LayerIntake::Submit(const CoreLayers& in) {
 
     VkDescriptorImageInfo src_info{sampler, src, read_layout};
     VkDescriptorImageInfo dst_info{VK_NULL_HANDLE, s.storage_view, VK_IMAGE_LAYOUT_GENERAL};
-    VkDescriptorBufferInfo mask_info{s.mask, 0, VK_WHOLE_SIZE};
+    VkDescriptorBufferInfo mask_info{s.mask_gpu, 0, VK_WHOLE_SIZE};
     VkWriteDescriptorSet w[3]{};
     for (int i = 0; i < 3; i++) {
         w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -468,12 +476,12 @@ bool LayerIntake::Submit(const CoreLayers& in) {
     vk->vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 2,
                              pre);
-    vk->vkCmdFillBuffer(cmd, s.mask, 0, VK_WHOLE_SIZE, 0);
+    vk->vkCmdFillBuffer(cmd, s.mask_gpu, 0, VK_WHOLE_SIZE, 0);
     VkBufferMemoryBarrier filled{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     filled.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     filled.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     filled.srcQueueFamilyIndex = filled.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-    filled.buffer = s.mask;
+    filled.buffer = s.mask_gpu;
     filled.size = VK_WHOLE_SIZE;
     vk->vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 1, &filled, 0,
@@ -501,14 +509,21 @@ bool LayerIntake::Submit(const CoreLayers& in) {
     post[1].dstAccessMask = 0;
     post[1].oldLayout = read_layout;
     post[1].newLayout = in.layout;
-    VkBufferMemoryBarrier to_host = filled;
-    to_host.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-    to_host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    VkBufferMemoryBarrier to_copy = filled;
+    to_copy.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    to_copy.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
     vk->vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT | VK_PIPELINE_STAGE_HOST_BIT, 0, 0,
-                             nullptr, 1, &to_host, 2, post);
+                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 1, &to_copy, 2, post);
+    const VkBufferCopy whole{0, 0, (VkDeviceSize{DetailWord(s)} + 1) * 4};
+    vk->vkCmdCopyBuffer(cmd, s.mask_gpu, s.mask, 1, &whole);
+    VkBufferMemoryBarrier to_host = filled;
+    to_host.buffer = s.mask;
+    to_host.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    to_host.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    vk->vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0,
+                             nullptr, 1, &to_host, 0, nullptr);
     if (queries) {
-        vk->vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, queries, 2 * index + 1);
+        vk->vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, queries, 2 * index + 1);
     }
     vk->vkEndCommandBuffer(cmd);
     vk->vkResetFences(d, 1, &s.fence);
