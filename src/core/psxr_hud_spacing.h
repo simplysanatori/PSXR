@@ -142,6 +142,15 @@ public:
     Sort(width, height);
   }
 
+  /// Where the game drew the last frame's HUD.
+  template<typename F>
+  void ForEachMoving(const F& f) const
+  {
+    for (const Piece& p : m_last)
+      if (p.what == What::Moves)
+        f(p.rect);
+  }
+
   u32 Last3D() const { return m_last_3d; }
 
   struct Counts

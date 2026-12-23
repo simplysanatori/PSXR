@@ -365,6 +365,17 @@ bool GPU_HW::DoState(StateWrapper& sw, GPUTexture** host_texture, bool update_di
   if (!GPU::DoState(sw, host_texture, update_display))
     return false;
 
+  // PSXR HUD Spacing: a state's picture has the HUD where the game drew it (saved without the spacing).
+  if (sw.IsReading() && m_hud_spacing_on)
+  {
+    m_hud_drawn[1].clear();
+    m_hud_pieces.ForEachMoving([this](const PSXRHudSpacing::Rect& r) {
+      m_hud_drawn[1].push_back(GSVector4i(static_cast<s32>(r.left), static_cast<s32>(r.top), static_cast<s32>(r.right),
+                                          static_cast<s32>(r.bottom)));
+    });
+    PSXRHudWipeSoon();
+  }
+
   if (host_texture)
   {
     GPUTexture* tex = *host_texture;
