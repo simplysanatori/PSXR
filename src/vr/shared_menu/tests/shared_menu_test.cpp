@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <regex>
 #include <set>
 #include <string>
@@ -22,7 +23,10 @@
 #include "vr/settings_keys.h"
 #include "vr/settings_store.h"
 #include "vr/controls/controls_page.h"
+#include "vr/online/key_files.h"
+#include "vr/online/romm_session.h"
 #include "vr/shared_menu/menu_host.h"
+#include "vr/shared_menu/menu_online.h"
 #include "vr/shared_menu/menu_panel.h"
 #include "vr/shared_menu/menu_rows.h"
 
@@ -87,6 +91,8 @@ bool Navigation(Id id) {
     case Id::AutosaveEntry:
     case Id::AutosaveSettings:
     case Id::UndoLoad:
+    // PSXR online: the Online tab's items (menu_online.cpp Click)
+    case Id::HostItem:
         return true;
     default:
         return false;
@@ -512,6 +518,53 @@ int main() {
                 CHECK(!seen.ids.count(Id::QuickSave)); // no Main tab without a game
             }
         }
+    }
+
+    // ---- PSXR online: the Online tab, with the session only ----
+    {
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        Menu::MenuModel m;
+        SM::BuildModel(store, HostFor(UI::Console::PS1, false), 1, &m);
+        const auto has_tab = [&m] {
+            const std::vector<Menu::Tab> tabs = Menu::RailTabs(m);
+            return std::find(tabs.begin(), tabs.end(), Menu::Tab::Host) != tabs.end();
+        };
+        SM::OnlinePage online;
+        online.Fill(m, true);
+        CHECK(!has_tab());
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "psxr-shared-menu-online";
+        std::filesystem::remove_all(dir);
+        PSXR::VR::Online::SetDataDir(dir.string());
+        PSXR::VR::Online::RomM::Init({});
+        online.Fill(m, true);
+        CHECK(has_tab());
+        const auto first = m.host_page;
+        online.Fill(m, true);
+        CHECK(m.host_page == first); // the same page while nothing changes: the menu isn't drawn again
+        Menu::MenuView v;
+        v.tab = Menu::Tab::Host;
+        Seen seen;
+        Look(m, v, &seen);
+        CHECK(seen.ids.count(Id::HostItem));
+        CHECK(seen.texts.count("SteamGridDB Key") && seen.texts.count("Server"));
+        CHECK(m.host_page->Tip(SM::OnlinePage::Games) == "Add a server first.");
+        // The greyed Games row does nothing; a key shows as Remove, and Remove takes it off.
+        online.Click({Id::HostItem, SM::OnlinePage::Games});
+        CHECK(!online.OnGames());
+        PSXR::VR::Online::SetSteamGridDbKey("not-a-real-key");
+        online.Fill(m, true);
+        CHECK(m.host_page != first);
+        Seen with_key;
+        Look(m, v, &with_key);
+        CHECK(with_key.texts.count("Remove"));
+        online.Click({Id::HostItem, SM::OnlinePage::CoverKey});
+        CHECK(PSXR::VR::Online::SteamGridDbKey().empty());
+        for (const std::string& t : seen.texts) {
+            CHECK(!std::regex_search(t, kBanned));
+        }
+        PSXR::VR::Online::RomM::Shutdown();
+        std::filesystem::remove_all(dir);
     }
 
     // ---- A core without 3D: no 3D rows ----

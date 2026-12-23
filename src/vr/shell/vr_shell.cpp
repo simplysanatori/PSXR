@@ -42,6 +42,7 @@
 #include "vr/qt_mirror/window_panel.h" // PSXR display
 #include "vr/refresh_rate.h"
 #include "vr/settings_keys.h"
+#include "vr/online/romm_session.h"       // PSXR online: its toasts
 #include "vr/mods/mods_bus.h"             // PSXR next-files: the service's toasts, a shader pick
 #include "vr/shared_menu/menu_keyboard.h" // PSXR next-files
 #include "vr/shared_menu/menu_panel.h"
@@ -1817,9 +1818,12 @@ VrShell::VrShell(ShellOptions options) : s{std::make_unique<State>(this, std::mo
         }
     };
     Covers::SetShellHooks(std::move(hooks));
+    // PSXR online: the RomM session's messages (Boto's PostAnswer)
+    Online::RomM::SetToast([this](const std::string& text) { ShowToast(text, FrameXr::ToastTime::Long); });
 }
 
 VrShell::~VrShell() {
+    Online::RomM::SetToast({});
     Covers::SetShellHooks({});
 }
 

@@ -450,6 +450,7 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
     m.controls_page = 0;
     m.controls_picture_aspect = playing ? Controls::GetPadPictureAspect() : 0.0f;
     ShowTab(m.core, Menu::Tab::Stats, true);
+    ShowTab(m.core, Menu::Tab::Host, true); // PSXR online: while there is a page (menu_online.cpp)
     // PSXR next-controls: Azahar's Saves header over Autosave, and Load State's Autosave card
     ShowRow(m.core, Id::SavesHeader, RowShown(m.core, Id::Autosave));
     ShowRow(m.core, Id::AutosaveCard, playing);

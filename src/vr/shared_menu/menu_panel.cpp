@@ -36,7 +36,8 @@ constexpr float kPress = 0.55f, kLetGo = 0.40f; ///< trigger hysteresis (Azahar'
 constexpr float kTooltipRest = 0.6f;            ///< seconds (Azahar's, owner option A)
 
 constexpr const char* kTabNames[] = {"Main",     "Position", "Stats",    "Controls",
-                                     "Mods",     "Homebrew", "Settings", "Games"};
+                                     "Mods",     "Homebrew", "Settings", "Games",
+                                     "Online"}; // PSXR online: Tab::Host
 static_assert(std::size(kTabNames) == static_cast<std::size_t>(Menu::Tab::Count));
 
 // PSXR next-files: Azahar's g_games.search (menu_panel.cpp SetGamesSearch): the Games tab's
@@ -267,6 +268,9 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
     }
     if (t.id == Id::DownloadThumbnails) {
         GamesDownload(events);
+        return;
+    }
+    if (online.Click(t)) { // PSXR online: the Online tab (menu_online.cpp)
         return;
     }
     if (edit_controls.Click(t, store, host, scope)) { // Edit Controls (menu_edit.cpp)
@@ -625,7 +629,7 @@ void Panel::Tooltip(Target hover, float dt) {
                              : hover;
     const Id rest = rests.id;
     const bool indexed = rest == Id::GameTile || rest == Id::GameOptions ||
-                         rest == Id::UseGlobal || rest == Id::Scope || Menu::HasOptionTips(rest);
+                         rest == Id::HostItem || rest == Id::UseGlobal || rest == Id::Scope || Menu::HasOptionTips(rest);
     const int rest_idx = indexed ? rests.index : -1;
     if (rest != rest_id || rest_idx != rest_index) {
         rest_id = rest;
@@ -638,6 +642,8 @@ void Panel::Tooltip(Target hover, float dt) {
         bool row_text = false;
         if (rest == Id::GameTile || rest == Id::GameOptions || rest == Id::UseGlobal) {
             row_text = true;
+        } else if (rest == Id::HostItem) { // the Online tab's
+            row_text = model.host_page && !model.host_page->Tip(rest_idx).empty();
         } else if (rest == Id::Scope) {
             row_text = rest_idx == 1 && model.scope == 1 &&
                        model.locked[static_cast<std::size_t>(Id::Scope)] == Menu::Lock::None;
@@ -676,6 +682,7 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
     BuildModel(store, host, scope, &model);
     model.games.search = GamesSearchText(); // PSXR next-files: the keyboard's answer
     FillMods(model, view, now_ns / 1000000); // the mods service's Mods tab (menu_mods.cpp)
+    online.Fill(model, view.tab == Menu::Tab::Host);
     if (view.tab == Menu::Tab::Controls) { // the bindings read only where the picture shows
         pad = Controls::GetPadPicture(store, host.profile, host.console, host.game);
     }
@@ -842,6 +849,8 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
             Click(mb, host, &events); // the Mods tab's dialog, then its page (menu_mods.cpp)
         } else if (view.page != Menu::Page::Tabs) {
             view.page = Menu::Page::Tabs;
+        } else if (view.tab == Menu::Tab::Host && online.GoBack()) {
+            // from the server's games to the tab's first page
         } else if (view.tab == Menu::Tab::Games && !model.games.search.empty() &&
                    model.notice.kind == Menu::ModsDialogKind::None) { // Azahar's
             SetGamesSearch({});
@@ -942,7 +951,8 @@ void Panel::LogTooltip(Id id, int index) const {
         return;
     }
     const Menu::Lock lock = model.locked[static_cast<std::size_t>(id)];
-    const std::string text = lock != Menu::Lock::None ? Menu::ExplainLock(lock)
+    const std::string text = id == Id::HostItem && model.host_page ? model.host_page->Tip(index)
+                             : lock != Menu::Lock::None ? Menu::ExplainLock(lock)
                              : index >= 0 && Menu::HasOptionTips(id)
                                  ? (Menu::HostExplainOption(id, index, model.core).empty()
                                         ? Menu::ExplainOption(id, index)
@@ -994,6 +1004,10 @@ void Panel::LogPlaces() {
                       static_cast<int>(view.mods_page), static_cast<int>(view.textures_page),
                       layout.hits.size());
     }
+    if (view.tab == Menu::Tab::Host) { // PSXR online: the page and its games
+        const std::size_t n = std::strlen(page);
+        std::snprintf(page + n, sizeof page - n, "%s", online.PageKey().c_str());
+    }
     if (view.tab == Menu::Tab::Controls) { // Edit Controls: editing, the chip listening
         const std::size_t n = std::strlen(page);
         std::snprintf(page + n, sizeof page - n, "%s", edit_controls.PageKey().c_str());
@@ -1016,10 +1030,12 @@ void Panel::LogPlaces() {
     places_logged = logged_key;
     for (const Menu::MenuLayout::Hit& h : layout.hits) {
         // Its name: the tab's, the row's label, and a choice's word ("3D Conversion: Off").
-        std::string name = h.t.id == Id::TabButton ? kTabNames[std::clamp(h.t.index, 0, 7)]
+        std::string name = h.t.id == Id::TabButton ? kTabNames[std::clamp(h.t.index, 0, static_cast<int>(std::size(kTabNames)) - 1)]
                                                    : Menu::LabelFor(h.t.id);
         if (const std::string own = edit_controls.PlaceName(h.t, model); !own.empty()) {
             name = own; // "Chip Cross", "Device Frame Controllers"
+        } else if (h.t.id == Id::HostItem) {
+            name = online.PlaceName(h.t.index);
         } else if (model.notice.kind != Menu::ModsDialogKind::None &&
                    (h.t.id == Id::DialogConfirm || h.t.id == Id::DialogCancel ||
                     h.t.id == Id::DialogExtra)) {

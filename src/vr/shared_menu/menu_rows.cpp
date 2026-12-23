@@ -382,6 +382,7 @@ const std::vector<OtherPlace> kOtherPlaces = {
     {Id::UseOriginal, "menu_mods.cpp ModsClick: the PNG pack in use again"},
     {Id::OptimizeNudge, "menu_mods.cpp ModsClick: a PNG pack of 1 GB or more turned on: its page"},
     {Id::RemoveOriginal, "menu_mods.cpp ModsClick: its question, the original deleted"},
+    {Id::HostItem, "menu_online.cpp Click: the Online tab's items"},
 };
 
 // Only a 3DS, DS, GBA or Game Boy game, Kid Icarus: Uprising, PokeDaisy, CTGP-7 or the Homebrew

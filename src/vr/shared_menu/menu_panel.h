@@ -27,6 +27,7 @@
 #include "vr/controls/controls_page.h"
 #include "vr/shared_menu/menu_edit.h"
 #include "vr/shared_menu/menu_host.h"
+#include "vr/shared_menu/menu_online.h"
 
 namespace PSXR::VR::SharedMenu {
 
@@ -130,6 +131,7 @@ private:
     Controls::PadPicture pad;
     Controls::PadPicture posted_pad;
     EditControls edit_controls; ///< PSXR next-controls: Azahar's remap half (menu_edit.cpp)
+    OnlinePage online; ///< PSXR online: the Online tab (menu_online.cpp)
     Menu::MenuLayout layout; ///< as last drawn
     int scope = 1;
     std::array<bool, 2> trigger_down{};
