@@ -27,8 +27,11 @@ inline uint32_t PictureScale(uint32_t width, uint32_t height, uint32_t told) {
 
 /// What the pass draws at, times the console's resolution: a divisor of `factor`. `detail`:
 /// something in the layers is finer than the console's pixels. `eye_pixels`: how wide the screen is
-/// in an eye image (0: not known yet).
-inline uint32_t PassScale(uint32_t factor, bool detail, uint32_t console_width, uint32_t eye_pixels) {
+/// in an eye image (0: not known yet). `standalone`: a headset with a phone's GPU, where a layer
+/// pixel may be up to two eye pixels wide (Castlevania's clouds, polygons drawn at 4x, kept the
+/// whole pass at 1024x896).
+inline uint32_t PassScale(uint32_t factor, bool detail, uint32_t console_width, uint32_t eye_pixels,
+                          bool standalone) {
     if (factor <= 1 || !detail) {
         return 1;
     }
@@ -37,7 +40,7 @@ inline uint32_t PassScale(uint32_t factor, bool detail, uint32_t console_width, 
     }
     for (uint32_t n = 1; n < factor; n++) {
         // A fifth short of an eye pixel each doesn't show.
-        if (factor % n == 0 && uint64_t{n} * console_width * 5 >= uint64_t{eye_pixels} * 4) {
+        if (factor % n == 0 && uint64_t{n} * console_width * (standalone ? 8 : 5) >= uint64_t{eye_pixels} * 4) {
             return n;
         }
     }

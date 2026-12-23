@@ -50,12 +50,19 @@ int main() {
     CHECK(PictureScale(1280, 896, 3) == 1);  // the core hasn't taken the new factor yet
     CHECK(PictureScale(320, 224, 4) == 1);
     CHECK(PictureScale(1280, 896, 0) == 1);
-    CHECK(PassScale(4, false, 320, 700) == 1);
-    CHECK(PassScale(4, true, 320, 0) == 4);
-    CHECK(PassScale(4, true, 320, 700) == 2);  // the Frame's eye: 1728 wide, a 60 degree screen
-    CHECK(PassScale(4, true, 320, 1300) == 4); // PC VR, or a cinema's screen
-    CHECK(PassScale(3, true, 320, 700) == 3);
-    CHECK(PassScale(8, true, 640, 700) == 1);
+    CHECK(PassScale(4, false, 320, 700, false) == 1);
+    CHECK(PassScale(4, true, 320, 0, false) == 4);
+    CHECK(PassScale(4, true, 320, 700, false) == 2);  // the Frame's eye: 1728 wide, a 60 degree screen
+    CHECK(PassScale(4, true, 320, 1300, false) == 4); // PC VR, or a cinema's screen
+    CHECK(PassScale(3, true, 320, 700, false) == 3);
+    CHECK(PassScale(8, true, 640, 700, false) == 1);
+    // The Frame: Castlevania, 256 wide on a screen of 816 eye pixels.
+    CHECK(PassScale(4, true, 256, 816, false) == 4);
+    CHECK(PassScale(4, true, 256, 816, true) == 2);
+    CHECK(PassScale(8, true, 256, 816, true) == 2);
+    CHECK(PassScale(4, true, 256, 1300, true) == 4); // a large screen
+    CHECK(PassScale(4, true, 320, 0, true) == 4);
+    CHECK(PassScale(4, false, 320, 816, true) == 1);
     DetailGate gate;
     gate.Note(DetailGate::kBlocks);
     CHECK(!gate.Detail());

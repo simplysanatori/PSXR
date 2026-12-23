@@ -11,6 +11,7 @@
 
 #include "vr/diorama/diorama_spv.h"
 #include "vr/log.h"
+#include "vr/platform.h"
 #include "vr/stereo/immersive_resolution.h"
 #include "vr/test_gpu.h"
 
@@ -355,7 +356,7 @@ bool LayerIntake::Submit(const CoreLayers& in) {
         PictureScale(in.width, in.height, g_drawn_scale.load(std::memory_order_relaxed));
     const uint32_t scale =
         native ? PassScale(factor, gate.Detail(), in.width / factor,
-                           eye_pixels.load(std::memory_order_relaxed))
+                           eye_pixels.load(std::memory_order_relaxed), Platform::Standalone())
                : factor;
     const uint32_t shrink = factor / scale;
     const uint32_t width = in.width / shrink, height = in.height / shrink;
