@@ -4,6 +4,7 @@
 // convergence of both kinds of Geometry 3D, the match's checks, and the follower: from rest, no
 // jumps, a blink, the eyes gone, nothing there, the row off.
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdio>
@@ -69,6 +70,7 @@ void Zero() {
         for (const float c : {-40.0f, 0.0f, 70.0f}) {
             const float zero = ZeroAt(g, c, apart(nearness, c));
             CHECK(Near(apart(nearness, zero), 0.0f, 1e-5f));
+            CHECK(Near(ApartAt(g, c, apart(nearness, c), c + 30.0f), apart(nearness, c + 30.0f), 1e-5f));
         }
     }
     CHECK(std::isfinite(ZeroAt(g, 0.0f, 0.5f))); // farther than the far plane: held
@@ -137,6 +139,37 @@ void DepthFollow() {
     CHECK(f.AtRest());
 }
 
+/// The HUD at `apart`, which no convergence moves: the 3D comes back to rest and stays there.
+void Hud(Geometry::Kind kind, float apart, int speed) {
+    Follower f;
+    FlatThing flat;
+    const Geometry g{kind, 0.0f, 0.02f, 100.0f};
+    std::array<float, 3> had{};
+    float most = 0.0f;
+    int away = 0;
+    for (int i = 0; i < 1200; i++) {
+        const float u = 0.3f + 0.1f * static_cast<float>(i / 60 % 4); // reading along it
+        Probe p{false, true, true, ZeroAt(g, had[2], apart), 0.0f};
+        p.found = !flat.Check(g, had[2], apart, u, 0.9f);
+        f.Step(Mode::Geometry, true, true, kDt, speed, g, &p);
+        const float now = f.GeometryValue().value_or(0.0f);
+        most = std::max(most, std::abs(now));
+        away += i >= 600 && now != 0.0f;
+        had = {now, had[0], had[1]};
+    }
+    CHECK(most < (speed <= 25 ? 20.0f : 100.0f));
+    CHECK(away == 0);
+    // Then a thing of the 3D: followed again.
+    for (int i = 0; i < 300; i++) {
+        const float shown = ApartAt(g, 0.0f, -0.004f, had[2]);
+        Probe p{false, true, true, ZeroAt(g, had[2], shown), 0.0f};
+        p.found = !flat.Check(g, had[2], shown, 0.5f, 0.5f);
+        f.Step(Mode::Geometry, true, true, kDt, speed, g, &p);
+        had = {f.GeometryValue().value_or(0.0f), had[0], had[1]};
+    }
+    CHECK(Near(ApartAt(g, 0.0f, -0.004f, had[2]), 0.0f, 3e-4f));
+}
+
 /// A PS1-like core: a thing `apart` between the eyes at convergence 0, two pictures behind.
 void GeometryFollow(int speed, float rest) {
     Follower f;
@@ -145,7 +178,7 @@ void GeometryFollow(int speed, float rest) {
     const float thing = -0.012f; // in front of the screen: +40 brings it there
     float last = rest;
     int half = -1;
-    for (int i = 0; i < 900; i++) {
+    for (int i = 1 - kAgreeing; i < 900; i++) { // the first probes only agree
         const float shown = thing + had[2] / 100.0f * 0.03f;
         const Probe p{false, true, true, ZeroAt(g, had[2], shown), 0.0f};
         f.Step(Mode::Geometry, true, true, kDt, speed, g, &p);
@@ -161,6 +194,12 @@ void GeometryFollow(int speed, float rest) {
     CHECK(Near(last, std::min(40.0f + rest, 60.0f), 0.2f));
     if (rest == 0.0f) {
         CHECK(Near(static_cast<float>(half), std::log(0.5f) / std::log(1.0f - Ease(speed)), 2.0f));
+    }
+    // A wrong match or two, and nothing there: it stays where it is.
+    for (int i = 0; i < 12; i++) {
+        const Probe wrong{false, true, i % 4 < 2, i < 6 ? 200.0f : -90.0f, 0.0f};
+        f.Step(Mode::Geometry, true, true, kDt, speed, g, &wrong);
+        CHECK(Near(f.GeometryValue().value_or(rest), last, 0.2f));
     }
     int steps = 0;
     while (f.GeometryValue() && steps++ < 2000) {
@@ -180,6 +219,12 @@ int main() {
     GeometryFollow(100, 0.0f);
     GeometryFollow(5, 0.0f);
     GeometryFollow(50, 30.0f);
+    for (const auto kind : {Geometry::Kind::Offset, Geometry::Kind::Depth}) {
+        for (const int speed : {25, 100}) {
+            Hud(kind, -0.005f, speed);
+            Hud(kind, 0.006f, speed);
+        }
+    }
     std::printf("%s\n", g_failed ? "FAILED" : "all passed");
     return g_failed ? 1 : 0;
 }

@@ -435,6 +435,7 @@ void GazeProbe::Reset() {
         EC::SetLive(std::nullopt);
     }
     follower.Reset();
+    flat_thing = {};
     last = {};
 }
 
@@ -486,7 +487,11 @@ bool GazeProbe::Take(EC::Probe* out) {
     }
     out->found = EC::BestMatch(cost.data(), contrast, &flight_disparity);
     if (out->found) {
-        out->value = EC::ZeroAt(EC::GetGeometry(), flight_convergence, flight_disparity);
+        const EC::Geometry g = EC::GetGeometry();
+        out->value = std::abs(flight_disparity) <= EC::kThere
+                         ? flight_convergence
+                         : EC::ZeroAt(g, flight_convergence, flight_disparity);
+        out->found = !flat_thing.Check(g, flight_convergence, flight_disparity, flight_u, flight_v);
     }
     return true;
 }
@@ -689,6 +694,8 @@ void GazeProbe::Start(const CoreFrame& frame) {
     in_flight = true;
     flight_depth = depth;
     flight_gazed = gazed;
+    flight_u = gaze.u;
+    flight_v = gaze.v;
     flight_convergence = sent.back(); // the frame was drawn with what the core got two frames ago
 }
 

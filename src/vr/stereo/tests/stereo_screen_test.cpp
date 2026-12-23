@@ -1042,6 +1042,10 @@ void EyeTracked() {
     CHECK(lock() == UI::Lock::None);
 
     const std::string key = "psxr_ps1_stereo_convergence";
+    EC::SetRows({true, 25});
+    CHECK(!EC::On()); // no eye tracking: the row's value does nothing
+    EC::SetRows({});
+    EC::SetOffered(true);
     {
         FakeCore core = FakeCore::Ps1();
         StereoScreen s(store, kCrash, "PS1");

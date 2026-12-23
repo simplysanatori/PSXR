@@ -36,6 +36,10 @@ inline constexpr float kProbeHalf = 0.06f;
 inline constexpr float kLostSeconds = 0.3f;
 /// Probes in a row with nothing to converge on (sky, one flat colour) before it lets go (Azahar's).
 inline constexpr int kEmptyProbes = 30;
+/// Geometry 3D's match can be wrong for a picture or two (a fade, a logo spinning): another target
+/// this far away counts once this many probes in a row agree on it.
+inline constexpr float kNewTarget = 10.0f;
+inline constexpr int kAgreeing = 4;
 
 /// Azahar's: the slider (5..100 %) as the part of the way left covered each picture.
 constexpr float Ease(int speed_pct) {
@@ -78,7 +82,7 @@ struct Rows {
 };
 void SetRows(const Rows& rows);
 Rows GetRows();
-/// The row is on (the XR thread then asks for the gaze).
+/// The row is on and the runtime has eye tracking (the XR thread then asks for the gaze).
 bool On();
 
 /// How the running core's convergence option moves the eyes' pictures in Geometry 3D.
@@ -104,6 +108,27 @@ std::optional<float> Live();
 /// The convergence at which a thing now `disparity` apart between the eyes (right minus left, a
 /// share of the picture's width) at convergence `now` would be 0 apart.
 float ZeroAt(const Geometry& g, float now, float disparity);
+
+/// How far apart that thing would be at convergence `then`.
+float ApartAt(const Geometry& g, float now, float disparity, float then);
+/// Closer to 0 than this is there (a share of the width: a third of a pixel of 1600).
+inline constexpr float kThere = 0.0002f;
+
+/// The game's 2D: the cores don't move it with the convergence (HUD Depth places it), so chasing its
+/// shift would carry the 3D off to the end of the option. One whose shift stays the same while the
+/// convergence moves is 2D, and counts as nothing there until the shift is another.
+class FlatThing {
+public:
+    /// Each match found: at convergence `now`, `disparity` apart, looked at at (u, v).
+    bool Check(const Geometry& g, float now, float disparity, float u, float v);
+
+private:
+    static constexpr float kSame = 0.0004f, kMoved = 0.0015f, kElsewhere = 0.05f;
+    static constexpr int kTimes = 6; ///< the pictures can be a few behind the convergence
+    bool based = false, flat = false;
+    int times = 0;
+    float base_convergence = 0.0f, base_apart = 0.0f, base_u = 0.0f, base_v = 0.0f;
+};
 
 /// The disparity candidates of the match probe: kMatchSteps of them over +-kMatchRange of the width.
 inline constexpr int kMatchSteps = 129;
@@ -145,7 +170,9 @@ private:
     Mode mode = Mode::None;
     bool following = false;
     float lost = kLostSeconds; ///< seconds since the eyes were last on the screen
-    int empty = 0;
+    int empty = 0;            ///< probes in a row with nothing there: it stays where it is
+    int agreeing = 0;         ///< probes in a row that found `candidate`
+    float candidate = 0.0f;
     bool have_target = false;
     float target = 0.0f;
     float depth = 0.0f, depth_rest = 0.0f;

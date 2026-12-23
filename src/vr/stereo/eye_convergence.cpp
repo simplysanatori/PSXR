@@ -62,10 +62,10 @@ void SetRows(const Rows& rows) {
     g_on.store(rows.on, std::memory_order_relaxed);
 }
 Rows GetRows() {
-    return {g_on.load(std::memory_order_relaxed), g_speed.load(std::memory_order_relaxed)};
+    return {On(), g_speed.load(std::memory_order_relaxed)};
 }
 bool On() {
-    return g_on.load(std::memory_order_relaxed);
+    return g_on.load(std::memory_order_relaxed) && Offered();
 }
 
 void SetGeometry(const Geometry& geometry) {
@@ -94,6 +94,34 @@ float ZeroAt(const Geometry& g, float now, float disparity) {
         return now + 100.0f * std::log2(std::clamp(near_k, 1.0f / kDepthFactor, kDepthFactor)) / 2.0f;
     }
     return now - disparity / (2.0f * DepthShift::kMaxConvergencePerEye) * 100.0f;
+}
+
+float ApartAt(const Geometry& g, float now, float disparity, float then) {
+    if (g.kind == Geometry::Kind::Depth) {
+        return g.far_shift * (1.0f - std::exp2((ZeroAt(g, now, disparity) - then) / 50.0f));
+    }
+    return disparity + (then - now) / 100.0f * 2.0f * DepthShift::kMaxConvergencePerEye;
+}
+
+bool FlatThing::Check(const Geometry& g, float now, float disparity, float u, float v) {
+    const bool same = based && std::abs(disparity - base_apart) <= kSame;
+    if (same && flat) {
+        return true;
+    }
+    if (!same || std::abs(u - base_u) > kElsewhere || std::abs(v - base_v) > kElsewhere) {
+        based = true;
+        flat = false;
+        times = 0;
+        base_convergence = now;
+        base_apart = disparity;
+        base_u = u;
+        base_v = v;
+        return false;
+    }
+    if (std::abs(ApartAt(g, base_convergence, base_apart, now) - base_apart) >= kMoved) {
+        flat = ++times >= kTimes;
+    }
+    return flat;
 }
 
 bool BestMatch(const float cost[kMatchSteps], float contrast, float* disparity) {
@@ -163,7 +191,7 @@ void Follower::Step(Mode mode_now, bool on, bool gaze, float dt, int speed, cons
     following = on && lost < kLostSeconds;
     if (!following) {
         have_target = false;
-        empty = 0;
+        empty = agreeing = 0;
     }
     if (probe && probe->depth == (mode == Mode::Depth)) {
         if (probe->depth) {
@@ -171,16 +199,31 @@ void Follower::Step(Mode mode_now, bool on, bool gaze, float dt, int speed, cons
         }
         if (following && probe->gazed) {
             if (probe->found) {
-                target = probe->value;
-                have_target = true;
                 empty = 0;
-            } else if (++empty >= kEmptyProbes) {
-                have_target = false; // nothing there: back to rest
+                const float v = probe->value;
+                if (probe->depth || (have_target && std::abs(v - target) <= kNewTarget)) {
+                    agreeing = kAgreeing;
+                } else {
+                    agreeing = agreeing > 0 && std::abs(v - candidate) <= kNewTarget ? agreeing + 1 : 1;
+                }
+                candidate = v;
+                if (agreeing >= kAgreeing) {
+                    target = v;
+                    have_target = true;
+                }
+            } else {
+                agreeing = 0;
+                if (++empty >= kEmptyProbes) {
+                    have_target = false; // nothing there: back to rest
+                }
             }
         }
     }
     const float k = EaseOver(speed, std::max(dt, 0.0f));
     if (mode == Mode::Depth) {
+        if (have_target && empty > 0) {
+            return; // nothing there this time: held
+        }
         if (have_target && target > 0.0f) {
             if (depth <= 0.0f) { // from where the shift map has it now
                 depth = depth_rest > 0.0f ? depth_rest : target;
@@ -192,6 +235,9 @@ void Follower::Step(Mode mode_now, bool on, bool gaze, float dt, int speed, cons
                 depth = 0.0f;
             }
         }
+        return;
+    }
+    if (have_target && empty > 0) {
         return;
     }
     const float most = std::max(std::min(geometry.most, 100.0f), geometry.rest);

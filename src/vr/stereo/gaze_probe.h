@@ -96,8 +96,10 @@ private:
     bool in_flight = false;
     bool flight_depth = false, flight_gazed = false;
     float flight_convergence = 0.0f; ///< Geometry 3D's, as the probed frame was drawn
+    float flight_u = 0.5f, flight_v = 0.5f;
     float flight_disparity = 0.0f;   ///< the last one measured, for the trace
     EyeConvergence::Follower follower;
+    EyeConvergence::FlatThing flat_thing;
     std::array<float, 3> sent{}; ///< Geometry 3D's convergence of the last frames, newest first
     std::chrono::steady_clock::time_point last{};
     bool logged_on = false;
