@@ -68,6 +68,7 @@ cp "$TREE"/src/vr/menu/licenses/* "$STAGE/licenses/"
 # The cores' own licences, from the trees they are built from.
 PS1_SRC=$(sed -n 's/^CMAKE_HOME_DIRECTORY:INTERNAL=//p' "$PS1/CMakeCache.txt")
 cp "$PS1_SRC/LICENSE" "$STAGE/licenses/DuckStation-LICENSE.txt"
+cp "$PS1_SRC/dep/astcenc/LICENSE.txt" "$STAGE/licenses/astcenc-LICENSE.txt"
 cp "$PPSSPP_SRC/LICENSE.TXT" "$STAGE/licenses/PPSSPP-LICENSE.txt"
 echo "$VERSION" > "$STAGE/VERSION"
 
@@ -114,7 +115,7 @@ if find "$STAGE" -iname 'lossless*.dll' | grep -q .; then echo "make-tarball: a 
 # PCSX2's game patches: without them the PS2 games' widescreen patches are gone.
 [ -s "$STAGE/bin/resources/patches.zip" ] || { echo "make-tarball: no bin/resources/patches.zip" >&2; exit 1; }
 # The licences: the program's (GPLv3), the cores', the fonts', the shaders', the VR profiles'.
-for f in COPYING licenses/DuckStation-LICENSE.txt licenses/PPSSPP-LICENSE.txt bin/shaders/LICENSES.txt \
+for f in COPYING licenses/DuckStation-LICENSE.txt licenses/astcenc-LICENSE.txt licenses/PPSSPP-LICENSE.txt bin/shaders/LICENSES.txt \
          bin/resources/vr-profiles/LICENSE.md; do
   [ -s "$STAGE/$f" ] || { echo "make-tarball: no $f" >&2; exit 1; }
 done
