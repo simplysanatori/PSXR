@@ -142,7 +142,7 @@ struct LayerShift {
 class DioramaRenderer {
 public:
     /// LayerIntake's slots (one descriptor set each).
-    static constexpr uint32_t kSlots = 3;
+    static constexpr uint32_t kSlots = 5;
 
     DioramaRenderer();
     ~DioramaRenderer();

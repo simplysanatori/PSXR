@@ -7,7 +7,7 @@
 // with FillHidden on the way, and writes each layer's alpha at the console's resolution into a
 // small host-visible buffer: the CPU copy (Azahar's OwnedStack, alpha only) that the By Role
 // router and Extruded's walls read, unchanged. The XR thread draws the newest slot whose pass has
-// finished; the core never writes the slot it draws or the newest one (three slots).
+// finished (slot_ring.h).
 //
 // Depth: the core gives 0 back .. 1 front (the contract); Azahar's depth_norm is 0 at the screen
 // .. 1 farthest. Converted once here (1 - d), so everything after is Azahar's.
@@ -25,13 +25,14 @@
 #include "common/diorama_layers.h"
 #include "vr/core_frame.h"
 #include "vr/diorama/diorama_vk.h"
+#include "vr/diorama/slot_ring.h"
 #include "vr/queue_lock.h"
 
 namespace PSXR::VR::Diorama {
 
 class LayerIntake {
 public:
-    static constexpr uint32_t kSlots = 3;
+    static constexpr uint32_t kSlots = SlotRing::kSlots;
     /// Azahar's Mailbox::kFillReach.
     static constexpr uint32_t kFillReach = Common::Diorama::Mailbox::kFillReach;
 
@@ -55,7 +56,8 @@ public:
     bool Init(const Vk& vk, QueueLock* queue_lock);
     void Shutdown();
 
-    /// The core's thread: copies and fills `layers` into a slot and submits. False: not taken.
+    /// The core's thread: copies and fills `layers` into a slot and submits. False: not taken (or
+    /// left out: the GPU is still on the sets before it).
     bool Submit(const CoreLayers& layers);
     /// The core stops: waits for its passes, forgets the views of its images, and the XR thread
     /// shows nothing until new layers come.
@@ -121,6 +123,7 @@ private:
     void FreeCoreViews();
     void ReadStats(uint32_t slot);
     void BuildStack(Slot& s);
+    bool SlotDone(const Slot& s) const; ///< its pass finished
 
     const Vk* vk = nullptr;
     QueueLock* queue_lock = nullptr;
@@ -134,11 +137,10 @@ private:
     bool fill = true;
     std::atomic<uint32_t> fill_reach{kFillReach};
 
-    mutable std::mutex mutex; ///< drawn, latest, the slots' meta
+    mutable std::mutex mutex; ///< the ring, the slots' meta
+    SlotRing ring;
     std::array<Slot, kSlots> slots{};
-    int drawn = -1;  ///< the XR thread's
-    int latest = -1; ///< the newest submitted
-    int newest = -1; ///< the same, kept over CoreStopped (NewestImage)
+    int newest = -1; ///< the last submitted (NewestImage)
     uint64_t serial = 0;
     uint64_t serial_at_stop = 0; ///< the stopped core's last serial
     std::map<std::tuple<VkImage, VkFormat, uint32_t, uint32_t>, VkImageView> core_views;

@@ -10,6 +10,11 @@ add_executable(diorama_test tests/diorama_test.cpp)
 target_link_libraries(diorama_test PRIVATE psxr_vr psxr_vr_menu)
 add_test(NAME diorama COMMAND diorama_test)
 
+# Which of LayerIntake's sets the core writes and the headset shows, on a simulated GPU.
+add_executable(slot_ring_test tests/slot_ring_test.cpp)
+target_link_libraries(slot_ring_test PRIVATE psxr_vr)
+add_test(NAME slot_ring COMMAND slot_ring_test)
+
 # LayerIntake's GPU pass against Azahar's CPU FillHidden (needs a Vulkan device; skipped without).
 find_library(PSXR_DIORAMA_VULKAN_LIB NAMES vulkan)
 if(PSXR_DIORAMA_VULKAN_LIB)

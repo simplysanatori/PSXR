@@ -186,7 +186,7 @@ void LayerIntake::Shutdown() {
     pool = VK_NULL_HANDLE;
     set_layout = VK_NULL_HANDLE;
     sampler = VK_NULL_HANDLE;
-    drawn = latest = -1;
+    ring.Reset();
     vk = nullptr;
 }
 
@@ -344,19 +344,24 @@ bool LayerIntake::Submit(const CoreLayers& in) {
     }
     const auto start = std::chrono::steady_clock::now();
     const uint32_t count = std::min<uint32_t>(in.count, CoreLayers::kMaxLayers);
-    uint32_t index = 0;
+    int free_slot = -1;
     {
         std::scoped_lock lock{mutex};
-        while (static_cast<int>(index) == drawn || static_cast<int>(index) == latest) {
-            index++;
+        ring.Update([&](int i) { return SlotDone(slots[static_cast<std::size_t>(i)]); });
+        free_slot = ring.ForWrite([&](int i) {
+            const Slot& f = slots[static_cast<std::size_t>(i)];
+            return f.width == in.width && f.height == in.height;
+        });
+        if (free_slot < 0) {
+            return false; // the GPU is behind: this picture is never shown
         }
+        ring.Writing(free_slot);
     }
+    const auto index = static_cast<uint32_t>(free_slot);
     Slot& s = slots[index];
     const VkDevice d = vk->device;
     if (s.submitted) {
-        vk->vkWaitForFences(d, 1, &s.fence, VK_TRUE, UINT64_MAX);
-        TestGpu::Wait(s.test_done_ns);
-        s.submitted = false;
+        s.submitted = false; // finished: the ring gives no other
         ReadStats(index);
     }
     if (s.width != in.width || s.height != in.height) {
@@ -506,7 +511,8 @@ bool LayerIntake::Submit(const CoreLayers& in) {
             s.meta[i] = in.layers[i];
         }
         s.aspect = in.aspect;
-        latest = newest = static_cast<int>(index);
+        newest = free_slot;
+        ring.Submitted(free_slot, s.serial);
         cpu_sum_ms += cpu_ms;
         cpu_count++;
     }
@@ -524,8 +530,7 @@ void LayerIntake::CoreStopped() {
     }
     FreeCoreViews();
     std::scoped_lock lock{mutex};
-    latest = -1; // the XR thread keeps its slot reserved but shows nothing until new layers come
-    serial_at_stop = serial;
+    serial_at_stop = serial; // the XR thread shows nothing until new layers come
 }
 
 void LayerIntake::Forget() {
@@ -580,17 +585,12 @@ bool LayerIntake::Acquire(View* out) {
     int index = -1;
     {
         std::scoped_lock lock{mutex};
-        if (latest >= 0 && latest != drawn &&
-            TestGpu::Done(slots[static_cast<std::size_t>(latest)].test_done_ns) &&
-            vk->vkGetFenceStatus(vk->device, slots[static_cast<std::size_t>(latest)].fence) ==
-                VK_SUCCESS) {
-            drawn = latest;
-        }
+        ring.Update([&](int i) { return SlotDone(slots[static_cast<std::size_t>(i)]); });
         // After CoreStopped: nothing until a newer stack than the stopped core's finished.
-        if (drawn < 0 || slots[static_cast<std::size_t>(drawn)].serial <= serial_at_stop) {
+        index = ring.Take(serial_at_stop);
+        if (index < 0) {
             return false;
         }
-        index = drawn;
     }
     Slot& s = slots[static_cast<std::size_t>(index)];
     if (s.stack_serial != s.serial) {
@@ -603,6 +603,11 @@ bool LayerIntake::Acquire(View* out) {
     out->tex_scale = static_cast<float>(s.mask_step);
     out->aspect = s.aspect;
     return true;
+}
+
+bool LayerIntake::SlotDone(const Slot& s) const {
+    return TestGpu::Done(s.test_done_ns) &&
+           vk->vkGetFenceStatus(vk->device, s.fence) == VK_SUCCESS;
 }
 
 void LayerIntake::TakeStats(double* gpu_avg, double* gpu_max, double* cpu_avg, uint32_t* passes) {
