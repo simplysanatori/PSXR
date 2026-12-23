@@ -335,6 +335,14 @@ bool HostDrawsCustomInLayers() {
     return g_host_rules.custom_shader_in_layers;
 }
 
+bool HostHasPages() {
+    return g_host_rules.behind != nullptr;
+}
+
+Id HostBehind(Id id, const CoreCaps& core) {
+    return g_host_rules.behind ? g_host_rules.behind(id, core) : Id::None;
+}
+
 bool RowApplies(Id id, const CoreCaps& core) {
     if (g_host_rules.row) {
         return g_host_rules.row(id, core);

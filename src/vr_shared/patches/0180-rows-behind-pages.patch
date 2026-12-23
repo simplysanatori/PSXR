@@ -1,0 +1,377 @@
+--- a/frame_xr/menu/core_rows.cpp
++++ b/frame_xr/menu/core_rows.cpp
+@@ -335,6 +335,14 @@ bool HostDrawsCustomInLayers() {
+     return g_host_rules.custom_shader_in_layers;
+ }
+ 
++bool HostHasPages() {
++    return g_host_rules.behind != nullptr;
++}
++
++Id HostBehind(Id id, const CoreCaps& core) {
++    return g_host_rules.behind ? g_host_rules.behind(id, core) : Id::None;
++}
++
+ bool RowApplies(Id id, const CoreCaps& core) {
+     if (g_host_rules.row) {
+         return g_host_rules.row(id, core);
+--- a/frame_xr/menu/core_rows.h
++++ b/frame_xr/menu/core_rows.h
+@@ -76,6 +76,10 @@ struct HostRules {
+     /// The host draws Shader Custom inside the Diorama's layers too: Shader in Diorama shows
+     /// under it.
+     bool custom_shader_in_layers = false;
++    /// For a host that keeps the Graphics section short: the row this one is behind, one of
++    /// Id::More3dSettings, PictureSettings and PerformanceSettings, each a page of the rows behind it.
++    /// Id::None: in the section's own list. Null: no pages.
++    Id (*behind)(Id id, const CoreCaps& core) = nullptr;
+ };
+ void SetHostRules(const HostRules& rules);
+ /// The host's rules leave out an item drawn for every console (a Main tab tile, the Controls
+@@ -99,5 +103,7 @@ std::vector<std::string> HostTextureFilters(const CoreCaps& core);
+ std::vector<std::string> HostScreenShapes(const CoreCaps& core);
+ std::vector<std::string> HostEdgeFills(const CoreCaps& core);
+ bool HostDrawsCustomInLayers();
++bool HostHasPages();
++Id HostBehind(Id id, const CoreCaps& core); ///< Id::None without pages
+ 
+ } // namespace FrameXr::Menu
+--- a/frame_xr/menu/tab_menu.cpp
++++ b/frame_xr/menu/tab_menu.cpp
+@@ -39,6 +39,7 @@ constexpr float kPaneRadius = 24.0f;
+ constexpr float kPad = 24.0f;      ///< inside the pane
+ constexpr float kControlH = 48.0f; ///< segmented buttons, menu buttons, the rows' buttons
+ constexpr float kLabelGap = 24.0f; ///< between a row's label and its control
++constexpr float kRowCloseH = 60.0f; ///< the closest rows stand (DrawRows), 12 dp between controls
+ constexpr float kStatRowH = 44.0f;
+ constexpr int kSlots = 10;
+ 
+@@ -1110,6 +1111,36 @@ std::vector<Row> RowsFor(Tab tab, const MenuModel& m,
+     return rows;
+ }
+ 
++/// RowsFor as `page` draws them: the Graphics section's rows a host keeps behind a row
++/// (HostRules::behind) are on that row's page, and the rows that open the pages end its list.
++std::vector<Row> DrawnRows(Tab tab, const MenuModel& m, SettingsSection section, Page page) {
++    std::vector<Row> rows = RowsFor(tab, m, section);
++    if (tab != Tab::Settings || section != SettingsSection::Graphics || !HostHasPages()) {
++        return rows;
++    }
++    std::vector<Row> links;
++    if (RowOf(page) == Id::None) {
++        for (const Id link : {Id::More3dSettings, Id::PictureSettings, Id::PerformanceSettings}) {
++            bool any = false;
++            for (const Row& r : rows) {
++                any |= HostBehind(r.id, m.core) == link;
++            }
++            if (any) { // a page with nothing on it has no row
++                Row r{link, RowKind::Link};
++                const std::size_t own =
++                    GameValueRows(m, tab, section, ModsSegment::Mods, PageOf(link)).size();
++                if (own > 0) {
++                    r.value = GameValueCount(own);
++                }
++                links.push_back(r);
++            }
++        }
++    }
++    std::erase_if(rows, [&](const Row& r) { return HostBehind(r.id, m.core) != RowOf(page); });
++    rows.insert(rows.end(), links.begin(), links.end());
++    return rows;
++}
++
+ } // namespace
+ 
+ bool ControlsSectionShown(ControlsSection section, const CoreCaps& core) {
+@@ -1143,6 +1174,14 @@ std::vector<Id> RowIds(Tab tab, const MenuModel& model, SettingsSection section)
+     return ids;
+ }
+ 
++std::vector<Id> DrawnRowIds(const MenuModel& model, Page page) {
++    std::vector<Id> ids;
++    for (const Row& r : DrawnRows(Tab::Settings, model, SettingsSection::Graphics, page)) {
++        ids.push_back(r.id);
++    }
++    return ids;
++}
++
+ int RowsBefore(Id id, SettingsSection section, const MenuModel& model) {
+     const std::vector<Row> rows = RowsFor(Tab::Settings, model, section);
+     const auto it =
+@@ -1207,6 +1246,9 @@ SettingsSection SectionOf(Id id) {
+     case Id::FoveationMiddleRadius:
+     case Id::FoveationMiddleRate:
+     case Id::FoveationOuterRate:
++    case Id::More3dSettings:
++    case Id::PictureSettings:
++    case Id::PerformanceSettings:
+         return SettingsSection::Graphics;
+     case Id::ImmersiveMode:
+     case Id::AngelsAimLink: // AzaharFrame kiuaim
+@@ -1688,7 +1730,7 @@ int RecommendedModeIndex(const MenuModel& model) {
+ 
+ // AzaharFrame useglobal; reticle: any tab with the scope control
+ std::vector<Id> GameValueRows(const MenuModel& model, Tab tab, SettingsSection section,
+-                              ModsSegment mods_segment) {
++                              ModsSegment mods_segment, Page page) {
+     std::vector<Id> ids;
+     const auto add = [&](Id id) {
+         if (PerGameSetting(id) && model.game_value[static_cast<std::size_t>(id)] &&
+@@ -1713,8 +1755,13 @@ std::vector<Id> GameValueRows(const MenuModel& model, Tab tab, SettingsSection s
+             }
+         }
+     } else if (tab == Tab::Settings || tab == Tab::Position) {
++        const Id behind = tab == Tab::Settings && section == SettingsSection::Graphics
++                              ? RowOf(page)
++                              : Id::None;
+         for (const Row& r : RowsFor(tab, model, section)) {
+-            add(r.id);
++            if (behind == Id::None || HostBehind(r.id, model.core) == behind) {
++                add(r.id);
++            }
+         }
+     }
+     return ids;
+@@ -2819,6 +2866,12 @@ std::string LabelFor(Id id) {
+         return HostConsoleButton();
+     case Id::HostGameType: // draft
+         return "Game Type";
++    case Id::More3dSettings: // drafts
++        return "More 3D Settings";
++    case Id::PictureSettings:
++        return "Picture";
++    case Id::PerformanceSettings:
++        return "Performance";
+     default:
+         return {};
+     }
+@@ -5195,7 +5248,8 @@ float TabMenu::DrawScope(Kit& kit, const MenuModel& model, const MenuView& view,
+                            model.locked[static_cast<std::size_t>(Id::Scope)], -1, seg.Cx()});
+     }
+     // ⋮: Use Global Values for All, while this tab (the Settings tab: this section) has any.
+-    const std::vector<Id> rows = GameValueRows(model, view.tab, view.section, view.mods_segment);
++    const std::vector<Id> rows =
++        GameValueRows(model, view.tab, view.section, view.mods_segment, view.page);
+     const bool can_clear = per_game_ok && !rows.empty();
+     const Target more_t{Id::ScopeMore};
+     const State ms = view.open_menu == Id::ScopeMore ? State::Pressed
+@@ -5272,6 +5326,14 @@ void TabMenu::DrawRows(Kit& kit, const MenuModel& model, const MenuView& view, c
+             if (can_swap) {
+                 AddHit(b, {Id::SwapScreens}, pane);
+             }
++        } else if (OnRowsPage(view)) { // back and the page's name, as the slot lists have them
++            const Rect back{c.x0 - 4.0f, top, c.x0 + 44.0f, top + kControlH};
++            kit.StateLayer(back, 24.0f, Tok::kOnSurfaceVariant, StateOf(view, {Id::SlotsBack}));
++            kit.Icon(back.Cx(), back.Cy(), 24.0f, Sym::kArrowBack, false, Tok::kOnSurfaceVariant);
++            AddHit(back, {Id::SlotsBack}, pane);
++            const float name_x = back.x1 + 12.0f;
++            kit.TextMid(name_x, back.Cy(), Type::Headline, Tok::kOnSurface,
++                        kit.Fit(Type::Headline, LabelFor(RowOf(view.page)), c.x0 + room - name_x));
+         } else {
+             // AzaharFrame autosave: the section (General, Graphics, Immersive). AzaharVR: Console
+             // before them; those with rows for the console, and none to pick from when that is
+@@ -5308,7 +5370,7 @@ void TabMenu::DrawRows(Kit& kit, const MenuModel& model, const MenuView& view, c
+         top += kControlH + kScopeRowsGap;
+     }
+ 
+-    const std::vector<Row> rows = RowsFor(view.tab, model, view.section);
++    const std::vector<Row> rows = DrawnRows(view.tab, model, view.section, view.page);
+     // The labels' column: as wide as the widest label of a row whose control starts at it (a
+     // slider, a menu button, the offset). AzaharFrame menuux: a segmented button or a switch
+     // starts after its own label, so a long label elsewhere does not squeeze it.
+@@ -5321,17 +5383,27 @@ void TabMenu::DrawRows(Kit& kit, const MenuModel& model, const MenuView& view, c
+     }
+     const float control_x0 = c.x0 + label_w + kLabelGap;
+     const Rect list{pane.x0, top, pane.x1, pane.y1 - 8.0f};
+-    const float content_h = kRowH * static_cast<float>(rows.size());
++    // The Graphics section with pages is short: its rows stand closer where that shows them all.
++    float row_h = kRowH;
++    if (view.tab == Tab::Settings && view.section == SettingsSection::Graphics && HostHasPages() &&
++        !OnRowsPage(view) && !rows.empty()) {
++        const float fit = std::floor((list.y1 - list.y0) / static_cast<float>(rows.size()));
++        row_h = fit >= kRowCloseH ? std::min(fit, kRowH) : kRowH;
++    }
++    const float content_h = row_h * static_cast<float>(rows.size());
+     // Whole rows: the list scrolls in row steps, so no row shows cut at the top.
+     const float max_scroll =
+         std::max(0.0f, std::ceil((content_h - (list.y1 - list.y0)) / kRowH) * kRowH);
+     layout.max_scroll = max_scroll;
+-    const float scroll = std::clamp(view.scroll[static_cast<int>(view.tab)], 0.0f, max_scroll);
++    const float scroll = std::clamp(OnRowsPage(view)
++                                        ? view.page_scroll[static_cast<std::size_t>(view.page)]
++                                        : view.scroll[static_cast<std::size_t>(view.tab)],
++                                    0.0f, max_scroll);
+     kit.Clip(list);
+     Rect open_anchor{};
+     int open_selected = -1;
+     DrawRowItems(kit, model, view, rows, c, list, top - scroll, control_x0, open_anchor,
+-                 open_selected);
++                 open_selected, row_h);
+     kit.ClearClip();
+     DrawScrollbar(kit, view, list, pane.x1, content_h, max_scroll, scroll); // AzaharFrame scroll
+     DrawOpenMenu(kit, model, view, pane, open_anchor, open_selected);
+@@ -5339,12 +5411,13 @@ void TabMenu::DrawRows(Kit& kit, const MenuModel& model, const MenuView& view, c
+ }
+ 
+ // AzaharFrame kiu132: the rows of DrawRows from `y` (the Settings and Position tabs' lists, and the
+-// Angel's Aim page's), each kRowH tall; returns where they end.
++// Angel's Aim page's), each `row_h` tall; returns where they end.
+ float TabMenu::DrawRowItems(Kit& kit, const MenuModel& model, const MenuView& view,
+                             const std::vector<Row>& rows, const Rect& c, const Rect& list, float y,
+-                            float control_x0, Rect& open_anchor, int& open_selected) {
++                            float control_x0, Rect& open_anchor, int& open_selected,
++                            float row_h) {
+     for (const Row& r : rows) {
+-        const Rect row{c.x0 - 12.0f, y + 4.0f, c.x1 + 12.0f, y + kRowH - 4.0f};
++        const Rect row{c.x0 - 12.0f, y + 4.0f, c.x1 + 12.0f, y + row_h - 4.0f};
+         const float cy = row.Cy();
+         const Target whole{r.id};
+         const bool enabled = r.Enabled();
+@@ -5353,7 +5426,7 @@ float TabMenu::DrawRowItems(Kit& kit, const MenuModel& model, const MenuView& vi
+             // bottom of the row so it reads with the rows under it.
+             kit.Line(c.x0, y + 20.0f, c.x1, y + 20.0f, 1.0f, Tok::kOutlineVariant);
+             kit.TextSized(c.x0, y + 58.0f, 14.0f, true, Tok::kPrimary, LabelFor(r.id));
+-            y += kRowH;
++            y += row_h;
+             continue;
+         }
+         if (r.id == Id::CalibrateAim) {
+@@ -5383,7 +5456,7 @@ float TabMenu::DrawRowItems(Kit& kit, const MenuModel& model, const MenuView& vi
+                     AddHit({rb.x0, cy - 24.0f, rb.x1, cy + 24.0f}, {Id::CalibrateAimReset}, list);
+                 }
+             }
+-            y += kRowH;
++            y += row_h;
+             continue;
+         }
+         if (r.kind == RowKind::Button) {
+@@ -5405,7 +5478,7 @@ float TabMenu::DrawRowItems(Kit& kit, const MenuModel& model, const MenuView& vi
+             if (enabled || r.id == Id::HostConsoleButton) { // the host's: its lock's tooltip
+                 AddHit(b, whole, list);
+             }
+-            y += kRowH;
++            y += row_h;
+             continue;
+         }
+         const float own_x0 = c.x0 + LabelRoom(kit, model, r.id, view.tab) + kLabelGap; // useglobal
+@@ -5588,7 +5661,7 @@ float TabMenu::DrawRowItems(Kit& kit, const MenuModel& model, const MenuView& vi
+             // AzaharFrame kiuaim: the Angel's Aim page is in the menu, as its rows' chevrons say
+             kit.Icon(c.x1 - 12.0f, cy, 24.0f,
+                      (r.id == Id::AngelsAimLink || r.id == Id::BrowseShader ||
+-                      r.id == Id::ImportLosslessDll)
++                      r.id == Id::ImportLosslessDll || PageOf(r.id) != Page::Tabs)
+                          ? Sym::kChevronRight
+                                                                              : Sym::kOpenInNew,
+                      false, Tok::kOnSurfaceVariant);
+@@ -5597,7 +5670,7 @@ float TabMenu::DrawRowItems(Kit& kit, const MenuModel& model, const MenuView& vi
+         case RowKind::Header:
+             break;
+         }
+-        y += kRowH;
++        y += row_h;
+     }
+     return y;
+ }
+--- a/frame_xr/menu/tab_menu.h
++++ b/frame_xr/menu/tab_menu.h
+@@ -479,6 +479,10 @@ enum class Id : int {
+     /// Whether the game is 2D or 3D, for a host whose cores can't always tell (index: Auto, 2D, 3D);
+     /// its rules show it (HostShows)
+     HostGameType,
++    /// The Graphics section's pages (HostRules::behind): each opens the rows behind it (draft labels)
++    More3dSettings,
++    PictureSettings,
++    PerformanceSettings,
+     HostItem, ///< an item of the host's own tab (HostPage), index its number
+     Count
+ };
+@@ -884,7 +888,21 @@ std::vector<Tab> RailTabs(const MenuModel& model);
+ /// TabApplies, and for the Games tab whether it has a list to show (GamesTabApplies).
+ bool TabShown(Tab tab, const MenuModel& model);
+ 
+-enum class Page { Tabs, SaveSlots, LoadSlots };
++/// More3d, Picture and Performance: the Graphics section's rows behind a row (HostRules::behind).
++enum class Page { Tabs, SaveSlots, LoadSlots, More3d, Picture, Performance, Count };
++/// The page a row opens (Tabs: none), and the row that opens a page (Id::None: not one of these).
++constexpr Page PageOf(Id id) {
++    return id == Id::More3dSettings        ? Page::More3d
++           : id == Id::PictureSettings     ? Page::Picture
++           : id == Id::PerformanceSettings ? Page::Performance
++                                           : Page::Tabs;
++}
++constexpr Id RowOf(Page page) {
++    return page == Page::More3d        ? Id::More3dSettings
++           : page == Page::Picture     ? Id::PictureSettings
++           : page == Page::Performance ? Id::PerformanceSettings
++                                       : Id::None;
++}
+ 
+ /// AzaharFrame autosave: the Settings tab's sections (owner decision, round 2).
+ /// AzaharVR: Console (DS, GBA and Game Boy games) drawn first.
+@@ -908,9 +926,13 @@ bool SectionShown(SettingsSection section, const MenuModel& model);
+ /// The section Settings shows: `section`, or Console when the console changed (`new_console`) to
+ /// one that has it, or General when the console does not have `section`.
+ SettingsSection OpeningSection(SettingsSection section, const MenuModel& model, bool new_console);
+-/// The rows of the Position tab, or of a section of the Settings tab, in order as they show now.
++/// The rows of the Position tab, or of a section of the Settings tab, in order as they show now
++/// (those behind its pages too: DrawnRowIds has them as they are drawn).
+ std::vector<Id> RowIds(Tab tab, const MenuModel& model,
+                        SettingsSection section = SettingsSection::General);
++/// The Graphics section's rows as `page` draws them: its own list ends with the rows that open its
++/// pages, those with a row behind them. Without HostRules::behind: RowIds.
++std::vector<Id> DrawnRowIds(const MenuModel& model, Page page);
+ /// How many of the section's rows come before this one, for the running game's console.
+ int RowsBefore(Id id, SettingsSection section, const MenuModel& model);
+ /// Per-game settings (Azahar's Properties have most of them too): a change in Per-Game is the
+@@ -950,22 +972,25 @@ std::vector<Id> AngelsAimFirstPersonRows(const MenuModel& model);
+ /// scope (MenuModel::mods.angels_aim.shown, scope 1); -1 in every other game and in Global.
+ int RecommendedModeIndex(const MenuModel& model);
+ /// The per-game rows of a tab (the Settings tab: of `section`) the running game has its own
+-/// value for, in order: what the Per-Game tooltip counts and Use Global Values for All clears.
++/// value for, in order: what the Per-Game tooltip counts and Use Global Values for All clears. On
++/// one of the Graphics section's pages its rows alone; the section itself has them all.
+ std::vector<Id> GameValueRows(const MenuModel& model, Tab tab,
+                               SettingsSection section = SettingsSection::General,
+-                              ModsSegment mods_segment = ModsSegment::Mods);
++                              ModsSegment mods_segment = ModsSegment::Mods, Page page = Page::Tabs);
+ /// The Per-Game tooltip: "No Per-Game Values Set", "1 Per-Game Value Set", "3 Per-Game Values Set".
+ std::string GameValueCount(std::size_t n);
+ 
+ /// What the menu looks like now (the host's, changed by the beam and the sticks).
+ struct MenuView {
+     Tab tab = Tab::Main;
+-    Page page = Page::Tabs; ///< the Main tab's slot lists
++    Page page = Page::Tabs; ///< the Main tab's slot lists, the Graphics section's pages
+     SettingsSection section = SettingsSection::General; ///< AzaharFrame autosave
+     ControlsSection controls_section = ControlsSection::Buttons;
+     Target hover;
+     Target pressed;
+     std::array<float, static_cast<int>(Tab::Count)> scroll{}; ///< dp scrolled down
++    /// The Graphics section's pages have their own, so its list is where it was after one.
++    std::array<float, static_cast<int>(Page::Count)> page_scroll{};
+     Id open_menu = Id::None;  ///< a menu button whose menu is open
+     Id tooltip = Id::None;    ///< the one-line explanation of a row
+     int tooltip_index = -1;   ///< AzaharFrame modcat: which row's (ModVersion, ModNote, PackNote, ModCompat, PackCompat)
+@@ -1004,6 +1029,12 @@ struct MenuView {
+     bool operator==(const MenuView&) const = default;
+ };
+ 
++/// One of the Graphics section's pages shows.
++constexpr bool OnRowsPage(const MenuView& view) {
++    return view.tab == Tab::Settings && view.section == SettingsSection::Graphics &&
++           RowOf(view.page) != Id::None;
++}
++
+ /// AzaharFrame menuux: Internal Resolution's choices are 1x to kMaxResolution (the XR screens
+ /// stop at 8x: renderer_vulkan_xr.cpp); Texture Filter's are these Settings::TextureFilter values
+ /// (Anime4K is OpenGL only); Fast Forward Speed's these turbo_limit percentages.
+@@ -1237,7 +1268,8 @@ private:
+     /// Returns where the rows end. DrawOpenMenu draws that menu over everything, last.
+     float DrawRowItems(Kit& kit, const MenuModel& model, const MenuView& view,
+                        const std::vector<Row>& rows, const Rect& c, const Rect& list, float y,
+-                       float control_x0, Rect& open_anchor, int& open_selected);
++                       float control_x0, Rect& open_anchor, int& open_selected,
++                       float row_h = kRowH);
+     void DrawOpenMenu(Kit& kit, const MenuModel& model, const MenuView& view, const Rect& pane,
+                       const Rect& open_anchor, int open_selected);
+     /// AzaharFrame kiuaim: `ids` as rows from `y` (the Angel's Aim page's); returns their end.

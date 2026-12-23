@@ -479,6 +479,10 @@ enum class Id : int {
     /// Whether the game is 2D or 3D, for a host whose cores can't always tell (index: Auto, 2D, 3D);
     /// its rules show it (HostShows)
     HostGameType,
+    /// The Graphics section's pages (HostRules::behind): each opens the rows behind it (draft labels)
+    More3dSettings,
+    PictureSettings,
+    PerformanceSettings,
     HostItem, ///< an item of the host's own tab (HostPage), index its number
     Count
 };
@@ -884,7 +888,21 @@ std::vector<Tab> RailTabs(const MenuModel& model);
 /// TabApplies, and for the Games tab whether it has a list to show (GamesTabApplies).
 bool TabShown(Tab tab, const MenuModel& model);
 
-enum class Page { Tabs, SaveSlots, LoadSlots };
+/// More3d, Picture and Performance: the Graphics section's rows behind a row (HostRules::behind).
+enum class Page { Tabs, SaveSlots, LoadSlots, More3d, Picture, Performance, Count };
+/// The page a row opens (Tabs: none), and the row that opens a page (Id::None: not one of these).
+constexpr Page PageOf(Id id) {
+    return id == Id::More3dSettings        ? Page::More3d
+           : id == Id::PictureSettings     ? Page::Picture
+           : id == Id::PerformanceSettings ? Page::Performance
+                                           : Page::Tabs;
+}
+constexpr Id RowOf(Page page) {
+    return page == Page::More3d        ? Id::More3dSettings
+           : page == Page::Picture     ? Id::PictureSettings
+           : page == Page::Performance ? Id::PerformanceSettings
+                                       : Id::None;
+}
 
 /// AzaharFrame autosave: the Settings tab's sections (owner decision, round 2).
 /// AzaharVR: Console (DS, GBA and Game Boy games) drawn first.
@@ -908,9 +926,13 @@ bool SectionShown(SettingsSection section, const MenuModel& model);
 /// The section Settings shows: `section`, or Console when the console changed (`new_console`) to
 /// one that has it, or General when the console does not have `section`.
 SettingsSection OpeningSection(SettingsSection section, const MenuModel& model, bool new_console);
-/// The rows of the Position tab, or of a section of the Settings tab, in order as they show now.
+/// The rows of the Position tab, or of a section of the Settings tab, in order as they show now
+/// (those behind its pages too: DrawnRowIds has them as they are drawn).
 std::vector<Id> RowIds(Tab tab, const MenuModel& model,
                        SettingsSection section = SettingsSection::General);
+/// The Graphics section's rows as `page` draws them: its own list ends with the rows that open its
+/// pages, those with a row behind them. Without HostRules::behind: RowIds.
+std::vector<Id> DrawnRowIds(const MenuModel& model, Page page);
 /// How many of the section's rows come before this one, for the running game's console.
 int RowsBefore(Id id, SettingsSection section, const MenuModel& model);
 /// Per-game settings (Azahar's Properties have most of them too): a change in Per-Game is the
@@ -950,22 +972,25 @@ std::vector<Id> AngelsAimFirstPersonRows(const MenuModel& model);
 /// scope (MenuModel::mods.angels_aim.shown, scope 1); -1 in every other game and in Global.
 int RecommendedModeIndex(const MenuModel& model);
 /// The per-game rows of a tab (the Settings tab: of `section`) the running game has its own
-/// value for, in order: what the Per-Game tooltip counts and Use Global Values for All clears.
+/// value for, in order: what the Per-Game tooltip counts and Use Global Values for All clears. On
+/// one of the Graphics section's pages its rows alone; the section itself has them all.
 std::vector<Id> GameValueRows(const MenuModel& model, Tab tab,
                               SettingsSection section = SettingsSection::General,
-                              ModsSegment mods_segment = ModsSegment::Mods);
+                              ModsSegment mods_segment = ModsSegment::Mods, Page page = Page::Tabs);
 /// The Per-Game tooltip: "No Per-Game Values Set", "1 Per-Game Value Set", "3 Per-Game Values Set".
 std::string GameValueCount(std::size_t n);
 
 /// What the menu looks like now (the host's, changed by the beam and the sticks).
 struct MenuView {
     Tab tab = Tab::Main;
-    Page page = Page::Tabs; ///< the Main tab's slot lists
+    Page page = Page::Tabs; ///< the Main tab's slot lists, the Graphics section's pages
     SettingsSection section = SettingsSection::General; ///< AzaharFrame autosave
     ControlsSection controls_section = ControlsSection::Buttons;
     Target hover;
     Target pressed;
     std::array<float, static_cast<int>(Tab::Count)> scroll{}; ///< dp scrolled down
+    /// The Graphics section's pages have their own, so its list is where it was after one.
+    std::array<float, static_cast<int>(Page::Count)> page_scroll{};
     Id open_menu = Id::None;  ///< a menu button whose menu is open
     Id tooltip = Id::None;    ///< the one-line explanation of a row
     int tooltip_index = -1;   ///< AzaharFrame modcat: which row's (ModVersion, ModNote, PackNote, ModCompat, PackCompat)
@@ -1003,6 +1028,12 @@ struct MenuView {
     GamesView games; ///< AzaharVR: the Games tab
     bool operator==(const MenuView&) const = default;
 };
+
+/// One of the Graphics section's pages shows.
+constexpr bool OnRowsPage(const MenuView& view) {
+    return view.tab == Tab::Settings && view.section == SettingsSection::Graphics &&
+           RowOf(view.page) != Id::None;
+}
 
 /// AzaharFrame menuux: Internal Resolution's choices are 1x to kMaxResolution (the XR screens
 /// stop at 8x: renderer_vulkan_xr.cpp); Texture Filter's are these Settings::TextureFilter values
@@ -1237,7 +1268,8 @@ private:
     /// Returns where the rows end. DrawOpenMenu draws that menu over everything, last.
     float DrawRowItems(Kit& kit, const MenuModel& model, const MenuView& view,
                        const std::vector<Row>& rows, const Rect& c, const Rect& list, float y,
-                       float control_x0, Rect& open_anchor, int& open_selected);
+                       float control_x0, Rect& open_anchor, int& open_selected,
+                       float row_h = kRowH);
     void DrawOpenMenu(Kit& kit, const MenuModel& model, const MenuView& view, const Rect& pane,
                       const Rect& open_anchor, int open_selected);
     /// AzaharFrame kiuaim: `ids` as rows from `y` (the Angel's Aim page's); returns their end.
