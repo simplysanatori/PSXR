@@ -72,9 +72,18 @@ enum class DominantEye : u8
 };
 
 /// What the libretro frontend asked for (core options). Read by the GPU at the start of each frame.
+/// What the frontend says the game is (psxr_ps1_game_type). Auto: by its picture (has_3d below).
+enum class GameType : u8
+{
+  Auto,
+  Game2D,
+  Game3D,
+};
+
 struct Config
 {
   Mode mode = Mode::Disabled;
+  GameType game_type = GameType::Auto;
   u32 separation_pct = 100;  // psxr_ps1_stereo_separation, 0..200, percent of the default
   s32 convergence = 0;       // psxr_ps1_stereo_convergence, -100..100: the eye pictures' sideways move
   s32 hud_depth = 0;         // psxr_ps1_hud_depth, -50..50: 2D pieces moved as a whole (-50 out, +50 deeper)
@@ -190,6 +199,7 @@ struct DrawTag
 struct Status
 {
   bool has_3d = false;
+  bool known_3d = false;       // its picture was 3D for long enough to be a 3D game for good
   u32 boot_grace = 0;          // frames left in which nothing counts for has_3d (set at boot, 0 after a state load)
   bool stereo_drawn = false;   // the right eye was drawn this frame
   bool right_shown = false;    // the last PSXRRenderEyes showed a right eye of its own (else the left in both)

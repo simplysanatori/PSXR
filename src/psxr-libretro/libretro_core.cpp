@@ -102,6 +102,7 @@ struct CoreState
   unsigned geometry_width = 0, geometry_height = 0;
   float geometry_aspect = 0.0f;
   bool depth_refused = false;  // the frontend said no to PSXR_SET_DEPTH_IMAGE: not again this session
+  int known_3d_sent = -1;      // psxr_ps1_known_3d, the same
   int has_3d_sent = -1;        // psxr_ps1_has_3d last sent with SET_VARIABLE
   const char* pad_mode_sent = nullptr; // psxr_ps1_pad_mode last sent with SET_VARIABLE
   bool analog_held = false;    // the Analog button last frame
@@ -173,6 +174,9 @@ static const retro_variable s_core_variables[] = {
   {"psxr_depth", "Depth Layer; disabled|enabled"},
   // Read back: the core sets it (SET_VARIABLE) once the game draws 3D, so the frontend can offer 2D modes instead.
   {"psxr_ps1_has_3d", "Game Has 3D (set by the core); false|true"},
+  // Read back: it has been 3D for long enough to stay a 3D game. The frontend keeps it and says 3d the next time.
+  {"psxr_ps1_known_3d", "Game Is 3D For Good (set by the core); false|true"},
+  {"psxr_ps1_game_type", "Game Type; auto|2d|3d"},
   // Read back: controller 1's mode, and whether the game holds it there (the Analog button then does nothing).
   {"psxr_ps1_pad_mode", "Controller Mode (set by the core); digital|analog|digital_locked|analog_locked"},
   // PSXR settings entries (the mods lane's catalogue): free text from the frontend, "Section/Key=value" pairs
@@ -339,6 +343,10 @@ static bool ApplyCoreOptionsOnly()
   cfg.convergence = int_option("psxr_ps1_stereo_convergence", 0, -100, 100);
   cfg.hud_depth = int_option("psxr_ps1_hud_depth", 0, -50, 50);
   cfg.fov_pct = static_cast<u32>(int_option("psxr_ps1_3d_fov", 100, 100, 160));
+  const char* game_type_value = GetCoreVariable("psxr_ps1_game_type");
+  cfg.game_type = (game_type_value && std::strcmp(game_type_value, "2d") == 0) ? PSXRStereo::GameType::Game2D :
+                  (game_type_value && std::strcmp(game_type_value, "3d") == 0) ? PSXRStereo::GameType::Game3D :
+                                                                                 PSXRStereo::GameType::Auto;
   const char* dominant_value = GetCoreVariable("psxr_ps1_dominant_eye");
   cfg.dominant = (dominant_value && std::strcmp(dominant_value, "left") == 0)  ? PSXRStereo::DominantEye::Left :
                  (dominant_value && std::strcmp(dominant_value, "right") == 0) ? PSXRStereo::DominantEye::Right :
@@ -709,6 +717,14 @@ static void SendGeometry(unsigned width, unsigned height, bool sbs)
 // psxr_ps1_has_3d is read back by the frontend: the core sets it whenever it changes.
 static void SendHas3D()
 {
+  const bool known_3d = PSXRStereo::GetStatus().known_3d;
+  if (s_core.known_3d_sent != static_cast<int>(known_3d))
+  {
+    s_core.known_3d_sent = static_cast<int>(known_3d);
+    retro_variable known = {"psxr_ps1_known_3d", known_3d ? "true" : "false"};
+    s_core.environment(RETRO_ENVIRONMENT_SET_VARIABLE, &known);
+    INFO_LOG("psxr_ps1_known_3d = {}", known.value);
+  }
   const bool has_3d = PSXRStereo::GetStatus().has_3d;
   if (s_core.has_3d_sent == static_cast<int>(has_3d))
     return;
@@ -1256,6 +1272,7 @@ RETRO_EXPORT bool retro_load_game(const retro_game_info* game)
   PSXRImmersive::Reset(s_core.environment);                            // PSXR Immersive
   PSXRStereo::GetStatus().boot_grace = PSXRStereo::kHas3DBootGrace;    // has_3d: not during the BIOS logo
   PSXRStereo::GetStatus().has_3d = false;                              // nor from the game before
+  PSXRStereo::GetStatus().known_3d = false;
   PSXRImmersive::ApplyOptions(s_core.environment);
   PSXRLayers::ApplyOptions(s_core.environment); // PSXR layers (ps1-layers lane)
 
@@ -1313,6 +1330,7 @@ RETRO_EXPORT void retro_unload_game(void)
   s_core.geometry_aspect = 0.0f;
   s_core.depth_refused = false;
   s_core.has_3d_sent = -1;
+  s_core.known_3d_sent = -1;
   s_core.pad_mode_sent = nullptr;
   s_core.analog_held = false;
   PSXRStereo::GetStatus() = {};

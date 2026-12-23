@@ -4741,13 +4741,18 @@ void GPU_HW::PSXRBeginFrame()
     PSXRShareEndFrame();
   status.share_3d = static_cast<u32>(m_psxr_share_last);
   if (status.boot_grace > 0)
-  {
     status.boot_grace--;
-  }
-  else if (const bool is_3d = m_psxr_rule.Add(m_psxr_share_last, m_psxr_share_idle < 4); is_3d != status.has_3d)
+  else
+    m_psxr_rule.Add(m_psxr_share_last, m_psxr_share_idle < 4);
+  status.known_3d = m_psxr_rule.Known();
+  const PSXRStereo::GameType game_type = PSXRStereo::GetConfig().game_type;
+  const bool is_3d =
+    (game_type == PSXRStereo::GameType::Auto) ? m_psxr_rule.Is3D() : (game_type == PSXRStereo::GameType::Game3D);
+  if (is_3d != status.has_3d)
   {
     status.has_3d = is_3d;
-    INFO_LOG("PSXR: a {} game now ({}% of the picture is 3D, {} 3D of {} draws)", is_3d ? "3D" : "2D",
+    INFO_LOG("PSXR: a {} game now ({}; {}% of the picture is 3D, {} 3D of {} draws)", is_3d ? "3D" : "2D",
+             (game_type == PSXRStereo::GameType::Auto) ? "by its picture" : "the frontend says so",
              m_psxr_share_last / 10, m_frame_draws_3d, m_frame_draws);
   }
   // PSXR_SHARE_LOG=N: every N v-blanks, the picture's 3D share in the log (tuning).

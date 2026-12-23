@@ -70,38 +70,62 @@ static void TestRule()
   };
   Rule crash;
   CHECK(!run(crash, 0, 90 * 60, false)); // logos, a video
-  CHECK(run(crash, 950, 30));   // half a second of the game
-  CHECK(run(crash, 0, 40 * 60)); // a video, a menu
+  CHECK(!run(crash, 950, 8 * 60 - 1));
+  CHECK(run(crash, 950, 1));
+  CHECK(run(crash, 0, 4 * 60 * 60)); // a menu
+  CHECK(!crash.Known());
+  CHECK(run(crash, 900, 51 * 60));
+  CHECK(!crash.Known()); // 59 seconds of it
+  CHECK(run(crash, 900, 60) && crash.Known());
+  CHECK(run(crash, 0, 60 * 60 * 60)); // an hour in a 2D menu: still a 3D game
+  Rule cuts; // a black frame between two shots of the camera
   for (int i = 0; i < 6; i++)
   {
-    CHECK(run(crash, 900, 60 * 60));
-    CHECK(run(crash, 0, 30 * 60));
+    run(cuts, 900, 2 * 60);
+    run(cuts, 0, 10);
   }
-  CHECK(run(crash, 0, 60 * 60 * 60)); // an hour in a 2D menu: still a 3D game
-  Rule scene;                         // a 2D game's 3D scene
-  CHECK(run(scene, 900, 60 * 60));
-  CHECK(run(scene, 0, 50 * 60));
-  CHECK(!run(scene, 0, 11 * 60));
-  Rule tunnel; // Castlevania's prologue: minutes of 2D, then 30 seconds before a 3D tunnel, then 2D
-  CHECK(!run(tunnel, 0, 200 * 60));
-  CHECK(!run(tunnel, 950, 30 * 60));
-  CHECK(!run(tunnel, 0, 20 * 60 * 60));
-  CHECK(!run(tunnel, 950, 60 * 60));
-  Rule rpg; // battles in 3D between 2D fields
-  CHECK(!run(rpg, 100, 60 * 60));
-  CHECK(run(rpg, 900, 20 * 60));
-  CHECK(run(rpg, 100, 50 * 60));
-  Rule racer; // a sky and a dashboard in 2D
-  CHECK(!run(racer, 600, 29));
-  CHECK(run(racer, 600, 1));
-  CHECK(run(racer, 400, 5 * 60 * 60)); // neither: stays
+  CHECK(cuts.Is3D());
+  Rule scene; // a 2D game's 3D scene
+  CHECK(run(scene, 900, 20 * 60));
+  CHECK(run(scene, 0, 20 * 60 * 60 - 1));
+  CHECK(!run(scene, 0, 1));
+  Rule race; // Gran Turismo: a race, its pause, its replay and the menu after it, each a few seconds
+  for (int i = 0; i < 5; i++)
+  {
+    CHECK(!run(race, 790, 4 * 60));
+    run(race, 350, 5 * 60);
+  }
+  for (int i = 0; i < 5; i++)
+  {
+    run(race, 790, 4 * 60);
+    run(race, 350, 5 * 60);
+  }
+  CHECK(race.Is3D());
+  Rule rpg; // Final Fantasy VII: battles in 3D between 2D fields, however long the first field
+  CHECK(!run(rpg, 100, 20 * 60 * 60));
+  CHECK(!run(rpg, 720, 7 * 60));
+  CHECK(run(rpg, 720, 60));
+  CHECK(run(rpg, 100, 15 * 60 * 60));
+  for (int i = 0; i < 3; i++) // 8 to begin with, 20 a battle
+  {
+    CHECK(run(rpg, 720, 20 * 60));
+    CHECK(run(rpg, 30, 3 * 60 * 60));
+  }
+  CHECK(rpg.Known());
+  CHECK(run(rpg, 30, 60 * 60 * 60));
+  Rule tunnel; // Castlevania's prologue: 30 seconds before a 3D tunnel, the share as it was
+  CHECK(!run(tunnel, 0, 5 * 60 * 60));
+  for (const int s : {339, 439, 548, 613, 607, 579, 412, 525, 610, 622, 622, 579, 595, 611, 528,
+                      582, 700, 613, 599, 575, 733, 618, 394, 543, 671})
+    CHECK(!run(tunnel, s, 60));
   Rule castle; // 3D pieces behind and between the tiles
-  CHECK(!run(castle, 500, 20 * 60 * 60));
+  CHECK(!run(castle, 580, 20 * 60 * 60));
   for (int i = 0; i < 200; i++) // a spinning logo now and then
   {
-    CHECK(!run(castle, 700, 20));
-    CHECK(!run(castle, 100, 90));
+    CHECK(!run(castle, 700, 4 * 60));
+    CHECK(!run(castle, 100, 20 * 60));
   }
+  CHECK(!castle.Known());
 }
 
 int main()

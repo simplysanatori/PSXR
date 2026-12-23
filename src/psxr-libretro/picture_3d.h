@@ -122,15 +122,18 @@ private:
 class Rule
 {
 public:
-  static constexpr int kMostly = 550;  // the picture is 3D (3D games: 600 to 1000 while they are played)
-  static constexpr int kPartly = 350;  // 3D pieces in a 2D picture reach 520 (Castlevania's clouds, Legend of Mana):
-                                       // from here up it doesn't count as 2D either
-  static constexpr int kGain = 30;     // half a second of kMostly to be a 3D game...
-  static constexpr uint32_t kPlayFor3D = 4;           // ...and 3D for a fifth of the play so far: at once at the
-                                                      // start, not for one scene after minutes of 2D
-  static constexpr uint32_t kFor3DGame = 5 * 60 * 60; // 3D for this many v-blanks in all: a 3D game for good
-  static constexpr uint32_t kSceneOver = 60 * 60;     // less: maybe a 2D game's 3D scene, over after this long in 2D
-  static constexpr uint32_t kMemory = 60 * 60 * 60;   // the play before the last hour counts half, a quarter...
+  static constexpr int kMostly = 600;  // the picture is 3D (3D games: 620 to 1000 while they are played)
+  static constexpr int kPartly = 350;  // a 2D game's 3D pieces: from here up it doesn't count as 2D either
+  static constexpr int kInARow = 8 * 60; // this many v-blanks of kMostly make a 3D game. Castlevania's tunnel, the most
+                                         // a 2D game was seen to have, gets to a third of it (kMostly 550: past it)
+  static constexpr int kGap = 2;         // a frame under kMostly takes back this many (a cut, a menu)
+  static constexpr int kInPieces = 20 * 60; // the same in pieces, for a game that cuts between short scenes (Gran
+                                            // Turismo's races, pauses and replays): a frame under kMostly takes back
+                                            // a quarter of one. Castlevania's tunnel gets to 8 s of these 20
+  static constexpr uint32_t kFor3DGame = 60 * 60;    // this many in all since it is one: 3D for good. A game
+                                                     // with 3D battles on 2D fields (Final Fantasy VII) gets there
+  static constexpr uint32_t kSceneOver = 20 * 60 * 60; // before that: 2D again after this long in 2D (one battle of
+                                                       // Final Fantasy VII is half a minute, then come its fields)
 
   void Reset() { *this = {}; }
 
@@ -141,44 +144,45 @@ public:
     if (!played)
       return m_is_3d;
     if (permille >= kMostly)
-      m_3d++;
-    else
-      m_2d++;
-    if (m_3d + m_2d >= kMemory)
-    {
-      m_3d /= 2;
-      m_2d /= 2;
-    }
-    if (permille >= kMostly)
     {
       m_flat = 0;
-      m_points = std::min(m_points + 1, kGain);
-      m_is_3d |= m_points >= kGain && m_3d * kPlayFor3D >= m_2d;
-      if (m_is_3d && m_stretch < kFor3DGame)
-        m_stretch++;
+      m_points = std::min(m_points + 1, kInARow);
+      m_pieces = std::min(m_pieces + 4, kInPieces * 4);
+      if (m_is_3d)
+        m_total++;
+      else if (m_points >= kInARow || m_pieces >= kInPieces * 4)
+      {
+        m_is_3d = true;
+        m_total += static_cast<uint32_t>(std::max(m_points, m_pieces / 4));
+      }
+      m_known |= m_total >= kFor3DGame;
       return m_is_3d;
     }
-    m_points = std::max(m_points - 1, 0);
+    m_points = std::max(m_points - kGap, 0);
+    m_pieces = std::max(m_pieces - 1, 0);
     if (permille >= kPartly)
       return m_is_3d;
     m_flat++;
-    if (m_is_3d && m_stretch < kFor3DGame && m_flat >= kSceneOver)
+    if (m_is_3d && !m_known && m_flat >= kSceneOver)
     {
       m_is_3d = false;
       m_points = 0;
-      m_stretch = 0;
+      m_pieces = 0;
     }
     return m_is_3d;
   }
 
   bool Is3D() const { return m_is_3d; }
+  /// A 3D game for good: the frontend keeps it for the next time.
+  bool Known() const { return m_known; }
 
 private:
   bool m_is_3d = false;
+  bool m_known = false;
   int m_points = 0;
-  uint32_t m_flat = 0;         // frames in a row that weren't 3D
-  uint32_t m_stretch = 0;      // 3D frames since it turned 3D
-  uint32_t m_3d = 0, m_2d = 0; // frames of play in 3D and not
+  int m_pieces = 0;     // in quarters of a frame
+  uint32_t m_flat = 0;  // frames in a row that weren't 3D
+  uint32_t m_total = 0; // frames of kMostly as a 3D game
 };
 
 } // namespace Picture3D
