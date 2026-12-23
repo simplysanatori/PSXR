@@ -207,6 +207,8 @@ const std::map<std::string, std::vector<std::string>>& OptionValues()
 		for (int i = -100; i <= 100; i += 10)
 			v["armsx2_stereo_convergence"].push_back(std::to_string(i));
 		v["armsx2_dominant_eye"] = {"both", "left", "right"};
+		for (int i = -50; i <= 50; i += 10)
+			v["armsx2_hud_depth"].push_back(std::to_string(i));
 		v["armsx2_window_parallax"] = {"disabled", "enabled"};
 		v["armsx2_immersive"] = {"disabled", "enabled"}; // PSXR Immersive (pcsx2/VR/PSXRImmersive.h)
 		for (const float stop : FrameXr::Immersive::Names::kWorldScaleStops) // PSXR next-scale
@@ -282,6 +284,8 @@ void AdjustConfig(Pcsx2Config& config)
 		gs.StereoSeparation = 20.0f * std::clamp(std::atoi(s.c_str()), 0, 200) / 100.0f;
 	if (const std::string c = Option("armsx2_stereo_convergence"); !c.empty())
 		gs.StereoConvergence = 20.0f * std::exp2(-static_cast<float>(std::clamp(std::atoi(c.c_str()), -100, 100)) / 100.0f);
+	if (const std::string h = Option("armsx2_hud_depth"); !h.empty())
+		GSPsxrEyes::s_hud_depth.store(std::clamp(std::atoi(h.c_str()), -50, 50), std::memory_order_relaxed);
 	if (const std::string e = Option("armsx2_dominant_eye"); !e.empty())
 		gs.StereoDominantEye = e == "left" ? GSStereoDominantEye::Left :
 		                       e == "right" ? GSStereoDominantEye::Right : GSStereoDominantEye::None;

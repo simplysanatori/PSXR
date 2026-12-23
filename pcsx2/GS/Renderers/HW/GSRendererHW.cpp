@@ -14170,16 +14170,28 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 				float convergence = ui_detect ? 1.0f : GSConfig.StereoConvergence * GSConfig.StereoConvergence * 50.0f;
 				float screen_depth = ui_detect ? ui_depth * 100.0f : GSConfig.StereoCloseDepthFix ? 1.0f :
 				                                                                                    0.0f;
+				// The HUD: what ui_detect found above (not the sky), and anything flat put over the picture without
+				// a depth test. Not a fade or a backdrop over the whole screen, whose edges would come in, and not
+				// a clear or a piece still in its scratch target.
+				const GSVector4i& screen = m_context->scissor.in;
+				const bool whole = m_r.width() * 10 >= screen.width() * 9 && m_r.height() * 2 >= screen.height();
+				const bool flat = m_vt.m_eq.z && (PRIM->FST || m_vt.m_eq.q || !PRIM->TME) &&
+				                  !m_cached_ctx.DepthRead() && (PRIM->TME || PRIM->ABE) && !sbs_remap_fix &&
+				                  m_cached_ctx.FRAME.Block() != m_stereo_piece.fbp && !whole;
+				const int hud_depth = GSPsxrEyes::s_hud_depth.load(std::memory_order_relaxed);
+				if (!psxr_eyes && hud_depth != GSPsxrEyes::kHudUnset && separation > 0.000001f &&
+					(m_conf.cb_vs.stereo_depth.w > 0.5f || (flat && !ui_detect)))
+				{
+					// HUD Depth: one shift for the piece, on the screen at 0. With stereo_z 0 and convergence 1 tfx.glsl's
+					// offset is separation * (1 + screen_depth * 5e-4).
+					ui_detect = true;
+					separation = GSPsxrEyes::kMaxHudDepthNdc;
+					convergence = 1.0f;
+					screen_depth = ((whole ? 0.0f : static_cast<float>(hud_depth) / 50.0f) - 1.0f) * 2000.0f;
+					m_conf.cb_vs.stereo_depth = GSVector4(0.0f, 0.0f, 1.0f, 1.0f);
+				}
 				if (psxr_eyes)
 				{
-					// The HUD: what ui_detect found above (not the sky), and anything flat put over the picture without
-					// a depth test. Not a fade or a backdrop over the whole screen, whose edges would come in, and not
-					// a clear or a piece still in its scratch target.
-					const GSVector4i& screen = m_context->scissor.in;
-					const bool whole = m_r.width() * 10 >= screen.width() * 9 && m_r.height() * 2 >= screen.height();
-					const bool flat = m_vt.m_eq.z && (PRIM->FST || m_vt.m_eq.q || !PRIM->TME) &&
-					                  !m_cached_ctx.DepthRead() && (PRIM->TME || PRIM->ABE) && !sbs_remap_fix &&
-					                  m_cached_ctx.FRAME.Block() != m_stereo_piece.fbp && !whole;
 					const bool hud = m_conf.cb_vs.stereo_depth.w > 0.5f || (flat && !ui_detect);
 					m_conf.cb_vs.stereo_depth = hud ? GSPsxrEyes::Hud() :
 					                            ui_detect ? GSPsxrEyes::World(std::nullopt) : stereo_projection_depth;

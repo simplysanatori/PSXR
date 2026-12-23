@@ -1177,6 +1177,9 @@ static struct retro_core_option_v2_definition kOptionDefinitions[] = {
 	{"armsx2_dominant_eye", "Stereo 3D Dominant Eye", "Stereo 3D Dominant Eye",
 		"The eye that sees the picture unshifted.", nullptr, "video",
 		{{"both", nullptr}, {"left", nullptr}, {"right", nullptr}, {nullptr, nullptr}}, "both"},
+	{"armsx2_hud_depth", "Stereo 3D HUD Depth", "Stereo 3D HUD Depth",
+		"How far in front of (negative) or behind the screen the HUD sits.", nullptr, "video",
+		{{"-50", nullptr}, {"-40", nullptr}, {"-30", nullptr}, {"-20", nullptr}, {"-10", nullptr}, {"0", nullptr}, {"10", nullptr}, {"20", nullptr}, {"30", nullptr}, {"40", nullptr}, {"50", nullptr}, {nullptr, nullptr}}, "0"},
 	{"armsx2_window_parallax", "Stereo 3D Window Parallax", "Stereo 3D Window Parallax",
 		"Moving your head sideways slides near things against far ones.", nullptr, "video",
 		{{"disabled", nullptr}, {"enabled", nullptr}, {nullptr, nullptr}}, "disabled"},
@@ -1308,6 +1311,7 @@ static struct retro_variable kCoreVariables[] = {
 	{"armsx2_stereo_separation", "Stereo 3D separation (percent of the default); 100|0|10|20|30|40|50|60|70|80|90|110|120|130|140|150|160|170|180|190|200"},
 	{"armsx2_stereo_convergence", "Stereo 3D convergence; 0|-100|-90|-80|-70|-60|-50|-40|-30|-20|-10|10|20|30|40|50|60|70|80|90|100"},
 	{"armsx2_dominant_eye", "Stereo 3D dominant eye; both|left|right"},
+	{"armsx2_hud_depth", "Stereo 3D HUD depth; 0|-50|-40|-30|-20|-10|10|20|30|40|50"},
 	{"armsx2_window_parallax", "Stereo 3D window parallax; disabled|enabled"},
 	{"armsx2_immersive", "Immersive; disabled|enabled"},                       // PSXR Immersive
 	{"armsx2_world_scale", "Immersive World Scale (%); 100|10|11|12|14|16|18|20|22|25|28|32|36|40|45|50|56|63|71|80|90|112|125|140|160|180|200|224|250|280|315|355|400"}, // PSXR next-scale
@@ -1601,6 +1605,10 @@ static void ApplyCoreOptions(bool startup)
 			s_base_settings->SetStringValue("EmuCore/GS", "StereoDominantEye",
 				Pcsx2Config::GSOptions::StereoDominantEyeNames[static_cast<int>(eye)]);
 		}
+
+		var = {"armsx2_hud_depth", nullptr};
+		if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
+			GSPsxrEyes::s_hud_depth.store(std::clamp(std::atoi(var.value), -50, 50), std::memory_order_relaxed);
 
 		var = {"armsx2_window_parallax", nullptr};
 		s_window_parallax = environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value && !std::strcmp(var.value, "enabled");

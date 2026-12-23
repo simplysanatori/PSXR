@@ -30,6 +30,12 @@ namespace GSPsxrEyes
 	inline std::atomic<float> s_head{0.0f};
 	inline float s_head_frame = 0.0f;
 
+	/// HUD Depth in Geometry 3D (Azahar VR's), -50 in front of the screen .. 50 behind it, 0 on it. kHudUnset: nobody
+	/// asked, the fork's own UI depth.
+	constexpr int kHudUnset = 1000;
+	inline std::atomic<int> s_hud_depth{kHudUnset};
+	constexpr float kMaxHudDepthNdc = 0.03f; // of half the picture's width, each eye at 50
+
 	inline bool Active()
 	{
 		return s_shift.load(std::memory_order_relaxed) >= 0.0f;
