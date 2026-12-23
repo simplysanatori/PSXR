@@ -152,7 +152,7 @@ int main() {
         const std::string file = (root / "part").string();
         const std::string alpha = "/api/roms/1/content/x";
         CHECK(Get(alpha, file, 1000).failure == TransportFailure::TooLarge);
-        CHECK(fs::file_size(file) <= 300000);
+        CHECK(!fs::exists(file) || fs::file_size(file) <= 1000);
         auto whole = Get(alpha, file, 300000);
         CHECK(whole.status == 200 && whole.file_bytes == 300000 && whole.failure == TransportFailure::None);
         const std::string bytes = Read(file);

@@ -24,6 +24,7 @@
 
 #include "vr/log.h"
 #include "vr/mods/http.h"
+#include "vr/online/online_http.h"
 
 namespace PSXR::VR::Covers {
 
@@ -287,7 +288,11 @@ RawReply HttpsGet(const std::string& host, const std::string& path, std::size_t 
     request.url = host + path;
     request.max_bytes = max_bytes;
     request.cancel = cancel;
-    const Mods::Http::Reply reply = Mods::Http::Get(request);
+    // Test runs with made-up servers (Online::SetTestHosts) never leave this machine.
+    const int test = Online::TestPort(request.url);
+    request.loopback_port = test > 0 ? test : 0;
+    const Mods::Http::Reply reply =
+        test < 0 ? Mods::Http::Reply{.error = "No connection"} : Mods::Http::Get(request);
     RawReply out;
     out.status = reply.status;
     out.body = reply.body;

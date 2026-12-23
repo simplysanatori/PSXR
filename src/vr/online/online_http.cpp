@@ -27,7 +27,7 @@ constexpr long kFileConnectTimeout = 30; ///< a server may pack a game first
 constexpr long kTransferTimeout = 30;    ///< of an answer kept in memory
 // Tailscale's own example for its proxy without a network device (--socks5-server).
 constexpr const char* kTailnetProxy = "socks5h://127.0.0.1:1055";
-constexpr std::chrono::seconds kProxyAskAgain{30};
+[[maybe_unused]] constexpr std::chrono::seconds kProxyAskAgain{30};
 
 std::mutex g_proxy_mutex;
 std::string g_proxy = kTailnetProxy;
@@ -59,15 +59,6 @@ std::string HostOf(std::string_view address) {
     return host;
 }
 
-/// Tests: the port the host's place is taken at; -1: no such host; 0: no test.
-int TestPort(const std::string& url) {
-    std::scoped_lock lock{g_test_mutex};
-    if (g_test_hosts.empty()) {
-        return 0;
-    }
-    const auto it = g_test_hosts.find(HostOf(url));
-    return it != g_test_hosts.end() ? it->second : -1;
-}
 
 #ifndef __ANDROID__ // Tailscale has a network device there
 /// The proxy when the server answers through it: asked once, and again later after a no.
@@ -100,6 +91,15 @@ std::string TailnetProxy(const std::string& url) {
 #endif
 
 } // namespace
+
+int TestPort(std::string_view url) {
+    std::scoped_lock lock{g_test_mutex};
+    if (g_test_hosts.empty()) {
+        return 0;
+    }
+    const auto it = g_test_hosts.find(HostOf(url));
+    return it != g_test_hosts.end() ? it->second : -1;
+}
 
 void SetTestHosts(const std::string& hosts) {
     std::scoped_lock lock{g_test_mutex};

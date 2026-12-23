@@ -233,6 +233,8 @@ class Grid(Handler):
         path = urllib.parse.unquote(parts.path)
         with lock:
             state["log"].append(f"GRID {path} key={'yes' if self.headers.get('Authorization') else 'no'}")
+        if path.startswith("/libretro-thumbnails/"):  # raw.githubusercontent.com's place: no such cover
+            return self.reply(404, b"404", "text/plain")
         if path.startswith("/grid/"):
             return self.reply(200, png(600, 900, (200, 40, 40) if "alt" in path else (40, 40, 200)), "image/png")
         if self.headers.get("Authorization") != "Bearer " + GRID_KEY:

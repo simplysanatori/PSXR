@@ -24,6 +24,8 @@ bool IsTailnetAddress(std::string_view address);
 /// Tests: "host=port,host=port": https to these hosts goes to a plain HTTP server at that port of
 /// 127.0.0.1, and every other host gets no connection. "" as always.
 void SetTestHosts(const std::string& hosts);
+/// The port of an address's host; 0: no test hosts are set, -1: they are, and it is none of them.
+int TestPort(std::string_view url);
 /// Tests: another proxy in place of Tailscale's own ("" back to it), and its answer forgotten.
 void SetTestProxy(const std::string& proxy);
 
