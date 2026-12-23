@@ -8,12 +8,15 @@
 // through MenuPanel's own Click (the beam's release), and only that key.
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <regex>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "frame_xr/menu/core_rows.h"
@@ -65,6 +68,9 @@ bool Navigation(Id id) {
     case Id::Continue:
     case Id::SlotsBack:
     case Id::Slot:
+    case Id::More3dSettings: // the Graphics section's pages
+    case Id::PictureSettings:
+    case Id::PerformanceSettings:
     case Id::GameTile:
     case Id::GameChip:
     case Id::GamesSort:
@@ -154,6 +160,7 @@ void Look(const Menu::MenuModel& m, Menu::MenuView v, Seen* seen,
     // Down the list, a screen at a time, so every row is drawn.
     for (float scroll = 0.0f;; scroll += 200.0f) {
         v.scroll[static_cast<std::size_t>(v.tab)] = scroll;
+        v.page_scroll[static_cast<std::size_t>(v.page)] = scroll;
         std::vector<Menu::DrawnText> drawn;
         kit.RecordText(&drawn);
         kit.Begin(canvas);
@@ -202,6 +209,42 @@ void Look(const Menu::MenuModel& m, Menu::MenuView v, Seen* seen,
     }
 }
 
+constexpr std::array<Menu::Page, 3> kRowsPages{Menu::Page::More3d, Menu::Page::Picture,
+                                               Menu::Page::Performance};
+
+/// The rows of a Graphics page that TabMenu draws and the beam can find, over its whole list, in the
+/// order they come; and how far the list scrolls.
+std::vector<Id> RowsOnPanel(const Menu::MenuModel& m, Menu::Page page, float* max_scroll = nullptr) {
+    Menu::Kit kit(1.0f);
+    frame_xr::ui::Canvas canvas;
+    canvas.Init(static_cast<int>(Menu::kPanelW), static_cast<int>(Menu::kPanelH));
+    Menu::TabMenu menu;
+    Menu::MenuView v;
+    v.tab = Menu::Tab::Settings;
+    v.section = Menu::SettingsSection::Graphics;
+    v.page = page;
+    std::vector<Id> out;
+    for (float scroll = 0.0f;; scroll += 72.0f) {
+        v.scroll[static_cast<std::size_t>(v.tab)] = page == Menu::Page::Tabs ? scroll : 0.0f;
+        v.page_scroll[static_cast<std::size_t>(page)] = scroll;
+        kit.Begin(canvas);
+        menu.Draw(kit, m, v);
+        for (const Menu::MenuLayout::Hit& h : menu.Layout().hits) {
+            const bool on_list = h.r.y0 >= 100.0f && h.r.x0 >= 104.0f && h.t.id != Id::Scrollbar &&
+                                 h.t.id != Id::ScopeMore && h.t.id != Id::Scope;
+            if (on_list && std::find(out.begin(), out.end(), h.t.id) == out.end()) {
+                out.push_back(h.t.id);
+            }
+        }
+        if (max_scroll) {
+            *max_scroll = menu.Layout().max_scroll;
+        }
+        if (scroll >= menu.Layout().max_scroll) {
+            return out;
+        }
+    }
+}
+
 Seen LookEverywhere(const Menu::MenuModel& m) {
     Seen seen;
     for (const Menu::Tab tab : Menu::RailTabs(m)) {
@@ -212,6 +255,15 @@ Seen LookEverywhere(const Menu::MenuModel& m) {
                 v.section = static_cast<Menu::SettingsSection>(s);
                 if (Menu::SectionShown(v.section, m)) {
                     Look(m, v, &seen);
+                }
+                if (v.section == Menu::SettingsSection::Graphics) {
+                    for (const Menu::Page p : kRowsPages) {
+                        if (!Menu::DrawnRowIds(m, p).empty()) {
+                            v.page = p;
+                            Look(m, v, &seen);
+                        }
+                    }
+                    v.page = Menu::Page::Tabs;
                 }
             }
             v.section = Menu::SettingsSection::General;
@@ -665,6 +717,290 @@ int main() {
         Menu::MenuModel m;
         SM::BuildModel(store, host, 1, &m);
         CHECK(m.synthetic_3d == Keys::kThreeDGeometry && m.depth_3d == 40);
+    }
+
+    // ---- Graphics on pages (vr_shared 0180): the short list and its three pages as proposed; every
+    // row the section has is drawn on one of them, once, whatever drops down; seven rows need no
+    // scrolling ----
+    {
+        const auto host_for = [](UI::Console console, bool is_3d) {
+            SM::HostState h = HostFor(console, true);
+            h.three_d.has_3d = h.game_3d = is_3d;
+            h.layers_ok = !is_3d;
+            h.refresh_rates = 7;
+            h.can_foveate = true;
+            h.lossless_dll = true;
+            return h;
+        };
+        const std::vector<Id> links{Id::More3dSettings, Id::PictureSettings, Id::PerformanceSettings};
+        for (const UI::Console console : {UI::Console::PS1, UI::Console::PS2, UI::Console::PSP}) {
+            for (const bool is_3d : {true, false}) {
+                // 0: as installed; 1: everything that drops rows down is on; 2: the same with the
+                // Diorama, a Custom shader and Z-Buffer 3D
+                for (int set = 0; set < 3; set++) {
+                    MemorySettingsStore store;
+                    UI::SetDefaults(store);
+                    SM::HostState host = host_for(console, is_3d);
+                    if (set > 0) {
+                        host.gaze_available = true;
+                        store.Set(Keys::kShader, int64_t{set == 1 ? 8 : 7});
+                        store.Set(Keys::kSuperResolution, int64_t{1});
+                        store.Set(Keys::kFrameGen, int64_t{1});
+                        store.Set("VR/foveated_rendering", int64_t{2});
+                        store.Set(Keys::kLayerSeparation, int64_t{3});
+                        store.Set(Keys::kStereoStyle, int64_t{set == 2 ? 1 : 0});
+                        store.Set(Keys::kThreeDConversion,
+                                  int64_t{set == 2 ? Keys::kThreeDZBuffer : Keys::kThreeDGeometry});
+                        store.Set(Keys::kEyeTrackedConvergence, true);
+                    }
+                    for (const int scope : {0, 1}) {
+                        Menu::MenuModel m;
+                        SM::BuildModel(store, host, scope, &m);
+                        const std::vector<Id> all =
+                            Menu::RowIds(Menu::Tab::Settings, m, Menu::SettingsSection::Graphics);
+                        std::vector<Id> found;
+                        for (const Menu::Page p : {Menu::Page::Tabs, Menu::Page::More3d,
+                                                   Menu::Page::Picture, Menu::Page::Performance}) {
+                            const std::vector<Id> want = Menu::DrawnRowIds(m, p);
+                            const std::vector<Id> panel = RowsOnPanel(m, p);
+                            std::set<Id> drawn(panel.begin(), panel.end());
+                            drawn.erase(Id::None);
+                            CHECK(drawn == std::set<Id>(want.begin(), want.end()));
+                            for (const Id id : want) {
+                                if (Menu::PageOf(id) == Menu::Page::Tabs) {
+                                    found.push_back(id);
+                                } else { // a page's row is on the section's list, while the page has rows
+                                    CHECK(p == Menu::Page::Tabs);
+                                    CHECK(!Menu::DrawnRowIds(m, Menu::PageOf(id)).empty());
+                                }
+                            }
+                        }
+                        std::vector<Id> sorted = all;
+                        std::sort(sorted.begin(), sorted.end());
+                        std::sort(found.begin(), found.end());
+                        CHECK(found == sorted); // each once, none lost
+                        for (const Id id : links) {
+                            const bool on_list = [&] {
+                                const auto top = Menu::DrawnRowIds(m, Menu::Page::Tabs);
+                                return std::find(top.begin(), top.end(), id) != top.end();
+                            }();
+                            CHECK(on_list == !Menu::DrawnRowIds(m, Menu::PageOf(id)).empty());
+                        }
+                    }
+                }
+                // The proposal's lists, as installed (a 2D game with Layer Separation above 0).
+                MemorySettingsStore store;
+                UI::SetDefaults(store);
+                if (!is_3d) {
+                    store.Set(Keys::kLayerSeparation, int64_t{3});
+                }
+                Menu::MenuModel m;
+                SM::BuildModel(store, host_for(console, is_3d), 1, &m);
+                const std::vector<Id> top = Menu::DrawnRowIds(m, Menu::Page::Tabs);
+                const std::vector<Id> more = Menu::DrawnRowIds(m, Menu::Page::More3d);
+                CHECK(top == (is_3d ? std::vector<Id>{Id::InternalResolution, Id::Shader, Id::Synthetic3d,
+                                                      Id::Depth3d, Id::More3dSettings,
+                                                      Id::PictureSettings, Id::PerformanceSettings}
+                                    : std::vector<Id>{Id::InternalResolution, Id::Shader, Id::LayerDepth,
+                                                      Id::StereoStyle, Id::More3dSettings,
+                                                      Id::PictureSettings, Id::PerformanceSettings}));
+                float max_scroll = -1.0f;
+                RowsOnPanel(m, Menu::Page::Tabs, &max_scroll);
+                CHECK(max_scroll == 0.0f);
+                const auto has = [](const std::vector<Id>& rows, Id id) {
+                    return std::find(rows.begin(), rows.end(), id) != rows.end();
+                };
+                CHECK(has(more, Id::HostGameType) == (console == UI::Console::PS1));
+                CHECK(has(more, Id::DominantEye) && has(more, Id::DepthEdges) == !is_3d);
+                CHECK(Menu::DrawnRowIds(m, Menu::Page::Picture) ==
+                      (std::vector<Id>{Id::TextureFilter, Id::SuperResolution}));
+                const std::vector<Id> speed = Menu::DrawnRowIds(m, Menu::Page::Performance);
+                CHECK(speed.size() > 3 && speed.front() == Id::DynamicResolution &&
+                      speed.back() == Id::MotionClarityNormal);
+                CHECK(!m.dynamic_resolution); // no default changed
+                CHECK(store.GetInt(Keys::kLayerSeparation, -1) == (is_3d ? 0 : 3));
+            }
+        }
+        // Per-Game: a page's row counts the game's own values behind it; Use Global Values for All
+        // clears the page's on a page, all of the section's on its list. The locks are the rows' own.
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        const SM::HostState host = host_for(UI::Console::PS2, true);
+        const auto own = [&](const char* key) {
+            SettingValue v;
+            return store.Get(PerGameKey(key, host.game), &v);
+        };
+        const auto set_own = [&] {
+            store.Set(PerGameKey(Keys::kHudDepth, host.game), 5.0);
+            store.Set(PerGameKey(Keys::kConvergence, host.game), 5.0);
+            store.Set(PerGameKey(Keys::kSuperResolution, host.game), int64_t{1});
+        };
+        set_own();
+        Menu::MenuModel m;
+        for (const int scope : {0, 1}) {
+            SM::BuildModel(store, host, scope, &m);
+            CHECK((m.locked[static_cast<std::size_t>(Id::HudDepth)] == Menu::Lock::GameValue) == (scope == 0));
+        }
+        const auto count = [&](Menu::Page p) {
+            return Menu::GameValueRows(m, Menu::Tab::Settings, Menu::SettingsSection::Graphics,
+                                       Menu::ModsSegment::Mods, p).size();
+        };
+        CHECK(count(Menu::Page::Tabs) == 3 && count(Menu::Page::More3d) == 2 &&
+              count(Menu::Page::Picture) == 1 && count(Menu::Page::Performance) == 0);
+        const Seen seen = LookEverywhere(m);
+        CHECK(seen.texts.count("2 Per-Game Values Set") && seen.texts.count("1 Per-Game Value Set") &&
+              seen.texts.count("3 Per-Game Values Set"));
+        SM::Panel panel(store, 1.0f);
+        panel.ClickForTest(host, {Id::TabButton, static_cast<int>(Menu::Tab::Settings)});
+        panel.ClickForTest(host, {Id::SettingsSection, static_cast<int>(Menu::SettingsSection::Graphics)});
+        panel.ClickForTest(host, {Id::More3dSettings});
+        CHECK(panel.View().page == Menu::Page::More3d && Menu::OnRowsPage(panel.View()));
+        panel.ClickForTest(host, {Id::ScopeMore});
+        panel.ClickForTest(host, {Id::ScopeMore, 0});
+        CHECK(!own(Keys::kHudDepth) && !own(Keys::kConvergence) && own(Keys::kSuperResolution));
+        panel.ClickForTest(host, {Id::SlotsBack});
+        CHECK(panel.View().page == Menu::Page::Tabs && panel.View().section == Menu::SettingsSection::Graphics);
+        set_own();
+        panel.ClickForTest(host, {Id::ScopeMore});
+        panel.ClickForTest(host, {Id::ScopeMore, 0});
+        CHECK(!own(Keys::kHudDepth) && !own(Keys::kConvergence) && !own(Keys::kSuperResolution));
+        // Another tab, and back: the section's list.
+        panel.ClickForTest(host, {Id::PerformanceSettings});
+        panel.ClickForTest(host, {Id::TabButton, static_cast<int>(Menu::Tab::Main)});
+        CHECK(panel.View().page == Menu::Page::Tabs);
+    }
+
+    // ---- The pages by the controllers (MenuPanel::Frame): the beam opens one, its rows are written,
+    // the stick scrolls it, B and the back arrow go back one page with the list where it was, and
+    // only the next B continues the game ----
+    {
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        store.Set(Keys::kShader, int64_t{8}); // Strength and Curvature: nine rows, a list that scrolls
+        store.Set(Keys::kFrameGen, int64_t{1});
+        SM::HostState host = HostFor(UI::Console::PS2, true);
+        host.refresh_rates = 7;
+        host.lossless_dll = true;
+        SM::Panel panel(store, 1.0f);
+        SM::Fx::Posef at{{0, 0, 0, 1}, {0, 0, -1}};
+        panel.Open(at, 1.0f, Menu::Tab::Settings);
+        SM::Fx::InputFrame in{};
+        int64_t now = 1;
+        std::vector<SM::Event> events;
+        const auto frame = [&](int n) {
+            for (int i = 0; i < n; i++) {
+                SM::Panel::Output out;
+                now += 11'000'000;
+                for (SM::Event& e : panel.Frame(host, in, true, now, &out)) {
+                    events.push_back(std::move(e));
+                }
+            }
+        };
+        // What shows is drawn on the panel's own thread: frames until its layout has `id`.
+        const auto drawn = [&](Id id) {
+            for (int i = 0; i < 500; i++) {
+                frame(1);
+                for (const Menu::MenuLayout::Hit& h : panel.Layout().hits) {
+                    if (h.t.id == id) {
+                        return true;
+                    }
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(4));
+            }
+            return false;
+        };
+        const auto settle = [&] { // every drawing asked for is in
+            for (int i = 0; i < 20; i++) {
+                frame(1);
+                std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            }
+        };
+        const auto press = [&](Id id, int index = -1) { // the right beam on it, trigger and let go
+            for (const Menu::MenuLayout::Hit& h : panel.Layout().hits) {
+                if (h.t.id == id && h.t.index == index) {
+                    auto& hand = in.hand[1];
+                    hand.active = true;
+                    hand.aim = {{0, 0, 0, 1},
+                                {(h.r.Cx() / Menu::kPanelW - 0.5f), (0.5f - h.r.Cy() / Menu::kPanelH) *
+                                                                        Menu::kPanelH / Menu::kPanelW, 0}};
+                    frame(2);
+                    hand.trigger = 1.0f;
+                    frame(2);
+                    hand.trigger = 0.0f;
+                    frame(1);
+                    return true;
+                }
+            }
+            return false;
+        };
+        const auto tap_b = [&] {
+            in.b = true;
+            frame(1);
+            in.b = false;
+            frame(1);
+        };
+        const auto scroll = [&] { return panel.View().scroll[static_cast<std::size_t>(Menu::Tab::Settings)]; };
+        frame(2);
+        CHECK(drawn(Id::SettingsSection));
+        CHECK(press(Id::SettingsSection, static_cast<int>(Menu::SettingsSection::Graphics)));
+        CHECK(drawn(Id::Shader));
+        CHECK(panel.Layout().max_scroll > 0.0f);
+        in.hand[0].stick.y = -1.0f; // down the list, to its end
+        for (int i = 0; i < 400 && scroll() < panel.Layout().max_scroll; i++) {
+            frame(1);
+        }
+        in.hand[0].stick.y = 0.0f;
+        settle();
+        const float list_at = scroll();
+        CHECK(list_at > 0.0f && list_at == panel.Layout().max_scroll);
+        // Picture: a short page (nothing to scroll), then B.
+        CHECK(drawn(Id::PictureSettings) && press(Id::PictureSettings));
+        CHECK(panel.View().page == Menu::Page::Picture);
+        CHECK(drawn(Id::SuperResolution));
+        settle();
+        CHECK(panel.Layout().max_scroll == 0.0f);
+        auto keys = Written(store, [&] { CHECK(press(Id::SuperResolution, 1)); });
+        CHECK(keys == std::vector<std::string>{PerGameKey(Keys::kSuperResolution, host.game)});
+        events.clear();
+        tap_b();
+        CHECK(panel.View().page == Menu::Page::Tabs && scroll() == list_at);
+        settle();
+        CHECK(scroll() == list_at && events.empty()); // still in the menu, the list where it was
+        // Performance: its own scroll, by the stick; the back arrow; its row's write.
+        CHECK(drawn(Id::PerformanceSettings) && press(Id::PerformanceSettings));
+        CHECK(drawn(Id::DynamicResolution));
+        keys = Written(store, [&] { CHECK(press(Id::DynamicResolution)); });
+        CHECK(keys.size() == 1 && keys[0].find(Keys::kDynamicResolution) != std::string::npos);
+        settle();
+        in.hand[1].stick.y = -1.0f;
+        frame(60);
+        in.hand[1].stick.y = 0.0f;
+        settle();
+        const float page_at = panel.View().page_scroll[static_cast<std::size_t>(Menu::Page::Performance)];
+        CHECK(page_at > 0.0f && scroll() == list_at);
+        CHECK(press(Id::SlotsBack));
+        CHECK(panel.View().page == Menu::Page::Tabs);
+        settle();
+        CHECK(scroll() == list_at);
+        // More 3D Settings, a menu open over the list, and B: the menu, the page, the game, in turn.
+        CHECK(drawn(Id::More3dSettings) && press(Id::More3dSettings));
+        CHECK(drawn(Id::DominantEye));
+        CHECK(press(Id::ScopeMore, Menu::kLabelIndex) || press(Id::ScopeMore));
+        events.clear();
+        tap_b();
+        if (panel.View().page != Menu::Page::Tabs) { // it had the scope's menu open
+            tap_b();
+        }
+        CHECK(panel.View().page == Menu::Page::Tabs && events.empty());
+        settle();
+        CHECK(scroll() == list_at);
+        tap_b();
+        CHECK(events.size() == 1 && events[0].action == SM::Action::Continue);
+        // The game's end takes a page's rows: the list again, not an empty page.
+        CHECK(drawn(Id::More3dSettings) && press(Id::More3dSettings));
+        host.three_d.has_3d = false;
+        frame(1);
+        CHECK(panel.View().page == Menu::Page::Tabs);
     }
 
     // ---- PSXR's 3D locks read the scope's values: the game's 3D Conversion in Per-Game ----

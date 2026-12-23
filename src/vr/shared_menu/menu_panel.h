@@ -115,6 +115,9 @@ private:
     void GamesTitleScroll(float dt);
     void Tooltip(Menu::Target hover, float dt);
     void LogPlaces();
+    /// The scroll of the list shown: its tab's, or the Graphics page's own (vr_shared 0180; the file
+    /// browser over a page scrolls as its tab does).
+    float& ListScroll();
     void Worker();
 
     SettingsStore& store;
@@ -151,6 +154,14 @@ private:
     Menu::GamesView games_view_seen;
     float press_s = 0.0f;
     Menu::Tab scroll_tab = Menu::Tab::Main;
+    Menu::Page scroll_page = Menu::Page::Tabs;
+    /// The page (and whether the file browser was over it) `layout` was drawn for: another one's end
+    /// of the list doesn't cut this one's scroll.
+    Menu::Page layout_page = Menu::Page::Tabs;
+    bool layout_browser = false;
+    /// The Graphics list's scroll from before the file browser, which has the tab's; back after it.
+    std::optional<float> before_browser;
+    bool browser_shown = false;
     float scroll_seen = 0.0f;
     Menu::Id rest_id = Menu::Id::None;
     int rest_index = -1;

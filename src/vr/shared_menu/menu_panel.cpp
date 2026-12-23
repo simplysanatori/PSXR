@@ -128,6 +128,8 @@ struct Panel::Shared {
     uint64_t done_seq = 0;
     std::vector<uint32_t> pixels;
     Menu::MenuLayout layout;
+    Menu::Page layout_page = Menu::Page::Tabs;
+    bool layout_browser = false;
 };
 
 Panel::Panel(SettingsStore& store_, float px_per_dp_)
@@ -226,7 +228,7 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
         if (t.id == menu && t.index >= 0) {
             if (menu == Id::ScopeMore && t.index == 0) {
                 for (const Id id : Menu::GameValueRows(model, view.tab, view.section,
-                                                       view.mods_segment)) {
+                                                       view.mods_segment, view.page)) {
                     UseGlobal(store, host, id, events);
                 }
             } else if (menu == Id::GamesSort) {
@@ -279,6 +281,7 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
     // PSXR next-files: Custom Shader and Import Lossless.dll open Install from Zip's browser
     // (Azahar's, in the mods service)
     if (t.id == Id::BrowseShader || t.id == Id::ImportLosslessDll) {
+        before_browser = view.scroll[static_cast<std::size_t>(view.tab)];
         view.scroll[static_cast<std::size_t>(view.tab)] = 0.0f;
         std::string current;
         if (t.id == Id::BrowseShader) {
@@ -313,6 +316,11 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
         break;
     case Id::SlotsBack:
         view.page = Menu::Page::Tabs;
+        break;
+    case Id::More3dSettings: // the Graphics section's pages (vr_shared 0180)
+    case Id::PictureSettings:
+    case Id::PerformanceSettings:
+        view.page = Menu::PageOf(t.id);
         break;
     case Id::Slot:
         ask(view.page == Menu::Page::SaveSlots ? Action::SaveSlot : Action::LoadSlot, t.index);
@@ -382,6 +390,7 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
         if (t.index >= 0 && t.index < static_cast<int>(Menu::SettingsSection::Count) &&
             static_cast<Menu::SettingsSection>(t.index) != view.section) {
             view.section = static_cast<Menu::SettingsSection>(t.index);
+            view.page = Menu::Page::Tabs;
             view.scroll[static_cast<std::size_t>(Menu::Tab::Settings)] = 0.0f;
         }
         break;
@@ -668,6 +677,12 @@ void Panel::Tooltip(Target hover, float dt) {
     }
 }
 
+float& Panel::ListScroll() {
+    return Menu::OnRowsPage(view) && !ZipShown(model, view)
+               ? view.page_scroll[static_cast<std::size_t>(view.page)]
+               : view.scroll[static_cast<std::size_t>(view.tab)];
+}
+
 // MenuPanel::Frame.
 std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in, bool have_input,
                                 int64_t now_ns, Output* out) {
@@ -689,7 +704,17 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
     if (!Menu::TabShown(view.tab, model)) { // a tab that went (the game ended): the first one
         const auto tabs = Menu::RailTabs(model);
         view.tab = tabs.empty() ? Menu::Tab::Settings : tabs.front();
+        view.page = Menu::Page::Tabs;
     }
+    if (Menu::OnRowsPage(view) && Menu::DrawnRowIds(model, view.page).empty()) {
+        view.page = Menu::Page::Tabs; // the page's rows went (the game ended)
+    }
+    const bool browser = ZipShown(model, view);
+    if (browser_shown && !browser && before_browser) {
+        view.scroll[static_cast<std::size_t>(Menu::Tab::Settings)] = *before_browser;
+        before_browser.reset();
+    }
+    browser_shown = browser;
 
     // ---- The beams ----
     const Fx::PanelQuad quad{pose, width_m, Height(), true};
@@ -755,11 +780,10 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
     // ---- Press, drag, release ----
     // The list of the tab shown; another tab (or a click that moved it) stops a fling and a
     // stick's build-up.
-    const auto list_scroll = [this]() -> float& {
-        return view.scroll[static_cast<std::size_t>(view.tab)];
-    };
-    if (view.tab != scroll_tab || list_scroll() != scroll_seen) {
+    const auto list_scroll = [this]() -> float& { return ListScroll(); };
+    if (view.tab != scroll_tab || view.page != scroll_page || list_scroll() != scroll_seen) {
         scroll_tab = view.tab;
+        scroll_page = view.page;
         list_drag.Stop();
         stick_scroll.Reset();
     }
@@ -876,7 +900,9 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
         // Either stick; the further it is pushed the faster, and held over it speeds up. A
         // held thumb or a dragged list has the scroll to itself; let go, the stick stops it.
         float& s = list_scroll();
-        const bool can = layout.max_scroll > 0.0f && !layout.scroll_locked &&
+        // (a page just opened or left isn't drawn yet: its list's end isn't known)
+        const bool drawn = layout_page == view.page && layout_browser == ZipShown(model, view);
+        const bool can = drawn && layout.max_scroll > 0.0f && !layout.scroll_locked &&
                          view.open_menu == Id::None && !bar_press.Active() &&
                          !list_drag.Dragging();
         if (can) {
@@ -892,7 +918,9 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
                 list_drag.Stop();
             }
         }
-        s = std::clamp(s, 0.0f, layout.max_scroll);
+        if (drawn) {
+            s = std::clamp(s, 0.0f, layout.max_scroll);
+        }
         if (view.tab == Menu::Tab::Games && can && !stick_scroll.Active() &&
             !list_drag.Flinging() && press_hand < 0) { // rests on a row's edge
             const float rest_at = Menu::GamesRestScroll(s, layout.max_scroll);
@@ -931,6 +959,8 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
             uploaded = shared->done_seq;
             front.swap(shared->pixels);
             layout = shared->layout;
+            layout_page = shared->layout_page;
+            layout_browser = shared->layout_browser;
             out->pixels = front.data();
         }
     }
@@ -972,8 +1002,7 @@ void Panel::LogPlaces() {
     char page[256]; // PSXR next-files: and Install from Zip's folder
     std::snprintf(page, sizeof page, "%d/%d/%d/%d/%.0f", static_cast<int>(view.tab),
                   static_cast<int>(view.section), static_cast<int>(view.page),
-                  static_cast<int>(view.open_menu),
-                  view.scroll[static_cast<std::size_t>(view.tab)]);
+                  static_cast<int>(view.open_menu), ListScroll());
     // Every row of the table once (gates.py fails one that no console ever ran unlocked), then the
     // rows that show now and their locks (0: none; 128 and up: PSXR's own), each time that
     // changes: gates.py runs every one of them.
@@ -1153,6 +1182,8 @@ void Panel::Worker() {
             std::scoped_lock lock{shared->mutex};
             shared->pixels.swap(canvas.px);
             shared->layout = menu.Layout();
+            shared->layout_page = v.page;
+            shared->layout_browser = ZipShown(m, v);
             shared->done_seq = seq;
         }
         if (!logged) {
