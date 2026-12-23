@@ -726,6 +726,27 @@ int main() {
         SM::SetSetting(store, host, 0, Id::Background, 0, &ev);
         CHECK(store.GetInt(Keys::kBackground, -1) == Keys::kBackgroundBlack);
         {
+            // Eye-Tracked Convergence and its speed: only where the runtime has eye tracking, the
+            // speed only while the switch is on (Azahar's gaze_available).
+            Menu::MenuModel m;
+            SM::BuildModel(store, host, 0, &m);
+            CHECK(!m.gaze_available && !m.eye_tracked_convergence && m.eye_convergence_speed == 25);
+            CHECK(!LookEverywhere(m).ids.count(Id::EyeTrackedConvergence));
+            SM::HostState eyes = host;
+            eyes.gaze_available = true;
+            SM::BuildModel(store, eyes, 0, &m);
+            Seen seen = LookEverywhere(m);
+            CHECK(seen.ids.count(Id::EyeTrackedConvergence) && !seen.ids.count(Id::EyeConvergenceSpeed));
+            SM::SetSetting(store, eyes, 0, Id::EyeTrackedConvergence, 1, &ev);
+            SM::SetSetting(store, eyes, 0, Id::EyeConvergenceSpeed, 60, &ev);
+            CHECK(store.GetBool(Keys::kEyeTrackedConvergence, false));
+            CHECK(store.GetInt(Keys::kEyeConvergenceSpeed, -1) == 60);
+            SM::BuildModel(store, eyes, 0, &m);
+            CHECK(m.eye_tracked_convergence && m.eye_convergence_speed == 60);
+            CHECK(LookEverywhere(m).ids.count(Id::EyeConvergenceSpeed));
+            SM::SetSetting(store, eyes, 0, Id::EyeTrackedConvergence, 0, &ev);
+        }
+        {
             // PSXR next-picture: Use All CPU Cores shows only where the session narrowed the CPUs
             Menu::MenuModel m;
             SM::BuildModel(store, host, 0, &m);

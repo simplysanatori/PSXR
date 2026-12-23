@@ -34,6 +34,7 @@ UI::SettingState StateFor(const SettingsStore& store, const HostState& host, int
     s.console = host.console;
     s.profile = host.profile;
     s.passthrough_ok = host.passthrough_ok;
+    s.gaze_available = host.gaze_available;
     s.cpu_narrowed = host.cpu_narrowed; // PSXR next-picture
     s.three_d = host.three_d;
     s.immersive_ok = host.three_d.immersive_ok;
@@ -171,6 +172,12 @@ void Fill(Menu::MenuModel& m, Id id, double stored, const HostState& host) {
         break;
     case Id::Convergence:
         m.convergence = v;
+        break;
+    case Id::EyeTrackedConvergence:
+        m.eye_tracked_convergence = v != 0;
+        break;
+    case Id::EyeConvergenceSpeed:
+        m.eye_convergence_speed = std::clamp(v, 5, 100);
         break;
     case Id::HoloWindow:
         m.holo_window = v != 0;
@@ -388,6 +395,7 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
         m.locked[static_cast<std::size_t>(Id::OptimizePreset)] = Menu::Lock::NoGame; // nothing to measure
     }
     m.passthrough_ok = host.passthrough_ok;
+    m.gaze_available = host.gaze_available;
     m.cpu_narrowed = host.cpu_narrowed; // PSXR next-picture: Use All CPU Cores shows
     m.bfi_uneven_hz = host.bfi_uneven_hz; // PSXR next-picture: Black Frame Insertion's note
     m.quick_load_available = host.quick_save;

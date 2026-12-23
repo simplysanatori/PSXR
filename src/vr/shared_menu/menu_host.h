@@ -71,6 +71,7 @@ struct HostState {
     bool can_flat = false;       ///< Switch to Flat has a host (the desktop)
     bool can_window = false;     ///< PSXR display: PSXR's Window has a Qt window (the desktop)
     bool passthrough_ok = false;
+    bool gaze_available = false; ///< the runtime offers eye tracking (EyeConvergence::Offered)
     bool cpu_narrowed = false; ///< PSXR next-picture: common/cpu_affinity.h Narrowed()
     /// PSXR next-picture: the display's rate when it is not a whole number of refreshes a 60 fps
     /// picture (MotionClarity::UnevenHz), else 0: Black Frame Insertion's "Needs 120 Hz" note.

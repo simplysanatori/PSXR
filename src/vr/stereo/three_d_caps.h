@@ -39,6 +39,8 @@ struct ThreeDCaps {
     bool geometry_dominant_eye = true;
     bool geometry_fov = true;
     bool geometry_parallax = true;
+    /// Eye-Tracked Convergence in Geometry 3D: the core takes a new convergence each frame.
+    bool geometry_eyes = true;
 
     bool operator==(const ThreeDCaps&) const = default;
 };

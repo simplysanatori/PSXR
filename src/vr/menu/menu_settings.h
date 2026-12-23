@@ -51,6 +51,8 @@ enum class SettingId : int {
     ThreeDDepth,      ///< first, as Azahar's; 0 is Off (plain 2D)
     ThreeDConversion, ///< was vr-stereo's Geometry 3D switch
     Convergence,
+    EyeTrackedConvergence, ///< Azahar VR's, only where the runtime has eye tracking
+    EyeConvergenceSpeed,
     HudDepth,
     DominantEye,
     ThreeDFov,
@@ -238,6 +240,7 @@ struct SettingState {
     Console console = Console::None;
     Profile profile = Profile::Frame;
     bool passthrough_ok = false; ///< the runtime offers passthrough
+    bool gaze_available = false; ///< the runtime offers eye tracking
     bool can_curve = true;       ///< the runtime has cylinder layers
     bool immersive_ok = false;   ///< the core has Immersive (none yet)
     ThreeDCaps three_d;          ///< host3d: what the running core can do in 3D

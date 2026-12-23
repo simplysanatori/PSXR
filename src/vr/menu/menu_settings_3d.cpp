@@ -79,6 +79,24 @@ void AddThreeDRows(std::vector<SettingRow>& rows) {
     rows.push_back(Slider(Convergence, Keys::kConvergence, "Convergence",
                           "Moves the whole 3D picture closer or farther.",
                           Keys::kConvergenceDefault, -100, 100, 10, ""));
+    // Azahar VR's two (tab_menu.cpp: labels, tooltips, the slider's range): only where the runtime
+    // has eye tracking, the speed only while the switch is on.
+    {
+        SettingRow row = Base(EyeTrackedConvergence, Keys::kEyeTrackedConvergence, RowKind::Switch,
+                              "Eye-Tracked Convergence", "Puts the 3D focus where you're looking.",
+                              Stored::Bool, Keys::kEyeTrackedConvergenceDefault ? 1.0 : 0.0);
+        row.shown_if = [](const SettingState& state) { return state.gaze_available; };
+        rows.push_back(std::move(row));
+    }
+    {
+        SettingRow row = Slider(EyeConvergenceSpeed, Keys::kEyeConvergenceSpeed,
+                                "Eye Convergence Speed", "How fast the focus follows your eyes.",
+                                Keys::kEyeConvergenceSpeedDefault, 5, 100, 5, "%");
+        row.shown_if = [](const SettingState& state) {
+            return state.gaze_available && state.Get(EyeTrackedConvergence) != 0.0;
+        };
+        rows.push_back(std::move(row));
+    }
     rows.push_back(Slider(ThreeDFov, Keys::kThreeDFov, "3D Field of View",
                           "Shows more of the 3D world. 2D and the HUD stay the same.",
                           Keys::kThreeDFovDefault, 100, 160, 10, ""));
@@ -107,6 +125,8 @@ bool IsThreeDTuning(SettingId id) {
     switch (id) {
     case SettingId::ThreeDConversion:
     case SettingId::Convergence:
+    case SettingId::EyeTrackedConvergence:
+    case SettingId::EyeConvergenceSpeed:
     case SettingId::HudDepth:
     case SettingId::DominantEye:
     case SettingId::ThreeDFov:
@@ -174,6 +194,10 @@ Lock ThreeDLock(const SettingRow& row, const SettingState& state) {
     switch (row.id) {
     case SettingId::Convergence:
         ok = caps.geometry_convergence;
+        break;
+    case SettingId::EyeTrackedConvergence:
+    case SettingId::EyeConvergenceSpeed:
+        ok = caps.geometry_eyes;
         break;
     case SettingId::HudDepth:
         ok = caps.geometry_hud_depth;

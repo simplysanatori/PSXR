@@ -187,6 +187,12 @@ inline constexpr int kTextureFilterDefault = 0;
 /// Convergence, -100..100 (each eye's picture moves up to 1.5% of its width).
 inline constexpr const char* kConvergence = "VR/convergence";
 inline constexpr int kConvergenceDefault = 0;
+/// Eye-Tracked Convergence and Eye Convergence Speed, 5..100 (Azahar's vr_eye_tracked_convergence,
+/// vr_eye_convergence_speed; vr/stereo/eye_convergence.h).
+inline constexpr const char* kEyeTrackedConvergence = "VR/eye_tracked_convergence";
+inline constexpr bool kEyeTrackedConvergenceDefault = false;
+inline constexpr const char* kEyeConvergenceSpeed = "VR/eye_convergence_speed";
+inline constexpr int kEyeConvergenceSpeedDefault = 25;
 /// HUD Depth, -50 (out) .. +50 (deeper).
 inline constexpr const char* kHudDepth = "VR/hud_depth";
 inline constexpr int kHudDepthDefault = 0;
