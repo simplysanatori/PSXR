@@ -13,7 +13,7 @@
 
 #include <string>
 
-#include "vr/menu/swkbd_model.h"
+#include "frame_xr/menu/swkbd_model.h"
 
 namespace FrameXr::Menu {
 
