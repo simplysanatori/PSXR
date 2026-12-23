@@ -5599,6 +5599,27 @@ bool GPU_HW::PSXRRenderLayers(GPUTexture* shown, GPUTexture* layers, PSXRStereo:
     }
   }
 
+  // The layer image only grows. After a bigger picture (a title screen in high resolution) its last pixels are left
+  // round this one, and the frontend's fill behind a box at the screen's edge took them. Empty them once.
+  const u32 lw = layers->GetWidth(), lh = layers->GetHeight();
+  if ((lw > w || lh > h) && (m_psxr_layer_area[0] != w || m_psxr_layer_area[1] != h))
+  {
+    g_gpu_device->ClearRenderTarget(m_psxr_layer_scratch.get(), 0);
+    for (u32 layer = 0; layer < layers->GetLayers(); layer++)
+    {
+      for (u32 y = 0; y < lh; y += h)
+      {
+        for (u32 x = (y == 0) ? w : 0; x < lw; x += w)
+        {
+          g_gpu_device->CopyTextureRegion(layers, x, y, layer, 0, m_psxr_layer_scratch.get(), 0, 0, 0, 0,
+                                          std::min(w, lw - x), std::min(h, lh - y));
+        }
+      }
+    }
+  }
+  m_psxr_layer_area[0] = w;
+  m_psxr_layer_area[1] = h;
+
   // Where the picture is in `shown` (as RenderDisplayToTexture put it), and where it came from in VRAM.
   GSVector4i display_rect, draw_rect;
   CalculateDrawRect(static_cast<s32>(w), static_cast<s32>(h), !g_settings.debugging.show_vram, false, &display_rect,

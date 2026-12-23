@@ -488,6 +488,7 @@ private:
   // made the first time the layers are on, and the buckets.
   std::unique_ptr<GPUTexture> m_psxr_tag_texture;
   std::unique_ptr<GPUTexture> m_psxr_layer_scratch;
+  u32 m_psxr_layer_area[2] = {}; // the size of the last picture in the layer image
   DimensionalArray<std::unique_ptr<GPUPipeline>, 2, 2, 2, NUM_TEXTURE_MODES> m_psxr_tag_pipelines{};
   std::unique_ptr<GPUPipeline> m_psxr_tag_fill_pipeline;
   std::unique_ptr<GPUPipeline> m_psxr_split_pipeline;
