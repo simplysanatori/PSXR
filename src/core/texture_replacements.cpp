@@ -264,18 +264,35 @@ bool TextureReplacements::ParseReplacementFilename(const std::string& filename, 
 void TextureReplacements::FindTextures(const std::string& dir)
 {
   FileSystem::FindResultsArray files;
-  FileSystem::FindFiles(dir.c_str(), "*", FILESYSTEM_FIND_FILES | FILESYSTEM_FIND_RECURSIVE, &files);
+  const auto find = [](const std::string& folder) {
+    FileSystem::FindResultsArray found;
+    FileSystem::FindFiles(folder.c_str(), "*", FILESYSTEM_FIND_FILES | FILESYSTEM_FIND_RECURSIVE, &found);
+    return found;
+  };
+  const auto path_of = [](const FILESYSTEM_FIND_DATA& fd) { return std::string_view(fd.FileName); };
 
-  // PSXR: the first file of a hash wins (below), so in one order on every drive, then the pack's parts as the VR
-  // menu's Customize page left them (no list: every file).
-  std::sort(files.begin(), files.end(), [](const FILESYSTEM_FIND_DATA& a, const FILESYSTEM_FIND_DATA& b) {
-    return PsxrTextureParts::InWindowsOrder(a.FileName, b.FileName);
-  });
-  const size_t files_found = files.size();
-  const PsxrTextureParts::List parts = PsxrTextureParts::List::Read(dir);
-  parts.Apply(dir, files, [](const FILESYSTEM_FIND_DATA& fd) { return std::string_view(fd.FileName); });
-  if (!parts.Empty())
-    INFO_LOG("Replacement textures: the pack's parts: {} of {} files", files.size(), files_found);
+  // PSXR: several packs of the game on (the VR menu's Enabled Textures): all of their files, the higher pack's first.
+  if (const PsxrTextureParts::Packs packs = PsxrTextureParts::Packs::Read(dir); !packs.Empty())
+  {
+    files = packs.Files<FILESYSTEM_FIND_DATA>(find, path_of);
+    INFO_LOG("Replacement textures: {} packs on, {} files, {} on top", packs.All().size(), files.size(),
+             packs.All()[0].dir);
+  }
+  else
+  {
+    files = find(dir);
+
+    // PSXR: the first file of a hash wins (below), so in one order on every drive, then the pack's parts as the VR
+    // menu's Customize page left them (no list: every file).
+    std::sort(files.begin(), files.end(), [](const FILESYSTEM_FIND_DATA& a, const FILESYSTEM_FIND_DATA& b) {
+      return PsxrTextureParts::InWindowsOrder(a.FileName, b.FileName);
+    });
+    const size_t files_found = files.size();
+    const PsxrTextureParts::List parts = PsxrTextureParts::List::Read(dir);
+    parts.Apply(dir, files, path_of);
+    if (!parts.Empty())
+      INFO_LOG("Replacement textures: the pack's parts: {} of {} files", files.size(), files_found);
+  }
 
   for (FILESYSTEM_FIND_DATA& fd : files)
   {
