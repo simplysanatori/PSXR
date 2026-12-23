@@ -344,8 +344,7 @@ TEST_CASE(SettingsAsConfig, "[psxr][diorama]") {
     store.Set(Keys::kLayerSeparation, int64_t{3});
     store.Set(Keys::kThreeDDepth, int64_t{0});
     c = Diorama::ReadConfig(store, "");
-    CHECK(c.depth_level == 0u); // 3D Depth Off (host3d): no layers
-    store.Set(Keys::kThreeDDepth, int64_t{50});
+    CHECK(c.depth_level == 3u); // 3D Depth is the 3D games': no say in the layers
     store.Set(Keys::kStereoStyle, int64_t{Keys::kStereoStyleDiorama});
     store.Set(Keys::kLayerThickness, int64_t{1});
     store.Set(Keys::kDioramaShadows, int64_t{2});
@@ -417,8 +416,6 @@ TEST_CASE(DioramaOptionsSetsCore, "[psxr][diorama]") {
         CHECK(sets.back().second == "disabled");
         store.Set(Keys::kThreeDDepth, int64_t{0});
         store.Set(Keys::kLayerSeparation, int64_t{2});
-        CHECK_FALSE(options.LayersOn()); // 3D Depth Off (host3d)
-        store.Set(Keys::kThreeDDepth, int64_t{50});
         CHECK(options.LayersOn()); // Stereo Screen moves the layers too
         CHECK(sets.back() == std::make_pair(std::string("psxr_layers"), std::string("enabled")));
         store.Set(UI::PerGameKey(Keys::kStereoStyle, "GAME"), int64_t{Keys::kStereoStyleDiorama});
@@ -499,8 +496,7 @@ TEST_CASE(MenuRows, "[psxr][diorama]") {
     // Key Colour still shows only under Chroma Key (shown_with without shown_unless).
     CHECK_FALSE(shown(SettingId::KeyColor));
 
-    CHECK(GetLock(GetSettingRow(SettingId::LayerSeparation), st) == Lock::No3D); // 3D Depth Off
-    st.Set(SettingId::ThreeDDepth, 50);
+    st.Set(SettingId::ThreeDDepth, 0); // the 3D games' (menu_settings_3d.cpp)
     CHECK(GetLock(GetSettingRow(SettingId::LayerSeparation), st) == Lock::None);
     CHECK(GetLock(GetSettingRow(SettingId::LayerDominantEye), st) == Lock::None);
     st.layers_ok = false;

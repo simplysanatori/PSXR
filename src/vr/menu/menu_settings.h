@@ -266,7 +266,7 @@ struct SettingState {
 /// Why a row can't be changed.
 enum class Lock { None, GlobalOnly, NoGame, CannotCurve, NoImmersive, No3D, Not3DMode, NoLayers,
                   Game3D, NoScreen, NoLosslessDll, CannotFoveate, AtLowest, PadModeLocked,
-                  ImmersiveOff, NoWorldScale,
+                  ImmersiveOff, NoWorldScale, ConversionOff,
                   // Black Frame Insertion
                   DioramaOn, FrameGenOn, NotAt120Hz, No120Hz };
 

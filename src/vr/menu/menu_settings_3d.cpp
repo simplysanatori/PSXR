@@ -8,6 +8,7 @@
 #include "vr/menu/menu_settings_3d.h"
 
 #include <algorithm>
+#include <cmath>
 #include <utility>
 
 #include "vr/settings_keys.h"
@@ -44,15 +45,13 @@ SettingRow Slider(SettingId id, const char* key, const char* label, const char* 
 
 } // namespace
 
+void AddThreeDHeader(std::vector<SettingRow>& rows) {
+    rows.push_back(Base(SettingId::ThreeDHeader, "", RowKind::Header, "Stereoscopic 3D", "",
+                        Stored::Bool, 0));
+}
+
 void AddThreeDRows(std::vector<SettingRow>& rows) {
     using enum SettingId;
-    rows.push_back(Base(ThreeDHeader, "", RowKind::Header, "Stereoscopic 3D", "", Stored::Bool, 0));
-    {
-        SettingRow row = Slider(ThreeDDepth, Keys::kThreeDDepth, "3D Depth", "How strong the 3D is.",
-                                Keys::kThreeDDepthDefault, 0, 100, 5, "%");
-        row.zero_label = "Off";
-        rows.push_back(std::move(row));
-    }
     {
         SettingRow row = Base(ThreeDConversion, Keys::kThreeDConversion, RowKind::Segmented,
                               "3D Conversion",
@@ -62,6 +61,12 @@ void AddThreeDRows(std::vector<SettingRow>& rows) {
                        {"Z-Buffer 3D", Keys::kThreeDZBuffer,
                         "Fast, but edges around objects can smear."},
                        {"Geometry 3D", Keys::kThreeDGeometry, "Cleaner edges, but uses more GPU."}};
+        rows.push_back(std::move(row));
+    }
+    {
+        SettingRow row = Slider(ThreeDDepth, Keys::kThreeDDepth, "3D Depth", "How strong the 3D is.",
+                                Keys::kThreeDDepthDefault, 0, 100, 5, "%");
+        row.zero_label = "Off";
         rows.push_back(std::move(row));
     }
     rows.push_back(Base(WindowParallax, Keys::kWindowParallax, RowKind::Switch, "Window Parallax",
@@ -127,6 +132,12 @@ int ThreeDKind(const SettingState& state) {
 }
 
 bool ThreeDShown(const SettingRow& row, const SettingState& state) {
+    // A 2D game has nothing to convert: its layers' rows are there instead (menu_settings.cpp
+    // DioramaShown), as Azahar's menu has the one block for DS and GBA games, the other for 3DS's.
+    if (state.three_d.known && !state.three_d.has_3d &&
+        (row.id == SettingId::ThreeDDepth || IsThreeDTuning(row.id))) {
+        return false;
+    }
     if (row.id != SettingId::ThreeDConversion || !state.three_d.known) {
         return true;
     }
@@ -150,7 +161,8 @@ Lock ThreeDLock(const SettingRow& row, const SettingState& state) {
     const ThreeDCaps& caps = state.three_d;
     const int kind = ThreeDKind(state);
     if (kind == Keys::kThreeDOff) {
-        return Lock::Not3DMode;
+        return !caps.known || (caps.geometry && caps.zbuffer) ? Lock::ConversionOff
+                                                              : Lock::Not3DMode;
     }
     if (kind == Keys::kThreeDZBuffer) {
         // The host makes the eyes: everything but the 3D world's field of view, which only the
@@ -187,10 +199,53 @@ std::string ExplainThreeDLock(Lock lock) {
         return "Turn up 3D Depth to change it.";
     case Lock::Not3DMode:
         return "This game's 3D can't change this.";
+    case Lock::ConversionOff: // draft (Immersive Mode's words)
+        return "Turn on 3D Conversion to change it.";
     default:
         break;
     }
     return {};
+}
+
+void AfterThreeDWrite(SettingsStore& store, SettingId id, double value, double before, Scope scope,
+                      const std::string& game) {
+    const std::string own_key = PerGameKey(Keys::kThreeDConversion, game);
+    const std::string own_last = PerGameKey(Keys::kThreeDConversionLast, game);
+    const auto last = [&](bool own) {
+        const int64_t all = store.GetInt(Keys::kThreeDConversionLast, Keys::kThreeDConversionDefault);
+        const int64_t kind = own ? store.GetInt(own_last, all) : all;
+        return kind == Keys::kThreeDZBuffer ? kind : int64_t{Keys::kThreeDGeometry};
+    };
+    const bool per_game = scope == Scope::PerGame && !game.empty();
+    if (id == SettingId::ThreeDConversion) {
+        // Turned Off: the kind it had, where it isn't the one kept already.
+        const auto had = static_cast<int64_t>(std::lround(before));
+        if (std::lround(value) == Keys::kThreeDOff && had != Keys::kThreeDOff && last(per_game) != had) {
+            store.Set(per_game ? own_last : std::string(Keys::kThreeDConversionLast), had);
+        }
+        return;
+    }
+    if (id != SettingId::ThreeDDepth || value <= 0.0) {
+        return;
+    }
+    // 3D Depth above 0 with the conversion Off would move and do nothing: the conversion is back on.
+    SettingValue v;
+    const bool own = !game.empty() && store.Get(own_key, &v);
+    const int64_t all = store.GetInt(Keys::kThreeDConversion, Keys::kThreeDConversionDefault);
+    if (per_game) {
+        if ((own ? store.GetInt(own_key, all) : all) == Keys::kThreeDOff) {
+            store.Set(own_key, last(true));
+        }
+        return;
+    }
+    if (all == Keys::kThreeDOff) {
+        store.Set(Keys::kThreeDConversion, last(false));
+    }
+    // The running game takes the global depth, but its own conversion is Off.
+    if (own && store.GetInt(own_key, all) == Keys::kThreeDOff &&
+        !store.Get(PerGameKey(Keys::kThreeDDepth, game), &v)) {
+        store.Set(own_key, last(true));
+    }
 }
 
 void ThreeDOptions(const SettingRow& row, const SettingState& state,

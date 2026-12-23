@@ -27,11 +27,6 @@ Common::Diorama::Config ReadConfig(const SettingsStore& s, const std::string& ga
         std::lround(DoubleFor(s, game, Keys::kLayerSeparation, Keys::kLayerSeparationDefault)));
     c.depth_level = static_cast<uint32_t>(
         std::clamp<long>(level, 0, static_cast<long>(Common::LayerDepth::kMaxLevel)));
-    // 3D Depth Off (host3d's switch for all 3D, 0 by default): no layers either, as the menu
-    // greys their rows out.
-    if (DoubleFor(s, game, Keys::kThreeDDepth, Keys::kThreeDDepthDefault) <= 0.0) {
-        c.depth_level = 0;
-    }
     c.style = std::lround(DoubleFor(s, game, Keys::kStereoStyle, Keys::kStereoStyleDefault)) ==
                       Keys::kStereoStyleDiorama
                   ? StereoStyle::Diorama3D
@@ -83,7 +78,7 @@ CoreLayersState StateFromOptions(const std::vector<CoreOptionInfo>& options) {
 
 DioramaOptions::DioramaOptions(SettingsStore& settings_, std::string game_)
     : settings(settings_), game(std::move(game_)) {
-    for (const char* key : {Keys::kLayerSeparation, Keys::kStereoStyle, Keys::kThreeDDepth}) {
+    for (const char* key : {Keys::kLayerSeparation, Keys::kStereoStyle}) {
         auto changed = [this](const std::string&, const SettingValue&) { Apply(); };
         subscriptions.push_back(settings.Subscribe(key, changed));
         if (!game.empty()) {
@@ -120,7 +115,13 @@ void DioramaOptions::Poll() {
         if (!get_options) {
             return;
         }
-        const CoreLayersState now = StateFromOptions(get_options());
+        CoreLayersState now = StateFromOptions(get_options());
+        // A 3D game's title screens and menus come before the core has seen its 3D: no layers there
+        // that would go when the game starts (stereo_screen.cpp keeps what it was the last time).
+        if (now == CoreLayersState::Is2D && !game.empty() &&
+            settings.GetBool(PerGameKey(Keys::kSeen3D, game), false)) {
+            now = CoreLayersState::Has3D;
+        }
         if (now != state) {
             VR_LOG_INFO("diorama: the core says %s", now == CoreLayersState::Is2D   ? "2D, layers"
                                                      : now == CoreLayersState::Has3D ? "3D"

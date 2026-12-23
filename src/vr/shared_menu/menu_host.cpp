@@ -437,6 +437,9 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
         ShowRow(m.core, r.id, shown);
     }
     ShowTab(m.core, Menu::Tab::Main, playing);
+    if (!RowShown(m.core, Id::LayerDepth)) {
+        m.layer_depth = 0; // a 3D game: nothing drops down under a row that isn't there
+    }
     ShowTab(m.core, Menu::Tab::Settings, true);
     ShowTab(m.core, Menu::Tab::Position, true);
     SetConsoleButton(playing && host.console != UI::Console::PSP ? kAnalogButton : "");

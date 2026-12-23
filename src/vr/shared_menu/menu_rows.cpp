@@ -258,8 +258,8 @@ const std::vector<LeftOut> kLeftOut = {
      "PSXR's shaders go over the screen; the Diorama draws its layers without them"},
     {{Id::ShaderSecondary}, "Settings, Graphics: Shader on the secondary screen", kOneScreen},
     {{Id::ExperimentalHeader}, "Settings, Graphics and Immersive: the Experimental subheader",
-     "PSXR's Graphics layout (owner 2026-12-09) puts the layers' rows under the 3D rows, with no "
-     "subheader; nothing of Immersive's Experimental rows is in"},
+     "PSXR's Graphics layout has no subheader over the 3D rows: a 2D game shows its layers' rows "
+     "there, a 3D game its 3D rows; nothing of Immersive's Experimental rows is in"},
     {{Id::MotionClarity}, "Settings, Immersive: Black Frame Insertion (the Full modes')",
      "PSXR's Immersive picture is a projection layer drawn for the eyes; Azahar never flashes one "
      "(app.cpp: not with proj_mode)"},

@@ -127,12 +127,33 @@ void DefaultOn() {
     std::map<std::string, std::string> given{{StereoScreen::kPs2Option, StereoScreen::kOn}};
     s.AddStartOptions(&given);
     CHECK(given[StereoScreen::kPs2Option] == StereoScreen::kOn);
-    // The rows: Stereoscopic 3D, 3D Depth first (0: Off), then 3D Conversion; every console, per game.
+    // The rows of a 3D game: Stereoscopic 3D, 3D Conversion, 3D Depth right under it (0: Off) and
+    // the rest in Azahar's order; of a 2D one: its layers' rows, none of those.
     UI::SettingState st;
-    const std::vector<const UI::SettingRow*> rows = UI::GetRows(UI::MenuSection::Display, st);
-    CHECK(rows.size() > 3 && rows[0]->kind == UI::RowKind::Header &&
-          rows[0]->label == "Stereoscopic 3D" && rows[1]->id == UI::SettingId::ThreeDDepth &&
-          rows[2]->id == UI::SettingId::ThreeDConversion);
+    st.three_d.known = true;
+    std::vector<const UI::SettingRow*> rows = UI::GetRows(UI::MenuSection::Display, st);
+    const std::vector<UI::SettingId> three_d{
+        UI::SettingId::ThreeDHeader, UI::SettingId::ThreeDConversion, UI::SettingId::ThreeDDepth,
+        UI::SettingId::WindowParallax, UI::SettingId::HudDepth, UI::SettingId::Convergence,
+        UI::SettingId::ThreeDFov, UI::SettingId::DominantEye};
+    CHECK(rows.size() > three_d.size() && rows[0]->kind == UI::RowKind::Header &&
+          rows[0]->label == "Stereoscopic 3D");
+    for (size_t i = 0; i < three_d.size() && i < rows.size(); i++) {
+        CHECK(rows[i]->id == three_d[i]);
+    }
+    const auto has = [&](UI::SettingId id) {
+        return std::any_of(rows.begin(), rows.end(), [id](const auto* r) { return r->id == id; });
+    };
+    CHECK(!has(UI::SettingId::LayerSeparation) && !has(UI::SettingId::StereoStyle));
+    st.three_d.has_3d = false;
+    st.layers_ok = true;
+    st.Set(UI::SettingId::LayerSeparation, 6);
+    rows = UI::GetRows(UI::MenuSection::Display, st);
+    CHECK(rows.size() > 4 && rows[1]->id == UI::SettingId::LayerSeparation &&
+          rows[2]->id == UI::SettingId::StereoStyle && rows[3]->id == UI::SettingId::LayerDominantEye);
+    for (size_t i = 1; i < three_d.size(); i++) {
+        CHECK(!has(three_d[i]));
+    }
     const UI::SettingRow& depth = UI::GetSettingRow(UI::SettingId::ThreeDDepth);
     CHECK(depth.default_value == 50.0 && UI::FormatValue(depth, 0.0) == "Off" &&
           UI::FormatValue(depth, 50.0) == "50%");
@@ -373,6 +394,7 @@ void CapsAndRows() {
     CHECK(s.Chosen() == StereoScreen::Mode::Off);
     s.Poll();
     CHECK(core.values["psxr_ps1_stereo"] == "disabled" && core.values["psxr_depth"] == "disabled");
+    s.known_after = {}; // it takes minutes of 3D to be known the next time
     core.read_back["psxr_ps1_has_3d"] = "true";
     CHECK(s.Chosen() != StereoScreen::Mode::Off);
     s.Poll();
@@ -432,6 +454,13 @@ void CapsAndRows() {
     st.three_d.geometry_parallax = true;
     CHECK(lock(UI::SettingId::WindowParallax) == UI::Lock::None);
     CHECK(!UI::ExplainLock(UI::Lock::No3D).empty());
+    // 3D Conversion Off: the rows under it say what to turn on; 3D Depth isn't locked (it turns it on).
+    st.Set(UI::SettingId::ThreeDConversion, Keys::kThreeDOff);
+    CHECK(lock(UI::SettingId::HudDepth) == UI::Lock::ConversionOff);
+    CHECK(lock(UI::SettingId::ThreeDFov) == UI::Lock::ConversionOff);
+    CHECK(lock(UI::SettingId::ThreeDDepth) == UI::Lock::None);
+    CHECK(!UI::ExplainLock(UI::Lock::ConversionOff).empty());
+    st.Set(UI::SettingId::ThreeDConversion, Keys::kThreeDGeometry);
     // One kind only (a PS2 core without psxr_depth): no 3D Conversion row, 3D Depth is the switch.
     const auto has_conversion = [&] {
         for (const UI::SettingRow* r : UI::GetRows(UI::MenuSection::Display, st)) {
@@ -453,6 +482,86 @@ void CapsAndRows() {
     st.three_d.known = false; // no game: not locked
     st.three_d.immersive_ok = false;
     CHECK(lock(UI::SettingId::ImmersiveMode) == UI::Lock::None);
+    s.Attach(StereoScreen::CoreAccess{});
+}
+
+// 3D Depth above 0 with 3D Conversion Off turns the conversion on: the kind it had, else the default.
+void DepthTurnsConversionOn() {
+    g_name = "3D Depth turns 3D Conversion on";
+    using UI::Scope;
+    using UI::SettingId;
+    MemorySettingsStore store;
+    UI::SetDefaults(store);
+    const auto write = [&](SettingId id, int v, Scope scope, const std::string& game) {
+        UI::WriteSetting(store, id, v, scope, game);
+    };
+    const auto kind = [&](const std::string& game) {
+        return static_cast<int>(IntFor(store, game, Keys::kThreeDConversion, -1));
+    };
+    // Off before there was a kind to keep (the owner's inis): the default.
+    store.Set(UI::PerGameKey(Keys::kThreeDConversion, kDq8), int64_t{0});
+    write(SettingId::ThreeDDepth, 60, Scope::PerGame, kDq8);
+    CHECK(kind(kDq8) == Keys::kThreeDConversionDefault);
+    CHECK(kind("") == Keys::kThreeDConversionDefault);
+    // The game's last kind.
+    write(SettingId::ThreeDConversion, Keys::kThreeDZBuffer, Scope::PerGame, kDq8);
+    write(SettingId::ThreeDConversion, Keys::kThreeDOff, Scope::PerGame, kDq8);
+    write(SettingId::ThreeDDepth, 0, Scope::PerGame, kDq8);
+    CHECK(kind(kDq8) == Keys::kThreeDOff); // 0 turns nothing on
+    write(SettingId::HudDepth, 10, Scope::PerGame, kDq8);
+    CHECK(kind(kDq8) == Keys::kThreeDOff);
+    write(SettingId::ThreeDDepth, 5, Scope::PerGame, kDq8);
+    CHECK(kind(kDq8) == Keys::kThreeDZBuffer);
+    CHECK(kind(kCrash) == Keys::kThreeDConversionDefault); // no other game's
+    write(SettingId::ThreeDConversion, Keys::kThreeDGeometry, Scope::PerGame, kDq8);
+    write(SettingId::ThreeDConversion, Keys::kThreeDOff, Scope::PerGame, kDq8);
+    write(SettingId::ThreeDDepth, 50, Scope::PerGame, kDq8);
+    CHECK(kind(kDq8) == Keys::kThreeDGeometry);
+    // Off for every game: the game's 3D Depth turns the game's on, the global one the global.
+    write(SettingId::ThreeDConversion, Keys::kThreeDZBuffer, Scope::Global, "");
+    write(SettingId::ThreeDConversion, Keys::kThreeDOff, Scope::Global, "");
+    write(SettingId::ThreeDDepth, 30, Scope::PerGame, kCrash);
+    CHECK(kind(kCrash) == Keys::kThreeDZBuffer && kind("") == Keys::kThreeDOff);
+    write(SettingId::ThreeDDepth, 30, Scope::Global, kCrash);
+    CHECK(kind("") == Keys::kThreeDZBuffer);
+    // The global 3D Depth moves a game that has no depth of its own, whose own conversion is Off.
+    store.Erase(UI::PerGameKey(Keys::kThreeDDepth, kCrash));
+    write(SettingId::ThreeDConversion, Keys::kThreeDOff, Scope::PerGame, kCrash);
+    write(SettingId::ThreeDDepth, 40, Scope::Global, kCrash);
+    CHECK(kind(kCrash) == Keys::kThreeDZBuffer);
+}
+
+// What made a game 3D for good before counted a 2D game's few 3D pieces: dropped. The core taking its
+// word back (a 2D game's scene in 3D) counts too, on the PS1; a game that was 3D for a while stays one.
+void GameIs3D() {
+    g_name = "game is 3D";
+    MemorySettingsStore store;
+    UI::SetDefaults(store);
+    const std::string key = UI::PerGameKey(Keys::kSeen3D, "SLUS-00067");
+    store.Set(UI::PerGameKey(Keys::kSeen3DOld, "SLUS-00067"), true);
+    FakeCore core;
+    core.options[StereoScreen::kPs1Option] = {"disabled", "geometry"};
+    core.options["psxr_layers"] = {"disabled", "enabled"};
+    core.read_back["psxr_ps1_has_3d"] = "false";
+    StereoScreen s(store, "SLUS-00067", "PS1");
+    SettingValue v;
+    CHECK(!store.Get(UI::PerGameKey(Keys::kSeen3DOld, "SLUS-00067"), &v));
+    s.Attach(core.Access());
+    s.Poll();
+    CHECK(!s.Caps().has_3d && !store.GetBool(key, false));
+    core.read_back["psxr_ps1_has_3d"] = "true";
+    s.Poll();
+    CHECK(s.Caps().has_3d && !store.GetBool(key, false));
+    core.read_back["psxr_ps1_has_3d"] = "false";
+    s.Poll();
+    CHECK(!s.Caps().has_3d && !store.GetBool(key, false));
+    s.known_after = std::chrono::seconds(0);
+    core.read_back["psxr_ps1_has_3d"] = "true";
+    s.Poll();
+    CHECK(s.Caps().has_3d && store.GetBool(key, false));
+    core.read_back["psxr_ps1_has_3d"] = "false";
+    s.Poll();
+    CHECK(s.Caps().has_3d);
     s.Attach(StereoScreen::CoreAccess{});
 }
 
@@ -802,7 +911,6 @@ void BlackFrameInsertionLock() {
     CHECK(lock() == UI::Lock::FrameGenOn);
     st.Set(UI::SettingId::FrameGen, 0);
     st.layers_ok = true;
-    st.Set(UI::SettingId::ThreeDDepth, 50);
     st.Set(UI::SettingId::LayerSeparation, 3);
     st.Set(UI::SettingId::StereoStyle, Keys::kStereoStyleDiorama);
     CHECK(lock() == UI::Lock::DioramaOn);
@@ -821,6 +929,8 @@ int main() {
     ToggleImmersive();
     CoreWithoutStereo();
     CapsAndRows();
+    DepthTurnsConversionOn();
+    GameIs3D();
     ZBufferSink();
     Separation();
     InternalResolution();

@@ -525,8 +525,54 @@ int main() {
         Menu::MenuModel m;
         SM::BuildModel(store, host, 1, &m);
         const Seen seen = LookEverywhere(m);
-        CHECK(!seen.ids.count(Id::Synthetic3d));
-        CHECK(!seen.ids.count(Id::Convergence));
+        for (const Id id : {Id::Synthetic3d, Id::Depth3d, Id::HoloWindow, Id::HudDepth, Id::Convergence,
+                            Id::CameraZoom}) {
+            CHECK(!seen.ids.count(id));
+        }
+        CHECK(seen.ids.count(Id::LayerDepth)); // a 2D game: its layers instead
+    }
+
+    // ---- The 3D block's order (vr_shared 0170, the owner's), and one block a game ----
+    {
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        store.Set(Keys::kLayerSeparation, int64_t{6});
+        SM::HostState host = HostFor(UI::Console::PS1, true);
+        const auto order = [&](const SM::HostState& h) {
+            Menu::MenuModel m;
+            SM::BuildModel(store, h, 1, &m);
+            std::vector<Id> out;
+            for (const Id id : Menu::RowIds(Menu::Tab::Settings, m, Menu::SettingsSection::Graphics)) {
+                switch (id) {
+                case Id::LayerDepth: case Id::StereoStyle: case Id::DominantEye: case Id::InvertDepth:
+                case Id::DepthEdges: case Id::Synthetic3d: case Id::Depth3d: case Id::HoloWindow:
+                case Id::HudDepth: case Id::Convergence: case Id::CameraZoom: case Id::ExperimentalHeader:
+                    out.push_back(id);
+                    break;
+                default:
+                    break;
+                }
+            }
+            return out;
+        };
+        host.three_d.known = true;
+        host.three_d.has_3d = true;
+        CHECK(order(host) == std::vector<Id>({Id::Synthetic3d, Id::Depth3d, Id::HoloWindow, Id::HudDepth,
+                                              Id::Convergence, Id::CameraZoom, Id::DominantEye}));
+        host.three_d.has_3d = false;
+        host.layers_ok = true;
+        CHECK(order(host) == std::vector<Id>({Id::LayerDepth, Id::StereoStyle, Id::DominantEye,
+                                              Id::InvertDepth, Id::DepthEdges}));
+        // 3D Depth with 3D Conversion Off (the owner's Dragon Quest VIII): the slider turns it on, and
+        // the row shows it.
+        host.three_d.has_3d = true;
+        const std::string key = PerGameKey(Keys::kThreeDConversion, host.game);
+        store.Set(key, int64_t{Keys::kThreeDOff});
+        std::vector<SM::Event> events;
+        SM::SetSetting(store, host, 1, Id::Depth3d, 40, &events);
+        Menu::MenuModel m;
+        SM::BuildModel(store, host, 1, &m);
+        CHECK(m.synthetic_3d == Keys::kThreeDGeometry && m.depth_3d == 40);
     }
 
     // ---- PSXR's 3D locks read the scope's values: the game's 3D Conversion in Per-Game ----
