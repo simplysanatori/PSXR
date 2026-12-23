@@ -151,6 +151,19 @@ inline constexpr bool kImmersiveModeDefault = false;
 /// eased (vr/stereo/world_scale.h, PSXR_GET_WORLD_SCALE), else from <prefix>_world_scale.
 inline constexpr const char* kWorldScale = "VR/world_scale";
 inline constexpr double kWorldScaleDefault = 100.0;
+/// PSXR n-immersive: Azahar VR's Camera Pullback (its row says Camera Distance), per game: how far back
+/// Immersive's camera sits from the game's own along its axis, centimetres at the game's World Scale
+/// (-100 forward .. 300 back). Sent as <prefix>_camera_pullback; the core eases it.
+inline constexpr const char* kCameraPullback = "VR/camera_pullback";
+inline constexpr double kCameraPullbackDefault = 0.0;
+inline constexpr double kCameraPullbackMin = -100.0;
+inline constexpr double kCameraPullbackMax = 300.0;
+/// PSXR n-immersive: Azahar VR's HUD Spacing, per game: the HUD's distance from the middle of the view
+/// in Immersive, percent of the game's own (0..150; vr_shared/video_core/vr_hud_spacing.h). Sent as
+/// <prefix>_hud_spacing_x and _y.
+inline constexpr const char* kHudSpacingX = "VR/hud_spacing_x";
+inline constexpr const char* kHudSpacingY = "VR/hud_spacing_y";
+inline constexpr double kHudSpacingDefault = 100.0;
 /// Internal Resolution, per console and per game (the global value, each game's own over it): the
 /// core's multiple of the console's own resolution, as Azahar VR's resolution_factor (no Auto).
 /// The menu lane's rows write them; StereoScreen sends them to the cores (PS1

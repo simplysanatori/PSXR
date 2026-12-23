@@ -117,6 +117,10 @@ enum class SettingId : int {
     MotionClarityNormal,
     // PSXR next-scale: Azahar VR's World Scale (Settings, Immersive, under Immersive Mode; per game)
     WorldScale,
+    // PSXR n-immersive: Azahar VR's Camera Pullback and HUD Spacing (Settings, Immersive; per game)
+    CameraPullback,
+    HudSpacingX,
+    HudSpacingY,
     Count,
 };
 
@@ -266,7 +270,7 @@ struct SettingState {
 /// Why a row can't be changed.
 enum class Lock { None, GlobalOnly, NoGame, CannotCurve, NoImmersive, No3D, Not3DMode, NoLayers,
                   Game3D, NoScreen, NoLosslessDll, CannotFoveate, AtLowest, PadModeLocked,
-                  ImmersiveOff, NoWorldScale, ConversionOff,
+                  ImmersiveOff, NoWorldScale, NoHudSpacing, ConversionOff,
                   // Black Frame Insertion
                   DioramaOn, FrameGenOn, NotAt120Hz, No120Hz };
 

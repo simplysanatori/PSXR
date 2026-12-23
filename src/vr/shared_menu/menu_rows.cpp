@@ -200,6 +200,13 @@ const std::vector<RowEntry> kRows = {
     {Id::WorldScale, SettingId::WorldScale, Kind::Slider,
      "stereo/world_scale.cpp (PSXR_GET_WORLD_SCALE), stereo_screen.cpp <prefix>_world_scale "
      "(VR/world_scale)", kGate},
+    // PSXR n-immersive
+    {Id::CameraPullback, SettingId::CameraPullback, Kind::Slider,
+     "stereo_screen.cpp <prefix>_camera_pullback (VR/camera_pullback)", kGate},
+    {Id::HudSpacingX, SettingId::HudSpacingX, Kind::Slider,
+     "stereo_screen.cpp <prefix>_hud_spacing_x (VR/hud_spacing_x)", kGate},
+    {Id::HudSpacingY, SettingId::HudSpacingY, Kind::Slider,
+     "stereo_screen.cpp <prefix>_hud_spacing_y (VR/hud_spacing_y)", kGate},
 };
 
 // Every id of tab_menu.h that isn't a row of kRows is in one of the three lists below, once
@@ -259,7 +266,8 @@ const std::vector<LeftOut> kLeftOut = {
     {{Id::ShaderSecondary}, "Settings, Graphics: Shader on the secondary screen", kOneScreen},
     {{Id::ExperimentalHeader}, "Settings, Graphics and Immersive: the Experimental subheader",
      "PSXR's Graphics layout has no subheader over the 3D rows: a 2D game shows its layers' rows "
-     "there, a 3D game its 3D rows; nothing of Immersive's Experimental rows is in"},
+     "there, a 3D game its 3D rows; the same id would show it over HUD Spacing's in Immersive (its "
+     "tooltips say Experimental)"},
     {{Id::MotionClarity}, "Settings, Immersive: Black Frame Insertion (the Full modes')",
      "PSXR's Immersive picture is a projection layer drawn for the eyes; Azahar never flashes one "
      "(app.cpp: not with proj_mode)"},
@@ -274,12 +282,8 @@ const std::vector<LeftOut> kLeftOut = {
      "the eyes at the headset's own field of view, with no screen to size"},
     {{Id::GameFov, Id::MatchCamera}, "Settings, Immersive: Immersive Game FOV, Detect Game FOV",
      "PSXR's Immersive draws the game at the headset's field of view; no game FOV to set or detect"},
-    {{Id::CameraPullback}, "Settings, Immersive: Camera Pullback",
-     "PSXR's Immersive cameras sit at the eyes; the cores have no pullback"},
     {{Id::ScreenAsPanel}, "Settings, Immersive: Primary Screen as Panel",
      "PSXR's Immersive picture is always the projection layer it was drawn for"},
-    {{Id::HudSpacingX, Id::HudSpacingY}, "Settings, Immersive: HUD Spacing",
-     "it moves the HUD of Azahar's Full modes; PSXR's Immersive has no HUD layer of its own"},
     // Mods tab
     {{Id::CheatsWindow}, "Mods tab: Azahar's cheat editor in its window",
      "Add Cheat and Install from File do it in the menu; pcsx2-qt's cheats are its own page"},
@@ -485,6 +489,12 @@ std::string HostExplain(Id id, const Menu::CoreCaps&) {
     case Id::WorldScale: // PSXR next-scale: Azahar's for the Frame's controls; its other one says
         // Move Screens, which PSXR hasn't, and the Quest's grips are the game's L2 and R2 (draft)
         return FrameXr::Input::PcControlsInUse(0) ? "How big the game world feels." : std::string{};
+    case Id::CameraPullback: // PSXR n-immersive, drafts: Azahar's name its Full modes
+        return UI::GetSettingRow(SettingId::CameraPullback).tooltip;
+    case Id::HudSpacingX:
+        return UI::GetSettingRow(SettingId::HudSpacingX).tooltip;
+    case Id::HudSpacingY:
+        return UI::GetSettingRow(SettingId::HudSpacingY).tooltip;
     default:
         return {};
     }

@@ -18,6 +18,7 @@
 #include "vr/framegen/dll_files.h"
 #include "vr/post/super_res.h"
 #include "vr/settings_keys.h"
+#include "video_core/vr_hud_spacing.h" // PSXR n-immersive: HUD Spacing's range
 
 namespace PSXR::VR::UI {
 namespace {
@@ -562,6 +563,36 @@ std::vector<SettingRow> MakeRows() {
         rows.push_back(std::move(world));
     }
 
+    // PSXR n-immersive: Azahar VR's Camera Pullback (tab_menu.cpp, the label its own; Azahar's tooltip
+    // names its Full modes, so these three are drafts) and HUD Spacing (immersive_names.h). A core
+    // without the option has no row.
+    {
+        namespace Names = FrameXr::Immersive::Names;
+        namespace Hud = VideoCore::HudSpacing;
+        SettingRow pullback = Slider(CameraPullback, Keys::kCameraPullback, MenuSection::Immersive,
+                                     "Camera Distance", "Moves the camera closer or farther in Immersive.",
+                                     Keys::kCameraPullbackDefault, Scope::PerGame,
+                                     Keys::kCameraPullbackMin, Keys::kCameraPullbackMax, 5, " cm", 0);
+        pullback.shown_if = [](const SettingState& state) {
+            return !state.three_d.known || state.three_d.camera_pullback;
+        };
+        rows.push_back(std::move(pullback));
+        const auto spacing = [&](SettingId id, const char* key, const char* label, const char* tooltip) {
+            SettingRow row = Slider(id, key, MenuSection::Immersive, label, tooltip, Keys::kHudSpacingDefault,
+                                    Scope::PerGame, Hud::kMinSpacing, Hud::kMaxSpacing, 1, "%", 0);
+            row.shown_if = [](const SettingState& state) {
+                return !state.three_d.known || state.three_d.hud_spacing;
+            };
+            rows.push_back(std::move(row));
+        };
+        spacing(HudSpacingX, Keys::kHudSpacingX, Names::kHudSpacingHorizontal,
+                "Experimental. In Immersive, lower brings the game's HUD in from the sides, closer into "
+                "view; higher spreads it out. 100% is the game's own.");
+        spacing(HudSpacingY, Keys::kHudSpacingY, Names::kHudSpacingVertical,
+                "Experimental. In Immersive, lower brings the game's HUD in from above and below, closer "
+                "into view; higher spreads it out. 100% is the game's own.");
+    }
+
     return rows;
 }
 
@@ -916,16 +947,20 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
     // PSXR next-scale: World Scale is Immersive's (Azahar's FullOnly: its Full modes'): a game
     // without Immersive, one whose Immersive has no scale (a PS2 game without its camera's units
     // a metre), and Immersive Mode Off each say so.
-    if (row.id == SettingId::WorldScale && state.three_d.known) {
-        if (state.has_game && !state.three_d.immersive_ok) {
-            return Lock::NoImmersive;
+    // PSXR n-immersive: Camera Pullback (centimetres need the scale too) and HUD Spacing the same way.
+    const bool spacing = row.id == SettingId::HudSpacingX || row.id == SettingId::HudSpacingY;
+    if (row.id == SettingId::WorldScale || row.id == SettingId::CameraPullback || spacing) {
+        if (state.three_d.known) {
+            if (state.has_game && !state.three_d.immersive_ok) {
+                return Lock::NoImmersive;
+            }
+            if (spacing ? !state.three_d.immersive_eyes : !state.three_d.world_scale) {
+                return spacing ? Lock::NoHudSpacing : Lock::NoWorldScale;
+            }
         }
-        if (!state.three_d.world_scale) {
-            return Lock::NoWorldScale;
+        if (!ImmersiveOn(state)) {
+            return Lock::ImmersiveOff;
         }
-    }
-    if (row.id == SettingId::WorldScale && !ImmersiveOn(state)) {
-        return Lock::ImmersiveOff;
     }
     // PSXR shaders: the shader, Super Resolution and Frame Generation run on the screen modes
     // only, but are never locked in Immersive (Azahar's rows that do nothing in its Full modes
@@ -970,6 +1005,8 @@ std::string ExplainLock(Lock lock) {
         return "Turn on Immersive Mode to change it.";
     case Lock::NoWorldScale: // PSXR next-scale, draft
         return "This game's Immersive has no world scale yet.";
+    case Lock::NoHudSpacing: // PSXR n-immersive, draft
+        return "This game's HUD can't be moved in Immersive yet.";
     case Lock::DioramaOn: // these four: Black Frame Insertion's, drafts
         return "Set 3D Style to Stereo Screen to change it.";
     case Lock::FrameGenOn:
@@ -1075,6 +1112,11 @@ std::string FormatValue(const SettingRow& row, double value) {
     }
     if (!row.zero_label.empty() && value <= row.minimum) {
         return row.zero_label;
+    }
+    if (row.id == SettingId::CameraPullback) { // PSXR n-immersive: as the VR menu's (tab_menu.cpp SliderText)
+        char metres[24];
+        std::snprintf(metres, sizeof(metres), value > 0.0 ? "+%.2f m" : "%.2f m", value / 100.0);
+        return std::abs(value) < 0.5 ? "Off" : metres;
     }
     const int option = FindOption(row.options, value);
     if (option >= 0) {

@@ -24,6 +24,12 @@ struct ThreeDCaps {
     /// <prefix>_world_scale and its <prefix>_immersive_3d read-back isn't "false" (a PS2 game
     /// whose camera profile has no units a metre).
     bool world_scale = true;
+    /// PSXR n-immersive: the core lists <prefix>_camera_pullback, <prefix>_hud_spacing_x and _y; and each
+    /// eye of Immersive has its own picture (<prefix>_immersive_3d isn't "false"): the PS2 tells the HUD
+    /// from the world only then.
+    bool camera_pullback = true;
+    bool hud_spacing = true;
+    bool immersive_eyes = true;
     /// In Geometry 3D the core draws the 3D, so a row works only where the core has its option:
     /// <prefix>_stereo_separation, _stereo_convergence, _hud_depth, _dominant_eye, _3d_fov,
     /// _window_parallax.

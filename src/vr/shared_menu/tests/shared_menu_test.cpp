@@ -859,6 +859,48 @@ int main() {
         CHECK(store.GetDouble(Keys::kWorldScale, 0.0) == 50.0 && store.GetDouble(key, 0.0) == 87.25);
     }
 
+    // ---- PSXR n-immersive: Camera Pullback and HUD Spacing (Settings, Immersive): Azahar's sliders,
+    // locked until Immersive Mode is on, per game or global, gone where the core hasn't the option ----
+    for (const UI::Console console : {UI::Console::PS1, UI::Console::PS2, UI::Console::PSP}) {
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        SM::HostState host = HostFor(console, true);
+        host.three_d.immersive = host.three_d.immersive_ok = true;
+        Menu::MenuModel m;
+        const auto ids = [&] {
+            SM::BuildModel(store, host, 1, &m);
+            return Menu::RowIds(Menu::Tab::Settings, m, Menu::SettingsSection::Immersive);
+        };
+        const Id rows[] = {Id::CameraPullback, Id::HudSpacingX, Id::HudSpacingY};
+        const char* keys[] = {Keys::kCameraPullback, Keys::kHudSpacingX, Keys::kHudSpacingY};
+        std::vector<Id> now = ids();
+        for (const Id id : rows) {
+            CHECK(std::count(now.begin(), now.end(), id) == 1);
+            CHECK(m.locked[static_cast<std::size_t>(id)] ==
+                  static_cast<Menu::Lock>(Menu::kHostLock + static_cast<uint8_t>(UI::Lock::ImmersiveOff)));
+            CHECK(Menu::PerGameSetting(id));
+        }
+        std::vector<SM::Event> ev;
+        SM::SetSetting(store, host, 1, Id::ImmersiveMode, 1, &ev);
+        ids();
+        CHECK(m.camera_pullback == 0 && m.hud_spacing_x == 100 && m.hud_spacing_y == 100);
+        const int values[] = {300, 0, 150};
+        for (int i = 0; i < 3; i++) {
+            CHECK(m.locked[static_cast<std::size_t>(rows[i])] == Menu::Lock::None);
+            const std::string own = UI::PerGameKey(keys[i], host.game);
+            const auto wrote = Written(store, [&] { SM::SetSetting(store, host, 1, rows[i], values[i], &ev); });
+            CHECK(wrote == std::vector<std::string>{own});
+            CHECK(store.GetDouble(own, -1.0) == values[i]);
+        }
+        ids();
+        CHECK(m.camera_pullback == 300 && m.hud_spacing_x == 0 && m.hud_spacing_y == 150);
+        host.three_d.camera_pullback = host.three_d.hud_spacing = false; // a core without them
+        now = ids();
+        for (const Id id : rows) {
+            CHECK(std::count(now.begin(), now.end(), id) == 0);
+        }
+    }
+
     // ---- The table: one entry per row, each with its reader and proof ----
     {
         std::set<Id> ids;

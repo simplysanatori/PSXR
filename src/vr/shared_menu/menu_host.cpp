@@ -279,6 +279,15 @@ void Fill(Menu::MenuModel& m, Id id, double stored, const HostState& host) {
     case Id::WorldScale: // PSXR next-scale: the stop nearest the percent (a grip's is exact)
         m.world_scale_stop = FrameXr::Immersive::Names::WorldScaleStop(static_cast<float>(stored));
         break;
+    case Id::CameraPullback: // PSXR n-immersive
+        m.camera_pullback = v;
+        break;
+    case Id::HudSpacingX:
+        m.hud_spacing_x = v;
+        break;
+    case Id::HudSpacingY:
+        m.hud_spacing_y = v;
+        break;
     default:
         break;
     }

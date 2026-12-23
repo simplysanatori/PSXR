@@ -16,6 +16,7 @@
 #include "vr/settings_keys.h"
 #include "vr/stereo/immersive_resolution.h"
 #include "vr/stereo/texture_filter.h"
+#include "video_core/vr_hud_spacing.h" // PSXR n-immersive
 
 namespace PSXR::VR {
 
@@ -32,6 +33,8 @@ constexpr const char* kWatched[] = {
     // PSXR next-scale: World Scale (<prefix>_world_scale; the eased value goes by
     // PSXR_GET_WORLD_SCALE, vr/stereo/world_scale.h).
     Keys::kWorldScale,
+    // PSXR n-immersive
+    Keys::kCameraPullback, Keys::kHudSpacingX, Keys::kHudSpacingY,
 };
 
 /// Geometry 3D's separation at 100%: 1.1% of the picture's width per eye (Azahar's 3D Depth 50).
@@ -281,6 +284,18 @@ std::map<std::string, std::string> StereoScreen::OptionsFor(Mode mode, bool imme
     // PSXR next-scale: World Scale, the percent as stored (a grip's value is exact, not a stop):
     // what a core uses where the frontend doesn't answer PSXR_GET_WORLD_SCALE.
     o[prefix + "_world_scale"] = WorldScaleOption(settings, game);
+    // PSXR n-immersive: Camera Pullback (cm) and HUD Spacing (%), as they are (a core may list fewer steps).
+    const auto whole = [&](const char* key, double fallback, double least, double most) {
+        const double v = DoubleFor(settings, game, key, fallback);
+        return std::to_string(std::lround(std::isfinite(v) ? std::clamp(v, least, most) : fallback));
+    };
+    o[prefix + "_camera_pullback"] = whole(Keys::kCameraPullback, Keys::kCameraPullbackDefault,
+                                           Keys::kCameraPullbackMin, Keys::kCameraPullbackMax);
+    for (const auto& [axis, key] : {std::pair{"_hud_spacing_x", Keys::kHudSpacingX},
+                                    std::pair{"_hud_spacing_y", Keys::kHudSpacingY}}) {
+        o[prefix + axis] = whole(key, Keys::kHudSpacingDefault, VideoCore::HudSpacing::kMinSpacing,
+                                 VideoCore::HudSpacing::kMaxSpacing);
+    }
     const int dominant = Number(Keys::kDominantEye, Keys::kDominantBoth);
     o[prefix + "_dominant_eye"] = dominant == Keys::kDominantLeft    ? "left"
                                   : dominant == Keys::kDominantRight ? "right"
@@ -521,8 +536,10 @@ ThreeDCaps StereoScreen::Caps() const {
         c.immersive_ok = core.read_back(prefix + "_immersive_ok") == "true";
     }
     // PSXR next-scale: a core with World Scale, and (PS2) a game whose Immersive has a scale.
-    c.world_scale = CoreHas(prefix + "_world_scale", {}) &&
-                    !(core.read_back && core.read_back(prefix + "_immersive_3d") == "false");
+    c.immersive_eyes = !(core.read_back && core.read_back(prefix + "_immersive_3d") == "false");
+    c.world_scale = CoreHas(prefix + "_world_scale", {}) && c.immersive_eyes;
+    c.camera_pullback = CoreHas(prefix + "_camera_pullback", {});
+    c.hud_spacing = CoreHas(prefix + "_hud_spacing_x", {}) && CoreHas(prefix + "_hud_spacing_y", {});
     c.geometry_depth = CoreHas(prefix + "_stereo_separation", {});
     c.geometry_convergence = CoreHas(prefix + "_stereo_convergence", {});
     c.geometry_hud_depth = CoreHas(prefix + "_hud_depth", {});

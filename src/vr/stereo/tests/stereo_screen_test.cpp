@@ -818,6 +818,89 @@ void WorldScaleRow() {
     WorldScale::Reset();
 }
 
+// PSXR n-immersive: Camera Pullback and HUD Spacing on the three consoles: the core options (the game's
+// own over the global one, clamped), only where the core lists them; the rows and their locks.
+void PullbackAndSpacing() {
+    g_name = "Camera Pullback and HUD Spacing";
+    struct Console {
+        const char *name, *prefix;
+        std::string game;
+        UI::Console id;
+        FakeCore core;
+    };
+    FakeCore ps2 = FakeCore::Ps2Depth(), psp = FakeCore::Psp();
+    ps2.options["armsx2_immersive"] = {"disabled", "enabled"};
+    for (Console c : {Console{"PS1", "psxr_ps1", kCrash, UI::Console::PS1, FakeCore::Ps1()},
+                      Console{"PS2", "armsx2", kDq8, UI::Console::PS2, ps2},
+                      Console{"PSP", "psxr_psp", "ULUS-10251", UI::Console::PSP, psp}}) {
+        const std::string pre = c.prefix;
+        const std::string pull = pre + "_camera_pullback", x = pre + "_hud_spacing_x", y = pre + "_hud_spacing_y";
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        c.core.read_back[pre + "_immersive_ok"] = "true";
+        StereoScreen s(store, c.game, c.name);
+        // A core without them: nothing is sent, the rows aren't there.
+        s.Attach(c.core.Access());
+        CHECK(!c.core.values.count(pull) && !c.core.values.count(x) && !c.core.values.count(y));
+        CHECK(!s.Caps().camera_pullback && !s.Caps().hud_spacing);
+        s.Attach(StereoScreen::CoreAccess{});
+        // One with them: the defaults change nothing, then any value in the range as it is.
+        c.core.options[pull] = {"0", "-100", "300"};
+        c.core.options[x] = c.core.options[y] = {"100", "0", "150"};
+        s.Attach(c.core.Access());
+        CHECK(s.Caps().camera_pullback && s.Caps().hud_spacing && s.Caps().immersive_eyes);
+        CHECK(c.core.values[pull] == "0" && c.core.values[x] == "100" && c.core.values[y] == "100");
+        // Immersive itself is off until the game is given it, on every console.
+        CHECK(!ImmersiveModeOn(store, c.game) && !s.ImmersiveActive());
+        CHECK(c.id == UI::Console::PSP ? c.core.values["psxr_psp_vr"] != "immersive"
+                                       : c.core.values[pre + "_immersive"] != "enabled");
+        UI::WriteSetting(store, UI::SettingId::CameraPullback, -55, UI::Scope::PerGame, c.game);
+        UI::WriteSetting(store, UI::SettingId::HudSpacingX, 73, UI::Scope::PerGame, c.game);
+        UI::WriteSetting(store, UI::SettingId::HudSpacingY, 0, UI::Scope::Global, c.game);
+        CHECK(c.core.values[pull] == "-55" && c.core.values[x] == "73" && c.core.values[y] == "0");
+        UI::WriteSetting(store, UI::SettingId::CameraPullback, 300, UI::Scope::Global, c.game);
+        UI::WriteSetting(store, UI::SettingId::HudSpacingX, 150, UI::Scope::Global, c.game);
+        CHECK(c.core.values[pull] == "-55" && c.core.values[x] == "73"); // the game's own values win
+        store.Set(UI::PerGameKey(Keys::kCameraPullback, c.game), 900.0);
+        store.Set(UI::PerGameKey(Keys::kHudSpacingX, c.game), -20.0);
+        CHECK(c.core.values[pull] == "300" && c.core.values[x] == "0");
+        // A game whose Immersive has no scale and one picture for both eyes (a PS2 profile without it).
+        c.core.read_back[pre + "_immersive_3d"] = "false";
+        CHECK(!s.Caps().immersive_eyes && !s.Caps().world_scale);
+        s.Attach(StereoScreen::CoreAccess{});
+
+        UI::SettingState st;
+        st.has_game = true;
+        st.scope = UI::Scope::PerGame;
+        st.console = c.id;
+        st.three_d.known = st.three_d.immersive = true;
+        for (const auto id : {UI::SettingId::CameraPullback, UI::SettingId::HudSpacingX, UI::SettingId::HudSpacingY}) {
+            const UI::SettingRow& row = UI::GetSettingRow(id);
+            const bool camera = id == UI::SettingId::CameraPullback;
+            CHECK(row.section == UI::MenuSection::Immersive && row.scope == UI::Scope::PerGame);
+            CHECK(row.minimum == (camera ? -100 : 0) && row.maximum == (camera ? 300 : 150));
+            CHECK(row.step == (camera ? 5 : 1) && row.default_value == (camera ? 0 : 100));
+            CHECK(UI::IsShown(row, st));
+            UI::SettingState now = st;
+            (camera ? now.three_d.camera_pullback : now.three_d.hud_spacing) = false;
+            CHECK(!UI::IsShown(row, now)); // nothing behind it in this core
+            now = st;
+            CHECK(UI::GetLock(row, now) == UI::Lock::NoImmersive);
+            now.three_d.immersive_ok = true;
+            CHECK(UI::GetLock(row, now) == UI::Lock::ImmersiveOff);
+            now.Set(UI::SettingId::ImmersiveMode, 1);
+            CHECK(UI::GetLock(row, now) == UI::Lock::None);
+            now.three_d.world_scale = now.three_d.immersive_eyes = false;
+            const UI::Lock lock = UI::GetLock(row, now);
+            CHECK(lock == (camera ? UI::Lock::NoWorldScale : UI::Lock::NoHudSpacing));
+            CHECK(!UI::ExplainLock(lock).empty());
+        }
+    }
+    const UI::SettingRow& pullback = UI::GetSettingRow(UI::SettingId::CameraPullback);
+    CHECK(UI::FormatValue(pullback, 0) == "Off" && UI::FormatValue(pullback, 100) == "+1.00 m" &&
+          UI::FormatValue(pullback, -50) == "-0.50 m");
+}
+
 /// Texture Filter: each console's own choices, each a value its core takes, the game's own over
 /// the global one.
 void TextureFilter() {
@@ -936,6 +1019,7 @@ int main() {
     InternalResolution();
     ImmersiveStaysOff();
     WorldScaleRow();
+    PullbackAndSpacing();
     TextureFilter();
     BlackFrameInsertionLock();
     std::printf("%s\n", g_failed ? "FAILED" : "all passed");
