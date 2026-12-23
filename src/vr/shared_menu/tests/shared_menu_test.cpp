@@ -27,6 +27,7 @@
 #include "vr/settings_keys.h"
 #include "vr/settings_store.h"
 #include "vr/controls/controls_page.h"
+#include "vr/mods/mods_bus.h"
 #include "vr/online/key_files.h"
 #include "vr/online/romm_session.h"
 #include "vr/shared_menu/menu_host.h"
@@ -818,6 +819,19 @@ int main() {
                 CHECK(speed.size() > 3 && speed.front() == Id::DynamicResolution &&
                       speed.back() == Id::MotionClarityNormal);
                 CHECK(!m.dynamic_resolution); // no default changed
+                if (!is_3d) { // Layer Separation at 0, the default: 3D Style isn't there, and only
+                              // PS1 (Game Type) has something behind More 3D Settings
+                    MemorySettingsStore fresh;
+                    UI::SetDefaults(fresh);
+                    Menu::MenuModel d;
+                    SM::BuildModel(fresh, host_for(console, false), 1, &d);
+                    std::vector<Id> want{Id::InternalResolution, Id::Shader, Id::LayerDepth};
+                    if (console == UI::Console::PS1) {
+                        want.push_back(Id::More3dSettings);
+                    }
+                    want.insert(want.end(), {Id::PictureSettings, Id::PerformanceSettings});
+                    CHECK(Menu::DrawnRowIds(d, Menu::Page::Tabs) == want);
+                }
                 CHECK(store.GetInt(Keys::kLayerSeparation, -1) == (is_3d ? 0 : 3));
             }
         }
@@ -982,6 +996,63 @@ int main() {
         CHECK(panel.View().page == Menu::Page::Tabs);
         settle();
         CHECK(scroll() == list_at);
+        // Import Lossless.dll on Performance: the file browser over the page, its entries under the
+        // beam; B and its own arrow close it, and the page and the list are where they were.
+        host.lossless_dll = false;
+        CHECK(drawn(Id::PerformanceSettings) && press(Id::PerformanceSettings));
+        CHECK(drawn(Id::SlotsBack));
+        settle();
+        const auto page_scroll = [&] {
+            return panel.View().page_scroll[static_cast<std::size_t>(Menu::Page::Performance)];
+        };
+        const auto import_shown = [&] {
+            for (const Menu::MenuLayout::Hit& h : panel.Layout().hits) {
+                if (h.t.id == Id::ImportLosslessDll && h.r.y0 >= 100.0f && h.r.y1 <= 540.0f) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        CHECK(page_scroll() > 0.0f); // where it was left above
+        CHECK(import_shown());
+        const float import_at = page_scroll();
+        Menu::ModsTabModel mods;
+        for (const bool by_arrow : {false, true}) {
+            Mods::TheBus().Take();
+            CHECK(press(Id::ImportLosslessDll));
+            const auto asked = Mods::TheBus().Take();
+            CHECK(asked.size() == 1 && asked[0].command == Mods::Command::InstallFromZip &&
+                  (asked[0].value & 0xff) == static_cast<int>(Menu::ZipTarget::LosslessDll));
+            mods.zip.open = mods.zip.browse = true; // the mods service's answer
+            mods.zip.folder = "/games";
+            mods.zip.target = Menu::ZipTarget::LosslessDll;
+            mods.zip.entries.resize(3);
+            for (std::size_t i = 0; i < mods.zip.entries.size(); i++) {
+                mods.zip.entries[i].name = "Folder " + std::to_string(i);
+            }
+            Mods::TheBus().Publish(mods, {});
+            CHECK(drawn(Id::ZipEntry) && drawn(Id::ZipBack));
+            settle();
+            CHECK(!import_shown() && panel.View().page == Menu::Page::Performance);
+            CHECK(press(Id::ZipEntry, 1));
+            CHECK(Mods::TheBus().Take().size() == 1);
+            if (by_arrow) {
+                CHECK(press(Id::ZipBack));
+            } else {
+                tap_b();
+            }
+            const auto closed = Mods::TheBus().Take();
+            CHECK(closed.size() == 1 && closed[0].command == Mods::Command::ZipClose);
+            CHECK(panel.View().page == Menu::Page::Performance); // the browser first, not the page
+            mods.zip = {};
+            Mods::TheBus().Publish(mods, {});
+            settle();
+            CHECK(panel.View().page == Menu::Page::Performance && page_scroll() == import_at);
+            CHECK(import_shown());
+        }
+        tap_b();
+        settle();
+        CHECK(panel.View().page == Menu::Page::Tabs && scroll() == list_at);
         // More 3D Settings, a menu open over the list, and B: the menu, the page, the game, in turn.
         CHECK(drawn(Id::More3dSettings) && press(Id::More3dSettings));
         CHECK(drawn(Id::DominantEye));
