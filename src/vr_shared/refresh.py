@@ -85,6 +85,9 @@ EXTRA_SOURCES = ["frame_xr/menu/gba_drawing.cpp", "frame_xr/menu/cover_art.cpp",
                  "core/custom_tex/ktx_encode.cpp", "core/custom_tex/ktx_encode.h",
                  "core/custom_tex/optimize.cpp", "core/custom_tex/optimize.h",
                  "core/custom_tex/parts.h", "core/custom_tex/parts.cpp",
+                 # layers.*: Enabled Textures, several packs on in one order (src/vr/mods/pack_layers);
+                 # core/custom_tex/packs.h and download.h, which it reads, are the host's.
+                 "core/custom_tex/layers.h", "core/custom_tex/layers.cpp",
                  "tests/core/custom_tex_parts.cpp", "common/folder_link.cpp", "common/folder_link.h",
                  "tests/core/custom_tex_convert.cpp", "tests/core/custom_tex_optimize.cpp",
                  # Turn Back On: the crash guard's files (src/vr/mods/crash_watch says when).

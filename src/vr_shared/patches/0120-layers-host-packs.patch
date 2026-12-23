@@ -1,0 +1,53 @@
+--- a/core/custom_tex/layers.h
++++ b/core/custom_tex/layers.h
+@@ -131,6 +131,14 @@
+ /// Lists the pack's files, reads its Customize state and builds its layout. Blocking.
+ PackData Read(const std::string& pack, const std::atomic_bool* cancel = nullptr);
+ 
++/// A host whose packs aren't the 3DS's: where a game's list is saved, and how a pack is read (its
++/// textures in a folder of its own, or named by a file of the pack). Without it everything is Azahar's.
++struct HostPacks {
++    std::string (*state_path)(const std::string& load_dir, u64 title_id) = nullptr;
++    PackData (*read)(const std::string& pack, const std::atomic_bool* cancel) = nullptr;
++};
++void SetHostPacks(const HostPacks& host);
++
+ struct Placed {
+     std::size_t pack = 0; ///< index into the PackData list
+     std::size_t file = 0; ///< index into its files
+--- a/core/custom_tex/layers.cpp
++++ b/core/custom_tex/layers.cpp
+@@ -27,6 +27,8 @@
+ 
+ namespace {
+ 
++HostPacks g_host_packs;
++
+ std::string Canonical(const fs::path& p) {
+     std::error_code ec;
+     const fs::path c = fs::weakly_canonical(p, ec);
+@@ -349,7 +351,14 @@
+     }
+ }
+ 
++void SetHostPacks(const HostPacks& host) {
++    g_host_packs = host;
++}
++
+ PackData Read(const std::string& pack, const std::atomic_bool* cancel) {
++    if (g_host_packs.read) {
++        return g_host_packs.read(pack, cancel);
++    }
+     PackData d;
+     d.pack = pack;
+     d.files = Parts::ListFiles(pack, cancel);
+@@ -517,6 +526,9 @@
+ // ---- File system ----
+ 
+ std::string StatePath(const std::string& load_dir, u64 title_id) {
++    if (g_host_packs.state_path) {
++        return g_host_packs.state_path(load_dir, title_id);
++    }
+     return (Common::FS::PackRoot(load_dir) / "texture-packs" / TitleFolder(title_id) / kStateFile).string();
+ }
+ 

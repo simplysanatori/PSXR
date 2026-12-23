@@ -186,3 +186,10 @@ its items are (`Id::HostItem`, the index its own, each with its tooltip). PSXR's
 keyboard's field shows a dot for each character (SteamGridDB's key); `no_capital`: it starts without
 Shift (that key, a server's address). Without a host page and with
 both off nothing changes for Azahar VR.
+
+## 0120-layers-host-packs.patch (core/custom_tex/layers.h/.cpp)
+
+Azahar's Enabled Textures keeps a game's list under `texture-packs/<TITLEID>` and reads a pack by the
+files in its folder. `SetHostPacks` gives a host's own: where the list is saved, and how a pack is read.
+PSXR's (src/vr/mods/pack_layers.cpp) save it in `.psxr-packs/<GAME>`, and read `replacements/` or the
+files `textures.ini` names. Without it nothing changes for Azahar VR.
