@@ -243,13 +243,13 @@ VkCommandBuffer VulkanTexture::GetCommandBufferForUpdate()
 void VulkanTexture::CopyTextureDataForUpload(void* dst, const void* src, u32 width, u32 height, u32 pitch,
                                              u32 upload_pitch) const
 {
-  StringUtil::StrideMemCpy(dst, upload_pitch, src, pitch, GetPixelSize() * width, height);
+  StringUtil::StrideMemCpy(dst, upload_pitch, src, pitch, CalcUploadPitch(width), CalcUploadSize(height, 1));
 }
 
 VkBuffer VulkanTexture::AllocateUploadStagingBuffer(const void* data, u32 pitch, u32 upload_pitch, u32 width,
                                                     u32 height) const
 {
-  const u32 size = upload_pitch * height;
+  const u32 size = CalcUploadSize(height, upload_pitch);
   const VkBufferCreateInfo bci = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
                                   nullptr,
                                   0,
@@ -292,11 +292,11 @@ void VulkanTexture::UpdateFromBuffer(VkCommandBuffer cmdbuf, u32 x, u32 y, u32 w
   if (old_layout != Layout::TransferDst)
     TransitionSubresourcesToLayout(cmdbuf, layer, 1, level, 1, old_layout, Layout::TransferDst);
 
-  const u32 row_length = pitch / GetPixelSize();
+  const u32 row_length = CalcUploadRowLengthFromPitch(pitch);
 
   const VkBufferImageCopy bic = {static_cast<VkDeviceSize>(buffer_offset),
                                  row_length,
-                                 height,
+                                 Common::AlignUpPow2(height, GetCompressedBlockSize()),
                                  {VK_IMAGE_ASPECT_COLOR_BIT, static_cast<u32>(level), 0u, 1u},
                                  {static_cast<s32>(x), static_cast<s32>(y), 0},
                                  {width, height, 1u}};
@@ -313,9 +313,11 @@ bool VulkanTexture::Update(u32 x, u32 y, u32 width, u32 height, const void* data
   DebugAssert((x + width) <= GetMipWidth(level) && (y + height) <= GetMipHeight(level));
 
   const u32 upload_pitch = Common::AlignUpPow2(pitch, VulkanDevice::GetInstance().GetBufferCopyRowPitchAlignment());
-  const u32 required_size = height * upload_pitch;
+  const u32 required_size = CalcUploadSize(height, upload_pitch);
   VulkanDevice& dev = VulkanDevice::GetInstance();
   VulkanStreamBuffer& sbuffer = dev.GetTextureUploadBuffer();
+  // PSXR: a compressed copy starts on a block's size
+  const u32 offset_alignment = std::max(dev.GetBufferCopyOffsetAlignment(), GetCompressedBytesPerBlock());
 
   // If the texture is larger than half our streaming buffer size, use a separate buffer.
   // Otherwise allocation will either fail, or require lots of cmdbuffer submissions.
@@ -330,10 +332,10 @@ bool VulkanTexture::Update(u32 x, u32 y, u32 width, u32 height, const void* data
   }
   else
   {
-    if (!sbuffer.ReserveMemory(required_size, dev.GetBufferCopyOffsetAlignment())) [[unlikely]]
+    if (!sbuffer.ReserveMemory(required_size, offset_alignment)) [[unlikely]]
     {
       dev.SubmitCommandBuffer(false, TinyString::from_format("Needs {} bytes in texture upload buffer", required_size));
-      if (!sbuffer.ReserveMemory(required_size, dev.GetBufferCopyOffsetAlignment())) [[unlikely]]
+      if (!sbuffer.ReserveMemory(required_size, offset_alignment)) [[unlikely]]
       {
         ERROR_LOG("Failed to reserve texture upload memory ({} bytes).", required_size);
         return false;

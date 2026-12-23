@@ -4,8 +4,11 @@
 #include "texture_replacements.h"
 #include "gpu_types.h"
 #include "host.h"
+#include "psxr_ktx.h"
 #include "psxr_texture_parts.h"
 #include "settings.h"
+
+#include "util/gpu_device.h"
 
 #include "common/bitutils.h"
 #include "common/file_system.h"
@@ -15,6 +18,7 @@
 #include "common/string_util.h"
 #include "common/timer.h"
 
+#include "astcenc.h"
 #include "fmt/format.h"
 #include "xxhash.h"
 #if defined(CPU_ARCH_X86) || defined(CPU_ARCH_X64)
@@ -28,6 +32,7 @@
 #include <malloc.h> // PSXR next-memory: malloc_trim
 #endif
 #include <cinttypes>
+#include <optional>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
@@ -248,7 +253,7 @@ bool TextureReplacements::ParseReplacementFilename(const std::string& filename, 
 
   const std::string_view file_extension = Path::GetExtension(filename);
   bool valid_extension = false;
-  for (const char* test_extension : {"png", "jpg", "webp"})
+  for (const char* test_extension : {"png", "jpg", "webp", "ktx"})
   {
     if (StringUtil::EqualNoCase(file_extension, test_extension))
     {
@@ -324,21 +329,93 @@ void TextureReplacements::FindTextures(const std::string& dir)
   INFO_LOG("Found {} replacement VRAM writes for '{}'", s_vram_write_replacements.size(), s_game_id);
 }
 
+/// PSXR: the texels of a compressed picture, for a GPU that samples no ASTC (the desktop's).
+static bool DecodeASTC(const PSXRKtx::Picture& picture, RGBA8Image* image)
+{
+  struct Decoder
+  {
+    astcenc_context* context = nullptr;
+    Decoder()
+    {
+      astcenc_config config = {};
+      if (astcenc_config_init(ASTCENC_PRF_LDR, PSXRKtx::BLOCK_SIZE, PSXRKtx::BLOCK_SIZE, 1, ASTCENC_PRE_FASTEST,
+                              ASTCENC_FLG_DECOMPRESS_ONLY, &config) != ASTCENC_SUCCESS ||
+          astcenc_context_alloc(&config, 1, &context, nullptr) != ASTCENC_SUCCESS)
+      {
+        context = nullptr;
+      }
+    }
+    ~Decoder()
+    {
+      if (context)
+        astcenc_context_free(context);
+    }
+  };
+  static Decoder s_decoder; // textures are loaded on the core's one thread
+  if (!s_decoder.context)
+    return false;
+
+  image->SetSize(picture.width, picture.height);
+  void* slices[1] = {image->GetPixels()};
+  astcenc_image out = {picture.width, picture.height, 1, ASTCENC_TYPE_U8, slices};
+  static constexpr astcenc_swizzle swizzle = {ASTCENC_SWZ_R, ASTCENC_SWZ_G, ASTCENC_SWZ_B, ASTCENC_SWZ_A};
+  const astcenc_error error = astcenc_decompress_image(s_decoder.context, picture.blocks.data(), picture.blocks.size(),
+                                                       &out, &swizzle, 0);
+  astcenc_decompress_reset(s_decoder.context);
+  return (error == ASTCENC_SUCCESS);
+}
+
+/// PSXR: Optimize for Frame's copy of a texture (psxr_ktx.h).
+static std::optional<TextureReplacements::ReplacementImage> LoadKTX(const std::string& filename)
+{
+  const std::optional<DynamicHeapArray<u8>> file = FileSystem::ReadBinaryFile(filename.c_str());
+  if (!file.has_value())
+    return std::nullopt;
+
+  const PSXRKtx::Picture picture = PSXRKtx::Parse(file->cspan());
+  if (picture.error)
+  {
+    ERROR_LOG("'{}': {}", Path::GetFileName(filename), picture.error);
+    return std::nullopt;
+  }
+
+  if (g_gpu_device && g_gpu_device->SupportsTextureFormat(GPUTexture::Format::ASTC4x4))
+  {
+    std::vector<u32> blocks(picture.blocks.size() / sizeof(u32));
+    std::memcpy(blocks.data(), picture.blocks.data(), picture.blocks.size());
+    return TextureReplacements::ReplacementImage(picture.width, picture.height, picture.pitch, std::move(blocks));
+  }
+
+  RGBA8Image image;
+  if (!DecodeASTC(picture, &image))
+    return std::nullopt;
+  return TextureReplacements::ReplacementImage(std::move(image));
+}
+
 const TextureReplacements::ReplacementImage* TextureReplacements::LoadTexture(const std::string& filename)
 {
   auto it = s_texture_cache.find(filename);
   if (it != s_texture_cache.end())
     return &it->second;
 
-  RGBA8Image image;
-  if (!image.LoadFromFile(filename.c_str()))
+  std::optional<ReplacementImage> image;
+  if (StringUtil::EqualNoCase(Path::GetExtension(filename), "ktx"))
+  {
+    image = LoadKTX(filename);
+  }
+  else if (RGBA8Image picture; picture.LoadFromFile(filename.c_str()))
+  {
+    image.emplace(std::move(picture));
+  }
+  if (!image.has_value())
   {
     ERROR_LOG("Failed to load '{}'", Path::GetFileName(filename));
     return nullptr;
   }
 
-  INFO_LOG("Loaded '{}': {}x{}", Path::GetFileName(filename), image.GetWidth(), image.GetHeight());
-  it = s_texture_cache.emplace(filename, std::move(image)).first;
+  INFO_LOG("Loaded '{}': {}x{} {}", Path::GetFileName(filename), image->GetWidth(), image->GetHeight(),
+           GPUTexture::GetFormatName(image->GetFormat()));
+  it = s_texture_cache.emplace(filename, std::move(image.value())).first;
   return &it->second;
 }
 
@@ -392,7 +469,7 @@ void TextureReplacements::PreloadTextures()
     }
     if (const ReplacementImage* image = LoadTexture(it.second))
     {
-      const u64 size = static_cast<u64>(image->GetPitch()) * image->GetHeight();
+      const u64 size = image->GetSize();
       bytes += size;
       bytes_since_check += size;
     }

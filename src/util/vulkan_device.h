@@ -481,6 +481,7 @@ private:
 
   VkPhysicalDeviceProperties m_device_properties = {};
   VkPhysicalDeviceDriverPropertiesKHR m_device_driver_properties = {};
+  bool m_psxr_astc = false; // PSXR: textureCompressionASTC_LDR is on
   OptionalExtensions m_optional_extensions = {};
   std::optional<bool> m_exclusive_fullscreen_control;
 

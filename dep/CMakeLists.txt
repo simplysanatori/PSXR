@@ -25,6 +25,8 @@ disable_compiler_warnings_for_target(rapidyaml)
 add_subdirectory(cubeb EXCLUDE_FROM_ALL)
 disable_compiler_warnings_for_target(cubeb)
 disable_compiler_warnings_for_target(speex)
+add_subdirectory(astcenc EXCLUDE_FROM_ALL) # PSXR
+disable_compiler_warnings_for_target(astcenc)
 add_subdirectory(kissfft EXCLUDE_FROM_ALL)
 disable_compiler_warnings_for_target(kissfft)
 add_subdirectory(freesurround EXCLUDE_FROM_ALL)

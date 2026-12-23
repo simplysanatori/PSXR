@@ -5,13 +5,42 @@
 
 #include "types.h"
 
+#include "util/gpu_texture.h"
 #include "util/image.h"
 
 #include <string>
+#include <vector>
 
 namespace TextureReplacements {
 
-using ReplacementImage = RGBA8Image;
+/// PSXR: a picture's texels, or a compressed one's blocks as the GPU takes them (psxr_ktx.h).
+class ReplacementImage
+{
+public:
+  ReplacementImage() = default;
+  explicit ReplacementImage(RGBA8Image image)
+    : m_width(image.GetWidth()), m_height(image.GetHeight()), m_pitch(image.GetPitch()), m_pixels(image.TakePixels())
+  {
+  }
+  ReplacementImage(u32 width, u32 height, u32 pitch, std::vector<u32> blocks)
+    : m_format(GPUTexture::Format::ASTC4x4), m_width(width), m_height(height), m_pitch(pitch), m_pixels(std::move(blocks))
+  {
+  }
+
+  GPUTexture::Format GetFormat() const { return m_format; }
+  u32 GetWidth() const { return m_width; }
+  u32 GetHeight() const { return m_height; }
+  u32 GetPitch() const { return m_pitch; }
+  const u32* GetPixels() const { return m_pixels.data(); }
+  size_t GetSize() const { return m_pixels.size() * sizeof(u32); }
+
+private:
+  GPUTexture::Format m_format = GPUTexture::Format::RGBA8;
+  u32 m_width = 0;
+  u32 m_height = 0;
+  u32 m_pitch = 0;
+  std::vector<u32> m_pixels;
+};
 
 enum class ReplacmentType
 {

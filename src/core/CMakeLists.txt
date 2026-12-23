@@ -140,6 +140,7 @@ target_precompile_headers(core PRIVATE "pch.h")
 target_include_directories(core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_include_directories(core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_link_libraries(core PUBLIC Threads::Threads common util)
+target_link_libraries(core PRIVATE astcenc) # PSXR: psxr_ktx.h
 target_link_libraries(core PRIVATE xxhash imgui rapidyaml rcheevos ZLIB::ZLIB Zstd::Zstd)
 if(NOT BUILD_LIBRETRO_CORE)
   target_link_libraries(core PRIVATE cpuinfo::cpuinfo)
