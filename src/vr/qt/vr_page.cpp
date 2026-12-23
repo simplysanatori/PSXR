@@ -3,6 +3,7 @@
 
 #include "vr/qt/vr_page.h"
 
+#include <QtCore/QTimer>
 #include <QtWidgets/QScrollArea>
 #include <QtWidgets/QTabWidget>
 #include <QtWidgets/QVBoxLayout>
@@ -12,6 +13,7 @@
 #include "vr/qt/edit_controls_page.h"
 #include "vr/qt/online_page.h"
 #include "vr/qt/settings_page.h"
+#include "vr/qt/store_bridge.h"
 
 namespace PSXR::VR::QtUi
 {
@@ -29,7 +31,8 @@ QScrollArea* Scrolled(QWidget* inner, QWidget* parent)
 }
 }  // namespace
 
-VrPage::VrPage(StoreBridge* bridge, const std::string& game, QWidget* parent) : QWidget(parent), m_game(game)
+VrPage::VrPage(StoreBridge* bridge, const std::string& game, QWidget* parent)
+    : QWidget(parent), m_bridge(bridge), m_game(game)
 {
   auto* layout = new QVBoxLayout(this);
   layout->setContentsMargins(0, 0, 0, 0);
@@ -86,6 +89,23 @@ void VrPage::SetContext(const SettingState& context)
   state.scope = m_game.empty() ? Scope::Global : Scope::PerGame;
   for (SettingsPage* page : m_pages)
     page->SetContext(state, m_game);
+}
+
+void VrPage::Follow(std::function<SettingState()> context)
+{
+  m_context = std::move(context);
+  const auto look = [this] {
+    SettingState now = m_context();
+    if (now == m_last)
+      return;
+    m_last = now;
+    SetContext(now);
+  };
+  look();
+  connect(m_bridge, &StoreBridge::changed, this, look);
+  auto* timer = new QTimer(this);
+  connect(timer, &QTimer::timeout, this, look);
+  timer->start(500);
 }
 
 QWidget* VrPage::FindControl(SettingId id) const

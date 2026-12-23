@@ -982,7 +982,7 @@ namespace PsxrDesktop
 	QWidget* CreateVrPage(QWidget* parent, const std::string& serial)
 	{
 		auto* page = new PSXR::VR::QtUi::VrPage(s_bridge.get(), serial, parent);
-		page->SetContext(PsxrVrHost::MenuContext());
+		page->Follow([] { return PsxrVrHost::MenuContext(); }); // the running game can turn out 3D while it is open
 		return page;
 	}
 

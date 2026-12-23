@@ -45,6 +45,7 @@
 #include "vr/libretro/libretro_frontend.h"
 #include "common/cpu_affinity.h" // PSXR next-picture: Use All CPU Cores (vr_shared)
 #include "frame_xr/immersive_names.h" // PSXR next-scale: World Scale's stops (vr_shared)
+#include "vr/diorama/core_layers_state.h"
 #include "vr/dynamic_res.h" // PSXR next-rows: Dynamic Resolution
 #include "vr/flat/flat_presenter.h"
 #include "vr/framegen/dll_files.h"
@@ -1237,6 +1238,9 @@ namespace PsxrVrHost
 			state.console = console == "PSP" ? PSXR::VR::UI::Console::PSP : PSXR::VR::UI::Console::PS1;
 			if (PSXR::VR::StereoScreen* stereo = PsxrCoreHost::Stereo())
 				state.three_d = stereo->Caps();
+			const auto layers = PSXR::VR::Diorama::CurrentCoreState(); // as vr_shell.cpp: which rows are the game's
+			state.layers_ok = layers == PSXR::VR::Diorama::CoreLayersState::Is2D;
+			state.game_3d = layers == PSXR::VR::Diorama::CoreLayersState::Has3D;
 			return state;
 		}
 		if (const auto stereo = Stereo())

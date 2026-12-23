@@ -11,6 +11,7 @@
 
 #include <QtWidgets/QWidget>
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -34,6 +35,9 @@ public:
 
   // What the rows depend on besides the values (the running game's console, the controllers).
   void SetContext(const UI::SettingState& context);
+  // The same, asked for again when a setting changes and twice a second: a running game can turn out
+  // 2D or 3D (Game Type, or the core's word) while the page is open.
+  void Follow(std::function<UI::SettingState()> context);
 
   // For the tests and the pad sweep.
   QTabWidget* Tabs() const { return m_tabs; }
@@ -44,6 +48,9 @@ public:
   SettingsPage* PageOf(UI::SettingId id) const;
 
 private:
+  StoreBridge* m_bridge = nullptr;
+  std::function<UI::SettingState()> m_context;
+  UI::SettingState m_last;
   std::string m_game;
   QTabWidget* m_tabs = nullptr;
   std::vector<SettingsPage*> m_pages;

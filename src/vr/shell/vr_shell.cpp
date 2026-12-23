@@ -301,6 +301,7 @@ struct VrShell::State {
     SharedMenu::SwkbdPanel swkbd{opt.px_per_dp};
     bool swkbd_shown = false;
     SharedMenu::HostState host; ///< what the menu shows of the game (FillHost)
+    int64_t game_3d_ms = 0; ///< when FillGame3D last asked
     std::atomic<bool> store_changed{false}; ///< from any thread (the Qt pages)
     int store_subscription = 0;
     uint32_t logged_joypad = 0; ///< PSXR_PAD_LOG
@@ -1144,6 +1145,17 @@ struct VrShell::State {
         }
     }
 
+    /// Whether the game is 2D or 3D, for the rows: the core finds out while it runs, and Game Type
+    /// changes it with the menu open.
+    void FillGame3D() {
+        host.three_d = owner->three_d_caps ? owner->three_d_caps() : ThreeDCaps{};
+        const bool playing = core != nullptr && !game.key.empty();
+        const auto layers = Diorama::CurrentCoreState();
+        host.layers_ok = playing && layers == Diorama::CoreLayersState::Is2D;
+        host.game_3d = playing && layers == Diorama::CoreLayersState::Has3D;
+        game_3d_ms = SteadyMs();
+    }
+
     /// What the menu shows of the game (Azahar's SetInGameMenuInfo): its key, console, saves,
     /// the games; the core's 3D asked when `ask_caps` (the menu opens, the console is known).
     void FillHost(bool ask_caps) {
@@ -1159,7 +1171,7 @@ struct VrShell::State {
         host.cpu_narrowed = Common::CpuAffinity::Narrowed();    // PSXR next-picture
         host.bfi_uneven_hz = FrameXr::MotionClarity::UnevenHz(display_period_ns);
         if (ask_caps) {
-            host.three_d = owner->three_d_caps ? owner->three_d_caps() : ThreeDCaps{};
+            FillGame3D();
         }
         host.quick_save = playing && std::filesystem::exists(StatePath("quick"));
         for (int i = 0; i < SharedMenu::kSlots; i++) {
@@ -2049,8 +2061,12 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     }
     // The store changed (the Qt pages, or the menu): the pad's config again (the menu reads the
     // store every frame).
-    if (st.store_changed.exchange(false)) {
+    const bool store_changed = st.store_changed.exchange(false);
+    if (store_changed) {
         st.filter.SetConfig(st.PadConfigFor());
+    }
+    if (st.IsOpen() && (store_changed || SteadyMs() - st.game_3d_ms >= 500)) {
+        st.FillGame3D();
     }
     // The core names its console once it loaded the game.
     const std::string console = st.core ? st.core->Console() : "";
