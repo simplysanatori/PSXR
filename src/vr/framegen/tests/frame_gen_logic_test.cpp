@@ -292,6 +292,29 @@ void StandIn() {
     CHECK(lsfg_module_get(&mods, 302) && lsfg_module_get(&mods, 302)->words[0] == 0x07230203u);
     lsfg_modules_free(&mods);
 
+    // Lossless Scaling since 2026-12-20: DXBC only, at the plain ids. Read, translated, imported.
+    const std::string dxbc = (dir / "dxbc.dll").string();
+    const std::string dxbc_short = (dir / "dxbc-short.dll").string();
+    const std::string dxbc_bad = (dir / "dxbc-bad.dll").string();
+    CHECK(Test::WriteFakeLosslessDll(dxbc, 0, true));
+    CHECK(Test::WriteFakeLosslessDll(dxbc_short, 290, true));
+    CHECK(lsfg_dll_validate(dxbc.c_str()) == LSFG_OK);
+    CHECK(lsfg_dll_validate(dxbc_short.c_str()) == LSFG_MISSING_SHADERS);
+    CHECK(lsfg_dll_load(dxbc.c_str(), &mods) == LSFG_OK && mods.n == LSFG_NMODULES);
+    CHECK(lsfg_module_get(&mods, 302) && lsfg_module_get(&mods, 302)->words[0] == 0x07230203u);
+    lsfg_modules_free(&mods);
+    CHECK(ImportLosslessDll(dxbc, (dir / "user2").string()) == LosslessImport::Imported);
+    CHECK(fs::exists(ImportedLosslessDllPath((dir / "user2").string())));
+    {
+        // A shader that can't be translated (its last instruction, ret, is broken).
+        std::vector<uint8_t> f = Test::FakeLosslessDll(0, true);
+        f[f.size() - 4] ^= 0x40;
+        std::ofstream(dxbc_bad, std::ios::binary)
+            .write(reinterpret_cast<const char*>(f.data()), static_cast<std::streamsize>(f.size()));
+        CHECK(lsfg_dll_validate(dxbc_bad.c_str()) == LSFG_TRANSLATION_FAILED);
+        CHECK(lsfg_dll_load(dxbc_bad.c_str(), &mods) == LSFG_TRANSLATION_FAILED && mods.n == 0);
+    }
+
     // Import Lossless.dll offers it, copies it, and the probe finds the copy.
     const auto choices = ImportChoices();
     CHECK(choices.size() == 1 && choices[0] == good);

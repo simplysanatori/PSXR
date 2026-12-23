@@ -4,15 +4,19 @@
 // resources hold the 25 shader ids lsfg_dll.c looks for (id + 49), each the same no-op SPIR-V
 // compute shader (local size 1, no bindings, LSFG's capabilities declared). It lets the reader, Import Lossless.dll and the
 // Vulkan chain run end to end; the frames it "generates" are never written (undefined pixels).
-// Nothing of Lossless Scaling is in it.
+// Or, as Lossless Scaling ships it since 2026-12-20: no SPIR-V, DXBC at the plain ids (hand-made,
+// dxbc_asm.h), which write grey. Nothing of Lossless Scaling is in it.
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
 #include <string>
 #include <vector>
+
+#include "vr/framegen/tests/dxbc_asm.h"
 
 namespace PSXR::VR::FrameGen::Test {
 
@@ -37,25 +41,38 @@ inline std::vector<uint32_t> NoOpComputeSpirv() {
     };
 }
 
-/// The 25 resource ids (Performance set: 255, 256, 280..302), plus lsfg.h's native FP16 offset.
-inline std::vector<uint32_t> FakeShaderIds() {
+/// The 25 resource ids (Performance set: 255, 256, 280..302), plus lsfg.h's native FP16 offset
+/// (the DXBC ones: without).
+inline std::vector<uint32_t> FakeShaderIds(bool dxbc = false) {
     std::vector<uint32_t> ids{255u, 256u};
     for (uint32_t id = 280; id <= 302; id++) {
         ids.push_back(id);
     }
     for (uint32_t& id : ids) {
-        id += 49u;
+        id += dxbc ? 0u : 49u;
     }
     return ids;
 }
 
-inline std::vector<uint8_t> FakeLosslessDll(uint32_t drop_id = 0) {
-    std::vector<uint32_t> ids = FakeShaderIds();
+inline std::vector<uint8_t> FakeLosslessDll(uint32_t drop_id = 0, bool dxbc = false) {
+    std::vector<uint32_t> ids = FakeShaderIds(dxbc);
     if (drop_id) {
         std::erase(ids, drop_id);
     }
-    const std::vector<uint32_t> spv = NoOpComputeSpirv();
-    const uint32_t spv_bytes = static_cast<uint32_t>(spv.size() * 4);
+    std::vector<uint8_t> blobs;
+    std::vector<uint32_t> starts;
+    for (const uint32_t id : ids) {
+        starts.push_back(static_cast<uint32_t>(blobs.size()));
+        if (dxbc) {
+            const std::vector<uint8_t> b = GreyShader(id);
+            blobs.insert(blobs.end(), b.begin(), b.end());
+        } else {
+            const std::vector<uint32_t> spv = NoOpComputeSpirv();
+            const auto* b = reinterpret_cast<const uint8_t*>(spv.data());
+            blobs.insert(blobs.end(), b, b + spv.size() * 4);
+        }
+    }
+    starts.push_back(static_cast<uint32_t>(blobs.size()));
     const uint32_t n = static_cast<uint32_t>(ids.size());
     // The .rsrc section: root dir (1 entry), type dir (n entries), n lang dirs (1 entry each),
     // n data entries, then the data.
@@ -63,7 +80,7 @@ inline std::vector<uint8_t> FakeLosslessDll(uint32_t drop_id = 0) {
     const uint32_t lang0 = type_dir + 16 + 8 * n;
     const uint32_t data0 = lang0 + n * (16 + 8);
     const uint32_t blobs0 = data0 + n * 16;
-    const uint32_t rsrc_size = blobs0 + n * spv_bytes;
+    const uint32_t rsrc_size = blobs0 + starts[n];
     constexpr uint32_t kPe = 0x40, kOpt = kPe + 4 + 20, kOptSize = 240, kSecTab = kOpt + kOptSize;
     constexpr uint32_t kRaw = 0x200, kVa = 0x1000;
     std::vector<uint8_t> f(kRaw + rsrc_size, 0);
@@ -92,21 +109,21 @@ inline std::vector<uint8_t> FakeLosslessDll(uint32_t drop_id = 0) {
     for (uint32_t i = 0; i < n; i++) {
         const uint32_t lang = lang0 + i * 24;
         const uint32_t data = data0 + i * 16;
-        const uint32_t blob = blobs0 + i * spv_bytes;
         w32(b + type_dir + 16 + 8 * i, ids[i]);
         w32(b + type_dir + 16 + 8 * i + 4, 0x80000000u | lang);
         w16(b + lang + 14, 1);
         w32(b + lang + 16, 0x409);
         w32(b + lang + 20, data);                          // a leaf
-        w32(b + data, kVa + blob);                         // data entry: RVA, size
-        w32(b + data + 4, spv_bytes);
-        std::memcpy(&f[b + blob], spv.data(), spv_bytes);
+        w32(b + data, kVa + blobs0 + starts[i]);                         // data entry: RVA, size
+        w32(b + data + 4, starts[i + 1] - starts[i]);
     }
+    std::copy(blobs.begin(), blobs.end(), f.begin() + static_cast<long>(b + blobs0));
     return f;
 }
 
-inline bool WriteFakeLosslessDll(const std::string& path, uint32_t drop_id = 0) {
-    const std::vector<uint8_t> f = FakeLosslessDll(drop_id);
+inline bool WriteFakeLosslessDll(const std::string& path, uint32_t drop_id = 0,
+                                 bool dxbc = false) {
+    const std::vector<uint8_t> f = FakeLosslessDll(drop_id, dxbc);
     std::ofstream out(path, std::ios::binary);
     out.write(reinterpret_cast<const char*>(f.data()), static_cast<std::streamsize>(f.size()));
     return static_cast<bool>(out);
