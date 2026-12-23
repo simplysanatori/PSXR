@@ -4,6 +4,7 @@
 #pragma once
 
 #include "gpu.h"
+#include "psxr_hud_spacing.h"
 #include "psxr_stereo.h"
 #include "texture_replacements.h"
 
@@ -278,6 +279,23 @@ private:
   void PSXRSetEyeUniforms(int eye);
   void SetBatchPSXRFlatNear(bool enabled);
   void SetBatchPSXRFov3D(bool enabled);
+  // PSXR HUD Spacing (core/psxr_hud_spacing.h).
+  struct PSXRHudPlace // where a 2D draw goes: x and y about the picture's middle
+  {
+    float middle[2] = {};
+    float scale[2] = {1.0f, 1.0f};
+    bool moves = false;
+
+    float X(float x) const { return moves ? middle[0] + (x - middle[0]) * scale[0] : x; }
+    float Y(float y) const { return moves ? middle[1] + (y - middle[1]) * scale[1] : y; }
+    GSVector4i Of(const GSVector4i& r) const; // a rectangle, rounded out
+  };
+  void PSXRHudVBlank();
+  void PSXRHudEndFrame();
+  void PSXRHudReset();
+  PSXRHudPlace PSXRHudDraw(u8 primitive, bool textured, u32 texpage, bool in_world, bool upright,
+                           const GSVector4i rect);
+  void PSXRHudClip(const PSXRHudPlace& place);
   void SetBatchPSXR2D(); // a 2D draw: HUD (depth 0) when it is over this frame's 3D and the host wants depth
   template<typename F>
   void ForEachEye(const F& f);
@@ -480,6 +498,17 @@ private:
   bool m_psxr_frame_early = false;    // this frame began before the flip that ends the last one
   u32 m_psxr_vblanks_since_swap = 0; // a game that never flips: a frame a v-blank
   PSXRStereo::LayerStack m_psxr_layer_stats;
+
+  // PSXR HUD Spacing (core/psxr_hud_spacing.h): Immersive only, and only away from 100 %.
+  PSXRHudSpacing::Pieces m_hud_pieces;
+  bool m_hud_spacing_on = false;
+  float m_hud_scale[2] = {1.0f, 1.0f}; // this game frame's
+  float m_hud_menu_weight = 1.0f;
+  u32 m_hud_vblanks = 0; // since the game's last frame
+  u32 m_hud_frames = 0;
+  GSVector4i m_hud_pictures[2] = {GSVector4i::zero(), GSVector4i::zero()}; // the shown picture in VRAM, the one before
+  bool m_hud_clip_on = false; // the batch draws in a window of the picture (text in a box), scaled like its pieces
+  GSVector4i m_hud_clip = GSVector4i::zero();
 
   // PSXR foveation (util/psxr_foveation.h): the VRAM pipelines are made for a pass with the shading rate attachment,
   // and the 3D batches have pipelines that take its rate:

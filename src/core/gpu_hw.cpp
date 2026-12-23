@@ -1893,7 +1893,8 @@ void GPU_HW::ClearDepthBuffer()
 
 void GPU_HW::SetScissor()
 {
-  g_gpu_device->SetScissor(m_clamped_drawing_area.mul32l(GSVector4i(m_resolution_scale)));
+  g_gpu_device->SetScissor(
+    (m_hud_clip_on ? m_hud_clip : m_clamped_drawing_area).mul32l(GSVector4i(m_resolution_scale)));
 }
 
 void GPU_HW::MapGPUBuffer(u32 required_vertices, u32 required_indices)
@@ -2630,6 +2631,32 @@ void GPU_HW::LoadVertices()
           m_psxr_share.Add2D(x0 - origin.left, y0 - origin.top, x1 - origin.left, y1 - origin.top);
         }
       }
+      // PSXR HUD Spacing
+      PSXRHudPlace psxr_place;
+      if (m_hud_spacing_on)
+      {
+        if (valid_w && is_3d)
+        {
+          m_hud_pieces.Add3D();
+        }
+        else
+        {
+          GSVector4i r(native_vertex_positions[0].x, native_vertex_positions[0].y, native_vertex_positions[0].x,
+                       native_vertex_positions[0].y);
+          for (u32 i = 1; i < num_vertices; i++)
+          {
+            r.left = std::min(r.left, native_vertex_positions[i].x);
+            r.top = std::min(r.top, native_vertex_positions[i].y);
+            r.right = std::max(r.right, native_vertex_positions[i].x);
+            r.bottom = std::max(r.bottom, native_vertex_positions[i].y);
+          }
+          const auto& v = native_vertex_positions;
+          const bool upright =
+            num_vertices == 4 && v[0].y == v[1].y && v[2].y == v[3].y && v[0].x == v[2].x && v[1].x == v[3].x;
+          psxr_place = PSXRHudDraw(1, textured, texpage, valid_w, upright, r);
+        }
+        PSXRHudClip(psxr_place);
+      }
       // PSXR layers: the draw's group goes in its vertices' colour alpha (set below, after the SW renderer's copy).
       u32 psxr_alpha = 0;
       if (m_psxr_layers_on)
@@ -2716,9 +2743,15 @@ void GPU_HW::LoadVertices()
                              rc.shading_enable, rc.texture_enable, rc.transparency_enable);
 
         // Expand lines to triangles (Doom, Soul Blade, etc.)
+        [[maybe_unused]] BatchVertex* const psxr_line_vertices = m_batch_vertex_ptr;
         if (!rc.quad_polygon && m_line_detect_mode >= GPULineDetectMode::BasicTriangles && !is_3d &&
             ExpandLineTriangles(vertices.data()))
         {
+          for (BatchVertex* v = psxr_line_vertices; psxr_place.moves && v != m_batch_vertex_ptr; v++)
+          {
+            v->x = psxr_place.X(v->x);
+            v->y = psxr_place.Y(v->y);
+          }
           return;
         }
 
@@ -2773,6 +2806,14 @@ void GPU_HW::LoadVertices()
 
       for (u32 i = 0; i < num_vertices; i++) // PSXR layers (0 when off)
         vertices[i].color |= psxr_alpha;
+      if (psxr_place.moves) // PSXR HUD Spacing: last, so the game's own rectangle decided the rest
+      {
+        for (u32 i = 0; i < num_vertices; i++)
+        {
+          vertices[i].x = psxr_place.X(vertices[i].x);
+          vertices[i].y = psxr_place.Y(vertices[i].y);
+        }
+      }
 
       if (num_vertices == 4)
       {
@@ -2796,7 +2837,8 @@ void GPU_HW::LoadVertices()
     case GPUPrimitive::Rectangle:
     {
       const u32 color = (rc.texture_enable && rc.raw_texture_enable) ? UINT32_C(0x00808080) : rc.color_for_first_vertex;
-      const GPUVertexPosition vp{FifoPop()};
+      const u64 maddr_and_pos = m_fifo.Pop();
+      const GPUVertexPosition vp{Truncate32(maddr_and_pos)};
       const s32 pos_x = TruncateGPUVertexPosition(m_drawing_offset.x + vp.x);
       const s32 pos_y = TruncateGPUVertexPosition(m_drawing_offset.y + vp.y);
 
@@ -2852,6 +2894,17 @@ void GPU_HW::LoadVertices()
                                                   false, rect) :
                                     0u);
       SetBatchSpriteMode(m_allow_sprite_mode);
+      // PSXR HUD Spacing
+      PSXRHudPlace psxr_place;
+      if (m_hud_spacing_on)
+      {
+        // A corner straight from the GTE: a sprite in the world.
+        float px, py, pw;
+        const bool in_world = CPU::PGXP::GetPreciseVertex(Truncate32(maddr_and_pos >> 32), vp.bits, pos_x, pos_y,
+                                                          m_drawing_offset.x, m_drawing_offset.y, &px, &py, &pw);
+        psxr_place = PSXRHudDraw(3, rc.texture_enable, texpage, in_world, true, rect);
+        PSXRHudClip(psxr_place);
+      }
       DebugAssert(m_batch_vertex_space >= MAX_VERTICES_FOR_RECTANGLE &&
                   m_batch_index_space >= MAX_VERTICES_FOR_RECTANGLE);
 
@@ -2881,17 +2934,17 @@ void GPU_HW::LoadVertices()
 
           const u32 base_vertex = m_batch_vertex_count;
           (m_batch_vertex_ptr++)
-            ->Set(quad_start_x, quad_start_y, depth, 1.0f, psxr_color, texpage, Truncate16(tex_left), Truncate16(tex_top),
-                  uv_limits);
+            ->Set(psxr_place.X(quad_start_x), psxr_place.Y(quad_start_y), depth, 1.0f, psxr_color, texpage,
+                  Truncate16(tex_left), Truncate16(tex_top), uv_limits);
           (m_batch_vertex_ptr++)
-            ->Set(quad_end_x, quad_start_y, depth, 1.0f, psxr_color, texpage, Truncate16(tex_right), Truncate16(tex_top),
-                  uv_limits);
+            ->Set(psxr_place.X(quad_end_x), psxr_place.Y(quad_start_y), depth, 1.0f, psxr_color, texpage,
+                  Truncate16(tex_right), Truncate16(tex_top), uv_limits);
           (m_batch_vertex_ptr++)
-            ->Set(quad_start_x, quad_end_y, depth, 1.0f, psxr_color, texpage, Truncate16(tex_left), Truncate16(tex_bottom),
-                  uv_limits);
+            ->Set(psxr_place.X(quad_start_x), psxr_place.Y(quad_end_y), depth, 1.0f, psxr_color, texpage,
+                  Truncate16(tex_left), Truncate16(tex_bottom), uv_limits);
           (m_batch_vertex_ptr++)
-            ->Set(quad_end_x, quad_end_y, depth, 1.0f, psxr_color, texpage, Truncate16(tex_right), Truncate16(tex_bottom),
-                  uv_limits);
+            ->Set(psxr_place.X(quad_end_x), psxr_place.Y(quad_end_y), depth, 1.0f, psxr_color, texpage,
+                  Truncate16(tex_right), Truncate16(tex_bottom), uv_limits);
           m_batch_vertex_count += 4;
           m_batch_vertex_space -= 4;
 
@@ -2938,6 +2991,16 @@ void GPU_HW::LoadVertices()
       const auto psxr_line = [this, &rc](const GSVector4i& line_rect) -> u32 {
         return m_psxr_layers_on ? PSXRLayerDraw(PSXRLayerKind::Line, false, rc.transparency_enable, false, line_rect) : 0u;
       };
+      // PSXR HUD Spacing: the ends move, a line stays a pixel wide.
+      const auto psxr_ends = [this, &rc](const GSVector4i& ends, const GSVector4i& line_rect) -> GSVector4 {
+        if (!m_hud_spacing_on)
+          return GSVector4(ends);
+        const PSXRHudPlace place =
+          PSXRHudDraw(2, rc.texture_enable, 0, false, ends.x == ends.z || ends.y == ends.w, line_rect);
+        PSXRHudClip(place);
+        return GSVector4(place.X(static_cast<float>(ends.x)), place.Y(static_cast<float>(ends.y)),
+                         place.X(static_cast<float>(ends.z)), place.Y(static_cast<float>(ends.w)));
+      };
 
       if (!rc.polyline)
       {
@@ -2977,7 +3040,7 @@ void GPU_HW::LoadVertices()
 
         // TODO: Should we do a PGXP lookup here? Most lines are 2D.
         const u32 psxr_alpha = psxr_line(rect);
-        DrawLine(GSVector4(bounds), start_color | psxr_alpha, end_color | psxr_alpha, depth);
+        DrawLine(psxr_ends(bounds, rect), start_color | psxr_alpha, end_color | psxr_alpha, depth);
 
         if (m_sw_renderer)
         {
@@ -3036,7 +3099,7 @@ void GPU_HW::LoadVertices()
 
             // TODO: Should we do a PGXP lookup here? Most lines are 2D.
             const u32 psxr_alpha = psxr_line(rect);
-            DrawLine(GSVector4(bounds), start_color | psxr_alpha, end_color | psxr_alpha, depth);
+            DrawLine(psxr_ends(bounds, rect), start_color | psxr_alpha, end_color | psxr_alpha, depth);
           }
 
           start_pos = end_pos;
@@ -3818,6 +3881,7 @@ void GPU_HW::DispatchRenderCommand()
     {
       m_drawing_area_changed = false;
       SetClampedDrawingArea();
+      m_hud_clip_on = false; // PSXR HUD Spacing
       SetScissor();
 
       if (m_pgxp_depth_buffer && m_last_depth_z < 1.0f)
@@ -4138,6 +4202,8 @@ void GPU_HW::OnBufferSwapped()
 
   PSXRShareEndFrame();
   m_psxr_share_flips = 60;
+  PSXRHudEndFrame(); // PSXR HUD Spacing
+
   // PSXR layers: the game flipped, its frame is done.
   m_psxr_vblanks_since_swap = 0;
   if (!m_psxr_frame_early) // else it ended when the next one began (PSXRLayersBuffer)
@@ -4547,7 +4613,6 @@ void GPU_HW::PSXRShareEndFrame()
 
 void GPU_HW::PSXRProbeConvergence(const BatchVertex* vertices, u32 num_vertices)
 {
-  // Azahar's convergence probe (vk_depth_shift.cpp PROBE_FRAG, W-buffer case) reads the depth at 25 points (5x5)
   // of the middle of the picture, 20% to 80% on both axes. Here each 3D polygon is tested against those points
   // and the nearest w at each point is kept (the visible one, with the depth test), interpolated as 1/w (linear
   // on the screen). PSXRBeginFrame turns them into the convergence depth.
@@ -4775,6 +4840,7 @@ void GPU_HW::PSXRBeginFrame()
   m_frame_draws_3d = 0;
   m_frame_flushes = 0;
 
+  PSXRHudVBlank();    // PSXR HUD Spacing
   PSXRLayersUpdate(); // PSXR layers
 }
 
@@ -4858,6 +4924,166 @@ bool GPU_HW::PSXRRenderEyes(GPUTexture* color, GPUTexture* depth, bool sbs)
     SetDisplayTexture(left_texture, left_depth, left_view[0], left_view[1], left_view[2], left_view[3]);
   RestoreDeviceContext();
   return ok;
+}
+
+//////////////////////////////////////////////////////////////////////////
+// PSXR HUD Spacing (core/psxr_hud_spacing.h)
+//////////////////////////////////////////////////////////////////////////
+
+GSVector4i GPU_HW::PSXRHudPlace::Of(const GSVector4i& r) const
+{
+  return GSVector4i(static_cast<s32>(std::floor(X(static_cast<float>(r.left)))),
+                    static_cast<s32>(std::floor(Y(static_cast<float>(r.top)))),
+                    static_cast<s32>(std::ceil(X(static_cast<float>(r.right)))),
+                    static_cast<s32>(std::ceil(Y(static_cast<float>(r.bottom)))));
+}
+
+void GPU_HW::PSXRHudReset()
+{
+  if (!m_hud_spacing_on)
+    return;
+  m_hud_spacing_on = false;
+  PSXRStereo::GetStatus().hud_menu_weight = 0.0f;
+  m_hud_pieces.Reset();
+  if (m_hud_clip_on)
+    PSXRHudClip(PSXRHudPlace());
+  INFO_LOG("PSXR: HUD Spacing off");
+}
+
+void GPU_HW::PSXRHudVBlank()
+{
+  // Without Immersive's camera or at 100 % nothing of this runs. PGXP tells the 3D from the 2D.
+  const PSXRStereo::Config& cfg = PSXRStereo::GetConfig();
+  const bool on =
+    GTE::GetImmersiveView().camera && g_settings.gpu_pgxp_enable && g_settings.gpu_pgxp_texture_correction &&
+    (cfg.hud_spacing[0] != PSXRHudSpacing::kDefaultSpacing || cfg.hud_spacing[1] != PSXRHudSpacing::kDefaultSpacing);
+  if (!on)
+  {
+    PSXRHudReset();
+    return;
+  }
+  if (!m_hud_spacing_on)
+  {
+    // The first frame only shows what the pieces are.
+    m_hud_spacing_on = true;
+    m_hud_scale[0] = m_hud_scale[1] = 1.0f;
+    m_hud_menu_weight = 0.0f;
+    m_hud_vblanks = m_hud_frames = 0;
+    m_hud_pictures[0] = m_hud_pictures[1] = GSVector4i::zero();
+    INFO_LOG("PSXR: HUD Spacing on, {}% across, {}% up and down", cfg.hud_spacing[0], cfg.hud_spacing[1]);
+  }
+
+  const GSVector4i shown = GSVector4i(m_crtc_state.display_vram_left, m_crtc_state.display_vram_top,
+                                      m_crtc_state.display_vram_left + m_crtc_state.display_vram_width,
+                                      m_crtc_state.display_vram_top + m_crtc_state.display_vram_height);
+  if (!shown.eq(m_hud_pictures[0]))
+  {
+    m_hud_pictures[1] = m_hud_pictures[0];
+    m_hud_pictures[0] = shown;
+  }
+
+  // A game that doesn't swap (or stopped): a frame every fourth v-blank, as the head's pose (psxr_frame_latch.h).
+  if (++m_hud_vblanks >= 4)
+    PSXRHudEndFrame();
+}
+
+void GPU_HW::PSXRHudEndFrame()
+{
+  if (!m_hud_spacing_on)
+    return;
+
+  const float seconds = static_cast<float>(std::clamp<u32>(m_hud_vblanks, 1, 6)) / 60.0f;
+  m_hud_vblanks = 0;
+  m_hud_pieces.EndFrame(static_cast<float>(m_hud_pictures[0].width()), static_cast<float>(m_hud_pictures[0].height()));
+
+  // The game's own screens (menus, maps: no 3D behind the 2D) as drawn, eased (Azahar VR's MenuExact).
+  const float step = seconds / PSXRHudSpacing::kMenuEaseSeconds;
+  const bool menu = m_hud_pieces.Last3D() < PSXRHudSpacing::kMenu3DDraws;
+  m_hud_menu_weight = std::clamp(m_hud_menu_weight + (menu ? step : -step), 0.0f, 1.0f);
+  PSXRStereo::GetStatus().hud_menu_weight = m_hud_menu_weight;
+  const PSXRStereo::Config& cfg = PSXRStereo::GetConfig();
+  for (u32 i = 0; i < 2; i++)
+    m_hud_scale[i] = PSXRHudSpacing::ScaleForFrame(cfg.hud_spacing[i], m_hud_menu_weight);
+
+  if ((++m_hud_frames % 300) == 2)
+  {
+    const PSXRHudSpacing::Pieces::Counts c = m_hud_pieces.Count();
+    INFO_LOG("PSXR: HUD Spacing {:.2f} {:.2f}: {} 2D pieces move, {} stay whole, {} behind the 3D ({} 3D draws)",
+             m_hud_scale[0], m_hud_scale[1], c.moves, c.whole, c.world, m_hud_pieces.Last3D());
+  }
+}
+
+GPU_HW::PSXRHudPlace GPU_HW::PSXRHudDraw(u8 primitive, bool textured, u32 texpage, bool in_world, bool upright,
+                                         const GSVector4i rect)
+{
+  // The picture it is drawn into: the buffer to be shown next, else the shown one. Drawing outside both is for a
+  // texture.
+  const GSVector4i& area = m_clamped_drawing_area;
+  const GSVector4i* picture = nullptr;
+  s32 best = 0;
+  for (const u32 i : {1u, 0u})
+  {
+    const GSVector4i in = m_hud_pictures[i].rintersect(area);
+    const GSVector4i piece = m_hud_pictures[i].rintersect(rect);
+    if (m_hud_pictures[i].rempty() || in.rempty())
+      continue;
+    const s32 size = in.width() * in.height() + (piece.rempty() ? 0 : piece.width() * piece.height());
+    if (size > best)
+    {
+      best = size;
+      picture = &m_hud_pictures[i];
+    }
+  }
+  if (!picture || rect.width() > MAX_PRIMITIVE_WIDTH || rect.height() > MAX_PRIMITIVE_HEIGHT)
+    return {};
+
+  const PSXRHudSpacing::Rect r = {
+    static_cast<float>(rect.left - picture->left), static_cast<float>(rect.top - picture->top),
+    static_cast<float>(rect.right - picture->left), static_cast<float>(rect.bottom - picture->top)};
+  // Its place in the world: the game put it there with the GTE.
+  if (in_world)
+    return {};
+  const u64 key = (static_cast<u64>(primitive) << 33) | (static_cast<u64>(textured) << 32) | (textured ? texpage : 0u);
+  const PSXRHudSpacing::Pieces::What what =
+    m_hud_pieces.Add(r, key, upright, static_cast<float>(picture->width()), static_cast<float>(picture->height()));
+
+  PSXRHudPlace place;
+  place.moves = (what == PSXRHudSpacing::Pieces::What::Moves);
+  for (u32 i = 0; i < 2; i++)
+    place.scale[i] = m_hud_scale[i];
+  place.middle[0] = static_cast<float>(picture->left + picture->right) * 0.5f;
+  place.middle[1] = static_cast<float>(picture->top + picture->bottom) * 0.5f;
+  if (place.moves)
+    AddDrawnRectangle(place.Of(rect).rintersect(area));
+  return place;
+}
+
+void GPU_HW::PSXRHudClip(const PSXRHudPlace& place)
+{
+  // A game clips a box's text with a small drawing area: the window goes with the box. An area as big as the picture
+  // stays as it is.
+  bool on = false;
+  GSVector4i clip = GSVector4i::zero();
+  if (place.moves)
+  {
+    const GSVector4i& area = m_clamped_drawing_area;
+    const GSVector4i& picture = m_hud_pictures[0];
+    if (area.width() < picture.width() * 9 / 10 || area.height() < picture.height() * 9 / 10)
+    {
+      clip = place.Of(area).rintersect(GSVector4i(0, 0, VRAM_WIDTH, VRAM_HEIGHT));
+      on = true;
+    }
+  }
+  if (on == m_hud_clip_on && (!on || clip.eq(m_hud_clip)))
+    return;
+  if (m_batch_index_count > 0)
+  {
+    FlushRender();
+    EnsureVertexBufferSpaceForCurrentCommand();
+  }
+  m_hud_clip_on = on;
+  m_hud_clip = clip;
+  SetScissor();
 }
 
 //////////////////////////////////////////////////////////////////////////

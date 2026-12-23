@@ -81,6 +81,7 @@ struct Config
   u32 fov_pct = 100;         // psxr_ps1_3d_fov, 100..160: 3D drawn smaller by this much (3D Field of View)
   DominantEye dominant = DominantEye::Both; // psxr_ps1_dominant_eye: the eye that sees the picture unshifted
   float head = 0.0f;         // PSXR_GET_HEAD_OFFSET, -1..1, with psxr_ps1_window_parallax on (else 0)
+  s32 hud_spacing[2] = {100, 100}; // psxr_ps1_hud_spacing_x, _y, 0..150 (Immersive: core/psxr_hud_spacing.h)
   bool depth = false;        // psxr_depth or zbuffer: keep the shown frame's depth for the host
   bool layers = false;       // psxr_layers: split a 2D game's frame into Diorama layers (PSXR layers below)
 };
@@ -196,6 +197,7 @@ struct Status
   u32 share_3d = 0;            // how much of the last frame's picture they are, permille (picture_3d.h)
   u32 draws = 0;               // last frame's draws
   float convergence_w = 0.0f;  // eased convergence depth
+  float hud_menu_weight = 0.0f; // HUD Spacing: 1 while the game shows a screen of its own (core/psxr_hud_spacing.h)
 };
 
 Status& GetStatus();

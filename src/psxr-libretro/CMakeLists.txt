@@ -11,6 +11,12 @@ add_executable(psxr_picture_3d_test picture_3d_test.cpp)
 set_target_properties(psxr_picture_3d_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME psxr_picture_3d_test COMMAND psxr_picture_3d_test)
 
+# HUD Spacing's pieces (core/psxr_hud_spacing.h).
+add_executable(psxr_hud_spacing_test hud_spacing_test.cpp)
+target_include_directories(psxr_hud_spacing_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+set_target_properties(psxr_hud_spacing_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME psxr_hud_spacing_test COMMAND psxr_hud_spacing_test)
+
 add_library(psxr-libretro SHARED
   host_backends.cpp
   libretro_core.cpp

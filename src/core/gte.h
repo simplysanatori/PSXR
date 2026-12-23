@@ -46,6 +46,15 @@ struct ImmersiveView
   // across by eye_parallax / w in VRAM NDC (the right eye to the left, the left eye to the right): what a camera
   // moved sideways by half the IPD sees, convergence at infinity. 0: both eyes see this camera's picture.
   float eye_parallax = 0.0f;
+
+  // A HUD the game draws through the GTE (Crash Bandicoot's counters): pieces facing the camera, one depth at every
+  // vertex, nearer than hud_z. They hang on the game's camera, so Camera Pullback (`back`, in trans[2] too) leaves
+  // them where they are from the head, and HUD Spacing scales them about the camera's axis. 0: none.
+  s32 hud_z = 0;                     // camera space units
+  s64 back = 0;                      // 12 fraction bits, as trans
+  s32 hud_scale[2] = {65536, 65536}; // 16 fraction bits
+  float hud_half[2] = {};            // half the game's picture, pixels: a piece from edge to edge isn't scaled
+
   u32 serial = 0; // the frontend's number for this pose (0: none), see GetShownImmersiveSerial
 };
 void SetImmersiveView(const ImmersiveView& view); // now (turning Immersive off, tests)

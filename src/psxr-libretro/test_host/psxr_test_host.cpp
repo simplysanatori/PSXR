@@ -17,6 +17,8 @@
 //   psxr_test_host [global options] --run key=value... [--run key=value...]
 //     global: --sys DIR --save DIR --validate --probe --keep-loaded --no-restore-signals
 //     run:    core=PATH game=PATH frames=N png=PATH opt=KEY=VALUE (repeatable)
+//             variant=NAME:key=value,... (repeatable; options, or yaw, pitch, ipd, x, z of the head) vframes=N: the
+//             end's state again for each, N frames on, PNG <png>-NAME.png
 //             press=FRAME:LEN:btn+btn (repeatable)  mash=FROM:TO:PERIOD:btn+btn (repeatable)
 //             vr=off|stereo|hmd  vrtest=PREFIX (pose/stereo experiment at the end, PNGs PREFIX-*.png)
 //             immtest=PREFIX (PS1 Immersive: head pose against the game's picture, PNGs PREFIX-*.png)
@@ -841,6 +843,13 @@ struct RunSpec
   {
     unsigned frame, index, hold;
   };
+  struct Variant
+  {
+    std::string name;
+    std::vector<std::pair<std::string, std::string>> set; // core options, or yaw, pitch, ipd, x, z (the head's pose)
+  };
+  std::vector<Variant> variants; // variant=NAME:key=value,key=value
+  unsigned variant_frames = 40;  // vframes=N: frames from the state to each variant's picture
   std::vector<DiscChange> discs; // disc=FRAME:INDEX[:HOLD]: the tray opens at FRAME, disc INDEX goes in, it shuts HOLD frames later
   bool disc_plain = false;       // discapi=plain: no GET_DISK_CONTROL_INTERFACE_VERSION (the plain interface)
 };
@@ -851,6 +860,7 @@ struct Pose
   float pitch_deg = 0.0f;
   float ipd = 0.064f;
   float x_m = 0.0f; // head moved sideways (world +X, metres)
+  float z_m = 0.0f; // and back (world +Z)
 };
 
 struct Session
@@ -1622,7 +1632,7 @@ void FillFrameState(retro_vr_frame_state* fs)
     const float side = (eye == 0 ? -0.5f : 0.5f) * p.ipd;
     e.position[0] = rx * side + p.x_m;
     e.position[1] = 1.6f;
-    e.position[2] = rz * side;
+    e.position[2] = rz * side + p.z_m;
     std::memcpy(e.orientation, q, sizeof(q));
     for (float& t : e.fov_tan)
       t = 1.0f;
@@ -2748,6 +2758,59 @@ bool ComboTest(const std::string& prefix)
   return ok;
 }
 
+// variant=NAME:key=value,...: the state after the run's frames, loaded again for each variant and run on vframes=
+// frames with its options and head pose; the picture goes to <png>-NAME.png. The same game frame every time, so two
+// variants differ only by what was set. A variant's options hold for it alone. The head is at the origin when the state
+// loads (the core takes its origin then) and at the variant's pose from the second frame on.
+bool VariantRuns()
+{
+  Session& s = *s_session;
+  std::vector<uint8_t> state(s.core.retro_serialize_size());
+  if (state.empty() || !s.core.retro_serialize(state.data(), state.size()))
+  {
+    Log("variants: serialize failed");
+    return false;
+  }
+  const std::map<std::string, std::string> options = s.options;
+  const std::string base = s.spec->png.substr(0, s.spec->png.size() - 4);
+  for (const RunSpec::Variant& v : s.spec->variants)
+  {
+    s.options = options;
+    Pose pose;
+    for (const auto& [k, value] : v.set)
+    {
+      const float f = static_cast<float>(std::atof(value.c_str()));
+      if (k == "yaw")
+        pose.yaw_deg = f;
+      else if (k == "pitch")
+        pose.pitch_deg = f;
+      else if (k == "ipd")
+        pose.ipd = f;
+      else if (k == "x")
+        pose.x_m = f;
+      else if (k == "z")
+        pose.z_m = f;
+      else
+        s.options[k] = value;
+    }
+    s.options_changed = true;
+    s.pose = Pose{};
+    if (!s.core.retro_unserialize(state.data(), state.size()))
+      return false;
+    RunFrames(1);
+    s.pose = pose;
+    RunFrames(s.spec->variant_frames);
+    Picture pic;
+    if (!Grab(&pic, base + "-" + v.name + ".png"))
+      return false;
+    Log("variant %s: %ux%u, %zu views, flags %u", v.name.c_str(), pic.w, pic.h, s.views.size(), s.views_flags);
+  }
+  s.options = options;
+  s.options_changed = true;
+  s.pose = Pose{};
+  return true;
+}
+
 bool RunCore(const RunSpec& spec)
 {
   Session session;
@@ -2981,6 +3044,8 @@ bool RunCore(const RunSpec& spec)
     if (Grab(&pic, spec.png))
       image_ok = pic.lit_percent > 1.0;
 
+    if (!spec.variants.empty())
+      image_ok &= VariantRuns();
     if (!spec.vrtest.empty())
       image_ok &= VRTest(spec.vrtest);
     if (!spec.immtest.empty())
@@ -3214,6 +3279,25 @@ bool ParseRunArg(RunSpec& spec, const std::string& arg)
       return false;
     spec.options_at.emplace(static_cast<unsigned>(std::strtoul(value.c_str(), nullptr, 10)),
                             std::make_pair(value.substr(colon + 1, eq2 - colon - 1), value.substr(eq2 + 1)));
+  }
+  else if (key == "vframes")
+    spec.variant_frames = static_cast<unsigned>(std::strtoul(value.c_str(), nullptr, 10));
+  else if (key == "variant") // NAME:key=value,key=value
+  {
+    const size_t colon = value.find(':');
+    RunSpec::Variant v;
+    v.name = value.substr(0, colon);
+    if (colon != std::string::npos)
+    {
+      for (const std::string& pair : Split(value.substr(colon + 1), ','))
+      {
+        const size_t eq2 = pair.find('=');
+        if (eq2 == std::string::npos)
+          return false;
+        v.set.emplace_back(pair.substr(0, eq2), pair.substr(eq2 + 1));
+      }
+    }
+    spec.variants.push_back(std::move(v));
   }
   else if (key == "press") // FRAME:LEN:buttons
   {

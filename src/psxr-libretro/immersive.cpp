@@ -13,6 +13,7 @@
 
 #include "core/gpu.h"
 #include "core/gte.h"
+#include "core/psxr_hud_spacing.h"
 #include "core/psxr_stereo.h"
 #include "core/settings.h"
 
@@ -25,6 +26,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 Log_SetChannel(PSXRImmersive);
 
@@ -56,6 +58,10 @@ struct State
   float world = 100.0f;
   float world_logged = 0.0f; // the log: each 5 % of a change, and where it holds
   bool world_still = false;
+  // Camera Pullback, metres (Azahar VR's, immersive.cpp pullback_units): the option's, and where it has eased to.
+  float pullback_option = 0.0f;
+  float pullback = 0.0f;
+  float pullback_logged = 0.0f;
   retro_environment_t env = nullptr; // for the pose at the game's swap (OnGameSwap)
 
   // Origin of the head pose (captured on enable and on recentre): position and yaw.
@@ -102,6 +108,35 @@ const char* GetVariable(retro_environment_t env, const char* key)
   if (env && env(RETRO_ENVIRONMENT_GET_VARIABLE, &var))
     return var.value;
   return nullptr;
+}
+
+/// "Label; first|...": `first` (the default), then lo to hi in steps without it. retro_variable keeps the pointer.
+const char* Range(std::string* out, const char* label, int lo, int hi, int step, int first)
+{
+  *out = std::string(label) + "; " + std::to_string(first);
+  for (int v = lo; v <= hi; v += step)
+    if (v != first)
+      *out += "|" + std::to_string(v);
+  return out->c_str();
+}
+
+/// Camera Pullback eases as Azahar VR's does (frame_xr/immersive.cpp pb_tau): 0.14 s out, 0.06 s back towards 0. A
+/// frame at a time, so a paused game keeps its picture.
+void EasePullback()
+{
+  const float was = s.pullback;
+  if (std::abs(s.pullback_option - s.pullback) < 1e-3f)
+    s.pullback = s.pullback_option;
+  else
+  {
+    const float tau = std::abs(s.pullback_option) < std::abs(s.pullback) ? 0.06f : 0.14f;
+    s.pullback += (s.pullback_option - s.pullback) * (1.0f - std::exp(-(1.0f / 60.0f) / tau));
+  }
+  if (s.pullback == s.pullback_option && s.pullback != s.pullback_logged && was == s.pullback)
+  {
+    INFO_LOG("Immersive Camera Pullback {:.0f} cm", s.pullback * 100.0f);
+    s.pullback_logged = s.pullback;
+  }
 }
 
 bool Is(const char* value, const char* what)
@@ -189,6 +224,12 @@ void AppendVariables(std::vector<retro_variable>& vars)
   vars.push_back({"psxr_ps1_world_scale", "Immersive World Scale, VR menu (%); "
                                           "100|10|11|12|14|16|18|20|22|25|28|32|36|40|45|50|56|63|71|80|90|112|125|"
                                           "140|160|180|200|224|250|280|315|355|400"});
+  // Azahar VR's Camera Pullback and HUD Spacing, their ranges and steps (the frontend takes the nearest listed).
+  static std::string pullback, spacing_x, spacing_y;
+  vars.push_back({"psxr_ps1_camera_pullback", Range(&pullback, "Immersive Camera Pullback (cm)", -100, 300, 5, 0)});
+  vars.push_back({"psxr_ps1_hud_spacing_x", Range(&spacing_x, "Immersive HUD Spacing, across (%)", 0, 150, 1, 100)});
+  vars.push_back(
+    {"psxr_ps1_hud_spacing_y", Range(&spacing_y, "Immersive HUD Spacing, up and down (%)", 0, 150, 1, 100)});
   vars.push_back({"psxr_ps1_cull_fix", "Fix Broken Culling; disabled|enabled"});
   // Read back by the host (the core sets it with RETRO_ENVIRONMENT_SET_VARIABLE); not a setting.
   vars.push_back({"psxr_ps1_immersive_ok", "Immersive Available (read only); false|true"});
@@ -206,6 +247,15 @@ void ApplyOptions(retro_environment_t env)
   const char* world = GetVariable(env, "psxr_ps1_world_scale");
   const float pct = world ? static_cast<float>(std::atof(world)) : 100.0f;
   s.world_option = std::isfinite(pct) && pct > 0.0f ? std::clamp(pct, 10.0f, 400.0f) : 100.0f;
+  const char* pullback = GetVariable(env, "psxr_ps1_camera_pullback");
+  s.pullback_option = 0.01f * static_cast<float>(std::clamp(pullback ? std::atoi(pullback) : 0, -100, 300));
+  static constexpr const char* spacing_keys[2] = {"psxr_ps1_hud_spacing_x", "psxr_ps1_hud_spacing_y"};
+  for (int i = 0; i < 2; i++)
+  {
+    const char* spacing = GetVariable(env, spacing_keys[i]);
+    PSXRStereo::GetConfig().hud_spacing[i] =
+      std::clamp(spacing ? std::atoi(spacing) : 100, PSXRHudSpacing::kMinSpacing, PSXRHudSpacing::kMaxSpacing);
+  }
   if (s.enabled && !was_enabled)
     s.have_origin = false; // recentre on enable
   if (!s.enabled)
@@ -246,6 +296,7 @@ void BeforeFrame(retro_environment_t env)
     s.world_logged = s.world;
   }
   s.world_still = still;
+  EasePullback();
   ApplyPose(fs);
 }
 
@@ -300,7 +351,9 @@ static void ApplyPose(const retro_vr_frame_state& fs)
       const double rps_ji = S[j] * S[i] * rel[j][i]; // (Rps^T)[i][j]
       view.rot[i * 3 + j] = static_cast<s32>(std::lround(A[i] * rps_ji / A[j] * 65536.0));
     }
-    view.trans[i] = static_cast<s64>(std::llround(A[i] * S[i] * t[i] * units_per_metre * 4096.0));
+    // Camera Pullback: that far back along the game camera's own axis (the origin's +Z), on top of the head's move.
+    const double back = (i == 2) ? static_cast<double>(s.pullback) : 0.0;
+    view.trans[i] = static_cast<s64>(std::llround(A[i] * S[i] * (t[i] + back) * units_per_metre * 4096.0));
   }
 
   // The game's picture size in native (VRAM) pixels, the unit of the GTE's screen coordinates.
@@ -312,6 +365,22 @@ static void ApplyPose(const retro_vr_frame_state& fs)
     w = static_cast<float>(g_gpu->GetDisplayTextureViewWidth() / scale);
     hpx = static_cast<float>(g_gpu->GetDisplayTextureViewHeight() / scale);
   }
+  // A HUD drawn through the GTE stays by the head's camera and takes HUD Spacing (gte.h). Nearer than the near limit
+  // would put it is Geometry 3D's rule for such a piece (gpu_hw.cpp, flat_near), here in the game's camera space: the
+  // convergence depth is measured in the pulled back picture.
+  const PSXRStereo::Status& status = PSXRStereo::GetStatus();
+  view.back = std::llround(static_cast<double>(s.pullback) * units_per_metre * 4096.0);
+  for (int i = 0; i < 2; i++)
+    view.hud_scale[i] = static_cast<s32>(std::lround(
+      PSXRHudSpacing::ScaleForFrame(PSXRStereo::GetConfig().hud_spacing[i], status.hud_menu_weight) * 65536.0f));
+  if ((view.back != 0 || view.hud_scale[0] != 65536 || view.hud_scale[1] != 65536) && status.convergence_w > 0.0f)
+  {
+    const double conv = static_cast<double>(status.convergence_w) * 32768.0 - static_cast<double>(view.back) / 4096.0;
+    view.hud_z = static_cast<s32>(std::clamp(conv / (1.0 + PSXRStereo::kNearLimit), 0.0, 32767.0));
+    view.hud_half[0] = 0.5f * w;
+    view.hud_half[1] = 0.5f * hpx;
+  }
+
   // The field of view the picture is drawn with: the game's own (H over the picture, in the square camera space)
   // unless the headset's is used below.
   float drawn_tan[4] = {};
@@ -504,13 +573,14 @@ void Reset(retro_environment_t env)
 {
   Deactivate(env);
   const bool enabled = s.enabled, fov = s.fov_headset, cull = s.cull_fix;
-  const float scale = s.scale;
+  const float scale = s.scale, pullback = s.pullback_option;
   const u32 serial = s.serial;
   s = State{};
   s.enabled = enabled;
   s.fov_headset = fov;
   s.cull_fix = cull;
   s.scale = scale;
+  s.pullback_option = s.pullback = pullback;
   s.serial = serial; // serials stay unique: a picture of an old view is never mistaken for a new one
   GTE::TakeRTPSCount();
 }

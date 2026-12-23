@@ -55,6 +55,19 @@ static void (*s_immersive_swap_hook)() = nullptr;
 static PSXR::FrameLatch s_immersive_latch;
 static u32 s_rtps_count = 0;
 
+// A HUD drawn through the GTE (ImmersiveView::hud_z): the vertices being projected now, and the last piece's depth and
+// place, for a quad's fourth vertex.
+enum class HudVertex : u8
+{
+  None,
+  Stays, // from edge to edge: a fade, not scaled
+  Moves,
+};
+static HudVertex s_hud_vertex = HudVertex::None;
+static HudVertex s_hud_last = HudVertex::None;
+static s32 s_hud_last_z = 0;
+static s32 s_hud_last_tr[3] = {};
+
 // Camera shape: the game's RT row lengths, x and y over z, summed over every vertex RTPS projected (so what fills
 // the picture counts most). The ratios are worked out once per new RT.
 static s16 s_shape_rt[3][3] = {};
@@ -226,6 +239,8 @@ static void DPCS(const u8 color[3], u8 shift, bool lm);
 static void Execute_MVMVA(Instruction inst);
 static void Execute_SQR(Instruction inst);
 static void Execute_OP(Instruction inst);
+static s64 CameraSpace(int row, const s16 V[3]);
+static HudVertex FindHud(const s16* const* V, u32 count);
 static void Execute_RTPS(Instruction inst);
 static void Execute_RTPT(Instruction inst);
 static void Execute_NCLIP(Instruction inst);
@@ -784,6 +799,51 @@ void GTE::Execute_OP(Instruction inst)
   REGS.FLAG.UpdateError();
 }
 
+/// The vertex in the game's camera space, no flags touched.
+ALWAYS_INLINE s64 GTE::CameraSpace(int row, const s16 V[3])
+{
+  return (static_cast<s64>(REGS.TR[row]) << 12) + static_cast<s64>(REGS.RT[row][0]) * V[0] +
+         static_cast<s64>(REGS.RT[row][1]) * V[1] + static_cast<s64>(REGS.RT[row][2]) * V[2];
+}
+
+/// What the `count` vertices of one command are (RTPT's three are a triangle, or three of a quad).
+GTE::HudVertex GTE::FindHud(const s16* const* V, u32 count)
+{
+  const s32 z = static_cast<s32>(CameraSpace(2, V[0]) >> 12);
+  if (z <= 0 || z >= s_immersive.hud_z)
+    return HudVertex::None;
+  if (count == 1)
+  {
+    // The rest of the last piece. One on its own could be anything.
+    const bool same = z == s_hud_last_z && std::memcmp(s_hud_last_tr, REGS.TR, sizeof(s_hud_last_tr)) == 0;
+    return same ? s_hud_last : HudVertex::None;
+  }
+  float low[2] = {1e9f, 1e9f}, high[2] = {-1e9f, -1e9f};
+  for (u32 i = 0; i < count; i++)
+  {
+    if (static_cast<s32>(CameraSpace(2, V[i]) >> 12) != z)
+      return HudVertex::None;
+    for (int k = 0; k < 2; k++)
+    {
+      const float at =
+        static_cast<float>(CameraSpace(k, V[i]) >> 12) * static_cast<float>(REGS.H) / static_cast<float>(z);
+      low[k] = std::min(low[k], at);
+      high[k] = std::max(high[k], at);
+    }
+  }
+  HudVertex what = HudVertex::Moves;
+  for (int k = 0; k < 2; k++)
+  {
+    const float edge = s_immersive.hud_half[k] - 1.5f;
+    if (low[k] <= -edge && high[k] >= edge)
+      what = HudVertex::Stays;
+  }
+  s_hud_last = what;
+  s_hud_last_z = z;
+  std::memcpy(s_hud_last_tr, REGS.TR, sizeof(s_hud_last_tr));
+  return what;
+}
+
 void GTE::RTPS(const s16 V[3], u8 shift, bool lm, bool last)
 {
 #define dot3(i)                                                                                                        \
@@ -811,7 +871,18 @@ void GTE::RTPS(const s16 V[3], u8 shift, bool lm, bool last)
   }
   if (s_immersive.camera)
   {
-    const s64 dx = x - s_immersive.trans[0], dy = y - s_immersive.trans[1], dz = z - s_immersive.trans[2];
+    s64 dx = x, dy = y, dz = z - s_immersive.trans[2];
+    if (s_hud_vertex != HudVertex::None) [[unlikely]]
+    {
+      dz -= s_immersive.back;
+      if (s_hud_vertex == HudVertex::Moves)
+      {
+        dx = (dx * s_immersive.hud_scale[0]) >> 16;
+        dy = (dy * s_immersive.hud_scale[1]) >> 16;
+      }
+    }
+    dx -= s_immersive.trans[0];
+    dy -= s_immersive.trans[1];
     const s32* m = s_immersive.rot;
     x = (s64(m[0]) * dx + s64(m[1]) * dy + s64(m[2]) * dz) >> 16;
     y = (s64(m[3]) * dx + s64(m[4]) * dy + s64(m[5]) * dz) >> 16;
@@ -975,7 +1046,13 @@ void GTE::RTPS(const s16 V[3], u8 shift, bool lm, bool last)
 void GTE::Execute_RTPS(Instruction inst)
 {
   REGS.FLAG.Clear();
+  if (s_immersive.hud_z > 0) [[unlikely]] // PSXR Immersive
+  {
+    const s16* const v = REGS.V0;
+    s_hud_vertex = FindHud(&v, 1);
+  }
   RTPS(REGS.V0, inst.GetShift(), inst.lm, true);
+  s_hud_vertex = HudVertex::None;
   REGS.FLAG.UpdateError();
 }
 
@@ -986,9 +1063,17 @@ void GTE::Execute_RTPT(Instruction inst)
   const u8 shift = inst.GetShift();
   const bool lm = inst.lm;
 
+  if (s_immersive.hud_z > 0) [[unlikely]] // PSXR Immersive
+  {
+    const s16* const v[3] = {REGS.V0, REGS.V1, REGS.V2};
+    s_hud_vertex = FindHud(v, 3);
+    if (s_hud_vertex == HudVertex::None)
+      s_hud_last = HudVertex::None;
+  }
   RTPS(REGS.V0, shift, lm, false);
   RTPS(REGS.V1, shift, lm, false);
   RTPS(REGS.V2, shift, lm, true);
+  s_hud_vertex = HudVertex::None;
 
   REGS.FLAG.UpdateError();
 }
