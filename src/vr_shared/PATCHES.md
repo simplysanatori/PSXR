@@ -162,21 +162,6 @@ Aspect Ratio's choices are the 3DS's shape and the ones its games' mods use. `Ho
 gives a host's own; PSXR's are Automatic, Standard (4:3) and Widescreen (16:9). Without it nothing
 changes for Azahar VR.
 
-## 0160-fast-steps-at-run-time.patch (frame_xr/dynamic_resolution.h/.cpp)
-
-FastRules (the steps for standalone headsets) were on by the build alone (`AZAHARVR_QUEST`). PSXR's
-one Linux build runs on the Steam Frame and on PCs, and the Frame needs them: a picture there took
-four times its time for 14 seconds. `SetFastSteps` lets the host say it (src/vr/dynamic_res.cpp).
-Without the call `kFastSteps` decides as before, so nothing changes for Azahar VR.
-
-## 0170-3d-depth-under-3d-conversion.patch (menu/tab_menu.cpp)
-
-3D Depth leaves the top of Graphics for the 3D block, right under 3D Conversion (the owner,
-2026-12-22). Azahar VR has the same change on its `lane/next`, hunk for hunk; this patch goes when
-the copy is taken from a commit that has it. What PSXR adds is in its own code: 3D Depth above 0
-turns 3D Conversion on again (src/vr/menu/menu_settings_3d.cpp `AfterThreeDWrite`), and a game shows
-its layers' rows or its 3D rows, whichever it has (`ThreeDShown`, `DioramaShown`).
-
 ## 0110-host-page.patch (menu/tab_menu.h/.cpp, menu/swkbd_model.h/.cpp, menu/swkbd_view.cpp)
 
 A tab of the host's own: `Tab::Host`, on the rail between Homebrew and Stats while
@@ -193,3 +178,30 @@ Azahar's Enabled Textures keeps a game's list under `texture-packs/<TITLEID>` an
 files in its folder. `SetHostPacks` gives a host's own: where the list is saved, and how a pack is read.
 PSXR's (src/vr/mods/pack_layers.cpp) save it in `.psxr-packs/<GAME>`, and read `replacements/` or the
 files `textures.ini` names. Without it nothing changes for Azahar VR.
+
+## 0130-host-edge-fills.patch (menu/core_rows.h/.cpp, menu/tab_menu.cpp)
+
+`HostRules::edge_fills`: Edge Fill's choices for the host, the row's index their order. Azahar's
+Overscan shows what its cores have past the screen's edge; PSXR's cores hand over the shown picture
+and nothing past it, so PSXR has Stretch, Crop and Black. Without it nothing changes for Azahar VR.
+
+## 0131-host-custom-shader-in-layers.patch (menu/core_rows.h/.cpp, menu/tab_menu.cpp)
+
+Azahar leaves a Custom shader out of the Diorama's layers, and Shader in Diorama off the menu under
+it. PSXR draws it there; with `HostRules::custom_shader_in_layers` the row shows under Custom too.
+Without it nothing changes for Azahar VR.
+
+## 0160-fast-steps-at-run-time.patch (frame_xr/dynamic_resolution.h/.cpp)
+
+FastRules (the steps for standalone headsets) were on by the build alone (`AZAHARVR_QUEST`). PSXR's
+one Linux build runs on the Steam Frame and on PCs, and the Frame needs them: a picture there took
+four times its time for 14 seconds. `SetFastSteps` lets the host say it (src/vr/dynamic_res.cpp).
+Without the call `kFastSteps` decides as before, so nothing changes for Azahar VR.
+
+## 0170-3d-depth-under-3d-conversion.patch (menu/tab_menu.cpp)
+
+3D Depth leaves the top of Graphics for the 3D block, right under 3D Conversion (the owner,
+2026-12-22). Azahar VR has the same change on its `lane/next`, hunk for hunk; this patch goes when
+the copy is taken from a commit that has it. What PSXR adds is in its own code: 3D Depth above 0
+turns 3D Conversion on again (src/vr/menu/menu_settings_3d.cpp `AfterThreeDWrite`), and a game shows
+its layers' rows or its 3D rows, whichever it has (`ThreeDShown`, `DioramaShown`).

@@ -327,6 +327,14 @@ std::vector<std::string> HostScreenShapes(const CoreCaps& core) {
                                       : std::vector<std::string>{};
 }
 
+std::vector<std::string> HostEdgeFills(const CoreCaps& core) {
+    return g_host_rules.edge_fills ? g_host_rules.edge_fills(core) : std::vector<std::string>{};
+}
+
+bool HostDrawsCustomInLayers() {
+    return g_host_rules.custom_shader_in_layers;
+}
+
 bool RowApplies(Id id, const CoreCaps& core) {
     if (g_host_rules.row) {
         return g_host_rules.row(id, core);

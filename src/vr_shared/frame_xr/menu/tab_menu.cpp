@@ -799,6 +799,9 @@ std::vector<Row> AllRowsFor(Tab tab, const MenuModel& m, SettingsSection section
                     Row browse = row(Id::BrowseShader, RowKind::Link);
                     browse.value = m.custom_shader.empty() ? "Browse..." : m.custom_shader;
                     rows.push_back(browse);
+                    if (HostDrawsCustomInLayers() && !Is3ds(m.core)) {
+                        rows.push_back(row(Id::DioramaShader, RowKind::Switch, 0, m.diorama_shader));
+                    }
                 } else if (m.shader > 0) {
                     Row strength = row(Id::ShaderStrength, RowKind::Slider);
                     const SliderRange sr = SliderFor(Id::ShaderStrength);
@@ -5444,8 +5447,10 @@ float TabMenu::DrawRowItems(Kit& kit, const MenuModel& model, const MenuView& vi
                 : r.id == Id::ColorCorrection ? ColorCorrectionOptions(model.core)
                 : r.id == Id::Background // AzaharVR passthrough
                     ? BackgroundOptions(model.passthrough_ok)
+                : r.id == Id::DepthEdges ? HostEdgeFills(model.core)
                     : std::vector<std::string>();
             const auto& opts = r.id == Id::SecondScreen || r.id == Id::Background ||
+                                       (r.id == Id::DepthEdges && !own_opts.empty()) ||
                                        r.id == Id::RefreshRate ||
                                        r.id == Id::BottomScreenReticle ||
                                        r.id == Id::TextureFilter ||

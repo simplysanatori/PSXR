@@ -70,6 +70,12 @@ struct HostRules {
     /// Aspect Ratio's choices (Id::ScreenShape), the row's index their order (empty or null:
     /// Azahar's, the 3DS's shape first).
     std::vector<std::string> (*screen_shapes)(const CoreCaps& core) = nullptr;
+    /// Edge Fill's choices (Id::DepthEdges), the row's index their order (empty or null: Azahar's,
+    /// as depth_edges).
+    std::vector<std::string> (*edge_fills)(const CoreCaps& core) = nullptr;
+    /// The host draws Shader Custom inside the Diorama's layers too: Shader in Diorama shows
+    /// under it.
+    bool custom_shader_in_layers = false;
 };
 void SetHostRules(const HostRules& rules);
 /// The host's rules leave out an item drawn for every console (a Main tab tile, the Controls
@@ -91,5 +97,7 @@ std::string HostConsoleButton();
 int HostFullModeFrom();
 std::vector<std::string> HostTextureFilters(const CoreCaps& core);
 std::vector<std::string> HostScreenShapes(const CoreCaps& core);
+std::vector<std::string> HostEdgeFills(const CoreCaps& core);
+bool HostDrawsCustomInLayers();
 
 } // namespace FrameXr::Menu

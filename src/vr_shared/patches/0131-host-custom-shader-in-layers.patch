@@ -1,0 +1,44 @@
+--- a/frame_xr/menu/core_rows.cpp
++++ b/frame_xr/menu/core_rows.cpp
+@@ -331,6 +331,10 @@
+     return g_host_rules.edge_fills ? g_host_rules.edge_fills(core) : std::vector<std::string>{};
+ }
+ 
++bool HostDrawsCustomInLayers() {
++    return g_host_rules.custom_shader_in_layers;
++}
++
+ bool RowApplies(Id id, const CoreCaps& core) {
+     if (g_host_rules.row) {
+         return g_host_rules.row(id, core);
+--- a/frame_xr/menu/core_rows.h
++++ b/frame_xr/menu/core_rows.h
+@@ -73,6 +73,9 @@
+     /// Edge Fill's choices (Id::DepthEdges), the row's index their order (empty or null: Azahar's,
+     /// as depth_edges).
+     std::vector<std::string> (*edge_fills)(const CoreCaps& core) = nullptr;
++    /// The host draws Shader Custom inside the Diorama's layers too: Shader in Diorama shows
++    /// under it.
++    bool custom_shader_in_layers = false;
+ };
+ void SetHostRules(const HostRules& rules);
+ /// The host's rules leave out an item drawn for every console (a Main tab tile, the Controls
+@@ -95,5 +98,6 @@
+ std::vector<std::string> HostTextureFilters(const CoreCaps& core);
+ std::vector<std::string> HostScreenShapes(const CoreCaps& core);
+ std::vector<std::string> HostEdgeFills(const CoreCaps& core);
++bool HostDrawsCustomInLayers();
+ 
+ } // namespace FrameXr::Menu
+--- a/frame_xr/menu/tab_menu.cpp
++++ b/frame_xr/menu/tab_menu.cpp
+@@ -804,6 +804,9 @@
+                     Row browse = row(Id::BrowseShader, RowKind::Link);
+                     browse.value = m.custom_shader.empty() ? "Browse..." : m.custom_shader;
+                     rows.push_back(browse);
++                    if (HostDrawsCustomInLayers() && !Is3ds(m.core)) {
++                        rows.push_back(row(Id::DioramaShader, RowKind::Switch, 0, m.diorama_shader));
++                    }
+                 } else if (m.shader > 0) {
+                     Row strength = row(Id::ShaderStrength, RowKind::Slider);
+                     const SliderRange sr = SliderFor(Id::ShaderStrength);

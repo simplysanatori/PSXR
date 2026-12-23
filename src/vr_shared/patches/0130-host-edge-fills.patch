@@ -1,0 +1,45 @@
+--- a/frame_xr/menu/core_rows.cpp
++++ b/frame_xr/menu/core_rows.cpp
+@@ -327,6 +327,10 @@
+                                       : std::vector<std::string>{};
+ }
+ 
++std::vector<std::string> HostEdgeFills(const CoreCaps& core) {
++    return g_host_rules.edge_fills ? g_host_rules.edge_fills(core) : std::vector<std::string>{};
++}
++
+ bool RowApplies(Id id, const CoreCaps& core) {
+     if (g_host_rules.row) {
+         return g_host_rules.row(id, core);
+--- a/frame_xr/menu/core_rows.h
++++ b/frame_xr/menu/core_rows.h
+@@ -70,6 +70,9 @@
+     /// Aspect Ratio's choices (Id::ScreenShape), the row's index their order (empty or null:
+     /// Azahar's, the 3DS's shape first).
+     std::vector<std::string> (*screen_shapes)(const CoreCaps& core) = nullptr;
++    /// Edge Fill's choices (Id::DepthEdges), the row's index their order (empty or null: Azahar's,
++    /// as depth_edges).
++    std::vector<std::string> (*edge_fills)(const CoreCaps& core) = nullptr;
+ };
+ void SetHostRules(const HostRules& rules);
+ /// The host's rules leave out an item drawn for every console (a Main tab tile, the Controls
+@@ -91,5 +94,6 @@
+ int HostFullModeFrom();
+ std::vector<std::string> HostTextureFilters(const CoreCaps& core);
+ std::vector<std::string> HostScreenShapes(const CoreCaps& core);
++std::vector<std::string> HostEdgeFills(const CoreCaps& core);
+ 
+ } // namespace FrameXr::Menu
+--- a/frame_xr/menu/tab_menu.cpp
++++ b/frame_xr/menu/tab_menu.cpp
+@@ -5427,8 +5427,10 @@
+                 : r.id == Id::ColorCorrection ? ColorCorrectionOptions(model.core)
+                 : r.id == Id::Background // AzaharVR passthrough
+                     ? BackgroundOptions(model.passthrough_ok)
++                : r.id == Id::DepthEdges ? HostEdgeFills(model.core)
+                     : std::vector<std::string>();
+             const auto& opts = r.id == Id::SecondScreen || r.id == Id::Background ||
++                                       (r.id == Id::DepthEdges && !own_opts.empty()) ||
+                                        r.id == Id::RefreshRate ||
+                                        r.id == Id::BottomScreenReticle ||
+                                        r.id == Id::TextureFilter ||
