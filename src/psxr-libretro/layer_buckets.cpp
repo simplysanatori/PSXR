@@ -45,7 +45,7 @@ constexpr int32_t kFrameSlack = 10;
 constexpr int64_t kPictureCover = 40;     // tiles of one picture adding up to this much: a sprite in pieces       // a box's frame may stick out this far around it           // pixels a still piece may wobble
 constexpr uint8_t kMaxRunOrdinal = 3;
 constexpr uint8_t kMaxBoxOrdinal = 15;    // untextured ones are often boxes: one group each
-constexpr int64_t kScattered = 120;       // small pieces spread over the screen that fill less than this: no plane
+constexpr int64_t kScattered = 120;       // small pieces spread over the screen that fill less than this (or half of it): no plane
 constexpr int64_t kScenePiece = 60;       // a piece of the scene drawn after a HUD piece fills at least this much
 constexpr int64_t kLoneHudPiece = 60;     // a lone piece of the HUD is at most this big
 constexpr int64_t kBig3D = 250;           // 3D pieces spreading over this much are a plane, else they stand on one
@@ -987,11 +987,18 @@ void Buckets::EndFrame(const Rect* buffer)
     // piece after piece. Two planes in tiles one after the other don't interleave.
     const auto big = [&](size_t k) { return s.frame[order[k]].max_draw_area * 1000 >= kBigTile * A; };
     // Big pieces of one picture are side by side: one on top of the others is something in front of it (a person).
+    // Pieces of one row or column may overlap (a picture cut in 256 pixel pages, Suikoden II's map).
     const auto beside = [&](size_t k) {
       const Rect& r = s.frame[order[k]].rect;
       for (size_t n = i; n < k; n++)
-        if (Area(Intersect(r, s.frame[order[n]].rect)) * 50 > Area(r))
+      {
+        const Rect& o = s.frame[order[n]].rect;
+        const bool row = r.y0 == o.y0 && r.y1 == o.y1 && (r.x0 < o.x0) == (r.x1 < o.x1) && r.x0 != o.x0 && r.x1 != o.x1;
+        const bool column =
+          r.x0 == o.x0 && r.x1 == o.x1 && (r.y0 < o.y0) == (r.y1 < o.y1) && r.y0 != o.y0 && r.y1 != o.y1;
+        if (!row && !column && Area(Intersect(r, o)) * 50 > Area(r))
           return false;
+      }
       return true;
     };
     // Tile sets drawn straight one after another are one plane too, as long as they fit side by side. Two whole
@@ -1051,7 +1058,8 @@ void Buckets::EndFrame(const Rect* buffer)
     const int64_t union_area = std::max<int64_t>(own, 1);
     const bool tiled = (f.draws >= static_cast<uint32_t>(kTiledDraws) && f.area_sum * 1000 >= kTiledDensity * union_area &&
                         int64_t{f.rect.x1 - f.rect.x0} * 1000 >= kTiledWidth * W) ||
-                       (cover[i] > kPlaneCover && (covered[i] > kScattered || f.tile_draws == f.draws));
+                       (cover[i] > kPlaneCover &&
+                        ((covered[i] > kScattered && covered[i] * 2 > cover[i]) || f.tile_draws == f.draws));
     const bool sprite = (f.textured || f.uploads == f.draws) && f.perspective == 0 &&
                         f.fills_uploads == f.uploads && !tiled && f.max_draw_area * 1000 <= kSpriteMaxDraw * A;
     fallback[i] = sprite ? kRoleSprite : kRolePlane;

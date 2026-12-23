@@ -875,6 +875,57 @@ void TestBoxAfterHud()
   }
 }
 
+// A picture cut in pages that overlap (Suikoden II's map): one plane.
+void TestOverlappingPages()
+{
+  std::printf("picture in overlapping pages\n");
+  Buckets b;
+  for (int t = 0; t < 120; t++)
+  {
+    Frame f;
+    f.Add(Kind::Fill, 0, {0, 0, W, H});
+    const size_t map = f.draws.size();
+    f.Add(Kind::Polygon, kHills + 1, {192, 128, W, H});
+    f.Add(Kind::Polygon, kHills + 2, {128, 128, 256, H});
+    f.Add(Kind::Polygon, kHills + 3, {0, 128, 128, H});
+    f.Add(Kind::Polygon, kHills + 4, {256, 0, W, 128});
+    f.Add(Kind::Polygon, kHills + 5, {128, 0, 256, 128});
+    f.Add(Kind::Polygon, kHills + 6, {0, 0, 128, 128});
+    const std::vector<uint8_t> g = f.RunInto(b, 0, 0);
+    if (t < 60)
+      continue;
+    for (size_t i = 1; i < 6; i++)
+      CHECK_EQ(b.GroupLayer(g[map + i]), b.GroupLayer(g[map]));
+  }
+}
+
+// Lines of text over the whole screen, two groups of them: in one layer, however many lines there are.
+void TestScrollingText()
+{
+  std::printf("text scrolling over a picture\n");
+  Buckets b;
+  for (int t = 0; t < 600; t++)
+  {
+    Frame f;
+    f.Add(Kind::Fill, 0, {0, 0, W, H});
+    f.Add(Kind::Polygon, kSky, {0, 40, 160, 200});
+    f.Add(Kind::Polygon, kSky + 1, {160, 40, W, 200});
+    const size_t text = f.draws.size();
+    for (int side = 0; side < 2; side++)
+      for (int line = 0; line < 12; line++)
+      {
+        const int y = H + line * 36 - t / 2;
+        if (y > -16 && y < H)
+          f.Add(Kind::Sprite, kFont + side, {side ? 160 : 10, y, side ? 310 : 160, y + 16}, true);
+      }
+    const std::vector<uint8_t> g = f.RunInto(b, 0, 0);
+    if (t < 60)
+      continue;
+    for (size_t i = text + 1; i < g.size(); i++)
+      CHECK_EQ(b.GroupLayer(g[i]), b.GroupLayer(g[text]));
+  }
+}
+
 void TestDeterministic()
 {
   std::printf("same input, same table\n");
@@ -921,6 +972,8 @@ int main()
   TestPaletteCycle();
   TestPersonOverScene();
   TestBoxAfterHud();
+  TestOverlappingPages();
+  TestScrollingText();
   TestDeterministic();
   std::printf("%d checks, %d failed\n", s_checks, s_failures);
   return s_failures == 0 ? 0 : 1;
