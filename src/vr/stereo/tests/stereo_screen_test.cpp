@@ -502,6 +502,48 @@ void Separation() {
 
 } // namespace
 
+// Immersive is off in a new data folder on every console, and stays off whatever else is set: each
+// row's every value, for all games and for this one (a preset, Optimize and a profile write rows).
+void ImmersiveStaysOff() {
+    g_name = "Immersive stays off";
+    for (const auto& [game, console] : {std::pair<std::string, std::string>{kCrash, "PS1"},
+                                        {kDq8, "PS2"}, {"NPUH10125", "PSP"}}) {
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        StereoScreen s(store, game, console);
+        FakeCore core = console == "PS1" ? FakeCore::Ps1() : console == "PSP" ? FakeCore::Psp() : FakeCore::Ps2Depth();
+        for (const char* key : {"psxr_ps1_immersive_ok", "psxr_psp_immersive_ok", "armsx2_immersive_ok"}) {
+            core.read_back[key] = "true"; // the core has it
+        }
+        s.Attach(core.Access());
+        s.Poll();
+        CHECK(!ImmersiveModeOn(store, game));
+        int written = 0;
+        for (const UI::SettingRow& row : UI::GetSettingRows()) {
+            if (row.id == UI::SettingId::ImmersiveMode) {
+                continue;
+            }
+            for (const double value : {0.0, 1.0, 2.0, 3.0, 50.0, 100.0}) {
+                UI::WriteSetting(store, row.id, value, UI::Scope::Global, game);
+                UI::WriteSetting(store, row.id, value, UI::Scope::PerGame, game);
+                s.Poll();
+                written++;
+                if (ImmersiveModeOn(store, game)) {
+                    std::printf("%s: row %s turned Immersive on\n", console.c_str(), row.key.c_str());
+                    CHECK(false);
+                    return;
+                }
+            }
+        }
+        CHECK(written > 100);
+        store.Set(Keys::kImmersiveMode, true); // a value for every game (an older build's)
+        CHECK(!ImmersiveModeOn(store, game));
+        StereoScreen again(store, game, console);
+        CHECK(!ImmersiveModeOn(store, game));
+        s.Attach(StereoScreen::CoreAccess{});
+    }
+}
+
 // PSXR picture: Internal Resolution per console, two steps more in Immersive (Azahar VR's
 // AdjustResolution: capped at 8x, never under the setting; none on Android), back when it stops,
 // Dynamic Resolution's drop never under the setting.
@@ -782,6 +824,7 @@ int main() {
     ZBufferSink();
     Separation();
     InternalResolution();
+    ImmersiveStaysOff();
     WorldScaleRow();
     TextureFilter();
     BlackFrameInsertionLock();
