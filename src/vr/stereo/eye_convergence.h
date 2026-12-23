@@ -28,8 +28,10 @@ namespace PSXR::VR::EyeConvergence {
 
 /// Eye Convergence Speed's range and default (vr_eye_convergence_speed).
 inline constexpr int kMinSpeed = 5, kMaxSpeed = 100, kDefaultSpeed = 25;
-/// The probe's half size round the gaze, a share of the picture (Azahar's 30 % box).
-inline constexpr float kProbeHalf = 0.15f;
+/// The probe's half size round the gaze, a share of the picture. Azahar's is 0.15 (a 30 % box): what
+/// is looked at then shares it with what is behind it and stops short of the screen (a face a
+/// tenth of the picture wide in Final Fantasy III kept all of its 0.4 % between the eyes).
+inline constexpr float kProbeHalf = 0.06f;
 /// The gaze gone for this long is lost; a blink is shorter and changes nothing.
 inline constexpr float kLostSeconds = 0.3f;
 /// Probes in a row with nothing to converge on (sky, one flat colour) before it lets go (Azahar's).
