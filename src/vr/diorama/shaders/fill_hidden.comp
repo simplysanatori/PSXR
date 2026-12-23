@@ -9,6 +9,12 @@
 // so are sprite layers (Azahar's rule), except where no layer behind has a colour either. Opaque is
 // alpha >= 0x80, as Azahar's.
 //
+// The picture's Internal Resolution `factor` can be more than the array's (pass_scale.h): a pixel of
+// the array is then the middle of a block of the picture's. The search goes by the console's pixels
+// (`step` of the array's), so its cost doesn't grow with the resolution. And the blocks of the
+// console's pixels that are more than one colour are counted in the last word of `mask`: the host
+// goes to a larger array while there are any.
+//
 // Also writes each layer's alpha, one byte per pixel at every `step`th pixel and row, into `mask`
 // (zeroed before): the small CPU copy the By Role router and Extruded's walls read.
 //
@@ -28,6 +34,7 @@ layout(push_constant) uniform PC {
     vec4 depth[2];   // each layer's depth_norm, Azahar's way (0 at the screen, 1 farthest)
     uvec4 info;      // x: count, y: layers to fill (bits 0-7), of them sprites (8-15), z: bit 0 encode, bit 1 fill on, w: reach
     uvec4 mask_info; // x: mask width, y: mask height, z: step, w: words per mask layer
+    uvec4 scale;     // x: picture pixels per array pixel, y: array pixels per block, z: the count's word, w: unused
 } pc;
 
 float DepthOf(uint i) {
@@ -45,17 +52,27 @@ vec3 ToSrgb(vec3 c) {
     return mix(hi, lo, lessThanEqual(c, vec3(0.0031308)));
 }
 
+// The picture's pixel for one of the array's.
+ivec2 At(ivec2 p) {
+    return p * int(pc.scale.x) + int(pc.scale.x) / 2;
+}
+
+vec4 Src(ivec2 p, int layer) {
+    return texelFetch(src, ivec3(At(p), layer), 0);
+}
+
 // The layer's nearest opaque pixel on the row, itself first, at most `reach` away; the left one on a tie.
 bool Nearest(ivec2 p, int layer, int width, out vec4 c) {
-    for (int d = 0; d <= int(pc.info.w); d++) {
+    int by = max(int(pc.mask_info.z), 1);
+    for (int d = 0; d <= int(pc.info.w); d += by) {
         if (p.x - d >= 0) {
-            c = texelFetch(src, ivec3(p.x - d, p.y, layer), 0);
+            c = Src(ivec2(p.x - d, p.y), layer);
             if (Opaque(c)) {
                 return true;
             }
         }
         if (p.x + d < width) {
-            c = texelFetch(src, ivec3(p.x + d, p.y, layer), 0);
+            c = Src(ivec2(p.x + d, p.y), layer);
             if (Opaque(c)) {
                 return true;
             }
@@ -64,19 +81,37 @@ bool Nearest(ivec2 p, int layer, int width, out vec4 c) {
     return false;
 }
 
+bool Differ(vec4 a, vec4 b) {
+    // An empty pixel's colour doesn't matter.
+    return any(greaterThan(abs(vec4(a.rgb * a.a - b.rgb * b.a, a.a - b.a)), vec4(2.5 / 255.0)));
+}
+
 void main() {
-    const ivec3 size = textureSize(src, 0);
+    const ivec2 size = textureSize(src, 0).xy / int(pc.scale.x);
     const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     const uint i = gl_GlobalInvocationID.z;
     if (p.x >= size.x || p.y >= size.y || i >= pc.info.x) {
         return;
     }
-    vec4 c = texelFetch(src, ivec3(p, int(i)), 0);
+    vec4 c = Src(p, int(i));
+    const int cell = int(pc.scale.y); // array pixels a block
+    const int block = cell * int(pc.scale.x); // the picture's
+    if (block > 1 && p.x % cell == 0 && p.y % cell == 0) {
+        const ivec2 o = p * int(pc.scale.x);
+        const ivec2 e = min(o + block - 1, textureSize(src, 0).xy - 1);
+        const vec4 first = texelFetch(src, ivec3(o, int(i)), 0);
+        if (Differ(first, texelFetch(src, ivec3(e.x, o.y, int(i)), 0)) ||
+            Differ(first, texelFetch(src, ivec3(o.x, e.y, int(i)), 0)) ||
+            Differ(first, texelFetch(src, ivec3(e, int(i)), 0)) ||
+            Differ(first, texelFetch(src, ivec3(o + block / 2, int(i)), 0))) {
+            atomicAdd(mask.words[pc.scale.z], 1u);
+        }
+    }
     const bool fill = (pc.info.z & 2u) != 0u && (pc.info.y & (1u << i)) != 0u;
     if (fill && uint(c.a * 255.0 + 0.5) == 0u) {
         bool covered = false; // by a nearer layer
         for (uint j = 0u; j < pc.info.x && !covered; j++) {
-            covered = j != i && DepthOf(j) < DepthOf(i) && Opaque(texelFetch(src, ivec3(p, int(j)), 0));
+            covered = j != i && DepthOf(j) < DepthOf(i) && Opaque(Src(p, int(j)));
         }
         // A sprite layer only where every layer behind it stays empty: the scenery a PS1 game draws in
         // sprites, not a character's outline drawn twice.

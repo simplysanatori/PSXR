@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "common/diorama_layers.h"
+#include "vr/stereo/immersive_resolution.h"
 #include "vr/diorama/layer_intake.h"
 
 namespace {
@@ -261,7 +262,7 @@ std::size_t FillSprites(const Stack& st, Common::Diorama::OwnedStack& cpu) {
 }
 
 bool Compare(const Device& d, Diorama::LayerIntake& intake, const Stack& st, uint64_t serial,
-             VkImage src, VkImageView /*unused*/) {
+             VkImage src, uint32_t factor) {
     // The CPU reference: Azahar's FillHidden on the same pixels (its depth: 0 at the screen).
     Common::Diorama::OwnedStack cpu{};
     cpu.width = st.w;
@@ -280,8 +281,8 @@ bool Compare(const Device& d, Diorama::LayerIntake& intake, const Stack& st, uin
     in.image = src;
     in.format = VK_FORMAT_R8G8B8A8_SRGB;
     in.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    in.width = st.w;
-    in.height = st.h;
+    in.width = st.w * factor; // drawn at an Internal Resolution of `factor`
+    in.height = st.h * factor;
     in.count = st.count;
     for (uint32_t i = 0; i < st.count; i++) {
         in.layers[i].id = i;
@@ -303,6 +304,9 @@ bool Compare(const Device& d, Diorama::LayerIntake& intake, const Stack& st, uin
         CHECK(!intake.Acquire(&v));
     }
     intake.CoreStopped(); // waits for the pass (and lets go of the core's view)
+    const Diorama::LayerIntake::Stats stats = intake.TakeStats();
+    CHECK(stats.width == st.w && stats.height == st.h); // the array is the art's size
+    CHECK(stats.factor == factor && stats.scale == 1);
     const VkImage out = intake.NewestImage();
     CHECK(out != VK_NULL_HANDLE);
     const VkDeviceSize plane = VkDeviceSize{st.w} * st.h * 4;
@@ -336,8 +340,9 @@ bool Compare(const Device& d, Diorama::LayerIntake& intake, const Stack& st, uin
             filled += st.layers[i][p] >> 24 == 0 && (c >> 24) != 0;
         }
     }
-    std::printf("%ux%u, %u layers: %zu pixels filled by FillHidden, %zu differ\n", st.w, st.h,
-                st.count, filled, diffs);
+    std::printf("%ux%u drawn at %ux, %u layers: %zu pixels filled by FillHidden, %zu differ; the "
+                "pass took %.3f ms\n",
+                st.w, st.h, factor, st.count, filled, diffs, stats.gpu_avg_ms);
     CHECK(diffs == 0);
     CHECK(filled > 0);
     CHECK(sprite_filled > 0);
@@ -365,8 +370,30 @@ int main() {
     }
     std::mt19937 rng(20261209);
     uint64_t serial = 0;
-    for (const auto& [w, h] : {std::pair<uint32_t, uint32_t>{97, 13}, {320, 240}, {640, 31}}) {
-        const Stack st = MakeStack(rng, w, h);
+    struct Case {
+        uint32_t w, h, factor;
+        bool detail;
+    };
+    for (const auto& [art_w, art_h, factor, detail] :
+         {Case{97, 13, 1, false}, Case{320, 240, 1, false}, Case{640, 31, 1, false},
+          Case{320, 224, 4, false}, Case{320, 240, 3, false}, Case{320, 224, 4, true}}) {
+        const Stack art = MakeStack(rng, art_w, art_h);
+        const uint32_t w = art_w * factor, h = art_h * factor;
+        Stack st = art; // as the core draws it: each of the art's pixels a block
+        g_drawn_scale = factor;
+        for (uint32_t i = 0; i < st.count && factor > 1; i++) {
+            st.layers[i].resize(std::size_t{w} * h);
+            for (std::size_t p = 0; p < st.layers[i].size(); p++) {
+                st.layers[i][p] = art.layers[i][p / w / factor * art_w + p % w / factor];
+            }
+        }
+        if (detail) { // something finer: a hundred blocks of the backdrop with a corner of their own
+            for (uint32_t b = 0; b < 100; b++) {
+                st.layers[0][std::size_t{b * factor} * w + b * factor] = 0xFF000000u | b;
+                st.layers[0][std::size_t{b * factor} * w + b * factor + 1] = 0xFFFFFFFFu;
+                st.layers[0][std::size_t{b * factor} * w + b * factor + factor - 1] = 0xFFFFFFFFu;
+            }
+        }
         // The core's image: an sRGB 2D array, sampled.
         VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         ici.imageType = VK_IMAGE_TYPE_2D;
@@ -410,7 +437,31 @@ int main() {
                                      1, &b);
             });
         }
-        Compare(d, intake, st, ++serial, src, VK_NULL_HANDLE);
+        if (!detail) {
+            Compare(d, intake, art, ++serial, src, factor);
+        } else {
+            CoreLayers in;
+            in.image = src;
+            in.format = VK_FORMAT_R8G8B8A8_SRGB;
+            in.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            in.width = w;
+            in.height = h;
+            in.count = st.count;
+            const auto pass = [&] {
+                CHECK(intake.Submit(in));
+                intake.CoreStopped(); // waits for it
+                return intake.TakeStats();
+            };
+            CHECK(pass().scale == 1); // not known yet
+            const Diorama::LayerIntake::Stats full = pass();
+            CHECK(full.scale == factor && full.detail >= 90);
+            intake.SetEyePixels(700); // the screen on the Frame: 2x is as much as it shows
+            const Diorama::LayerIntake::Stats eyes = pass();
+            CHECK(eyes.scale == 2);
+            std::printf("detail: %u blocks; %ux of %ux, %.3f ms; %ux with a screen of 700 eye "
+                        "pixels, %.3f ms\n",
+                        full.detail, full.scale, factor, full.gpu_avg_ms, eyes.scale, eyes.gpu_avg_ms);
+        }
         vkDestroyImage(d.device, src, nullptr);
         vkFreeMemory(d.device, mem, nullptr);
     }

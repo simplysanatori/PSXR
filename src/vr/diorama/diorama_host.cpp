@@ -7,7 +7,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <thread>
 
 #include "common/layer_depth.h"
 #include "vr/diorama/diorama_settings.h"
@@ -140,6 +143,8 @@ bool DioramaHost::Init(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, VkPh
             break;
         }
     }
+    const char* full = std::getenv("PSXR_DIORAMA_FULL");
+    whole = full && full[0] == '1';
     ready = depth_format != VK_FORMAT_UNDEFINED;
     return ready;
 }
@@ -196,6 +201,7 @@ void DioramaHost::CoreStopped() {
 
 bool DioramaHost::Active(const std::string& game, float* aspect) {
     if (!ready || !settings || !LayersShown(ReadConfig(*settings, game))) {
+        Hide();
         return false;
     }
     // Only while the core sends layers: when its game turns 3D (or it says nothing) the screen
@@ -204,14 +210,112 @@ bool DioramaHost::Active(const std::string& game, float* aspect) {
     // Game (the owner's test 2026-12-17).
     if (CurrentCoreState() != CoreLayersState::Is2D) {
         intake.Forget();
+        Hide();
         return false;
     }
-    LayerIntake::View view;
-    if (!intake.Acquire(&view)) {
+    if (!intake.Peek(aspect)) {
+        Hide(); // a new game's first layers are still on the way
         return false;
     }
-    *aspect = view.aspect;
     return true;
+}
+
+void DioramaHost::Hide() {
+    have_picture = false;
+    stale = in_flight;
+    drawn_from = {};
+}
+
+bool DioramaHost::Same(const Inputs& a, const Inputs& b) {
+    const auto& c = a.cfg;
+    const auto& d = b.cfg;
+    const auto pose = [](const XrPosef& p) {
+        return std::array<float, 7>{p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w,
+                                    p.position.x,    p.position.y,    p.position.z};
+    };
+    bool same = a.serial == b.serial && a.generation == b.generation && a.crop_m == b.crop_m &&
+                pose(a.place.pose) == pose(b.place.pose) && a.place.size.width == b.place.size.width &&
+                a.place.size.height == b.place.size.height &&
+                a.place.curve_radius == b.place.curve_radius && c.style == d.style &&
+                c.volume == d.volume && c.shadow_mode == d.shadow_mode &&
+                c.debug_tint == d.debug_tint && c.depth_level == d.depth_level &&
+                c.invert_depth == d.invert_depth && c.see_through_sky == d.see_through_sky &&
+                c.color_correction == d.color_correction && c.shader_id == d.shader_id &&
+                c.shader_strength == d.shader_strength && c.slice_count == d.slice_count &&
+                c.slice_thickness_m == d.slice_thickness_m &&
+                c.relief_strength_m == d.relief_strength_m;
+    for (std::size_t i = 0; i < Common::Diorama::kMaxLayers; i++) {
+        // By Role's biases glide: a step of a thousandth of the depth doesn't show.
+        same = same && std::abs(c.layer_depth_bias[i] - d.layer_depth_bias[i]) < 0.001f;
+    }
+    for (std::size_t e = 0; e < 2; e++) {
+        same = same && a.shift[e].stretch == b.shift[e].stretch && a.shift[e].shift_m == b.shift[e].shift_m;
+    }
+    return same;
+}
+
+void DioramaHost::Finish(int64_t wait_ns) {
+    if (!in_flight) {
+        return;
+    }
+    const int64_t until = TestGpu::NowNs() + wait_ns;
+    if (vk.vkWaitForFences(vk.device, 1, &fence, VK_TRUE, static_cast<uint64_t>(wait_ns)) != VK_SUCCESS) {
+        return;
+    }
+    while (!TestGpu::Done(test_done_ns)) {
+        if (TestGpu::NowNs() >= until) {
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    in_flight = false;
+    intake.Hold(-1);
+    if (queries) {
+        uint64_t t[2] = {};
+        if (vk.vkGetQueryPoolResults(vk.device, queries, 0, 2, sizeof(t), t, sizeof(uint64_t),
+                                     VK_QUERY_RESULT_64_BIT) == VK_SUCCESS &&
+            t[1] >= t[0]) {
+            draw_ms = static_cast<double>(t[1] - t[0]) * vk.timestamp_ns / 1e6;
+            DynamicRes::NotePassGpu(draw_ms);
+            s_gpu_sum += draw_ms;
+            s_gpu_max = std::max(s_gpu_max, draw_ms);
+            s_gpu_count++;
+        }
+    }
+    // Azahar's rule: an image goes to the runtime only once its GPU work finished.
+    XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    queue_lock->With([&] { return Xr().xrReleaseSwapchainImage(swapchain, &ri); });
+    shown = drawing;
+    have_picture = !stale;
+    stale = false;
+}
+
+const XrCompositionLayerBaseHeader* DioramaHost::Shown(XrSpace space) {
+    if (!have_picture) {
+        return nullptr;
+    }
+    for (std::size_t e = 0; e < 2; e++) {
+        const XrView& eye = shown.eyes[e];
+        const EyeRect& r = shown.rect[e];
+        const auto fov = RectFov({eye.fov.angleLeft, eye.fov.angleRight, eye.fov.angleUp, eye.fov.angleDown},
+                                 r, eye_w, eye_h);
+        XrCompositionLayerProjectionView& pv = proj_views[e];
+        pv = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
+        pv.pose = eye.pose;
+        pv.fov = {fov[0], fov[1], fov[2], fov[3]};
+        pv.subImage.swapchain = swapchain;
+        pv.subImage.imageRect = {{static_cast<int32_t>(shown.at[e]), 0},
+                                 {static_cast<int32_t>(r.width), static_cast<int32_t>(r.height)}};
+        pv.subImage.imageArrayIndex = 0;
+    }
+    layer = {XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+    // Premultiplied, clear round the layers: what is behind (the Background) shows there.
+    layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+    layer.space = space;
+    layer.viewCount = 2;
+    layer.views = proj_views.data();
+    shown_serial = shown.serial;
+    return reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer);
 }
 
 bool DioramaHost::EnsureTargets(VkFormat format) {
@@ -416,6 +520,11 @@ void DioramaHost::DestroySwapchain() {
     if (fence) {
         vk.vkWaitForFences(vk.device, 1, &fence, VK_TRUE, UINT64_MAX);
     }
+    in_flight = have_picture = stale = false; // an image not released yet goes with the swapchain
+    drawn_from = {};
+    if (vk.device && ready) {
+        intake.Hold(-1);
+    }
     FreeTargets();
     if (swapchain) {
         queue_lock->With([&] { return Xr().xrDestroySwapchain(swapchain); });
@@ -426,13 +535,27 @@ void DioramaHost::DestroySwapchain() {
 
 const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSystemId system,
                                                        XrInstance instance, XrSpace space,
-                                                       XrTime time, VkFormat format,
+                                                       XrTime time, XrDuration period,
+                                                       VkFormat format,
                                                        const ScreenPlace& place,
                                                        const std::string& game, bool may_create) {
     if (!ready || !settings) {
         return nullptr;
     }
     const auto cpu_start = std::chrono::steady_clock::now();
+    s_frames++;
+    struct Cpu { // whichever way out
+        std::chrono::steady_clock::time_point start;
+        double& sum;
+        ~Cpu() {
+            sum += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        }
+    } cpu{cpu_start, s_cpu_sum};
+    Finish(0);
+    if (in_flight) {
+        s_busy++;
+        return Shown(space);
+    }
     Common::Diorama::Config cfg = ReadConfig(*settings, game);
     if (!LayersShown(cfg)) {
         router.Reset();
@@ -454,7 +577,7 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
         }
     }
     if (bound_generation[view.slot] != view.generation) {
-        // The XR thread's last draw finished (its fence is waited below each frame).
+        // No draw is on the GPU here (Finish).
         renderer.BindLayers(view.slot, view.srgb_view);
         bound_generation[view.slot] = view.generation;
     }
@@ -501,7 +624,9 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
     auto& xr = Xr();
     XrViewLocateInfo li{XR_TYPE_VIEW_LOCATE_INFO};
     li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
-    li.displayTime = time;
+    // A draw that isn't done within this refresh shows in the next one.
+    const bool quick = late == 0 && draw_ms < static_cast<double>(kQuickWaitNs) / 1e6;
+    li.displayTime = quick ? time : time + period;
     li.space = space;
     XrViewState vs{XR_TYPE_VIEW_STATE};
     std::array<XrView, 2> eyes{{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}}};
@@ -509,17 +634,6 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
     if (XR_FAILED(xr.xrLocateViews(session, &li, &vs, 2, &located, eyes.data())) || located < 2 ||
         !(vs.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT)) {
         return nullptr;
-    }
-
-    uint32_t index = 0;
-    XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-    if (XR_FAILED(queue_lock->With([&] { return xr.xrAcquireSwapchainImage(swapchain, &ai, &index); }))) {
-        return nullptr;
-    }
-    XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
-    wi.timeout = 100'000'000; // 100 ms
-    if (XR_FAILED(xr.xrWaitSwapchainImage(swapchain, &wi))) {
-        return nullptr; // acquired, not waited: the runtime takes it back with the session
     }
 
     // Azahar's IPD: the eyes' distance, 45..85 mm, else 64 mm.
@@ -604,19 +718,76 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
         draw_cfg.shadow_mode = 0;
     }
 
-    vk.vkWaitForFences(vk.device, 1, &fence, VK_TRUE, UINT64_MAX);
-    if (queries && s_draws > 0) {
-        uint64_t t[2] = {};
-        if (vk.vkGetQueryPoolResults(vk.device, queries, 0, 2, sizeof(t), t, sizeof(uint64_t),
-                                     VK_QUERY_RESULT_64_BIT) == VK_SUCCESS &&
-            t[1] >= t[0]) {
-            const double ms = static_cast<double>(t[1] - t[0]) * vk.timestamp_ns / 1e6;
-            DynamicRes::NotePassGpu(ms);
-            s_gpu_sum += ms;
-            s_gpu_max = std::max(s_gpu_max, ms);
-            s_gpu_count++;
+    // How wide the screen is in an eye image: the layers need no more detail than that.
+    const float eye_span = std::tan(eyes[0].fov.angleRight) - std::tan(eyes[0].fov.angleLeft);
+    if (eye_span > 0.1f) {
+        intake.SetEyePixels(static_cast<uint32_t>(static_cast<float>(eye_w) * place.size.width /
+                                                  (dist * eye_span)));
+    }
+
+    // Nothing new since the last picture: the runtime turns it with the head, and moves this
+    // small aren't seen (a quarter of a millimetre is a tenth of a pixel on the Frame).
+    const Inputs from{view.stack->serial, view.generation, place, draw_cfg, shift, crop_m};
+    if (have_picture && Same(from, drawn_from)) {
+        constexpr float kStillM = 0.00025f, kStillRad = 0.002f;
+        bool still = true;
+        for (std::size_t e = 0; e < 2; e++) {
+            const XrPosef &a = eyes[e].pose, &b = shown.eyes[e].pose;
+            const float mx = a.position.x - b.position.x, my = a.position.y - b.position.y,
+                        mz = a.position.z - b.position.z;
+            const float dot = a.orientation.x * b.orientation.x + a.orientation.y * b.orientation.y +
+                              a.orientation.z * b.orientation.z + a.orientation.w * b.orientation.w;
+            const float half = std::sqrt(std::max(0.0f, 1.0f - dot * dot)); // sin of half the angle
+            still = still && mx * mx + my * my + mz * mz < kStillM * kStillM && 2.0f * half < kStillRad;
+        }
+        if (still) {
+            s_same++;
+            return Shown(space);
         }
     }
+
+    uint32_t index = 0;
+    XrSwapchainImageAcquireInfo ai{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    if (XR_FAILED(queue_lock->With([&] { return xr.xrAcquireSwapchainImage(swapchain, &ai, &index); }))) {
+        return Shown(space);
+    }
+    XrSwapchainImageWaitInfo wi{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+    wi.timeout = 100'000'000; // 100 ms
+    if (XR_FAILED(xr.xrWaitSwapchainImage(swapchain, &wi))) {
+        return nullptr; // acquired, not waited: the runtime takes it back with the session
+    }
+
+    // Each eye's part of the image the layers cover, side by side in the swapchain's.
+    drawing = {};
+    drawing.eyes = eyes;
+    drawing.serial = view.stack->serial;
+    std::array<Mat, 2> mvps{};
+    {
+        const float span = Common::Diorama::ComputeSpanMeters(draw_cfg.depth_level, place.size.width,
+                                                              dist, ipd);
+        float z_far = 0.0f, z_near = 0.0f;
+        for (uint32_t i = 0; i < view.stack->count && i < Common::Diorama::kMaxLayers; i++) {
+            const float z = Common::Diorama::LayerZOffsetMeters(view.stack->layers[i], draw_cfg, span);
+            z_far = std::min(z_far, z);
+            z_near = std::max(z_near, z);
+        }
+        // Slices and walls go back up to 0.055 m, Bas-Relief and Stereo Screen's steps come
+        // forward up to 0.012 m (DioramaRenderer::Record).
+        z_far -= 0.055f;
+        z_near += 0.012f;
+        for (std::size_t e = 0; e < 2; e++) {
+            mvps[e] = Multiply(Multiply(ProjectionFov(eyes[e].fov, 0.05f, 100.0f),
+                                        InvertRigid(FromPose(eyes[e].pose))),
+                               model);
+            drawing.rect[e] = whole ? EyeRect{0, 0, eye_w, eye_h}
+                                    : CoveredRect(mvps[e], place.size.width, place.size.height,
+                                                  place.curve_radius, dist, z_far, z_near, eye_w, eye_h);
+        }
+        drawing.at = {0, drawing.rect[0].width};
+    }
+    const uint32_t area_w = drawing.rect[0].width + drawing.rect[1].width;
+    const uint32_t area_h = std::max(drawing.rect[0].height, drawing.rect[1].height);
+
     vk.vkResetFences(vk.device, 1, &fence);
     vk.vkResetCommandBuffer(cmd, 0);
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -631,21 +802,23 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
     VkRenderPassBeginInfo rbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rbi.renderPass = render_pass;
     rbi.framebuffer = framebuffers[index];
-    rbi.renderArea = {{0, 0}, {eye_w * 2, eye_h}};
+    rbi.renderArea = {{0, 0}, {area_w, area_h}};
     rbi.clearValueCount = 2;
     rbi.pClearValues = clears;
-    vk.vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
     if (queries) {
-        // In the subpass, after its dependency: the draws' own time.
-        vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, queries, 0);
+        // Before the pass, once what is ahead of it on the queue is done: a tiler (the Frame's)
+        // runs the subpass's commands per tile, so inside it this read 0.01 ms.
+        vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries, 0);
     }
+    vk.vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
     for (int e = 0; e < 2; e++) {
-        const VkViewport vp{static_cast<float>(e * eye_w), 0.0f, static_cast<float>(eye_w),
-                            static_cast<float>(eye_h), 0.0f, 1.0f};
-        const Mat view_proj = Multiply(ProjectionFov(eyes[e].fov, 0.05f, 100.0f),
-                                       InvertRigid(FromPose(eyes[e].pose)));
-        const Mat mvp = Multiply(view_proj, model);
-        VkRect2D sc{{static_cast<int32_t>(e * eye_w), 0}, {eye_w, eye_h}};
+        const EyeRect& part = drawing.rect[static_cast<std::size_t>(e)];
+        const auto at_x = static_cast<int32_t>(drawing.at[static_cast<std::size_t>(e)]);
+        const int32_t move_x = at_x - static_cast<int32_t>(part.x), move_y = -static_cast<int32_t>(part.y);
+        const VkViewport vp{static_cast<float>(move_x), static_cast<float>(move_y),
+                            static_cast<float>(eye_w), static_cast<float>(eye_h), 0.0f, 1.0f};
+        const Mat& mvp = mvps[static_cast<std::size_t>(e)];
+        VkRect2D sc{{at_x, 0}, {part.width, part.height}};
         if (!diorama && place.size.width > 2.0f * crop_m) {
             // Stereo Screen: each eye's picture is the screen's frame (Azahar's are the game's
             // picture, as wide as ever: a layer moved out past its edge is cut there), Edge Fill
@@ -673,10 +846,13 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
             const auto clampi = [](float v, uint32_t hi) {
                 return static_cast<int32_t>(std::clamp(v, 0.0f, static_cast<float>(hi)));
             };
-            const int32_t l = clampi(std::floor(x0), eye_w), r = clampi(std::ceil(x1), eye_w);
-            const int32_t t = clampi(std::floor(y0), eye_h), b = clampi(std::ceil(y1), eye_h);
+            const auto px0 = static_cast<int32_t>(part.x), py0 = static_cast<int32_t>(part.y);
+            const int32_t l = std::max(clampi(std::floor(x0), eye_w), px0);
+            const int32_t r = std::min(clampi(std::ceil(x1), eye_w), px0 + static_cast<int32_t>(part.width));
+            const int32_t t = std::max(clampi(std::floor(y0), eye_h), py0);
+            const int32_t b = std::min(clampi(std::ceil(y1), eye_h), py0 + static_cast<int32_t>(part.height));
             if (r > l && b > t) {
-                sc = {{static_cast<int32_t>(e * eye_w) + l, t},
+                sc = {{move_x + l, move_y + t},
                       {static_cast<uint32_t>(r - l), static_cast<uint32_t>(b - t)}};
             }
         }
@@ -695,50 +871,39 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd;
     const VkResult sr = queue_lock->With([&] { return vk.vkQueueSubmit(vk.queue, 1, &si, fence); });
-    // Azahar's rule: an image goes to the runtime only once its GPU work finished.
-    if (sr == VK_SUCCESS) {
-        vk.vkWaitForFences(vk.device, 1, &fence, VK_TRUE, 2'000'000'000ull);
-        TestGpu::Wait(TestGpu::Queue(TestGpu::Work::Draw, uint64_t{eye_w} * 2 * eye_h));
-    }
-    XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-    queue_lock->With([&] { return xr.xrReleaseSwapchainImage(swapchain, &ri); });
     if (sr != VK_SUCCESS) {
+        VR_LOG_ERROR("diorama: draw submit failed: %d", static_cast<int>(sr));
+        XrSwapchainImageReleaseInfo ri{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+        queue_lock->With([&] { return xr.xrReleaseSwapchainImage(swapchain, &ri); });
+        have_picture = false; // its image may be the one just given back
         return nullptr;
     }
-
-    for (int e = 0; e < 2; e++) {
-        XrCompositionLayerProjectionView& pv = proj_views[static_cast<std::size_t>(e)];
-        pv = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
-        pv.pose = eyes[static_cast<std::size_t>(e)].pose;
-        pv.fov = eyes[static_cast<std::size_t>(e)].fov;
-        pv.subImage.swapchain = swapchain;
-        pv.subImage.imageRect = {{static_cast<int32_t>(e * eye_w), 0},
-                                 {static_cast<int32_t>(eye_w), static_cast<int32_t>(eye_h)}};
-        pv.subImage.imageArrayIndex = 0;
-    }
-    layer = {XR_TYPE_COMPOSITION_LAYER_PROJECTION};
-    // Premultiplied, clear round the layers: what is behind (the Background) shows there.
-    layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-    layer.space = space;
-    layer.viewCount = 2;
-    layer.views = proj_views.data();
-    shown_serial = view.stack->serial;
+    in_flight = true;
+    stale = false;
+    drawn_from = from;
+    intake.Hold(static_cast<int>(view.slot));
+    test_done_ns = TestGpu::Queue(TestGpu::Work::Draw, uint64_t{area_w} * area_h);
     s_draws++;
+    s_pixels += uint64_t{area_w} * area_h;
     s_router_sum += router_ms;
-    s_cpu_sum += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
-                                                           cpu_start)
-                     .count();
-    return reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer);
+    if (quick) {
+        // A GPU with time to spare (PC VR) finishes it for this refresh.
+        Finish(kQuickWaitNs);
+        if (in_flight) {
+            late = 30;
+        }
+    } else if (late > 0) {
+        late--;
+    }
+    return Shown(space);
 }
 
 void DioramaHost::LogSecond(double seconds) {
     if (!ready) {
         return;
     }
-    double pass_avg = 0, pass_max = 0, pass_cpu = 0;
-    uint32_t passes = 0;
-    intake.TakeStats(&pass_avg, &pass_max, &pass_cpu, &passes);
-    if (passes == 0 && s_draws == 0) {
+    const LayerIntake::Stats st = intake.TakeStats();
+    if (st.passes == 0 && s_frames == 0) {
         return;
     }
     if (router_used && router_stack.count > 0) {
@@ -761,10 +926,17 @@ void DioramaHost::LogSecond(double seconds) {
     VR_LOG_INFO("diorama: %.1fs: %u layer passes (GPU %.3f ms avg, %.3f max; CPU %.3f ms), "
                 "%u draws (GPU %.3f ms avg, %.3f max for both eyes; XR thread %.3f ms, router "
                 "%.3f ms)",
-                seconds, passes, pass_avg, pass_max, pass_cpu, s_draws,
+                seconds, st.passes, st.gpu_avg_ms, st.gpu_max_ms, st.cpu_avg_ms, s_draws,
                 s_gpu_count ? s_gpu_sum / s_gpu_count : 0.0, s_gpu_max,
-                s_draws ? s_cpu_sum / s_draws : 0.0, s_draws ? s_router_sum / s_draws : 0.0);
-    s_draws = 0;
+                s_frames ? s_cpu_sum / s_frames : 0.0, s_draws ? s_router_sum / s_draws : 0.0);
+    VR_LOG_INFO("diorama: layers at %ux%u (%ux of the picture's %ux, %u blocks with detail), %u "
+                "pictures left out; draws of %.2f Mpx, %u refreshes without one: %u nothing moved, "
+                "%u the GPU still at the last",
+                st.width, st.height, st.scale, st.factor, st.detail, st.left_out,
+                s_draws ? static_cast<double>(s_pixels) / s_draws / 1e6 : 0.0, s_same + s_busy, s_same,
+                s_busy);
+    s_draws = s_frames = s_same = s_busy = 0;
+    s_pixels = 0;
     s_gpu_sum = s_gpu_max = s_cpu_sum = s_router_sum = 0;
     s_gpu_count = 0;
 }

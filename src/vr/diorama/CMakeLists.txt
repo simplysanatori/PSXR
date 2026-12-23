@@ -15,6 +15,11 @@ add_executable(slot_ring_test tests/slot_ring_test.cpp)
 target_link_libraries(slot_ring_test PRIVATE psxr_vr)
 add_test(NAME slot_ring COMMAND slot_ring_test)
 
+# The pass's resolution and the part of the eye images drawn.
+add_executable(pass_scale_test tests/pass_scale_test.cpp)
+target_link_libraries(pass_scale_test PRIVATE psxr_vr)
+add_test(NAME pass_scale COMMAND pass_scale_test)
+
 # LayerIntake's GPU pass against Azahar's CPU FillHidden (needs a Vulkan device; skipped without).
 find_library(PSXR_DIORAMA_VULKAN_LIB NAMES vulkan)
 if(PSXR_DIORAMA_VULKAN_LIB)

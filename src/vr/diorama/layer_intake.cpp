@@ -11,6 +11,7 @@
 
 #include "vr/diorama/diorama_spv.h"
 #include "vr/log.h"
+#include "vr/stereo/immersive_resolution.h"
 #include "vr/test_gpu.h"
 
 namespace PSXR::VR::Diorama {
@@ -23,8 +24,9 @@ struct FillPush {
     float depth[8];
     uint32_t info[4];
     uint32_t mask_info[4];
+    uint32_t scale[4];
 };
-static_assert(sizeof(FillPush) == 64);
+static_assert(sizeof(FillPush) == 80);
 
 bool IsSrgb(VkFormat format) {
     return format == VK_FORMAT_R8G8B8A8_SRGB || format == VK_FORMAT_B8G8R8A8_SRGB ||
@@ -35,9 +37,9 @@ bool ReadInPlace(VkImageLayout layout) {
     return layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL || layout == VK_IMAGE_LAYOUT_GENERAL;
 }
 
-/// Image pixels per console pixel: the layers are the shown frame's size, which is the console's
-/// lines (224..272 on PS1, PSP's 272, PS2's 224..512) times the internal resolution. Shadows are
-/// offset and Extruded's walls are built in console pixels (Azahar: native GBA pixels).
+/// The array's pixels per console pixel: its height is the console's lines (224..272 on PS1,
+/// PSP's 272, PS2's 224..512) times the pass's scale. Shadows are offset and Extruded's walls are
+/// built in console pixels (Azahar: native GBA pixels).
 uint32_t ConsolePixelStep(uint32_t height) {
     return std::max<uint32_t>(1, height / 224);
 }
@@ -135,6 +137,8 @@ bool LayerIntake::Init(const Vk& vk_, QueueLock* queue_lock_) {
     }
     const char* env = std::getenv("PSXR_DIORAMA_FILL");
     fill = !(env && env[0] == '0');
+    const char* full = std::getenv("PSXR_DIORAMA_FULL"); // the picture's resolution, to compare
+    native = !(full && full[0] == '1');
     VR_LOG_INFO("diorama: layer intake ready (FillHidden %s)", fill ? "on" : "off");
     return true;
 }
@@ -246,7 +250,8 @@ bool LayerIntake::MakeSlot(Slot& s, uint32_t width, uint32_t height) {
     s.mask_words = (s.mask_w * s.mask_h + 3) / 4;
     // Read by the CPU: cached memory where there is some (uncached, write-combined memory reads
     // byte by byte took 40 ms a stack on the desktop's GPU), else any host-visible.
-    const VkDeviceSize mask_bytes = VkDeviceSize{s.mask_words} * 4 * CoreLayers::kMaxLayers;
+    // One word more: the pass's count of blocks of more than one colour.
+    const VkDeviceSize mask_bytes = (VkDeviceSize{DetailWord(s)} + 1) * 4;
     const VkBufferUsageFlags mask_usage =
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     if (!vk->MakeBuffer(mask_bytes, mask_usage,
@@ -344,16 +349,27 @@ bool LayerIntake::Submit(const CoreLayers& in) {
     }
     const auto start = std::chrono::steady_clock::now();
     const uint32_t count = std::min<uint32_t>(in.count, CoreLayers::kMaxLayers);
+    ReadDetail();
+    // The array's size: one pixel a block of the picture's, more while there is detail.
+    const uint32_t factor =
+        PictureScale(in.width, in.height, g_drawn_scale.load(std::memory_order_relaxed));
+    const uint32_t scale =
+        native ? PassScale(factor, gate.Detail(), in.width / factor,
+                           eye_pixels.load(std::memory_order_relaxed))
+               : factor;
+    const uint32_t shrink = factor / scale;
+    const uint32_t width = in.width / shrink, height = in.height / shrink;
     int free_slot = -1;
     {
         std::scoped_lock lock{mutex};
         ring.Update([&](int i) { return SlotDone(slots[static_cast<std::size_t>(i)]); });
         free_slot = ring.ForWrite([&](int i) {
             const Slot& f = slots[static_cast<std::size_t>(i)];
-            return f.width == in.width && f.height == in.height;
+            return f.width == width && f.height == height;
         });
         if (free_slot < 0) {
-            return false; // the GPU is behind: this picture is never shown
+            stats.left_out++; // the GPU is behind: this picture is never shown
+            return false;
         }
         ring.Writing(free_slot);
     }
@@ -364,14 +380,16 @@ bool LayerIntake::Submit(const CoreLayers& in) {
         s.submitted = false; // finished: the ring gives no other
         ReadStats(index);
     }
-    if (s.width != in.width || s.height != in.height) {
-        if (!MakeSlot(s, in.width, in.height)) {
-            VR_LOG_ERROR("diorama: no memory for %ux%u layers", in.width, in.height);
+    if (s.width != width || s.height != height) {
+        if (!MakeSlot(s, width, height)) {
+            VR_LOG_ERROR("diorama: no memory for %ux%u layers", width, height);
             return false;
         }
-        VR_LOG_INFO("diorama: layers %ux%u, %u at the console's resolution (step %u)", in.width,
-                    in.height, s.mask_w, s.mask_step);
+        VR_LOG_INFO("diorama: layers %ux%u for a picture of %ux%u (%ux), %u at the console's "
+                    "resolution (step %u)",
+                    width, height, in.width, in.height, factor, s.mask_w, s.mask_step);
     }
+    s.factor = factor;
     const VkImageView src = CoreView(in);
     if (!src) {
         return false;
@@ -410,12 +428,15 @@ bool LayerIntake::Submit(const CoreLayers& in) {
     push.info[0] = count;
     push.info[1] = fill_bits;
     push.info[2] = (IsSrgb(in.format) ? 1u : 0u) | (fill ? 2u : 0u);
-    // In the layers' own pixels (the console's times the internal resolution).
-    push.info[3] = fill_reach.load(std::memory_order_relaxed) * ConsolePixelStep(in.height);
+    // In the array's own pixels.
+    push.info[3] = fill_reach.load(std::memory_order_relaxed) * s.mask_step;
     push.mask_info[0] = s.mask_w;
     push.mask_info[1] = s.mask_h;
     push.mask_info[2] = s.mask_step;
     push.mask_info[3] = s.mask_words;
+    push.scale[0] = shrink;
+    push.scale[1] = scale;
+    push.scale[2] = DetailWord(s);
 
     VkCommandBuffer cmd = s.cmd;
     vk->vkResetCommandBuffer(cmd, 0);
@@ -465,7 +486,7 @@ bool LayerIntake::Submit(const CoreLayers& in) {
                                 0, nullptr);
     vk->vkCmdPushConstants(cmd, pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push),
                            &push);
-    vk->vkCmdDispatch(cmd, (in.width + 15) / 16, (in.height + 15) / 16, count);
+    vk->vkCmdDispatch(cmd, (width + 15) / 16, (height + 15) / 16, count);
     // The array for the XR thread's draws, the alpha for the CPU, the core's image back (and its
     // next writes after this read).
     VkImageMemoryBarrier post[2]{};
@@ -498,7 +519,7 @@ bool LayerIntake::Submit(const CoreLayers& in) {
         VR_LOG_ERROR("diorama: layer pass submit failed: %d", static_cast<int>(r));
         return false;
     }
-    s.test_done_ns = TestGpu::Queue(TestGpu::Work::Layers, uint64_t{in.width} * in.height);
+    s.test_done_ns = TestGpu::Queue(TestGpu::Work::Layers, uint64_t{width} * height);
     s.submitted = true;
     s.stats_pending = queries != VK_NULL_HANDLE;
     const double cpu_ms =
@@ -511,10 +532,15 @@ bool LayerIntake::Submit(const CoreLayers& in) {
             s.meta[i] = in.layers[i];
         }
         s.aspect = in.aspect;
+        s.detail_read = false;
         newest = free_slot;
         ring.Submitted(free_slot, s.serial);
         cpu_sum_ms += cpu_ms;
-        cpu_count++;
+        stats.passes++;
+        stats.width = width;
+        stats.height = height;
+        stats.factor = factor;
+        stats.scale = scale;
     }
     return true;
 }
@@ -529,6 +555,7 @@ void LayerIntake::CoreStopped() {
         }
     }
     FreeCoreViews();
+    ReadDetail();
     std::scoped_lock lock{mutex};
     serial_at_stop = serial; // the XR thread shows nothing until new layers come
 }
@@ -605,19 +632,59 @@ bool LayerIntake::Acquire(View* out) {
     return true;
 }
 
+bool LayerIntake::Peek(float* aspect) {
+    std::scoped_lock lock{mutex};
+    ring.Update([&](int i) { return SlotDone(slots[static_cast<std::size_t>(i)]); });
+    const int i = ring.Peek(serial_at_stop);
+    if (i < 0) {
+        return false;
+    }
+    *aspect = slots[static_cast<std::size_t>(i)].aspect;
+    return true;
+}
+
+void LayerIntake::Hold(int slot) {
+    std::scoped_lock lock{mutex};
+    ring.Hold(slot);
+}
+
 bool LayerIntake::SlotDone(const Slot& s) const {
     return TestGpu::Done(s.test_done_ns) &&
            vk->vkGetFenceStatus(vk->device, s.fence) == VK_SUCCESS;
 }
 
-void LayerIntake::TakeStats(double* gpu_avg, double* gpu_max, double* cpu_avg, uint32_t* passes) {
+/// The counts of the passes that finished since the last picture (the core's thread, which alone
+/// writes the slots).
+void LayerIntake::ReadDetail() {
+    for (uint32_t i = 0; i < kSlots; i++) {
+        Slot& s = slots[i];
+        if (s.detail_read || !s.submitted || !SlotDone(s)) {
+            continue;
+        }
+        s.detail_read = true;
+        ReadStats(i);
+        if (s.factor > 1) {
+            uint32_t blocks = 0;
+            std::memcpy(&blocks,
+                        static_cast<const uint8_t*>(s.mask_mapped) + std::size_t{DetailWord(s)} * 4,
+                        sizeof(blocks));
+            gate.Note(blocks);
+            std::scoped_lock lock{mutex};
+            stats.detail = blocks;
+        }
+    }
+}
+
+LayerIntake::Stats LayerIntake::TakeStats() {
     std::scoped_lock lock{mutex};
-    *gpu_avg = gpu_count ? gpu_sum_ms / gpu_count : 0.0;
-    *gpu_max = gpu_max_ms;
-    *cpu_avg = cpu_count ? cpu_sum_ms / cpu_count : 0.0;
-    *passes = cpu_count;
+    Stats out = stats;
+    out.gpu_avg_ms = gpu_count ? gpu_sum_ms / gpu_count : 0.0;
+    out.gpu_max_ms = gpu_max_ms;
+    out.cpu_avg_ms = stats.passes ? cpu_sum_ms / stats.passes : 0.0;
     gpu_sum_ms = gpu_max_ms = cpu_sum_ms = 0;
-    gpu_count = cpu_count = 0;
+    gpu_count = 0;
+    stats.passes = stats.left_out = 0;
+    return out;
 }
 
 } // namespace PSXR::VR::Diorama

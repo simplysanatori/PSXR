@@ -1213,8 +1213,8 @@ void Runtime::FrameLoop() {
         screen_shown = {};
 
         // PSXR diorama: while it shows, its projection layer is the screen (in the layers' own
-        // shape), drawn at the screen's place and size; outside screens_mutex (it waits for its
-        // GPU work, and the core's thread takes that lock for each frame).
+        // shape), drawn at the screen's place and size; outside screens_mutex (the core's thread
+        // takes that lock for each frame).
         diorama_layer = nullptr;
         Screen::Placement diorama_place{}; // PSXR next-visuals: for the controllers' occluder
         float diorama_radius = 0.0f;
@@ -1227,8 +1227,8 @@ void Runtime::FrameLoop() {
                 const float radius = cylinder_ok ? Screen::CurveRadius(place.size.width, curve_deg)
                                                  : 0.0f;
                 diorama_layer = diorama->Frame(session, system, instance, local_space,
-                                               fs.predictedDisplayTime, swapchain_format,
-                                               {place.pose, place.size, radius}, game,
+                                               fs.predictedDisplayTime, fs.predictedDisplayPeriod,
+                                               swapchain_format, {place.pose, place.size, radius}, game,
                                                state.load() == XR_SESSION_STATE_FOCUSED);
                 diorama_place = place;
                 diorama_radius = radius;
