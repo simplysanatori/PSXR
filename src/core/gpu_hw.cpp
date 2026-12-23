@@ -424,6 +424,9 @@ bool GPU_HW::DoState(StateWrapper& sw, GPUTexture** host_texture, bool update_di
       g_gpu_device->ClearRenderTarget(m_psxr_tag_texture.get(), 0);
       m_psxr_buckets->Reset();
     }
+    m_psxr_buffer = GSVector4i::zero();
+    m_psxr_share.Begin(m_crtc_state.display_vram_width, m_crtc_state.display_vram_height);
+    m_psxr_share_last = 0;
   }
 
   return true;
@@ -2608,6 +2611,25 @@ void GPU_HW::LoadVertices()
       // Flat pieces (one w at every vertex: sprites and text a 2D game sends through the GTE) don't make a game 3D.
       PSXRTagDraw(1, textured, rc.transparency_enable, pgxp && valid_w && is_3d);
       SetBatchPSXRFov3D(pgxp && valid_w && is_3d); // PSXR foveation: the same 3D as has_3d's
+      if (GSVector4i origin; PSXRDrawnOnScreen(&origin))
+      {
+        const auto& p = native_vertex_positions;
+        if (pgxp && valid_w && is_3d)
+        {
+          m_psxr_share.Add3D(p[0].x - origin.left, p[0].y - origin.top, p[1].x - origin.left, p[1].y - origin.top,
+                             p[2].x - origin.left, p[2].y - origin.top);
+          if (num_vertices == 4)
+            m_psxr_share.Add3D(p[2].x - origin.left, p[2].y - origin.top, p[1].x - origin.left, p[1].y - origin.top,
+                               p[3].x - origin.left, p[3].y - origin.top);
+        }
+        else if (!rc.transparency_enable && !(textured && PSXRReadsPicture()) &&
+                 IsPossibleSpritePolygon(vertices.data()))
+        {
+          const auto [x0, x1] = std::minmax({p[0].x, p[1].x, p[2].x});
+          const auto [y0, y1] = std::minmax({p[0].y, p[1].y, p[2].y});
+          m_psxr_share.Add2D(x0 - origin.left, y0 - origin.top, x1 - origin.left, y1 - origin.top);
+        }
+      }
       // PSXR layers: the draw's group goes in its vertices' colour alpha (set below, after the SW renderer's copy).
       u32 psxr_alpha = 0;
       if (m_psxr_layers_on)
@@ -2817,6 +2839,12 @@ void GPU_HW::LoadVertices()
       // we can split the rectangle up into potentially 8 quads
       SetBatchPSXR2D();
       PSXRTagDraw(3, rc.texture_enable, rc.transparency_enable, false);
+      if (GSVector4i origin; !rc.transparency_enable && !(rc.texture_enable && PSXRReadsPicture()) &&
+                             PSXRDrawnOnScreen(&origin))
+      {
+        m_psxr_share.Add2D(rect.left - origin.left, rect.top - origin.top, rect.right - origin.left,
+                           rect.bottom - origin.top);
+      }
       // PSXR layers: the draw's group in the colour alpha of its vertices.
       const u32 psxr_color =
         color | (m_psxr_layers_on ? PSXRLayerDraw(PSXRLayerKind::Sprite, rc.texture_enable, rc.transparency_enable,
@@ -4107,6 +4135,8 @@ void GPU_HW::OnBufferSwapped()
   GL_INS("OnBufferSwapped()");
   m_depth_was_copied = false;
 
+  PSXRShareEndFrame();
+  m_psxr_share_flips = 60;
   // PSXR layers: the game flipped, its frame is done.
   m_psxr_vblanks_since_swap = 0;
   if (!m_psxr_frame_early) // else it ended when the next one began (PSXRLayersBuffer)
@@ -4462,6 +4492,56 @@ void GPU_HW::PSXRTagDraw(u8 primitive, bool textured, bool semi_transparent, boo
                      m_draw_mode.palette_reg.bits};
   m_frame_draws++;
   m_frame_draws_3d += BoolToUInt32(has_depth);
+  if (!m_psxr_layers_on)
+    PSXRSetBuffer(m_clamped_drawing_area); // else PSXRLayersBuffer does, with the frame that ends there
+}
+
+void GPU_HW::PSXRSetBuffer(const GSVector4i vram_rect)
+{
+  // The buffer the frame is drawn in: the last screen-sized drawing area (or clear), at the shown picture's size.
+  const s32 width = std::max<s32>(m_crtc_state.display_vram_width, 1);
+  const s32 height = std::max<s32>(m_crtc_state.display_vram_height, 1);
+  if (vram_rect.width() * 4 < width * 3 || vram_rect.height() * 4 < height * 3)
+    return;
+  m_psxr_buffer = GSVector4i(vram_rect.left, vram_rect.top, vram_rect.left + width, vram_rect.top + height);
+}
+
+bool GPU_HW::PSXRDrawnOnScreen(GSVector4i* origin) const
+{
+  // Whether what is drawn now is part of the picture, and where in VRAM the picture's corner is. A smaller drawing
+  // area inside the frame's buffer is a window of it (a text box that clips its text); elsewhere, a texture.
+  const GSVector4i area = m_clamped_drawing_area;
+  if (!m_psxr_buffer.rempty() && area.rintersect(m_psxr_buffer).eq(area))
+  {
+    *origin = m_psxr_buffer;
+    return true;
+  }
+  *origin = area;
+  return area.width() * 2 >= std::max<s32>(m_crtc_state.display_vram_width, 1) &&
+         area.height() * 2 >= std::max<s32>(m_crtc_state.display_vram_height, 1);
+}
+
+bool GPU_HW::PSXRReadsPicture() const
+{
+  // Whether the texture page is the picture itself: a game that draws its picture again through an effect (Metal Gear
+  // Solid's tint, in strips over the whole screen). What it shows is still what was drawn there, 3D or not.
+  const GSVector4i page = m_draw_mode.mode_reg.GetTexturePageRectangle();
+  const auto most = [&page](const GSVector4i& picture) {
+    const GSVector4i both = page.rintersect(picture);
+    return !both.rempty() && s64{both.width()} * both.height() * 2 > s64{page.width()} * page.height();
+  };
+  return most(PSXRDisplayRect()) || (!m_psxr_buffer.rempty() && most(m_psxr_buffer));
+}
+
+void GPU_HW::PSXRShareEndFrame()
+{
+  // The frame is done: how much of its picture is 3D (one that drew nothing says nothing).
+  const bool drew = m_psxr_share.Draws() > 0;
+  if (drew)
+    m_psxr_share_last = m_psxr_share.Permille();
+  m_psxr_share_idle = drew ? 0 : m_psxr_share_idle + 1;
+  m_psxr_share.Begin(m_crtc_state.display_vram_width, m_crtc_state.display_vram_height);
+  m_psxr_share_vblanks = 0;
 }
 
 void GPU_HW::PSXRProbeConvergence(const BatchVertex* vertices, u32 num_vertices)
@@ -4571,36 +4651,30 @@ void GPU_HW::PSXRBeginFrame()
              m_frame_draws_3d);
   }
   m_psxr_fov_draws = 0;
+  // PSXR: a 3D game or a 2D one (picture_3d.h). A game that doesn't flip: a frame every third v-blank.
+  m_psxr_share_flips -= BoolToUInt32(m_psxr_share_flips > 0);
+  if (++m_psxr_share_vblanks >= (m_psxr_share_flips > 0 ? 30u : 3u))
+    PSXRShareEndFrame();
+  status.share_3d = static_cast<u32>(m_psxr_share_last);
   if (status.boot_grace > 0)
   {
     status.boot_grace--;
-    m_has3d_frames = 0;
-    m_frames_without_3d = 0;
-    m_has3d_stretch = 0;
   }
-  else if (m_frame_draws_3d >= PSXRStereo::kHas3DDraws)
+  else if (const bool is_3d = m_psxr_rule.Add(m_psxr_share_last, m_psxr_share_idle < 4); is_3d != status.has_3d)
   {
-    m_frames_without_3d = 0;
-    if (!status.has_3d && ++m_has3d_frames >= PSXRStereo::kHas3DGainFrames)
-    {
-      status.has_3d = true;
-      m_has3d_stretch = 0;
-    }
-    if (status.has_3d && m_has3d_stretch < PSXRStereo::kHas3DShortStretch)
-      m_has3d_stretch++;
+    status.has_3d = is_3d;
+    INFO_LOG("PSXR: a {} game now ({}% of the picture is 3D, {} 3D of {} draws)", is_3d ? "3D" : "2D",
+             m_psxr_share_last / 10, m_frame_draws_3d, m_frame_draws);
   }
-  else
+  // PSXR_SHARE_LOG=N: every N v-blanks, the picture's 3D share in the log (tuning).
+  static const u32 share_every = [] {
+    const char* e = std::getenv("PSXR_SHARE_LOG");
+    return e ? static_cast<u32>(std::strtoul(e, nullptr, 10)) : 0u;
+  }();
+  if (static u32 s_share_vblank = 0; share_every && (++s_share_vblank % share_every) == 0)
   {
-    ++m_frames_without_3d;
-    const u32 off_after = m_has3d_stretch < PSXRStereo::kHas3DShortStretch ? PSXRStereo::kHas3DShortOffFrames :
-                                                                               PSXRStereo::kHas3DOffFrames;
-    if (!status.has_3d && m_frames_without_3d >= PSXRStereo::kHas3DGapFrames)
-      m_has3d_frames = 0;
-    else if (status.has_3d && m_frames_without_3d >= off_after)
-    {
-      status.has_3d = false;
-      m_has3d_frames = 0;
-    }
+    INFO_LOG("PSXR share: vblank {} 3D {} permille, {} of {} draws, has_3d {}", s_share_vblank, m_psxr_share_last,
+             m_frame_draws_3d, m_frame_draws, status.has_3d);
   }
 
   // HUD depth: on while the host takes depth. 3D drawn after a HUD draw in one frame (the order isn't the last
@@ -5042,6 +5116,14 @@ void GPU_HW::PSXRLayersBuffer(const GSVector4i vram_rect)
     m_psxr_frame_early = true;
   }
   (shown ? m_psxr_frame_in_shown : m_psxr_frame_in_back) = true;
+  PSXRSetBuffer(vram_rect);
+}
+
+GSVector4i GPU_HW::PSXRDisplayRect() const
+{
+  const s32 left = static_cast<s32>(m_crtc_state.display_vram_left), top = static_cast<s32>(m_crtc_state.display_vram_top);
+  return GSVector4i(left, top, left + std::max<s32>(m_crtc_state.display_vram_width, 1),
+                    top + std::max<s32>(m_crtc_state.display_vram_height, 1));
 }
 
 u32 GPU_HW::PSXRLayerDraw(PSXRLayerKind kind, bool textured, bool semi_transparent, bool perspective, GSVector4i rect)

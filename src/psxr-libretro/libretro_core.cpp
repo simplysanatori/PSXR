@@ -715,8 +715,8 @@ static void SendHas3D()
   s_core.has_3d_sent = static_cast<int>(has_3d);
   retro_variable var = {"psxr_ps1_has_3d", has_3d ? "true" : "false"};
   s_core.environment(RETRO_ENVIRONMENT_SET_VARIABLE, &var);
-  INFO_LOG("psxr_ps1_has_3d = {} ({} 3D draws of {} last frame)", var.value, PSXRStereo::GetStatus().draws_3d,
-           PSXRStereo::GetStatus().draws);
+  INFO_LOG("psxr_ps1_has_3d = {} ({} 3D draws of {} last frame, {}% of its picture)", var.value,
+           PSXRStereo::GetStatus().draws_3d, PSXRStereo::GetStatus().draws, PSXRStereo::GetStatus().share_3d / 10);
 }
 
 // psxr_ps1_pad_mode is read back by the frontend, for its Analog button.
@@ -1255,6 +1255,7 @@ RETRO_EXPORT bool retro_load_game(const retro_game_info* game)
     System::ApplySettings(false);
   PSXRImmersive::Reset(s_core.environment);                            // PSXR Immersive
   PSXRStereo::GetStatus().boot_grace = PSXRStereo::kHas3DBootGrace;    // has_3d: not during the BIOS logo
+  PSXRStereo::GetStatus().has_3d = false;                              // nor from the game before
   PSXRImmersive::ApplyOptions(s_core.environment);
   PSXRLayers::ApplyOptions(s_core.environment); // PSXR layers (ps1-layers lane)
 

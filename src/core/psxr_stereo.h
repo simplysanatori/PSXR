@@ -30,7 +30,7 @@
 //   W-buffer case), done on the CPU: the nearest w at 5x5 points over 20-80% of the drawing area, from the 3D
 //   polygons covering them; 1 / mix(mean 1/w, largest 1/w, 0.25); eased over frames (ConvergenceEase).
 // - Eyes are drawn alternately first, so a batch flush costs one render target change, not two.
-// - While a game has no 3D (has_3d false: fewer than kHas3DDraws PGXP polygons a frame), the right eye is not
+// - While a game has no 3D (has_3d false: its picture is mostly 2D), the right eye is not
 //   drawn at all and the left eye's picture is shown in both halves: a 2D game looks and costs as in mono. When
 //   it turns 3D, the right VRAM is copied from the left at the frame's end and both are drawn from then on.
 // - With Immersive (src/psxr-libretro/immersive.cpp: the head pose moves the game's camera in the GTE, once per
@@ -103,19 +103,9 @@ inline constexpr float kMaxHudDepthNdc = 0.03f;
 inline constexpr s32 kMaxConvergence = 100;
 inline constexpr float kMaxConvergencePerEye = 0.015f;
 
-/// has_3d: a frame with at least this many PGXP-depth polygons is a 3D frame (PPSSPP's 15-draw threshold).
-/// The game turns 3D after kHas3DGainFrames 3D frames with no 2-second gap between them (sustained 3D, not a logo
-/// or one effect), and stays 3D until kHas3DOffFrames frames in a row (5 minutes at 60) have none: menus, FMVs and
-/// loading screens of a 3D game don't take the 3D modes away. Nothing counts during the boot grace (BIOS logo).
-/// A short 3D stretch (under kHas3DShortStretch 3D frames, 5 minutes) is a 2D game's 3D scene: it ends after
-/// kHas3DShortOffFrames (10 s) with none (the owner's Frame test, 2026-12-17: Castlevania SOTN's prologue made it 3D
-/// for the rest of the session, so its Diorama never came back).
-inline constexpr u32 kHas3DDraws = 15;
-inline constexpr u32 kHas3DGainFrames = 30;
-inline constexpr u32 kHas3DGapFrames = 120;
-inline constexpr u32 kHas3DOffFrames = 5 * 60 * 60;
-inline constexpr u32 kHas3DShortStretch = 5 * 60 * 60;
-inline constexpr u32 kHas3DShortOffFrames = 10 * 60;
+/// has_3d: the game is 3D. By how much of the picture its PGXP polygons are, over time (psxr-libretro/picture_3d.h),
+/// not by how many there are: a 2D game with 3D pieces (Castlevania SOTN) is a 2D game, and its layers take the 3D
+/// pieces along. Nothing counts during the boot grace (BIOS logo).
 inline constexpr u32 kHas3DBootGrace = 900;
 
 /// The shift per eye as a share of the picture's width.
@@ -203,6 +193,7 @@ struct Status
   bool stereo_drawn = false;   // the right eye was drawn this frame
   bool right_shown = false;    // the last PSXRRenderEyes showed a right eye of its own (else the left in both)
   u32 draws_3d = 0;            // last frame's PGXP polygons
+  u32 share_3d = 0;            // how much of the last frame's picture they are, permille (picture_3d.h)
   u32 draws = 0;               // last frame's draws
   float convergence_w = 0.0f;  // eased convergence depth
 };

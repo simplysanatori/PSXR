@@ -6,6 +6,11 @@ add_executable(psxr_layer_buckets_test layer_buckets_test.cpp layer_buckets.cpp)
 set_target_properties(psxr_layer_buckets_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME psxr_layer_buckets_test COMMAND psxr_layer_buckets_test)
 
+# picture_3d.h's (how much of the picture is 3D, and whether the game is).
+add_executable(psxr_picture_3d_test picture_3d_test.cpp)
+set_target_properties(psxr_picture_3d_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME psxr_picture_3d_test COMMAND psxr_picture_3d_test)
+
 add_library(psxr-libretro SHARED
   host_backends.cpp
   libretro_core.cpp

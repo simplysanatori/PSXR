@@ -7,6 +7,8 @@
 #include "psxr_stereo.h"
 #include "texture_replacements.h"
 
+#include "psxr-libretro/picture_3d.h"
+
 #include "util/gpu_device.h"
 
 #include "common/dimensional_array.h"
@@ -298,6 +300,11 @@ private:
   void PSXRTagBatch(u32 index_count, u32 base_index, u32 base_vertex);
   void PSXRLayersEndFrame();
   void PSXRLayersBuffer(const GSVector4i vram_rect);
+  void PSXRSetBuffer(const GSVector4i vram_rect);
+  bool PSXRDrawnOnScreen(GSVector4i* origin) const;
+  bool PSXRReadsPicture() const;
+  void PSXRShareEndFrame();
+  GSVector4i PSXRDisplayRect() const;
   GPUPipeline* PSXRTagPipeline(u8 texture_mode, bool interlacing, bool check_mask, bool depth_test);
 
   void DownsampleFramebuffer();
@@ -434,9 +441,13 @@ private:
   u32 m_frame_draws = 0;
   u32 m_frame_draws_3d = 0;
   u32 m_frame_flushes = 0;           // batches drawn this frame (each a target change in stereo)
-  u32 m_frames_without_3d = 0;
-  u32 m_has3d_frames = 0;            // frames with 3D since the game last looked 2D (has_3d gain)
-  u32 m_has3d_stretch = 0;           // 3D frames since has_3d last turned true (a short stretch ends sooner)
+  Picture3D::Share m_psxr_share;     // how much of this frame's picture is 3D
+  Picture3D::Rule m_psxr_rule;       // has_3d from it
+  int m_psxr_share_last = 0;         // the last frame's, permille
+  u32 m_psxr_share_vblanks = 0;      // since the last frame ended
+  u32 m_psxr_share_idle = 0;         // frames in a row that drew nothing
+  u32 m_psxr_share_flips = 0;        // above 0: the game flipped its buffers in the last second
+  GSVector4i m_psxr_buffer = {};     // where in VRAM the frame is drawn, the size of the picture
   bool m_psxr_mark_hud = false;      // this frame: 2D over 3D is written at depth 0
   bool m_psxr_hud_off = false;       // the game drew 3D after a HUD draw in one frame: marking off this session
   bool m_frame_hud_drawn = false;
