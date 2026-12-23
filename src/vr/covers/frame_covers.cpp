@@ -377,6 +377,7 @@ bool NetworkUp() {
 namespace {
 
 constexpr const char* kLibretro = "libretro-thumbnails/";
+constexpr const char* kGrid = "steamgriddb/";
 
 /// A system's folder.
 const char* FolderOf(Common::GameSystem system) {
@@ -468,6 +469,13 @@ Library::Library(std::string dir_) : dir{std::move(dir_)} {
                 static_cast<std::time_t>(std::strtoll(line.c_str(), nullptr, 10));
         }
     });
+    EachLine(dir + kGrid + "missing.txt", [this](const std::string& line) {
+        const std::size_t tab = line.find('\t');
+        if (tab != std::string::npos) {
+            grid_missing[line.substr(tab + 1)] =
+                static_cast<std::time_t>(std::strtoll(line.c_str(), nullptr, 10));
+        }
+    });
     has_known = FileUtil::Exists(dir + "known.txt");
     EachLine(dir + "known.txt", [this](const std::string& line) { known.insert(line); });
 }
@@ -500,6 +508,9 @@ std::string Library::Shown(const Game& game) const {
         break;
     default:
         file = FileOf(game, Art::Box);
+        if (!FileUtil::Exists(file)) {
+            file = GridOf(game);
+        }
         break;
     }
     return FileUtil::Exists(file) ? file : std::string{};
@@ -542,12 +553,50 @@ std::string Library::SetOwn(const Game& game, const std::string& bytes) {
 }
 
 bool Library::Has(const Game& game, Art art) const {
-    return game.key != 0 && FileUtil::Exists(FileOf(game, art));
+    return game.key != 0 && (FileUtil::Exists(FileOf(game, art)) ||
+                             (art == Art::Box && FileUtil::Exists(GridOf(game))));
 }
 
 bool Library::Wanted(const Game& game, std::time_t now) const {
     return game.key != 0 && ChoiceOf(game) == Choice::Automatic && !Has(game, Art::Box) &&
-           Askable(game.system, game.stem) && !KnownMissing(game, Art::Box, now);
+           Askable(game.system, game.stem) &&
+           (!KnownMissing(game, Art::Box, now) || (use_grid && !GridKnownMissing(game, now)));
+}
+
+std::string Library::GridOf(const Game& game) const {
+    return dir + kGrid + game.Id() + "-box.png";
+}
+
+bool Library::GridKnownMissing(const Game& game, std::time_t now) const {
+    std::scoped_lock lock{mutex};
+    const auto it = grid_missing.find(game.Id());
+    return it != grid_missing.end() && now - it->second < kRetryGrid;
+}
+
+bool Library::StoreGrid(const Game& game, const std::string& bytes) {
+    return game.key != 0 && WriteFile(GridOf(game), bytes);
+}
+
+void Library::MarkGridMissing(const Game& game, std::time_t now) {
+    std::scoped_lock lock{mutex};
+    grid_missing[game.Id()] = now;
+    SaveGridMissing();
+}
+
+void Library::ForgetGridMissing() {
+    std::scoped_lock lock{mutex};
+    if (!grid_missing.empty()) {
+        grid_missing.clear();
+        SaveGridMissing();
+    }
+}
+
+void Library::SaveGridMissing() const {
+    std::string text;
+    for (const auto& [id, when] : grid_missing) {
+        text += std::to_string(static_cast<long long>(when)) + '\t' + id + '\n';
+    }
+    WriteFile(dir + kGrid + "missing.txt", text);
 }
 
 bool Library::KnownMissing(const Game& game, Art art, std::time_t now) const {

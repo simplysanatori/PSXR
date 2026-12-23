@@ -18,6 +18,8 @@
 // The covers folder, one file per game (Game::Id: the per-game key and the file's name):
 //   libretro-thumbnails/<system>/<id>-<art>.png   downloaded
 //   libretro-thumbnails/missing.txt               the names not found there, and when
+//   steamgriddb/<system>/<id>-box.png             PSXR online: box art libretro has not (grid_covers.h)
+//   steamgriddb/missing.txt                       the games not found there, and when
 //   own/<system>/<id>.png                         the player's own images
 //   choices.txt                                   what the player chose for a game
 //   known.txt                                     the games the list had, by id (NewGames)
@@ -51,6 +53,7 @@ struct RawReply {
 constexpr std::size_t kMaxBytes = 2 * 1024 * 1024; ///< a bigger reply is no cover
 constexpr std::size_t kMaxOwnBytes = 8 * 1024 * 1024; ///< nor is a bigger image of the player's
 constexpr std::time_t kRetryMissing = 30 * 24 * 3600; ///< a cover not found is asked for again
+constexpr std::time_t kRetryGrid = 7 * 24 * 3600;       ///< and so at SteamGridDB (Boto's)
 constexpr std::size_t kMaxIndexBytes = 24 * 1024 * 1024; ///< a system's name list (about 3 MB)
 constexpr std::time_t kIndexAge = 14 * 24 * 3600;       ///< the name list is asked for again
 
@@ -149,6 +152,13 @@ public:
     bool Store(const Game& game, Art art, const std::string& bytes);
     void MarkMissing(const Game& game, Art art, std::time_t now);
 
+    /// PSXR online: SteamGridDB is asked too (there is a key), so Wanted counts it.
+    void UseGrid(bool on) { use_grid = on; }
+    bool GridKnownMissing(const Game& game, std::time_t now) const;
+    bool StoreGrid(const Game& game, const std::string& bytes);
+    void MarkGridMissing(const Game& game, std::time_t now);
+    void ForgetGridMissing(); ///< another key looks at once
+
     /// The files the list had (NewGames). No scan was noted yet: HasKnown is false.
     bool HasKnown() const;
     bool Known(const Game& game) const;
@@ -159,11 +169,15 @@ private:
     std::string OwnOf(const Game& game) const;
     void SaveChoices() const;
     void SaveMissing() const;
+    std::string GridOf(const Game& game) const;
+    void SaveGridMissing() const;
 
     std::string dir;
     mutable std::mutex mutex;
     std::map<std::string, Choice> choices;      ///< by Game::Id
     std::map<std::string, std::time_t> missing; ///< by Source::path, when
+    std::map<std::string, std::time_t> grid_missing; ///< by Game::Id, when
+    std::atomic_bool use_grid{false};
     std::set<std::string> known; ///< Game::Id
     bool has_known = false;
     std::map<Common::GameSystem, std::vector<std::string>> names; ///< this run's name lists

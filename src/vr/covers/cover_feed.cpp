@@ -14,6 +14,8 @@
 #include "frame_xr/menu/cover_art.h"
 #include "vr/covers/cover_png.h"
 #include "vr/log.h"
+#include "vr/online/key_files.h"
+#include "vr/online/online_http.h"
 #include "vr/settings_store.h"
 
 namespace PSXR::VR::Covers {
@@ -108,6 +110,10 @@ void GameRunning(bool running) {
     }
 }
 
+void GridKeyChanged() {
+    PostLive([](CoverFeed& f) { f.DoGridKey(); });
+}
+
 uint64_t KeyOf(Common::GameSystem system, const std::string& file_name) {
     uint64_t hash = 14695981039346656037ull; // FNV-1a
     hash = (hash ^ static_cast<uint64_t>(system)) * 1099511628211ull;
@@ -118,8 +124,15 @@ uint64_t KeyOf(Common::GameSystem system, const std::string& file_name) {
 }
 
 CoverFeed::CoverFeed(SettingsStore& store_, std::string dir_, Publish publish_)
-    : store{store_}, library{dir_}, publish{std::move(publish_)}, dir{std::move(dir_)} {
+    : store{store_}, library{dir_}, publish{std::move(publish_)}, dir{std::move(dir_)},
+      grid{[this](OnlineLibrary::HttpRequest request) {
+          request.progress = [this](uint64_t, uint64_t) { return !cancel.load(); };
+          return Online::OnlineRequest(request);
+      }} {
     LoadFavourites();
+    library.UseGrid(!Online::SteamGridDbKey().empty());
+    static std::once_flag once;
+    std::call_once(once, [] { Online::OnSteamGridDbKey(GridKeyChanged); });
     subscription = store.Subscribe(kDownloadKey, [this](auto&, auto&) {
         std::scoped_lock lock{mutex};
         wanted = true;
@@ -290,14 +303,7 @@ void CoverFeed::Worker() {
             if (!library.Wanted(game, now)) {
                 continue;
             }
-            const Get get = [this](const std::string& host, const std::string& path,
-                                   std::size_t max_bytes) {
-                return GetCover(host, path, max_bytes, &cancel);
-            };
-            const Outcome outcome = Download(get, library, game, Art::Box, now,
-                                             [](const std::string& bytes) {
-                                                 return DecodePng(bytes).has_value();
-                                             });
+            const Outcome outcome = FetchArt(game, Art::Box);
             VR_LOG_INFO("covers: %s: %s", e.file_name.c_str(),
                         outcome == Outcome::Got        ? "got"
                         : outcome == Outcome::NotThere ? "not there"
@@ -320,6 +326,40 @@ void CoverFeed::Worker() {
         }
         (void)got;
     }
+}
+
+Outcome CoverFeed::FetchArt(const Game& game, Art art) {
+    const Get get = [this](const std::string& host, const std::string& path,
+                           std::size_t max_bytes) { return GetCover(host, path, max_bytes, &cancel); };
+    const std::time_t now = std::time(nullptr);
+    const Outcome outcome = Download(get, library, game, art, now, IsPng);
+    if (outcome != Outcome::NotThere || art != Art::Box) {
+        return outcome;
+    }
+    const Outcome from_grid = grid.Download(library, game, Online::SteamGridDbKey(), now);
+    if (grid.TakeRefused()) {
+        Toast("SteamGridDB Refused the Key");
+    }
+    return from_grid;
+}
+
+// PSXR online: asks for the covers it lacks at once, with the new key.
+void CoverFeed::DoGridKey() {
+    library.UseGrid(!Online::SteamGridDbKey().empty());
+    library.ForgetGridMissing();
+    std::scoped_lock lock{mutex};
+    wanted = true;
+    stopped = false;
+    cv.notify_all();
+}
+
+/// Azahar's question, and where else the covers come from.
+std::string CoverFeed::AskBody(std::size_t games, bool new_ones) const {
+    std::string body = Common::CoverText::AskBody(games, new_ones);
+    if (!Online::SteamGridDbKey().empty()) {
+        body += " Box art it doesn't have comes from SteamGridDB.";
+    }
+    return body;
 }
 
 // Azahar's FrameGames (frame_games.cpp), on the feed's thread.
@@ -437,7 +477,7 @@ void CoverFeed::AskForNewGames() {
         wanted_games.push_back(g.game);
     }
     VR_LOG_INFO("covers: %zu new games could have a cover: asked", wanted_games.size());
-    Confirm(Text::AskBody(wanted_games.size(), true), [wanted_games](bool yes) {
+    Confirm(AskBody(wanted_games.size(), true), [wanted_games](bool yes) {
         VR_LOG_INFO("covers: new games' Download Thumbnails?: %s", yes ? "Download" : "Not Now");
         if (!yes) {
             return;
@@ -509,7 +549,9 @@ void CoverFeed::DoCover(const std::string& path, CoverAction action) {
         return;
     }
     if (game.key == 0 || !Askable(game.system, game.stem) ||
-        library.KnownMissing(game, art, std::time(nullptr))) { // it has none: not asked for
+        (library.KnownMissing(game, art, std::time(nullptr)) &&
+         (art != Art::Box || Online::SteamGridDbKey().empty() ||
+          library.GridKnownMissing(game, std::time(nullptr))))) { // it has none: not asked for
         Toast(Text::kNoneFound);
         return;
     }
@@ -525,7 +567,7 @@ void CoverFeed::DoCover(const std::string& path, CoverAction action) {
     if (store.GetBool(kDownloadKey, false)) {
         start(true);
     } else {
-        Confirm(Text::AskBody(1, false), start);
+        Confirm(AskBody(1, false), start);
     }
 }
 
@@ -546,7 +588,7 @@ void CoverFeed::DoDownload(const std::vector<std::string>& paths) {
         Toast(Text::kNothingToAsk);
         return;
     }
-    Confirm(Text::AskBody(wanted_games.size(), false), [wanted_games](bool yes) {
+    Confirm(AskBody(wanted_games.size(), false), [wanted_games](bool yes) {
         if (!yes) {
             return;
         }
@@ -564,12 +606,7 @@ void CoverFeed::RunFetch(const Fetch& fetch) {
     namespace Text = Common::CoverText;
     bool got = false;
     if (!fetch.batch || !fetch.batch->stopped) {
-        const Get get = [this](const std::string& host, const std::string& path,
-                               std::size_t max_bytes) {
-            return GetCover(host, path, max_bytes, &cancel);
-        };
-        const Outcome outcome =
-            Download(get, library, fetch.game, fetch.art, std::time(nullptr), IsPng);
+        const Outcome outcome = FetchArt(fetch.game, fetch.art);
         VR_LOG_INFO("covers: %s (asked for): %s", fetch.game.stem.c_str(),
                     outcome == Outcome::Got        ? "got"
                     : outcome == Outcome::NotThere ? "not there"

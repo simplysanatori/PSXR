@@ -2,8 +2,9 @@
 add_library(psxr_vr_covers STATIC
 	frame_covers.cpp frame_covers.h
 	cover_png.cpp cover_png.h
-	cover_feed.cpp cover_feed.h)
-target_link_libraries(psxr_vr_covers PUBLIC vr_shared_menu psxr_vr_log psxr_vr_settings
+	cover_feed.cpp cover_feed.h
+	grid_covers.cpp grid_covers.h)
+target_link_libraries(psxr_vr_covers PUBLIC vr_shared_menu psxr_vr_log psxr_vr_settings psxr_vr_online
 	PRIVATE psxr_vr_mods_backend ZLIB::ZLIB)
 target_compile_features(psxr_vr_covers PUBLIC cxx_std_20)
 

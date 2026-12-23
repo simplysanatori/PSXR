@@ -26,6 +26,7 @@
 
 #include "frame_xr/menu/games_snapshot.h"
 #include "vr/covers/frame_covers.h"
+#include "vr/covers/grid_covers.h"
 #include "vr/settings_keys.h"
 
 namespace PSXR::VR {
@@ -69,6 +70,8 @@ void UseOwnImage(const std::string& path, const std::string& png);
 /// the Download Thumbnails? for games a scan found waits while one runs, and is asked a second
 /// after the game stops (not when another starts at once). Any thread.
 void GameRunning(bool running);
+/// PSXR online: SteamGridDB's key is another one: its missing games are looked for again.
+void GridKeyChanged();
 
 class CoverFeed {
 public:
@@ -91,6 +94,7 @@ public:
     /// PSXR next-files: FrameGames::Listed's NewGames::Scanned and AskForNewGames.
     void DoScanned(const FrameXr::Menu::GamesList& list);
     void AskForNewGames();
+    void DoGridKey(); ///< GridKeyChanged
     void AskSoon(); ///< GameStopped: AskForNewGames a second from now
 
 private:
@@ -109,6 +113,9 @@ private:
     void Worker();
     void RunFetch(const Fetch& fetch);
     void Republish();
+    /// Download's sources in turn: libretro-thumbnails, then SteamGridDB for a box it has not.
+    Outcome FetchArt(const Game& game, Art art);
+    std::string AskBody(std::size_t games, bool new_ones) const;
     bool GameOfPath(const std::string& path, Game* game);
     void LoadFavourites();
     void SaveFavourites();
@@ -130,6 +137,7 @@ private:
     std::string dir;
     std::deque<std::function<void(CoverFeed&)>> jobs; ///< mutex
     std::deque<Fetch> fetches;                        ///< the feed's thread only
+    GridCovers grid; ///< the feed's thread only (PSXR online)
     std::set<uint64_t> favourites;                    ///< mutex; <dir>favourites.txt
     NewGames new_games; ///< the feed's thread only (PSXR next-files)
     std::optional<std::chrono::steady_clock::time_point> ask_at; ///< mutex: AskSoon's time
