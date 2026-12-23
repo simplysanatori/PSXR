@@ -2152,6 +2152,10 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
             // PSXR qt-cores: no game (pcsx2-qt idle in VR): the Games tab, a game's buttons
             // would do nothing.
             st.Open(input, true, st.core ? Menu::Tab::Main : Menu::Tab::Games);
+        } else if (Mods::TheBus().TakeOpenMenu() && st.core && !st.IsOpen()) {
+            // The crash guard turned something off: Azahar's menu on the Mods tab (menu_mods.cpp)
+            VR_LOG_INFO("shell: the menu opens for what the crash guard turned off");
+            st.Open(input, true, Menu::Tab::Mods);
         } else if (!st.IsOpen() && o.events.quick_save) {
             st.QuickSave();
         } else if (!st.IsOpen() && o.events.quick_load) {

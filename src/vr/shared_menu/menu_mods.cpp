@@ -430,6 +430,9 @@ bool ModsClick(Target t, const Menu::MenuModel& model, Menu::MenuView& view,
             events->push_back({Action::Restart, 0, {}, {}});
         }
         return true;
+    case Id::TurnBackOn: // the "Turned Off" snackbar's
+        Ask(Command::TurnBackOn, {}, 1);
+        return true;
     case Id::InstallMods:
         view.mods_page = Menu::ModsPage::Install;
         mods_scroll();

@@ -164,6 +164,8 @@ bool CoreGame::Join()
     result = core->Join();
     joined = true;
   }
+  if (!result && attached)
+    VR::Mods::GameFailed(); // not a clean run (crash_watch.h)
   Detach();
   return result;
 }

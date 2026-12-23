@@ -61,6 +61,16 @@ Game CurrentGame();
 /// or when the player sets Custom Textures. Any thread.
 void TexturesOffForMemory();
 
+/// The core of the running game failed: the stop that follows is not a clean run (crash_watch.h).
+/// Any thread, before SetGame({}).
+void GameFailed();
+/// The running game drew a frame (the crash guard counts its running time). Any thread.
+void GameFrame();
+/// What the crash guard turned off for the game running now, once it has run for 2 s, on the
+/// service's thread (Azahar's sentence naming it). Without a hook the VR menu opens on it (Bus::AskOpenMenu); the
+/// desktop's shows a message box in Flat. Answered with Command::TurnBackOn.
+void SetTurnedOffHook(std::function<void(const std::string& text)> hook);
+
 /// A code switched on, in the console's format: PS1 GameShark lines ("800618EC 6300"), PSP
 /// CWCheat lines ("_L 0x... 0x..."), PS2 pnach lines ("patch=1,EE,...").
 struct Code {

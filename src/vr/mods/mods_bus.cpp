@@ -43,6 +43,7 @@ const char* CommandName(Command c) {
     case Command::TexturePart: return "TexturePart";
     case Command::MoveTexturePart: return "MoveTexturePart";
     case Command::TexturePartsAll: return "TexturePartsAll";
+    case Command::TurnBackOn: return "TurnBackOn";
     }
     return "?";
 }
@@ -104,6 +105,14 @@ void Bus::PickShader(ShaderPick pick) {
 std::vector<Bus::ShaderPick> Bus::TakeShaderPicks() {
     std::scoped_lock lock{mutex};
     return std::exchange(shader_picks, {});
+}
+
+void Bus::AskOpenMenu() {
+    open_menu = true;
+}
+
+bool Bus::TakeOpenMenu() {
+    return open_menu.exchange(false);
 }
 
 std::vector<Bus::ToastText> Bus::TakeToasts() {

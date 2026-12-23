@@ -3,9 +3,13 @@
 
 #include "PsxrModsSink.h"
 
+#include "MainWindow.h"
+#include "PsxrVrHost.h"
 #include "QtHost.h"
 
 #include <QtCore/QTimer>
+#include <QtWidgets/QMessageBox>
+#include <QtWidgets/QPushButton>
 
 #include "pcsx2/Config.h"
 #include "pcsx2/Host.h"
@@ -22,6 +26,7 @@
 #include "common/StringUtil.h"
 
 #include "vr/covers/cover_feed.h"
+#include "vr/mods/mods_bus.h"
 #include "vr/mods/mods_service.h"
 
 #include <atomic>
@@ -150,6 +155,29 @@ namespace
 		const bool memory_off = w.textures_off_for_memory;
 		QtHost::RunOnUIThread([key, custom, preload, repack, memory_off] { ApplyGameSettings(key, custom, preload, repack, memory_off, 40); });
 	}
+
+	// The crash guard turned mods or packs off (the service's thread): in VR the menu opens on the
+	// Mods tab; in Flat Azahar's message box (frame_crash_guard.cpp ShowNotice).
+	void TurnedOff(const std::string& text)
+	{
+		QtHost::RunOnUIThread([text] {
+			if (PsxrVrHost::Active())
+			{
+				Mods::TheBus().AskOpenMenu();
+				return;
+			}
+			auto* box = new QMessageBox(QMessageBox::Information, QObject::tr("Game Closed Unexpectedly"),
+				QString::fromStdString(text), QMessageBox::NoButton, g_main_window);
+			box->setAttribute(Qt::WA_DeleteOnClose);
+			QPushButton* on = box->addButton(QObject::tr("Turn Back On"), QMessageBox::AcceptRole);
+			box->addButton(QObject::tr("OK"), QMessageBox::RejectRole);
+			box->setDefaultButton(on);
+			QObject::connect(box, &QMessageBox::finished, box, [box, on](int) {
+				Mods::TheBus().Send({Mods::Command::TurnBackOn, {}, box->clickedButton() == on ? 1 : 0});
+			});
+			box->open();
+		});
+	}
 } // namespace
 
 void PsxrMods::Init()
@@ -166,6 +194,7 @@ void PsxrMods::Init()
 	c.textures_ps1 = Path::Combine(saves, "psxr_ps1/textures");
 	c.textures_psp = Path::Combine(saves, "PSP/TEXTURES");
 	Mods::SetPs2Sink(Ps2Sink);
+	Mods::SetTurnedOffHook(TurnedOff);
 	Mods::Configure(c);
 }
 
@@ -197,6 +226,7 @@ void PsxrMods::GameChanged(const std::string& serial)
 
 void PsxrMods::VSync()
 {
+	Mods::GameFrame();
 	if ((s_frames.fetch_add(1) % 60) != 0 || !std::getenv("PSXR_MODS_PEEK"))
 		return;
 	Mods::PeekLog([](u32 addr, int bytes, u32* value) {

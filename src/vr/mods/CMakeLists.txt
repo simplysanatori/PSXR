@@ -58,6 +58,20 @@ if(NOT TARGET zip OR NOT TARGET libchdr)
 		add_subdirectory("${PSXR_ROOT}/3rdparty/libzip" "${CMAKE_BINARY_DIR}/3rdparty/libzip" EXCLUDE_FROM_ALL)
 	endif()
 endif()
+# Turn Back On: Azahar VR's crash guard (src/vr_shared/core/mods, as it is; the host's common/ for
+# its atomic write, user folder and log) and when PSXR marks and clears (crash_watch.h).
+add_library(psxr_vr_crash_watch STATIC crash_watch.cpp crash_watch.h
+	"${PSXR_ROOT}/src/vr_shared/core/mods/crash_guard.cpp")
+target_include_directories(psxr_vr_crash_watch PUBLIC "${PSXR_ROOT}/src"
+	"${PSXR_ROOT}/src/vr/shared_menu/host" "${PSXR_ROOT}/src/vr_shared")
+target_compile_features(psxr_vr_crash_watch PUBLIC cxx_std_20)
+target_link_libraries(psxr_vr_crash_watch PUBLIC psxr_vr_log fmt::fmt)
+add_executable(crash_watch_test "${CMAKE_CURRENT_SOURCE_DIR}/../tests/crash_watch_test.cpp"
+	"${PSXR_ROOT}/src/vr/tests/catch2/catch_main.cpp")
+target_include_directories(crash_watch_test PRIVATE "${PSXR_ROOT}/src/vr/tests/catch2")
+target_link_libraries(crash_watch_test PRIVATE psxr_vr_crash_watch)
+add_test(NAME crash_watch COMMAND crash_watch_test)
+
 add_library(psxr_vr_mods_backend STATIC
 	mods_util.cpp
 	${PSXR_MODS_HTTP}
@@ -159,7 +173,7 @@ endif()
 add_library(psxr_vr_mods STATIC mods_service.cpp mods_service.h)
 target_include_directories(psxr_vr_mods PRIVATE "${PSXR_ROOT}/3rdparty/rapidjson/include" "${PSXR_ROOT}")
 # PSXR next-files: Install from Zip's Custom Shader (shader_files) and Import Lossless.dll (dll_files)
-target_link_libraries(psxr_vr_mods PUBLIC psxr_vr_mods_backend psxr_vr_mods_bus PRIVATE psxr_libretro
+target_link_libraries(psxr_vr_mods PUBLIC psxr_vr_mods_backend psxr_vr_mods_bus PRIVATE psxr_vr_crash_watch psxr_libretro
 	psxr_vr_framegen_cpu psxr_vr_post_cpu)
 if(TARGET psxr_vr_optimize) # PSXR next-optimize: Optimize for Frame (not on Android)
 	target_link_libraries(psxr_vr_mods PRIVATE psxr_vr_optimize)

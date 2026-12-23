@@ -28,6 +28,7 @@
 #include "vr/log.h"
 #include "vr/mods/archive.h"
 #include "vr/mods/chd_disc.h"
+#include "vr/mods/crash_watch.h"
 #include "vr/mods/cheat_codes.h"
 #include "vr/mods/cheat_db.h"
 #include "vr/mods/disc_patch.h"
@@ -497,6 +498,7 @@ public:
     void Configure(const Config& c) {
         std::unique_lock lock{mutex};
         config = c;
+        crash.SetDir(c.data_dir.empty() ? std::string() : c.data_dir + "/crash-guard/");
         if (!thread.joinable()) {
             thread = std::thread([this] { Run(); });
             thread.detach();
@@ -510,6 +512,12 @@ public:
             if (g == game) {
                 return;
             }
+            // PCSX2 names a game again once its ELF is in (the CRC, the title): the same run
+            const bool same_run = !g.key.empty() && g.key == game.key && g.console == game.console;
+            if (!same_run) {
+                crash.Stopped();
+                turned_off.clear();
+            }
             game = g;
             game_serial++;
             if (!g.console.empty()) {
@@ -521,7 +529,13 @@ public:
                 VR_LOG_INFO("mods: no game");
             }
             if (!config.data_dir.empty() && !g.console.empty()) {
+                if (!same_run) {
+                    TurnOffCrashed(g); // a disc patch among them is taken out just below
+                }
                 ApplyPendingPatches(g); // before the core opens the image
+                if (!same_run) {
+                    crash.Started(g.console, g.key, ActiveAtStart(g), !turned_off.empty());
+                }
             }
         }
         Wake();
@@ -558,6 +572,13 @@ public:
         ps2_sink = std::move(sink);
     }
 
+    void GameFailed() { crash.Failed(); }
+    void GameFrame() { crash.Frame(); }
+    void SetTurnedOffHook(std::function<void(const std::string&)> hook) {
+        std::unique_lock lock{mutex};
+        turned_off_hook = std::move(hook);
+    }
+
     /// The running game was reset (the core's thread).
     void Restarted() {
         restarted = true;
@@ -567,12 +588,13 @@ public:
 private:
     // ---- The thread ----
     void Run() {
+        auto ticked = std::chrono::steady_clock::now();
         for (;;) {
             Game g;
             uint64_t serial = 0;
             {
                 std::unique_lock lock{mutex};
-                cv.wait_for(lock, std::chrono::milliseconds(Polling() ? 250 : 2000),
+                cv.wait_for(lock, std::chrono::milliseconds(Polling() ? 250 : crash.Watching() ? 1000 : 2000),
                             [this] { return woken; });
                 woken = false;
                 g = game;
@@ -582,7 +604,13 @@ private:
                 seen_serial = serial;
                 StartGame(g);
             }
+            const auto now = std::chrono::steady_clock::now();
+            if (crash.Tick(std::chrono::duration<double>(now - ticked).count())) {
+                NoticeTurnedOff();
+            }
+            ticked = now;
             if (restarted.exchange(false)) {
+                crash.Restarted(ActiveNow());
                 verdict_key.clear(); // Preload: the room is looked at again for the new start
                 if (tex_needs_restart) {
                     VR_LOG_INFO("mods: the game started again: the texture change is in");
@@ -605,19 +633,175 @@ private:
                lossless_importing || OptimizeBusy();
     }
 
+    // ---- The crash guard (Azahar's frame_crash_guard.cpp; crash_watch.h) ----
+    using CrashItem = CrashWatch::Item;
+
+    /// SetGame's, under `mutex`, before the core opens the game: what the last run left marked is
+    /// turned off, never deleted.
+    void TurnOffCrashed(const Game& g) {
+        const std::vector<CrashItem> crashed = crash.Crashed(g.console, g.key);
+        if (crashed.empty()) {
+            return;
+        }
+        const std::string file = StatePath(config.data_dir, g.key);
+        GameState s = LoadState(file);
+        for (const CrashItem& item : crashed) {
+            bool off = false;
+            if (item.kind == CrashItem::Kind::Mod) {
+                const auto it = s.mods.find(item.id);
+                if (it != s.mods.end() && it->second.active) {
+                    it->second.active = false;
+                    if (!it->second.patch.empty()) {
+                        it->second.pending = it->second.applied ? "remove" : "";
+                    }
+                    off = true;
+                }
+            } else if (const auto place = PlaceFor(g, DiscSerial(g))) {
+                for (const Tex::Pack& p : Tex::ListPacks(*place, {})) {
+                    if (p.active && p.id == item.id) {
+                        const Tex::Result r = Tex::Deactivate(*place);
+                        off = r.ok;
+                        if (!r.ok) {
+                            VR_LOG_WARNING("mods: crash guard: pack %s not turned off: %s",
+                                           item.name.c_str(), r.error.c_str());
+                        }
+                    }
+                }
+                pack_turned_off = pack_turned_off || off;
+            }
+            if (off) {
+                VR_LOG_INFO("mods: crash guard: the last run of %s closed unexpectedly: %s %s turned off",
+                            g.key.c_str(), item.kind == CrashItem::Kind::Mod ? "mod" : "pack",
+                            item.id.c_str());
+                turned_off.push_back(item);
+            }
+        }
+        if (!turned_off.empty()) {
+            SaveState(file, s);
+            turned_off_serial++;
+        }
+    }
+
+    static std::vector<CrashItem> ActiveMods(const GameState& s) {
+        std::vector<CrashItem> items;
+        for (const auto& [id, i] : s.mods) {
+            if (i.active && (i.patch.empty() || i.applied)) {
+                items.push_back({CrashItem::Kind::Mod, id, {}});
+            }
+        }
+        return items;
+    }
+
+    /// SetGame's, under `mutex`: what is on as the game starts (the packs' folders are read only
+    /// when one of them is new).
+    std::vector<CrashItem> ActiveAtStart(const Game& g) const {
+        std::vector<CrashItem> items = ActiveMods(LoadState(StatePath(config.data_dir, g.key)));
+        if (crash.HasNew(g.console, g.key, CrashItem::Kind::Pack)) {
+            if (const auto place = PlaceFor(g, DiscSerial(g))) {
+                for (const Tex::Pack& p : Tex::ListPacks(*place, {})) {
+                    if (p.active) {
+                        items.push_back({CrashItem::Kind::Pack, p.id, p.name});
+                    }
+                }
+            }
+        }
+        return items;
+    }
+
+    /// The thread's: the same for the running game.
+    std::vector<CrashItem> ActiveNow() const {
+        std::vector<CrashItem> items = ActiveMods(state);
+        for (const Tex::Pack& p : packs) {
+            if (p.active) {
+                items.push_back({CrashItem::Kind::Pack, p.id, p.name});
+            }
+        }
+        return items;
+    }
+
+    /// A pack became the one in use (null: none is): the one before is no longer new.
+    void NotePack(const Tex::Pack* on) {
+        for (const Tex::Pack& p : packs) {
+            if (p.active && (!on || p.id != on->id)) {
+                crash.TurnedOff(cur.console, cur.key, CrashItem::Kind::Pack, p.id);
+            }
+        }
+        if (on && !on->active) { // PCSX2 has it at once, the other cores at their next start
+            crash.TurnedOn(cur.console, cur.key, {CrashItem::Kind::Pack, on->id, on->name},
+                           cur.console == "PS2");
+        }
+    }
+
+    void NoticeTurnedOff() {
+        std::vector<std::string> names;
+        std::function<void(const std::string&)> hook;
+        {
+            std::unique_lock lock{mutex};
+            names = NamesOf(turned_off);
+            hook = turned_off_hook;
+        }
+        if (names.empty()) {
+            return;
+        }
+        const std::string text = ::Mods::CrashGuard::TurnedOffText(names);
+        VR_LOG_INFO("mods: crash guard: %s", text.c_str());
+        if (hook) {
+            hook(text);
+        } else {
+            TheBus().AskOpenMenu();
+        }
+    }
+
+    static std::vector<std::string> NamesOf(const std::vector<CrashItem>& items) {
+        std::vector<std::string> names;
+        for (const CrashItem& i : items) {
+            names.push_back(i.name.empty() ? i.id : i.name);
+        }
+        return names;
+    }
+
+    /// The notice's Turn Back On (each is new again: watched), or the notice dismissed.
+    void TurnBackOn(bool on) {
+        std::vector<CrashItem> items;
+        {
+            std::unique_lock lock{mutex};
+            if (game.key != cur.key || game.console != cur.console) {
+                return; // another game started meanwhile: its own notice
+            }
+            items = std::exchange(turned_off, {});
+        }
+        if (!on || items.empty()) {
+            return;
+        }
+        bool ok = true;
+        for (const CrashItem& item : items) {
+            bool back = false;
+            if (item.kind == CrashItem::Kind::Mod) {
+                SetModActive(item.id, true);
+                const auto it = state.mods.find(item.id);
+                back = it != state.mods.end() && it->second.active;
+            } else {
+                SelectPack(item.id, true);
+                back = std::any_of(packs.begin(), packs.end(), [&](const Tex::Pack& p) {
+                    return p.active && p.id == item.id;
+                });
+            }
+            VR_LOG_INFO("mods: crash guard: %s %sturned back on", item.id.c_str(), back ? "" : "not ");
+            ok = ok && back;
+        }
+        if (!ok) {
+            TheBus().Toast("Not Turned Back On");
+        }
+    }
+
     void StartGame(const Game& g) {
         if (textures_off_for_memory.exchange(false)) { // PSXR next-memory: back for the next game
             VR_LOG_INFO("memwarn: custom textures back on for the next game");
         }
         cur = g;
-        cur_serial = SerialOf(g.key);
-        if (cur_serial.empty() && !g.console.empty() && !g.path.empty()) {
-            // A CHD's game is keyed by its file name; the catalogue and the cores' texture
-            // folders go by the disc's own serial, read from the CHD here
-            std::string how;
-            cur_serial = SerialOf(ChdSerial(g.path, &how));
-            VR_LOG_INFO("mods: %s: serial %s (%s)", g.key.c_str(),
-                        cur_serial.empty() ? "none" : cur_serial.c_str(), how.c_str());
+        cur_serial = DiscSerial(g);
+        if (pack_turned_off.exchange(false)) {
+            packs_changed++; // PCSX2 may have read the pack already
         }
         state = {};
         state_path.clear();
@@ -872,6 +1056,7 @@ private:
         install_error.clear();
         if (m->kind != Catalog::Kind::DiscPatch) {
             state.mods[id] = Installed{};
+            crash.TurnedOn(cur.console, cur.key, {CrashItem::Kind::Mod, id, m->name}, true);
             VR_LOG_INFO("mods: installed %s", id.c_str());
             SaveState(state_path, state);
             PublishWanted();
@@ -903,6 +1088,7 @@ private:
         i.patch = file;
         i.pending = "apply";
         state.mods[id] = i;
+        crash.TurnedOn(cur.console, cur.key, {CrashItem::Kind::Mod, id, m->name}, false);
         SaveState(state_path, state);
         VR_LOG_INFO("mods: %s downloaded: written to the game at its next start", id.c_str());
     }
@@ -961,6 +1147,12 @@ private:
             i.pending = on ? (i.applied ? "" : "apply") : (i.applied ? "remove" : "");
             i.failed.clear();
         }
+        if (on) {
+            crash.TurnedOn(cur.console, cur.key, {CrashItem::Kind::Mod, id, m->name},
+                           m->kind != Catalog::Kind::DiscPatch);
+        } else {
+            crash.TurnedOff(cur.console, cur.key, CrashItem::Kind::Mod, id);
+        }
         VR_LOG_INFO("mods: %s %s", id.c_str(), on ? "on" : "off");
         SaveState(state_path, state);
         PublishWanted();
@@ -971,6 +1163,7 @@ private:
         if (it == state.mods.end()) {
             return;
         }
+        crash.TurnedOff(cur.console, cur.key, CrashItem::Kind::Mod, id);
         Installed& i = it->second;
         if (!i.patch.empty() && i.applied) {
             i.pending = "delete"; // the original back at the next start, then the file goes
@@ -1055,21 +1248,36 @@ private:
     }
 
     // ---- Texture packs ----
-    std::optional<Tex::Place> PlaceOf() const {
-        const std::string& root = cur.console == "PS2"   ? config.textures_ps2
-                                  : cur.console == "PSP" ? config.textures_psp
-                                                         : config.textures_ps1;
-        if (root.empty() || cur_serial.empty()) {
+    /// The game's serial: its key's, else (a CHD's game is keyed by its file name; the catalogue and
+    /// the cores' texture folders go by the disc's own serial) read from the CHD.
+    static std::string DiscSerial(const Game& g) {
+        std::string serial = SerialOf(g.key);
+        if (serial.empty() && !g.console.empty() && !g.path.empty()) {
+            std::string how;
+            serial = SerialOf(ChdSerial(g.path, &how));
+            VR_LOG_INFO("mods: %s: serial %s (%s)", g.key.c_str(),
+                        serial.empty() ? "none" : serial.c_str(), how.c_str());
+        }
+        return serial;
+    }
+
+    std::optional<Tex::Place> PlaceOf() const { return PlaceFor(cur, cur_serial); }
+
+    std::optional<Tex::Place> PlaceFor(const Game& g, const std::string& serial) const {
+        const std::string& root = g.console == "PS2"   ? config.textures_ps2
+                                  : g.console == "PSP" ? config.textures_psp
+                                                       : config.textures_ps1;
+        if (root.empty() || serial.empty()) {
             return std::nullopt;
         }
         Tex::Place p;
         p.textures_root = root;
-        p.folder = cur.console == "PSP" ? [&] {
-            std::string f = cur_serial;
+        p.folder = g.console == "PSP" ? [&] {
+            std::string f = serial;
             f.erase(std::remove(f.begin(), f.end(), '-'), f.end());
             return f;
         }()
-                                        : cur_serial;
+                                      : serial;
         p.downloads = config.data_dir + "/downloads";
         return p;
     }
@@ -1148,6 +1356,9 @@ private:
                 continue;
             }
             const Tex::Result r = on ? Tex::Activate(*place, p) : Tex::Deactivate(*place);
+            if (r.ok) {
+                NotePack(on ? &p : nullptr);
+            }
             VR_LOG_INFO("mods: texture pack %s %s: %s", p.name.c_str(), on ? "on" : "off",
                         r.ok ? "done" : r.error.c_str());
             if (r.ok && on && state.custom_textures != 1) {
@@ -1174,6 +1385,9 @@ private:
         for (const Tex::Pack& p : packs) {
             if ((p.id == id || (!other.empty() && p.id == other)) && place) {
                 const Tex::Result r = Tex::DeletePack(*place, p);
+                if (r.ok) {
+                    crash.TurnedOff(cur.console, cur.key, CrashItem::Kind::Pack, p.id);
+                }
                 VR_LOG_INFO("mods: texture pack %s deleted: %s", p.name.c_str(),
                             r.ok ? "done" : r.error.c_str());
                 packs_changed++;
@@ -1720,6 +1934,9 @@ private:
         case Command::TexturePartsAll:
             AllParts(r.value != 0);
             break;
+        case Command::TurnBackOn:
+            TurnBackOn(r.value != 0);
+            break;
         default:
             break;
         }
@@ -2249,6 +2466,7 @@ private:
             VR_LOG_INFO("mods: optimize: %s uses %s%s", key.c_str(), p.path.c_str(),
                         r.ok ? "" : (" (failed: " + r.error + ")").c_str());
             if (r.ok && key == cur.key) {
+                NotePack(&p);
                 packs_changed++; // PCSX2 looks every texture up again (PsxrModsSink)
                 RefreshPacks();
                 PublishWanted();
@@ -2495,6 +2713,13 @@ private:
             }
             FillCheats(m.cheats);
             FillMods(m.mods);
+            {
+                std::unique_lock lock{mutex};
+                if (game.key == cur.key && game.console == cur.console) {
+                    m.mods.turned_off = NamesOf(turned_off);
+                    m.mods.turned_off_serial = turned_off_serial;
+                }
+            }
             FillTextures(m.textures);
         }
         m.zip = zip; // PSXR next-files: Install from Zip's page (with a game or, for Graphics, without)
@@ -2886,11 +3111,18 @@ private:
     Config config;
     Game game;
     uint64_t game_serial = 0;
+    /// What the crash guard turned off for `game`, and the notices so far (Azahar's Serial: the
+    /// menu shows the Mods tab once for each)
+    std::vector<CrashWatch::Item> turned_off;
+    int turned_off_serial = 0;
+    std::function<void(const std::string&)> turned_off_hook;
     std::thread thread;
     /// PSXR next-memory: Azahar's custom_textures_off_for_memory (TexturesOffForMemory): off for
     /// the running game, not saved; StartGame takes it back, so does Custom Textures set again.
     std::atomic<bool> textures_off_for_memory{false};
     std::atomic<bool> textures_off_new{false};
+    CrashWatch crash; ///< any thread (its own lock, taken after `mutex`)
+    std::atomic<bool> pack_turned_off{false};
 
     // The thread's own
     // PSXR next-files: Install from Zip
@@ -3062,6 +3294,18 @@ void TexturesOffForMemory() {
     The().TexturesOffForMemory();
 }
 
+void GameFailed() {
+    The().GameFailed();
+}
+
+void GameFrame() {
+    The().GameFrame();
+}
+
+void SetTurnedOffHook(std::function<void(const std::string&)> hook) {
+    The().SetTurnedOffHook(std::move(hook));
+}
+
 void SetGame(const Game& game) {
     The().SetGame(game);
 }
@@ -3083,6 +3327,7 @@ void SetPs2Sink(std::function<void(const Wanted&)> sink) {
 }
 
 void LibretroBeforeFrame(Libretro::LibretroCore& core) {
+    The().GameFrame();
     const uint64_t gen = The().Generation();
     if (&core != g_libretro.core) {
         g_libretro = {};

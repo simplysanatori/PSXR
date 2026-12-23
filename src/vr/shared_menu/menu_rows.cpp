@@ -286,9 +286,8 @@ const std::vector<LeftOut> kLeftOut = {
     {{Id::TextureLayer, Id::LayerUp, Id::LayerDown},
      "Mods tab: Enabled Textures' order",
      "not in PSXR yet: one texture pack a game is on at a time"},
-    {{Id::TurnBackOn, Id::DialogCheck},
-     "Mods tab: the Turned Off snackbar's Turn Back On, a dialog's checkbox",
-     "not wired in menu_mods.cpp ModsClick"},
+    {{Id::DialogCheck}, "Mods tab: a dialog's checkbox",
+     "Azahar's CTGP-7 and homebrew dialogs only (Also Delete Save Data); PSXR's have none"},
 };
 
 const std::vector<OtherPlace> kOtherPlaces = {
@@ -363,6 +362,7 @@ const std::vector<OtherPlace> kOtherPlaces = {
     {Id::PackLink, "menu_mods.cpp ModsClick"},
     {Id::PackDelete, "menu_mods.cpp ModsClick"},
     {Id::UpdateNote, "menu_mods.cpp ModsClick"},
+    {Id::TurnBackOn, "menu_mods.cpp ModsClick"},
     {Id::ModNote, "the Mods tab's drawing: a tooltip's anchor, no action"},
     {Id::PackNote, "the Mods tab's drawing: a tooltip's anchor, no action"},
     {Id::ModVersion, "the Mods tab's drawing: a tooltip's anchor, no action"},

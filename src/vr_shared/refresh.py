@@ -86,7 +86,9 @@ EXTRA_SOURCES = ["frame_xr/menu/gba_drawing.cpp", "frame_xr/menu/cover_art.cpp",
                  "core/custom_tex/optimize.cpp", "core/custom_tex/optimize.h",
                  "core/custom_tex/parts.h", "core/custom_tex/parts.cpp",
                  "tests/core/custom_tex_parts.cpp", "common/folder_link.cpp", "common/folder_link.h",
-                 "tests/core/custom_tex_convert.cpp", "tests/core/custom_tex_optimize.cpp"]
+                 "tests/core/custom_tex_convert.cpp", "tests/core/custom_tex_optimize.cpp",
+                 # Turn Back On: the crash guard's files (src/vr/mods/crash_watch says when).
+                 "core/mods/crash_guard.cpp", "core/mods/crash_guard.h"]
 # The host's own versions (they name a host's consoles, product and settings; Azahar's log, its
 # Windows strings and its art folder). Not copied, and their own includes not followed.
 HOST_HEADERS = {

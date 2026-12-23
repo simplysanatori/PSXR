@@ -63,6 +63,7 @@ enum class Command : uint8_t {
     TexturePart,      ///< value: the row clicked (a checkbox or a radio button)
     MoveTexturePart,  ///< value: the row; text: "up" or "down"
     TexturePartsAll,  ///< value: 1 All On, 0 All Off
+    TurnBackOn,       ///< the "Turned Off" notice: value: 1 on again, 0 it is dismissed (Flat's OK)
 };
 
 /// InstallFromZip's value: the shader picked for the game (Azahar's MenuRequest per_game).
@@ -108,6 +109,10 @@ public:
         bool long_time = true;
     };
     std::vector<ToastText> TakeToasts();
+    /// Azahar's crash guard notice in VR (its open_menu hook): the shell opens the menu, which
+    /// shows the Mods tab for it.
+    void AskOpenMenu();
+    bool TakeOpenMenu();
     /// PSXR next-files: Install from Zip's Custom Shader (Azahar's shader_selected_cb): the file
     /// picked, for the shell to keep as the shader (on its thread, with the game it knows).
     struct ShaderPick {
@@ -128,6 +133,7 @@ private:
     uint64_t serial = 0;
     std::deque<Request> requests;
     std::vector<ToastText> toasts;
+    std::atomic<bool> open_menu{false};
     std::vector<ShaderPick> shader_picks;
     void (*waker)(void*) = nullptr;
     void* waker_arg = nullptr;
