@@ -1429,7 +1429,8 @@ private:
             if ((p.id == id || (!other.empty() && p.id == other)) && place) {
                 Tex::Pack gone = p;
 #ifdef PSXR_OPTIMIZE_PACKS
-                if (p.active) { // off the game's list first, the others stay on
+                // Off the game's list first, the others stay on. (DeletePack refuses one put there by hand.)
+                if (p.active && p.managed && Tex::ReadMarker(p.path)) {
                     gone.active = !SetPackOn(*place, p, false).ok;
                 }
 #endif
