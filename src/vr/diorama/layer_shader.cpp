@@ -467,7 +467,7 @@ void LayerShader::Record(VkCommandBuffer cmd, uint32_t slot, const Source& in,
             push.base[i][3] = g.row_dark[i];
             push.amp[i][3] = g.row_bright[i];
         }
-        push.look[0] = std::clamp(params.strength, 0.0f, 1.0f);
+        push.look[0] = 1.0f; // Shader Strength is diorama.frag's
         push.look[1] = params.shader == static_cast<uint32_t>(Post::PostShaderId::CrtGeom) ? 1.0f : 0.0f;
     }
     push.look[2] = static_cast<float>(scale);

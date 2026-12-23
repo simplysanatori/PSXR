@@ -383,6 +383,7 @@ TEST_CASE(SettingsAsConfig, "[psxr][diorama]") {
     CHECK(std::abs(Diorama::ReadConfig(store, "").shader_strength - 0.4f) < 1e-6f);
     store.Set(Keys::kShader, int64_t{7}); // Custom, which Azahar leaves out
     CHECK(Diorama::ReadConfig(store, "").shader_id == 7u);
+    CHECK(Diorama::ReadConfig(store, "").shader_strength == 1.0f); // a file has no Shader Strength
     store.Set(Keys::kDioramaShader, false);
     CHECK(Diorama::ReadConfig(store, "").shader_id == 0u);
     store.Set(UI::PerGameKey(Keys::kDioramaShader, "SLPS-01234"), true); // the game's own

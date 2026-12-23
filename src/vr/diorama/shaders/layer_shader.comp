@@ -20,7 +20,7 @@ layout(set = 0, binding = 1, rgba8) writeonly uniform image2DArray dst;
 layout(push_constant) uniform PC {
     vec4 base[3]; // rgb: base(x), w: row(y) at brightness 0
     vec4 amp[3];  // rgb: amp(x), w: row(y) at brightness 1
-    vec4 look;    // x: strength, y: vignette (CRT Geom), z: scale (texels per console pixel), w: pad
+    vec4 look;    // x: 1 draws the pattern, 0 only pads, y: vignette (CRT Geom), z: scale (texels per console pixel), w: pad
     uvec4 size;   // the console's width and height, x: width, y: height, z: HUD layers (bits), w: 0
 } pc;
 
@@ -99,7 +99,7 @@ void main() {
             vec2 d = (vec2(p) + 0.5) / vec2(ivec2(pc.size.xy) * scale) * 2.0 - 1.0;
             styled *= clamp(1.0 - dot(d, d) * 0.14, 0.72, 1.0);
         }
-        rgb = clamp(mix(rgb, styled, pc.look.x), 0.0, 1.0);
+        rgb = clamp(styled, 0.0, 1.0);
     }
     imageStore(dst, ivec3(p, layer), vec4(ToSrgb(rgb), 1.0));
 }

@@ -50,6 +50,9 @@ Common::Diorama::Config ReadConfig(const SettingsStore& s, const std::string& ga
     c.shader_strength = std::clamp(
         static_cast<float>(DoubleFor(s, game, Keys::kShaderStrength, Keys::kShaderStrengthDefault) / 100.0),
         0.0f, 1.0f);
+    if (c.shader_id == static_cast<uint32_t>(Post::PostShaderId::Custom)) {
+        c.shader_strength = 1.0f; // the row isn't shown for a file (Azahar)
+    }
     return c;
 }
 

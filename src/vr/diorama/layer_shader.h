@@ -30,7 +30,7 @@ namespace PSXR::VR::Diorama {
 
 struct LayerShaderParams {
     uint32_t shader = 0; ///< Post::PostShaderId, 0: none
-    float strength = 1.0f;
+    float strength = 1.0f; ///< 0: not drawn; diorama.frag mixes by it
     std::filesystem::path custom; ///< Custom's file
 };
 

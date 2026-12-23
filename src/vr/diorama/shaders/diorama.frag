@@ -81,7 +81,8 @@ void main() {
     int casters = (flags_bits >> 11) & 255;
     int shadow_mode = (flags_bits >> 19) & 3;
     if (sh_id != 0) {
-        c.rgb = textureGrad(u_styled, vec3(v_uv, v_layer), uv_dx, uv_dy).rgb;
+        // Shader Strength mixes it with the layer itself, so a little of it is a little.
+        c.rgb = mix(c.rgb, textureGrad(u_styled, vec3(v_uv, v_layer), uv_dx, uv_dy).rgb, pc.volume.w);
     }
     vec3 rgb = ApplyHandheldColorCorrection(c.rgb, cc_mode) * v_slice_shade;
 
