@@ -30,6 +30,7 @@ inline uint32_t PictureScale(uint32_t width, uint32_t height, uint32_t told) {
 /// in an eye image (0: not known yet). `standalone`: a headset with a phone's GPU, where a layer
 /// pixel may be up to two eye pixels wide from 2x on (Castlevania's clouds and water, polygons drawn
 /// at 4x, kept the whole pass at 1024x896; at 1x the water is visibly coarser).
+/// At 1x only where the one step above is a whole picture too large for it: PSP's 3x, 1440x810.
 inline uint32_t PassScale(uint32_t factor, bool detail, uint32_t console_width, uint32_t eye_pixels,
                           bool standalone) {
     if (factor <= 1 || !detail) {
@@ -38,9 +39,10 @@ inline uint32_t PassScale(uint32_t factor, bool detail, uint32_t console_width, 
     if (eye_pixels == 0 || console_width == 0) {
         return factor;
     }
+    const bool from_one = factor % 2 != 0 && console_width * factor >= 1280;
     for (uint32_t n = 1; n < factor; n++) {
         // A fifth short of an eye pixel each doesn't show.
-        if (factor % n == 0 && uint64_t{n} * console_width * (standalone && n > 1 ? 8 : 5) >= uint64_t{eye_pixels} * 4) {
+        if (factor % n == 0 && uint64_t{n} * console_width * (standalone && (n > 1 || from_one) ? 8 : 5) >= uint64_t{eye_pixels} * 4) {
             return n;
         }
     }
