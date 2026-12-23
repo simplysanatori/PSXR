@@ -11,9 +11,25 @@
 #include "GS/Renderers/SW/GSVertexSW.h"
 
 #include <memory>
+#include <new>
 #include <vector>
 
 class GSRenderer;
+
+/// 32-byte aligned storage: the unswizzlers write whole vectors with aligned stores, which fault on x86 at the 16 bytes
+/// std::vector's own allocator gives.
+template <typename T>
+struct GSVectorAlignedAllocator
+{
+	using value_type = T;
+	GSVectorAlignedAllocator() = default;
+	template <typename U>
+	GSVectorAlignedAllocator(const GSVectorAlignedAllocator<U>&) {}
+	T* allocate(size_t n) { return static_cast<T*>(::operator new(n * sizeof(T), std::align_val_t(32))); }
+	void deallocate(T* p, size_t) { ::operator delete(p, std::align_val_t(32)); }
+	template <typename U>
+	bool operator==(const GSVectorAlignedAllocator<U>&) const { return true; }
+};
 
 // Per-renderer scratch for running a draw through the software scanline core. Each renderer that
 // uses the path owns one.
@@ -38,10 +54,10 @@ struct GSSwPrimRenderState
 	std::vector<PaletteBlock> palette_blocks;
 
 	/// The palette index of each texel a masked texel copy reads, in the order it writes them.
-	std::vector<u8> texel_scratch;
+	std::vector<u8, GSVectorAlignedAllocator<u8>> texel_scratch;
 
 	/// The covered rectangle of an 8- or 4-bit texture, unswizzled, that GatherIndices() reads the indices from.
-	std::vector<u8> texel_linear;
+	std::vector<u8, GSVectorAlignedAllocator<u8>> texel_linear;
 
 	/// Per sprite of palette_blocks, where GatherIndices() left its indices: the first row and the distance between
 	/// rows. Either a rectangle of texel_linear (a sprite whose coordinates do not wrap) or rows of texel_scratch.
@@ -53,7 +69,7 @@ struct GSSwPrimRenderState
 	std::vector<TexelRows> texel_rows;
 
 	/// The covered rectangle of a 32-bit texture, unswizzled, that the 32-bit texel copy reads its rows from.
-	std::vector<u32> texel_linear32;
+	std::vector<u32, GSVectorAlignedAllocator<u32>> texel_linear32;
 
 	/// When false every draw goes through the rasterizer, including the ones the palette block copy
 	/// and the masked texel copy would take. The copies are exact, so this changes no output; tests
