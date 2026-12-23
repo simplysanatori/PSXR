@@ -852,9 +852,9 @@ static bool AskFoveation()
   const PSXRFoveation::Frame& old = PSXRFoveation::GetFrame();
   if (frame.level != old.level)
   {
-    INFO_LOG("Foveation: level {}, rings {:.2f}/{:.2f}, rates {}/{}, centres {:.2f},{:.2f} {:.2f},{:.2f}{}", frame.level,
-             frame.inner, frame.middle, frame.middle_rate, frame.outer_rate, frame.u[0], frame.v[0], frame.u[1],
-             frame.v[1], frame.gaze ? " (gaze)" : "");
+    // Never the centres: with eye tracking they are where the player looks.
+    INFO_LOG("Foveation: level {}, rings {:.2f}/{:.2f}, rates {}/{}{}", frame.level, frame.inner, frame.middle,
+             frame.middle_rate, frame.outer_rate, frame.gaze ? " (gaze)" : "");
   }
   PSXRFoveation::SetFrame(frame);
   return true;
