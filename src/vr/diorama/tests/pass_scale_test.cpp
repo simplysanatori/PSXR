@@ -60,6 +60,8 @@ int main() {
     CHECK(PassScale(4, true, 256, 816, false) == 4);
     CHECK(PassScale(4, true, 256, 816, true) == 2);
     CHECK(PassScale(8, true, 256, 816, true) == 2);
+    CHECK(PassScale(4, true, 256, 392, true) == 2);  // its default screen: not 1x
+    CHECK(PassScale(3, true, 480, 533, true) == 1);  // a PSP picture there: 1.1 eye pixels each
     CHECK(PassScale(4, true, 256, 1300, true) == 4); // a large screen
     CHECK(PassScale(4, true, 320, 0, true) == 4);
     CHECK(PassScale(4, false, 320, 816, true) == 1);
