@@ -16,11 +16,13 @@ import io
 import json
 import os
 import re
+import shutil
 import socket
 import socketserver
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -46,6 +48,39 @@ def zipped(files):
         for name, data in files:
             z.writestr(zipfile.ZipInfo(name), data)
     return out.getvalue()
+
+
+def packed(files, said=None):
+    """A game the player zipped; `said`: the unpacked size its directory gives instead."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, data in files:
+            link = name.endswith("@")
+            info = zipfile.ZipInfo(name.rstrip("@"))
+            info.filename = name.rstrip("@")  # as it is, backslashes too
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = (0o120777 if link else 0o100644) << 16
+            with z.open(info, "w") as f:
+                for at in range(0, len(data), 1 << 20):
+                    f.write(data[at:at + (1 << 20)])
+            if said is not None:
+                info.file_size = said
+    return out.getvalue()
+
+
+def seven(files, rename=None):
+    """A .7z of them, by bsdtar (libarchive's); None without it. `rename`: its -s."""
+    if not shutil.which("bsdtar"):
+        return None
+    with tempfile.TemporaryDirectory(prefix="psxr-fake-7z-") as folder:
+        for name, data in files:
+            with open(os.path.join(folder, name), "wb") as f:
+                f.write(data)
+        made_at = os.path.join(folder, "out.7z")
+        subprocess.run(["bsdtar", "-c", "-P", "--format", "7zip", "-f", made_at, "-C", folder]
+                       + (["-s", rename] if rename else []) + [n for n, _ in files], check=True)
+        with open(made_at, "rb") as f:
+            return f.read()
 
 
 def cue(track):
@@ -77,7 +112,7 @@ rom(1, PS1, "Alpha Test", "Alpha Test (USA).pbp", made("alpha", 300000))
 rom(2, PS1, "Broken Once", "Broken Once (USA).pbp", made("broken", 400000))
 rom(3, PS1, "Wrong Hash", "Wrong Hash (USA).pbp", made("wrong", 5000), sha1="0" * 40)
 rom(4, PS1, "Evil Name", "../../evil.pbp", made("evil", 100))
-rom(5, PS1, "An Archive", "An Archive (USA).7z", made("7z", 100))
+rom(5, PS1, "An Archive", "An Archive (USA).rar", made("rar", 100))
 TWO = [("Two Discs (Disc 1).cue", cue("Two Discs (Disc 1).bin")), ("Two Discs (Disc 1).bin", made("d1", 200000)),
        ("Two Discs (Disc 2).cue", cue("Two Discs (Disc 2).bin")), ("Two Discs (Disc 2).bin", made("d2", 150000))]
 # As RomM's own playlist: every file, tracks too.
@@ -91,12 +126,51 @@ rom(11, PS1, "Control\x07Name", "Control Name (USA).pbp", made("control", 1000),
 rom(12, PS1, "Slow Game", "Slow Game (USA).pbp", made("slow", 2000000))
 rom(13, PS1, "Web Page", "Web Page (USA).pbp", made("page", 1000))
 rom(14, PS1, "Zeta Test", "Zeta Test (USA).pbp", made("zeta", 1000))
+# One game in an archive of the player's. The server's hash is the game's in it, not the archive's.
+INSIDE = hashlib.sha1(b"the game in it").hexdigest()
+CUED = [("Zip Game (USA).cue", cue("Zip Game (USA).bin")), ("Zip Game (USA).bin", made("zip", 200000))]
+
+
+def archived(rom_id, platform, name, data, kind=".zip", **more):
+    if data is not None:
+        rom(rom_id, platform, name, f"{name} (USA){kind}", data, sha1=INSIDE, **more)
+
+
+archived(41, PS1, "Zip Game", packed([("Zip Game (USA)/" + n, d) for n, d in CUED]))
+archived(42, PS1, "Junk Zip", made("junk", 5000))
+archived(43, PS1, "Climbing Zip", packed([("a.bin", made("a", 100)), ("../../climbed.bin", made("b", 100))]))
+archived(44, PS1, "Rooted Zip", packed([("/tmp/psxr-rooted.bin", made("a", 100))]))
+archived(45, PS1, "Backslash Zip", packed([("a.bin", made("a", 100)), ("..\\..\\climbed.bin", made("b", 100))]))
+archived(46, PS1, "Linked Zip", packed([("Linked Zip.cue", cue("Linked Zip.bin")), ("Linked Zip.bin@", b"/etc/passwd")]))
+archived(47, PS1, "Huge Zip", packed([("huge.bin", bytes(1000))], said=6 << 30))
+archived(48, PS1, "Lying Zip", packed([("lying.bin", bytes(40 << 20))], said=1000))
+archived(49, PS1, "Short Zip", packed(CUED)[:-150])
+archived(50, PS1, "Lost Line Zip", packed(CUED))
+archived(51, PS1, "Slow Zip", packed([("slow.bin", made("slowzip", 2000000))]))
+flipped = bytearray(packed(CUED))
+flipped[len(flipped) // 2] ^= 0x55  # in the .bin
+archived(52, PS1, "Flipped Zip", bytes(flipped))
+archived(53, PS1, "Papers Zip", packed([("readme.txt", b"no game"), ("inner.zip", packed(CUED))]))
+archived(54, PS1, "Long Zip", packed([("long.bin", bytes(400 << 20))]))
+archived(55, PS1, "Whole Drive Zip", packed(CUED), size=1 << 50)
+archived(56, PS1, "Playlist Zip", packed(TWO + [("Mine.m3u", b"# mine\nTwo Discs (Disc 1).cue\nTwo Discs (Disc 2).cue\n")]))
+archived(57, PS1, "Late Zip", packed(CUED))
+archived(61, PS1, "Seven Game", seven([(n.replace("Zip", "Seven"), d.replace(b"Zip", b"Seven") if n.endswith("cue") else d)
+                                       for n, d in CUED]), ".7z")
+archived(62, PS1, "Climbing Seven", seven([("a.bin", made("a", 100))], "|^|../../climbed-|"), ".7z")
+if CONTENT.get(61):
+    archived(63, PS1, "Short Seven", CONTENT[61][:-40], ".7z")
+    damaged = bytearray(CONTENT[61])
+    damaged[20000] ^= 0x55
+    archived(64, PS1, "Flipped Seven", bytes(damaged), ".7z")
+archived(22, PS2, "Boxed Two", packed([("Boxed Two (USA).elf", made("boxed2", 700000))]))
+archived(32, PSP, "Boxed Three", packed([("Boxed Three (USA).cso", made("boxed3", 300000))]), ".ZIP")
 rom(21, PS2, "Second Test", "Second Test (USA).elf", made("second", 700000))
 rom(31, PSP, "Third Test", "Third Test (USA).cso", made("third", 500000))
 PLATFORMS = [{"id": NES, "slug": "nes", "fs_slug": "nes", "name": "NES", "rom_count": 3},
-             {"id": PS1, "slug": "psx", "fs_slug": "psx", "name": "PlayStation", "rom_count": 14},
-             {"id": PS2, "slug": "ps2", "fs_slug": "ps2", "name": "PlayStation 2", "rom_count": 1},
-             {"id": PSP, "slug": "psp", "fs_slug": "my-psp", "name": "PSP", "rom_count": 1}]
+             {"id": PS1, "slug": "psx", "fs_slug": "psx", "name": "PlayStation", "rom_count": sum(r["platform_id"] == PS1 for r in ROMS)},
+             {"id": PS2, "slug": "ps2", "fs_slug": "ps2", "name": "PlayStation 2", "rom_count": 2},
+             {"id": PSP, "slug": "psp", "fs_slug": "my-psp", "name": "PSP", "rom_count": 2}]
 
 state = {"answer": "approve", "after": "2", "polls": 0, "cut": {}, "log": [], "token": TOKEN, "slow": "0.02",
          "interval": "1", "expires": "600", "socks": 0}
@@ -175,13 +249,13 @@ class RomM(Handler):
             self.send_header("Content-Range", f"bytes {start}-{len(data) - 1}/{len(data)}")
         self.end_headers()
         # The first time only half of it, then the line is cut.
-        if rom_id == 2 and not state["cut"].get(rom_id):
+        if rom_id in (2, 50) and not state["cut"].get(rom_id):
             state["cut"][rom_id] = True
             self.wfile.write(part[:len(part) // 2])
             self.wfile.flush()
             self.connection.shutdown(socket.SHUT_RDWR)
             return
-        slow = float(state["slow"]) if rom_id == 12 or state.get("slow_all") else 0
+        slow = float(state["slow"]) if rom_id in (12, 51) or state.get("slow_all") else 0
         try:
             for at in range(0, len(part), 32768):
                 self.wfile.write(part[at:at + 32768])

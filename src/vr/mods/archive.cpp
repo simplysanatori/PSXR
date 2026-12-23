@@ -138,10 +138,18 @@ namespace {
     return out;
 }
 
+/// Whether `bytes` more fit on the folder's drive, with something left for the system.
+[[maybe_unused]] bool HasRoom(const std::string& dir, uint64_t bytes) {
+    constexpr uint64_t kLeft = 64ull << 20;
+    std::error_code ec;
+    const fs::space_info space = fs::space(dir, ec);
+    return ec || (space.available >= kLeft && bytes <= space.available - kLeft);
+}
+
 #if PSXR_HAVE_LIBZIP
 /// libzip: every platform's zips.
 std::string ExtractZip(const std::string& path, const std::string& out_dir, uint64_t max_total,
-                       const std::atomic_bool* cancel, std::atomic_int* percent) {
+                       const std::atomic_bool* cancel, std::atomic_int* percent, uint64_t max_files) {
     int err = 0;
     zip_t* z = zip_open(path.c_str(), ZIP_RDONLY, &err);
     if (!z) {
@@ -158,14 +166,30 @@ std::string ExtractZip(const std::string& path, const std::string& out_dir, uint
         return "Cannot make a work folder";
     }
     const zip_int64_t count = zip_get_num_entries(z, 0);
-    uint64_t packed_total = 0;
-    for (zip_int64_t i = 0; i < count; i++) {
+    uint64_t packed_total = 0, said = 0;
+    bool too_large = max_files > 0 && static_cast<uint64_t>(std::max<zip_int64_t>(count, 0)) > max_files;
+    for (zip_int64_t i = 0; i < count && !too_large; i++) {
         zip_stat_t st;
-        if (zip_stat_index(z, static_cast<zip_uint64_t>(i), 0, &st) == 0 && (st.valid & ZIP_STAT_COMP_SIZE)) {
+        if (zip_stat_index(z, static_cast<zip_uint64_t>(i), 0, &st) != 0) {
+            continue;
+        }
+        if (st.valid & ZIP_STAT_COMP_SIZE) {
             packed_total += st.comp_size;
+        }
+        if (max_files > 0 && (st.valid & ZIP_STAT_SIZE)) {
+            too_large = max_total > 0 && st.size > max_total - said; // (said is never over it)
+            said += too_large ? 0 : st.size;
         }
     }
     std::string error;
+    if (too_large) {
+        error = "The archive is too large";
+    } else if (max_files > 0) {
+        if (!HasRoom(out_dir, said)) {
+            error = "Not enough free space to unpack";
+        }
+        max_total = std::max<uint64_t>(said, 1); // 0 would be no limit
+    }
     uint64_t total = 0, packed_done = 0;
     std::vector<char> buf(1 << 16);
     for (zip_int64_t i = 0; i < count && error.empty(); i++) {
@@ -264,7 +288,7 @@ std::string ExtractZip(const std::string& path, const std::string& out_dir, uint
 #if PSXR_HAVE_LIBARCHIVE
 /// libarchive: 7z and rar (and zips where the build has no libzip).
 std::string ExtractLibarchive(const std::string& path, const std::string& out_dir, uint64_t max_total,
-                              const std::atomic_bool* cancel, std::atomic_int* percent) {
+                              const std::atomic_bool* cancel, std::atomic_int* percent, uint64_t max_files) {
     std::error_code ec;
     const auto archive_size = fs::file_size(path, ec);
     fs::create_directories(out_dir, ec);
@@ -282,7 +306,7 @@ std::string ExtractLibarchive(const std::string& path, const std::string& out_di
         return "The download is not a zip, 7z or rar archive";
     }
     std::string error;
-    uint64_t total = 0;
+    uint64_t total = 0, entries = 0;
     std::vector<char> buf(1 << 16);
     archive_entry* entry = nullptr;
     for (;;) {
@@ -298,6 +322,19 @@ std::string ExtractLibarchive(const std::string& path, const std::string& out_di
             const char* why = archive_error_string(a);
             error = std::string("The archive is damaged") + (why ? std::string(": ") + why : "");
             break;
+        }
+        if (max_files > 0) {
+            const uint64_t size = archive_entry_size_is_set(entry)
+                                      ? static_cast<uint64_t>(std::max<la_int64_t>(archive_entry_size(entry), 0))
+                                      : 0;
+            if (++entries > max_files || (max_total > 0 && size > max_total - total)) { // (total is never over it)
+                error = "The archive is too large";
+                break;
+            }
+            if (!HasRoom(out_dir, size)) {
+                error = "Not enough free space to unpack";
+                break;
+            }
         }
         const auto type = archive_entry_filetype(entry);
         bool bad = false;
@@ -349,7 +386,9 @@ std::string ExtractLibarchive(const std::string& path, const std::string& out_di
                     100, static_cast<uint64_t>(at) * 100 / static_cast<uint64_t>(archive_size)));
             }
         }
-        std::fclose(out);
+        if (std::fclose(out) != 0 && error.empty()) { // as in ExtractZip
+            error = "Not enough free space to unpack";
+        }
         if (!error.empty()) {
             break;
         }
@@ -365,7 +404,7 @@ std::string ExtractLibarchive(const std::string& path, const std::string& out_di
 } // namespace
 
 std::string Extract(const std::string& path, const std::string& out_dir, uint64_t max_total,
-                    const std::atomic_bool* cancel, std::atomic_int* percent) {
+                    const std::atomic_bool* cancel, std::atomic_int* percent, uint64_t max_files) {
     const Kind kind = Detect(path);
     if (kind == Kind::Unknown) {
         return "The download is not a zip, 7z or rar archive";
@@ -375,13 +414,13 @@ std::string Extract(const std::string& path, const std::string& out_dir, uint64_
     }
 #if PSXR_HAVE_LIBZIP
     if (kind == Kind::Zip) {
-        return ExtractZip(path, out_dir, max_total, cancel, percent);
+        return ExtractZip(path, out_dir, max_total, cancel, percent, max_files);
     }
 #endif
 #if PSXR_HAVE_LIBARCHIVE
-    return ExtractLibarchive(path, out_dir, max_total, cancel, percent);
+    return ExtractLibarchive(path, out_dir, max_total, cancel, percent, max_files);
 #else
-    (void)out_dir, (void)max_total, (void)cancel, (void)percent;
+    (void)out_dir, (void)max_total, (void)cancel, (void)percent, (void)max_files;
     return kUnsupported;
 #endif
 }

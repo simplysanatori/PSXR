@@ -109,7 +109,7 @@ bool SafePath(const fs::path& relative) {
 }
 
 /// The set in `root`: safe names, whole sheets, something to play. Fixes the server's playlist.
-bool CheckSet(const fs::path& root, const std::vector<std::string>& listed) {
+bool CheckSet(const fs::path& root, const std::vector<std::string>& listed, bool own_playlists) {
     std::set<std::string> files;
     std::error_code ec;
     for (auto it = fs::recursive_directory_iterator(root, ec);
@@ -153,7 +153,8 @@ bool CheckSet(const fs::path& root, const std::vector<std::string>& listed) {
             continue;
         }
         const std::string name = fs::path(file).filename().string();
-        const bool own = std::find(listed.begin(), listed.end(), name) == listed.end();
+        // The server's own, not one of the player's files
+        const bool own = !own_playlists && std::find(listed.begin(), listed.end(), name) == listed.end();
         std::vector<std::string> discs;
         for (const std::string& entry : PlaylistFiles(ReadText(root / file))) {
             const std::string disc = Resolve(files, folder_of(file), entry);
@@ -219,13 +220,20 @@ bool IsPlayableFile(const std::string& file_name) {
     return !type.empty() && std::find(kTypes.begin(), kTypes.end(), type) != kTypes.end();
 }
 
+bool IsGameArchive(const std::string& file_name) {
+    using Mods::Archive::Kind;
+    const std::string type = ExtensionOf(file_name);
+    return (type == "zip" && Mods::Archive::Opens(Kind::Zip)) ||
+           (type == "7z" && Mods::Archive::Opens(Kind::SevenZip));
+}
+
 SetResult InstallGameSet(const GameSet& set, const std::atomic_bool* cancel,
                          std::atomic_int* percent) {
     std::error_code ec;
     const fs::path out = fs::path(set.work) / "files";
     fs::remove_all(out, ec);
     const std::string error =
-        Mods::Archive::Extract(set.archive, out.string(), set.max_bytes, cancel, percent);
+        Mods::Archive::Extract(set.archive, out.string(), set.max_bytes, cancel, percent, kMaxFiles);
     const auto finish = [&](SetResult result) {
         fs::remove_all(out, ec);
         return result;
@@ -253,7 +261,7 @@ SetResult InstallGameSet(const GameSet& set, const std::atomic_bool* cancel,
         }
         root = entries[0].path();
     }
-    if (!CheckSet(root, set.listed)) {
+    if (!CheckSet(root, set.listed, set.own_playlists)) {
         VR_LOG_WARNING("online: a game's zip: its files are no whole game, or lead out of it");
         return finish(SetResult::Unusable);
     }

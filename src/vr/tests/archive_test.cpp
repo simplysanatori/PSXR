@@ -113,6 +113,36 @@ int main() {
     error = Archive::Extract(pack, (dir / "out-cap").string(), 1000, nullptr, nullptr);
     Check(error == "The archive is too large", "the size cap stops it (" + error + ")");
 
+    // A downloaded game's (max_files): what it says is looked at before anything is written
+    const auto say = [&](const char* name, std::size_t files, uint32_t size) {
+        std::vector<Item> items;
+        for (std::size_t i = 0; i < files; i++) {
+            items.push_back({"f" + std::to_string(i), "data"});
+        }
+        const std::string path = (dir / name).string();
+        MakeZip(path, items);
+        std::string bytes = Read(path);
+        for (std::size_t at = 0; size != 0 && (at = bytes.find("PK\x01\x02", at)) != std::string::npos; at += 4) {
+            for (int b = 0; b < 4; b++) {
+                bytes[at + 24 + b] = static_cast<char>(size >> (8 * b)); // the directory's unpacked size
+            }
+        }
+        std::ofstream(path, std::ios::binary) << bytes;
+        return path;
+    };
+    const auto empty = [&](const char* name) { return !fs::exists(dir / name) || fs::is_empty(dir / name); };
+    error = Archive::Extract(say("fine.zip", 3, 0), (dir / "out-fine").string(), 1000, nullptr, nullptr, 3);
+    Check(error.empty() && Read(dir / "out-fine/f2") == "data", "a game's archive unpacks (" + error + ")");
+    error = Archive::Extract(say("many.zip", 4, 0), (dir / "out-many").string(), 1000, nullptr, nullptr, 3);
+    Check(error == "The archive is too large" && empty("out-many"), "too many files (" + error + ")");
+    error = Archive::Extract(say("huge.zip", 2, 600), (dir / "out-huge").string(), 1000, nullptr, nullptr, 3);
+    Check(error == "The archive is too large" && empty("out-huge"), "too large, all files together (" + error + ")");
+    error = Archive::Extract(say("drive.zip", 400, 0xFFFFFFF0u), (dir / "out-drive").string(), UINT64_MAX, nullptr,
+                             nullptr, 500);
+    Check(error == "Not enough free space to unpack" && empty("out-drive"), "1.6 TB on this drive (" + error + ")");
+    error = Archive::Extract(say("lies.zip", 1, 2), (dir / "out-lies").string(), 1000, nullptr, nullptr, 3);
+    Check(!error.empty(), "holds more than it says (" + error + ")");
+
     // Cancel
     std::atomic_bool cancel{true};
     error = Archive::Extract(pack, (dir / "out-cancel").string(), 0, &cancel, nullptr);
