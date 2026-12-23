@@ -14,6 +14,7 @@
 #include "vr/foveation/foveation_state.h"
 #include "vr/log.h"
 #include "vr/settings_store.h"
+#include "vr/stereo/eye_convergence.h"
 #include "vr/xr_loader.h"
 
 namespace PSXR::VR::Foveation {
@@ -29,6 +30,8 @@ struct Gaze {
     std::chrono::steady_clock::time_point last_log{};
     int last_level = -1;
     unsigned last_rings = 0; ///< PSXR next-rows: rings and rates as logged last
+    Smoother screen_smoother; ///< Eye-Tracked Convergence's point
+    bool screen_published = false;
 };
 Gaze s_gaze;
 
@@ -59,6 +62,46 @@ bool LocateGaze(XrSession session, XrSpace base, XrTime time, Vec3& origin, Vec3
     origin = ToVec(loc.pose.position);
     dir = Rotate(ToQuat(loc.pose.orientation), {0.0f, 0.0f, -1.0f});
     return true;
+}
+
+/// The share of the frames with a gaze, every 10 seconds. Where it is stays out of the log.
+void CountGaze(bool gaze) {
+    s_gaze.samples++;
+    if (gaze) {
+        s_gaze.valid++;
+        if (!s_gaze.logged_source) {
+            s_gaze.logged_source = true;
+            VR_LOG_INFO("xr: foveation gaze source: %s", kEyeGazeExtension);
+        }
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (now - s_gaze.last_log > std::chrono::seconds(10)) {
+        if (s_gaze.last_log.time_since_epoch().count() != 0) {
+            VR_LOG_INFO("xr: foveation gaze valid %u%% of %u frames",
+                        100 * s_gaze.valid / s_gaze.samples, s_gaze.samples);
+        }
+        s_gaze.last_log = now;
+        s_gaze.samples = s_gaze.valid = 0;
+    }
+}
+
+/// Eye-Tracked Convergence: where the gaze itself (not each eye) meets the screen, smoothed as the
+/// foveation's centre (Azahar's Gaze::Publish and PublishTopUv). Beside the screen: no gaze.
+void PublishScreenPoint(bool gaze, const Vec3& origin, const Vec3& dir, const FramePicture& picture) {
+    EyeConvergence::GazePoint p;
+    if (gaze) {
+        p.valid = QuadPoint(origin, dir, ToVec(picture.pose.position),
+                            ToQuat(picture.pose.orientation), picture.size.width,
+                            picture.size.height, p.u, p.v) &&
+                  p.u >= 0.0f && p.u <= 1.0f && p.v >= 0.0f && p.v <= 1.0f;
+    }
+    if (p.valid) {
+        s_gaze.screen_smoother.Step(p.u, p.v, 0);
+    } else {
+        s_gaze.screen_smoother.Reset();
+    }
+    s_gaze.screen_published = p.valid;
+    EyeConvergence::PublishGaze(p);
 }
 
 } // namespace
@@ -105,9 +148,12 @@ void XrSessionMade(XrSession session) {
         VR_LOG_ERROR("xr: foveation: the gaze space could not be made");
     }
     s_gaze.smoother.Reset();
+    s_gaze.screen_smoother.Reset();
 }
 
 void XrSessionEnding() {
+    EyeConvergence::PublishGaze({});
+    s_gaze.screen_published = false;
     if (s_gaze.space != XR_NULL_HANDLE) {
         Xr().xrDestroySpace(s_gaze.space);
         s_gaze.space = XR_NULL_HANDLE;
@@ -139,20 +185,23 @@ void XrFrame(XrSession session, XrSpace local_space, XrTime time, bool focused,
                     a.params.outer_rate, can ? "can foveate" : "can't foveate",
                     s_gaze.action ? "bound" : "none");
     }
+    const bool converge = EyeConvergence::On();
+    Vec3 origin, dir;
+    const bool gaze = (converge || (a.params.level > 0 && located_ok)) && focused &&
+                      LocateGaze(session, local_space, time, origin, dir);
+    if (converge || s_gaze.screen_published) {
+        PublishScreenPoint(converge && gaze && picture.screen && !picture.menu_open, origin, dir,
+                           picture);
+    }
+    if (converge && (a.params.level <= 0 || !located_ok)) {
+        CountGaze(gaze);
+    }
     if (a.params.level <= 0 || !located_ok) {
         Publish(a);
         return;
     }
-    Vec3 origin, dir;
-    const bool gaze = focused && LocateGaze(session, local_space, time, origin, dir);
-    s_gaze.samples++;
-    if (gaze) {
-        s_gaze.valid++;
-        if (!s_gaze.logged_source) {
-            s_gaze.logged_source = true;
-            VR_LOG_INFO("xr: foveation gaze source: %s", kEyeGazeExtension);
-        }
-    } else {
+    CountGaze(gaze);
+    if (!gaze) {
         s_gaze.smoother.Reset();
     }
     bool ok[2] = {false, false};
@@ -199,17 +248,6 @@ void XrFrame(XrSession session, XrSpace local_space, XrTime time, bool focused,
     }
     a.gaze = gaze;
     Publish(a);
-    const auto now = std::chrono::steady_clock::now();
-    if (now - s_gaze.last_log > std::chrono::seconds(10)) {
-        if (s_gaze.last_log.time_since_epoch().count() != 0 && s_gaze.samples > 0) {
-            VR_LOG_INFO("xr: foveation gaze valid %u%% of %u frames (left eye centre %.2f, %.2f, "
-                        "right %.2f, %.2f)",
-                        100 * s_gaze.valid / s_gaze.samples, s_gaze.samples, a.u[0], a.v[0], a.u[1],
-                        a.v[1]);
-        }
-        s_gaze.last_log = now;
-        s_gaze.samples = s_gaze.valid = 0;
-    }
 }
 
 } // namespace PSXR::VR::Foveation

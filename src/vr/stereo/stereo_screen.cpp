@@ -14,6 +14,7 @@
 #include "vr/log.h"
 #include "vr/menu/menu_settings.h"
 #include "vr/settings_keys.h"
+#include "vr/stereo/eye_convergence.h"
 #include "vr/stereo/immersive_resolution.h"
 #include "vr/stereo/texture_filter.h"
 #include "video_core/vr_hud_spacing.h" // PSXR n-immersive
@@ -35,6 +36,8 @@ constexpr const char* kWatched[] = {
     Keys::kWorldScale,
     // PSXR n-immersive
     Keys::kCameraPullback, Keys::kHudSpacingX, Keys::kHudSpacingY,
+    // Followed by the frame passes (vr/stereo/eye_convergence.h), Poll sends what comes of it.
+    Keys::kEyeTrackedConvergence, Keys::kEyeConvergenceSpeed,
 };
 
 /// Geometry 3D's separation at 100%: 1.1% of the picture's width per eye (Azahar's 3D Depth 50).
@@ -95,6 +98,11 @@ StereoScreen::~StereoScreen() {
     for (int s : subs) {
         settings.Unsubscribe(s);
     }
+    if (live_sent && core.set_live) {
+        core.set_live(std::nullopt);
+    }
+    EyeConvergence::SetRows({});
+    EyeConvergence::SetGeometry({});
 }
 
 void StereoScreen::MigrateOldSwitch() {
@@ -336,6 +344,7 @@ void StereoScreen::Attach(CoreAccess access) {
         std::scoped_lock lock{mutex};
         core = std::move(access);
         sent.clear();
+        live_sent.reset();
         last_read_back.clear();
         last_has_3d.clear();
         last_max_shift = -1.0f;
@@ -434,9 +443,15 @@ void StereoScreen::Apply() {
     if (!core.set) {
         return;
     }
-    for (const auto& [key, value] : OptionsFor(mode, immersive)) {
+    const std::map<std::string, std::string> options = OptionsFor(mode, immersive);
+    PublishEyes(mode, immersive, options);
+    for (const auto& [key, value] : options) {
         auto it = sent.find(key);
         if (it != sent.end() && it->second == value) {
+            continue;
+        }
+        if (live_sent && !core.set_live && key == prefix + "_stereo_convergence") {
+            sent[key] = value; // the eyes have the option: it goes there when they let go
             continue;
         }
         if (core.set(key, value)) {
@@ -452,7 +467,71 @@ void StereoScreen::Apply() {
     }
 }
 
+bool StereoScreen::CanFollowEyes() const {
+    // The PS2's options reload its settings: only with a way round them (PsxrVrHost.cpp). The
+    // libretro core of it has none.
+    return CoreHas(prefix + "_stereo_convergence", {}) && (core.set_live || prefix != "armsx2");
+}
+
+void StereoScreen::PublishEyes(Mode mode, bool immersive,
+                               const std::map<std::string, std::string>& options) const {
+    using EyeConvergence::Geometry;
+    const auto number = [&](const char* suffix) {
+        const auto it = options.find(prefix + suffix);
+        return it == options.end() ? 0.0f : static_cast<float>(std::atoi(it->second.c_str()));
+    };
+    Geometry g;
+    if (mode == Mode::Geometry && !immersive && CanFollowEyes()) {
+        const float separation = number("_stereo_separation") / 100.0f;
+        g.kind = prefix == "armsx2" ? Geometry::Kind::Depth : Geometry::Kind::Offset;
+        g.rest = number("_stereo_convergence");
+        g.far_shift = 0.02f * separation; // GSRendererHW.cpp: 0.02 of the clip space's 2, each eye
+        const float max_shift = max_shift_fn ? TakenMaxShift() : 1.0f;
+        g.most = std::max(0.0f, 0.5f * max_shift - kSeparationPerEye * separation) /
+                 DepthShift::kMaxConvergencePerEye * 100.0f;
+    }
+    EyeConvergence::SetGeometry(g);
+    EyeConvergence::Rows rows;
+    rows.on = !immersive && (mode == Mode::ZBuffer || g.kind != Geometry::Kind::None) &&
+              BoolFor(settings, game, Keys::kEyeTrackedConvergence, Keys::kEyeTrackedConvergenceDefault);
+    rows.speed = Number(Keys::kEyeConvergenceSpeed, Keys::kEyeConvergenceSpeedDefault);
+    EyeConvergence::SetRows(rows);
+}
+
+void StereoScreen::SendLive(std::optional<float> live) {
+    if (!core.set) {
+        return;
+    }
+    // Not logged and not in the settings. The dead band keeps a still gaze's noise from the core.
+    if (core.set_live) {
+        if (live && live_sent && std::abs(*live - *live_sent) < 0.3f) {
+            return;
+        }
+        core.set_live(live);
+        live_sent = live;
+        return;
+    }
+    const std::string key = prefix + "_stereo_convergence";
+    if (!live) {
+        const auto it = sent.find(key);
+        core.set(key, it != sent.end() ? it->second : "0");
+        live_sent.reset();
+        return;
+    }
+    if (live_sent && std::abs(*live - *live_sent) < 0.6f) {
+        return;
+    }
+    const long whole = std::lround(*live);
+    if (core.set(key, std::to_string(whole))) {
+        live_sent = static_cast<float>(whole);
+    }
+}
+
 void StereoScreen::Poll() {
+    if (const std::optional<float> live = EyeConvergence::Live(); live || live_sent) {
+        std::scoped_lock lock{mutex};
+        SendLive(live);
+    }
     bool changed = false;
     bool first_3d = false;
     {
@@ -546,6 +625,7 @@ ThreeDCaps StereoScreen::Caps() const {
     c.geometry_dominant_eye = CoreHas(prefix + "_dominant_eye", {});
     c.geometry_fov = CoreHas(prefix + "_3d_fov", {});
     c.geometry_parallax = CoreHas(prefix + "_window_parallax", {});
+    c.geometry_eyes = CanFollowEyes();
     return c;
 }
 

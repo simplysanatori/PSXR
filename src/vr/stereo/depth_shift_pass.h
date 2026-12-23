@@ -13,11 +13,12 @@
 // for an edge, the middle's 9 for the convergence), then per eye one map fetch per search step
 // (12-28 steps) and one colour fetch; nothing while Z-Buffer 3D is off.
 //
-// Left out from Azahar's: the convergence probe read back and eased over frames (the map pass
+// Left out from Azahar's: the middle's convergence read back and eased over frames (the map pass
 // works the middle's convergence out each frame instead, Azahar's own fallback), the layer test
 // against the scene before its 2D layers (PSXR's cores have no such picture: a layer is what the
-// core leaves at the near plane, or at its clear depth with `clear_is_layer`), 2x vertical AA,
-// Eye-Tracked Convergence. The core's thread (Runtime::SubmitFrame); one frame in flight.
+// core leaves at the near plane, or at its clear depth with `clear_is_layer`), 2x vertical AA.
+// Eye-Tracked Convergence's probe is its own (gaze_probe.h) and comes in as convergence_depth.
+// The core's thread (Runtime::SubmitFrame); one frame in flight.
 
 #pragma once
 
@@ -43,6 +44,9 @@ struct ZBufferSettings {
     /// Not a setting: 0..1, how much of the shift is shown. The host eases Z-Buffer 3D in when a
     /// core starts sending depth and out when it stops (a 2D menu), Runtime::SubmitFrame.
     float strength = 1.0f;
+    /// Not a setting: Eye-Tracked Convergence's depth at the screen (eye_convergence.h), in the
+    /// shift map's terms; 0: the map works out the middle of the picture's (every frame without it).
+    float convergence_depth = 0.0f;
 };
 
 /// One eye's push constants as the passes take them (depth_shift_info.glsl), worked out on the CPU

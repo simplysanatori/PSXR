@@ -349,6 +349,7 @@ bool Runtime::CreateInstance() {
                     alpha ? "available" : "not available");
     }
     g_passthrough_offered.store(PassthroughSupported(), std::memory_order_relaxed);
+    EyeConvergence::SetOffered(HasExtension(Foveation::kEyeGazeExtension));
     system_name = sys.systemName;
     max_layers = std::max<uint32_t>(1, LayerLimitFor(system_name, sys.graphicsProperties.maxLayerCount));
     max_width = std::max<uint32_t>(256, sys.graphicsProperties.maxSwapchainImageWidth);
@@ -380,6 +381,9 @@ bool Runtime::Start(VkQueue queue_) {
     // host3d's Z-Buffer 3D, PSXR's Super Resolution and Shader (vr/frame_passes.h).
     passes.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
                 vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock);
+    // Eye-Tracked Convergence (nothing made until the first probe).
+    gaze_probe.Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
+                    vulkan->Device(), vulkan->QueueFamily(), queue, &queue_lock);
     // PSXR diorama: 2D games' layers, drawn as Azahar's Diorama instead of the screen's quad.
     diorama = std::make_unique<Diorama::DioramaHost>();
     if (!diorama->Init(vulkan->GetInstanceProcAddr(), vulkan->Instance(), vulkan->PhysicalDevice(),
@@ -856,7 +860,12 @@ void Runtime::SubmitFrame(const CoreFrame& core_frame) {
         }
     }
     // host3d: Z-Buffer 3D makes both eyes of a mono picture from its depth (vr/frame_passes.h).
-    const CoreFrame eyes_frame = passes.MakeEyes(core_frame, holo.load(), max_shift.load());
+    // Eye-Tracked Convergence, off: one atomic read.
+    const bool eyes_followed = gaze_probe.Active();
+    const float convergence_depth =
+        eyes_followed ? gaze_probe.Follow(core_frame, passes.ZBufferOn()) : 0.0f;
+    const CoreFrame eyes_frame =
+        passes.MakeEyes(core_frame, holo.load(), max_shift.load(), convergence_depth);
     // ==== PSXR shaders: the post-process pass, on each eye's finished picture, after the passes
     // that make the eyes' pictures (Z-Buffer 3D above); the screen pass and the swapchain's size
     // take what it gives (its own images when a shader is on). ====
@@ -867,6 +876,9 @@ void Runtime::SubmitFrame(const CoreFrame& core_frame) {
     // screen pass's submit, which waited on the core's semaphores). ====
     if (PresentFrame(shown)) {
         StageFrame(shown);
+        if (eyes_followed) { // after the passes that waited for the core's picture
+            gaze_probe.Start(core_frame);
+        }
     }
 }
 
@@ -1320,6 +1332,7 @@ void Runtime::FrameLoop() {
                     fp.stereo = c->stereo;
                     fp.tracked = c->tracked;
                     fp.one_picture = c->one_picture;
+                    fp.menu_open = overlay.menu_open;
                     for (int e = 0; e < 2; e++) {
                         for (int i = 0; i < 4; i++) {
                             fp.fov_tan[e][i] = c->view[e].fov_tan[i];
@@ -1804,6 +1817,7 @@ void Runtime::CoreStopped() {
     screen_live = false; // the last picture of this game goes with it
     presenter.Idle();    // lets go of the views of the core's images
     passes.CoreStopped(); // Z-Buffer 3D eases in again, the screen passes let go of its images
+    gaze_probe.Reset();
     {
         // PSXR frame gen: the chains' history is of this game; not while a refresh draws from them.
         std::scoped_lock fg_lock{fg_mutex};
@@ -1947,6 +1961,7 @@ void Runtime::DestroySession() {
     if (vulkan && vulkan->Device()) {
         presenter.Idle();
         passes.Idle();
+        gaze_probe.Reset();
     }
     {
         std::scoped_lock lock{screens_mutex};
@@ -2095,6 +2110,7 @@ void Runtime::Shutdown() {
     }
     DynamicRes::Stop(); // PSXR next-rows
     passes.Shutdown(); // Z-Buffer 3D, PSXR shaders, PSXR super resolution
+    gaze_probe.Shutdown();
     frame_gen.Destroy();  // PSXR frame gen
     fg_presenter.Shutdown();
     presenter.Shutdown();

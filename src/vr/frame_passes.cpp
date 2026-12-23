@@ -41,7 +41,13 @@ void FramePasses::SetZBuffer(const ZBufferSettings& settings) {
     zbuffer = settings;
 }
 
-CoreFrame FramePasses::MakeEyes(const CoreFrame& core_frame, float holo, float max_shift) {
+bool FramePasses::ZBufferOn() {
+    std::scoped_lock lock{zbuffer_mutex};
+    return zbuffer.on;
+}
+
+CoreFrame FramePasses::MakeEyes(const CoreFrame& core_frame, float holo, float max_shift,
+                                float convergence_depth) {
     // host3d: Z-Buffer 3D makes both eyes of a mono picture from its depth; the frame goes on as
     // a stereo one of the pass's image.
     ZBufferSettings zb;
@@ -49,6 +55,7 @@ CoreFrame FramePasses::MakeEyes(const CoreFrame& core_frame, float holo, float m
         std::scoped_lock lock{zbuffer_mutex};
         zb = zbuffer;
     }
+    zb.convergence_depth = convergence_depth;
     // Eased in over kZBufferEaseFrames when the core starts sending depth, and out when it stops
     // (PSP sends none for a 2D menu): the last shift map over the flat picture, fading (Azahar's
     // eased convergence is the model). A tracked frame or Z-Buffer 3D off: flat at once.

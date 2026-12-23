@@ -54,6 +54,7 @@
 #include "vr/settings_keys.h"
 #include "vr/shell/game_scan.h"
 #include "vr/shell/vr_shell.h"
+#include "vr/stereo/eye_convergence.h"
 #include "vr/stereo/stereo_screen.h"
 #include "vr/stereo/window_parallax.h"
 
@@ -333,6 +334,12 @@ VR::StereoScreen::CoreAccess NativeAccess()
 		return it == s_side.readback.end() ? std::string() : it->second;
 	};
 	access.set_hmd = [](bool) {};
+	// Eye-Tracked Convergence: straight to the GS, no settings reload (AdjustConfig's formula).
+	access.set_live = [](std::optional<float> convergence) {
+		GSPsxrEyes::s_live_convergence.store(
+			convergence ? 20.0f * std::exp2(-std::clamp(*convergence, -300.0f, 300.0f) / 100.0f) : 0.0f,
+			std::memory_order_relaxed);
+	};
 	return access;
 }
 
@@ -1219,6 +1226,7 @@ namespace PsxrVrHost
 		state.console = PSXR::VR::UI::Console::PS2;
 		state.cpu_narrowed = Common::CpuAffinity::Narrowed(); // PSXR next-picture
 		state.passthrough_ok = PSXR::VR::PassthroughOffered(); // the last headset session's
+		state.gaze_available = PSXR::VR::EyeConvergence::Offered();
 		if (const std::string console = PsxrCoreHost::Console(); !console.empty())
 		{
 			// PSXR qt-cores: the PS1 or PSP game of the second slot.

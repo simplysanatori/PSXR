@@ -121,7 +121,7 @@ DepthShiftPush DepthShiftPushFor(const PixelRect& rect, bool reversed, bool line
     p.extra[0] = DS::kSkyBand;
     p.extra[1] = DS::kNearLimit;
     p.extra[2] = ShowShift() ? 1.0f : 0.0f;
-    p.extra[3] = 0.0f; // the map pass works the convergence out
+    p.extra[3] = std::max(s.convergence_depth, 0.0f); // 0: the map pass works the convergence out
     p.layer[1] = clear_is_layer ? 1.0f : 0.0f;
     p.layer[3] = linear ? 1.0f : 0.0f;
     p.more[0] = px;

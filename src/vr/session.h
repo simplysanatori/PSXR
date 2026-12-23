@@ -32,6 +32,7 @@
 #include "vr/settings_keys.h"
 #include "vr/frame_passes.h"
 #include "vr/on_view.h"
+#include "vr/stereo/gaze_probe.h"
 #include "vr/pacing.h"
 #include "vr/pose_lead.h"
 #include "vr/post/post_process.h"
@@ -256,6 +257,7 @@ private:
     ScreenPresenter presenter;
     /// host3d's Z-Buffer 3D, PSXR's Super Resolution and Shader: the core's thread.
     FramePasses passes;
+    GazeProbe gaze_probe; ///< Eye-Tracked Convergence, the core's thread
     ViewMailbox views;         ///< host3d: XR thread -> GET_VR_FRAME_STATE
     /// imm-polish: how far ahead the core's eyes are located, from the tracked pictures' first
     /// displays (the XR thread).

@@ -48,6 +48,7 @@
 #include "vr/shared_menu/menu_panel.h"
 #include "vr/shared_menu/menu_rows.h"
 #include "vr/shared_menu/stats_source.h"
+#include "vr/stereo/eye_convergence.h"
 #include "vr/stereo/immersive_resolution.h"
 #include "vr/stereo/world_scale.h" // PSXR next-scale
 #include "vr/dynamic_res.h" // PSXR next-scale: the GPU timer while Show Stats is on, the GPU stat
@@ -1154,6 +1155,7 @@ struct VrShell::State {
         host.can_flat = static_cast<bool>(opt.switch_to_flat); // PSXR desktop
         host.can_window = static_cast<bool>(opt.show_window) && WindowPanel::Enabled(); // PSXR display
         host.passthrough_ok = passthrough_ok;                   // PSXR android
+        host.gaze_available = EyeConvergence::Offered();
         host.cpu_narrowed = Common::CpuAffinity::Narrowed();    // PSXR next-picture
         host.bfi_uneven_hz = FrameXr::MotionClarity::UnevenHz(display_period_ns);
         if (ask_caps) {
@@ -1969,6 +1971,7 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
         }
     }
     st.passthrough_ok = in.passthrough_ok; // PSXR android
+    out->menu_open = st.IsOpen(); // Eye-Tracked Convergence rests
     st.display_period_ns = in.display_period_ns; // PSXR next-picture
     st.can_curve = in.can_curve;           // PSXR next-rows
     st.display_hz = in.display_hz;

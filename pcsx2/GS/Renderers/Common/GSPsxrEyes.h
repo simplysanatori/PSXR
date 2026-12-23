@@ -30,6 +30,11 @@ namespace GSPsxrEyes
 	inline std::atomic<float> s_head{0.0f};
 	inline float s_head_frame = 0.0f;
 
+	/// Eye-Tracked Convergence: the convergence it moved to, in place of GSConfig.StereoConvergence; 0 the
+	/// option's. The host's, any thread; _frame is the GS thread's copy, as s_head_frame.
+	inline std::atomic<float> s_live_convergence{0.0f};
+	inline float s_live_convergence_frame = 0.0f;
+
 	/// HUD Depth in Geometry 3D (Azahar VR's), -50 in front of the screen .. 50 behind it, 0 on it. kHudUnset: nobody
 	/// asked, the fork's own UI depth.
 	constexpr int kHudUnset = 1000;

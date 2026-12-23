@@ -54,6 +54,8 @@ add_library(psxr_vr STATIC
 	dynamic_res.cpp
 	dynamic_res_timer.cpp
 	stereo/depth_shift_pass.cpp
+	stereo/eye_convergence.cpp
+	stereo/gaze_probe.cpp
 	vulkan_bridge.cpp
 	xr_actions.cpp
 	xr_loader.cpp

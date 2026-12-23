@@ -28,6 +28,7 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -54,6 +55,9 @@ public:
         std::function<std::string(const std::string& key)> read_back;
         /// Tells the core a headset is there (GET_VIDEO_VIEWS_STATUS HMD) while Immersive runs.
         std::function<void(bool hmd)> set_hmd;
+        /// Eye-Tracked Convergence's convergence, each time it moves; none: the option's again. For
+        /// a core whose options reload its settings (PCSX2). Empty: `set`, in whole numbers.
+        std::function<void(std::optional<float> convergence)> set_live;
     };
 
     static constexpr const char* kPs2Option = "armsx2_stereo";
@@ -125,6 +129,10 @@ public:
 private:
     void Apply();
     void MigrateOldSwitch();
+    void PublishEyes(Mode mode, bool immersive,
+                     const std::map<std::string, std::string>& options) const; ///< `mutex` held
+    void SendLive(std::optional<float> live); ///< `mutex` held
+    bool CanFollowEyes() const;
     int ScaleFor(bool immersive) const; ///< ResolutionScale, `mutex` held
     float TakenMaxShift() const; ///< `mutex` held
     int Number(const char* key, int fallback) const;
@@ -156,6 +164,7 @@ private:
     mutable float last_max_shift = -1.0f; ///< the largest shift as taken (2 % dead band)
     bool dynamic_res = false; ///< AttachDynamicResolution
     int last_drop = 0;        ///< the drop Poll saw last, `mutex` held
+    std::optional<float> live_sent; ///< Eye-Tracked Convergence's value the core has, `mutex` held
     std::vector<int> subs;
 };
 

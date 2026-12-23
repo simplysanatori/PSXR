@@ -34,10 +34,12 @@ struct FramePicture {
     bool tracked = false;  ///< a projection layer drawn for `fov_tan` (each eye's)
     bool one_picture = false; ///< tracked, both eyes one picture (their mean field of view)
     float fov_tan[2][4] = {};
+    bool menu_open = false; ///< the menu is up: Eye-Tracked Convergence rests
 };
 
 /// Each frame, after the controllers' sync: the gaze (when focused), each eye's centre in its
-/// picture, the rings from the settings; published for GET_FOVEATION.
+/// picture, the rings from the settings; published for GET_FOVEATION. Eye-Tracked Convergence's
+/// point on the screen too (stereo/eye_convergence.h), while its row is on.
 void XrFrame(XrSession session, XrSpace local_space, XrTime time, bool focused,
              const XrView located[2], bool located_ok, const FramePicture& picture,
              const SettingsStore* settings, const char* game);

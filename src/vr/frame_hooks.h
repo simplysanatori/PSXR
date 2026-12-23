@@ -103,6 +103,7 @@ struct FrameOverlay {
     /// PSXR display: the screen's new place and size this frame (it stays there).
     ScreenMove screen_move;
     ControllerFrame controllers; ///< PSXR next-visuals
+    bool menu_open = false; ///< the menu or PSXR's Window is up: the eyes aren't on the game
 };
 
 /// PSXR display: the game's screen as the session showed it on the frame before (LOCAL), for the

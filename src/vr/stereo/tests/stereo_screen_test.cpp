@@ -17,6 +17,7 @@
 #include "vr/menu/menu_settings.h"
 #include "vr/menu/menu_settings_3d.h"
 #include "vr/settings_keys.h"
+#include "vr/stereo/eye_convergence.h"
 #include "vr/stereo/immersive_resolution.h"
 #include "vr/stereo/stereo_screen.h"
 #include "vr/stereo/texture_filter.h"
@@ -1005,8 +1006,108 @@ void BlackFrameInsertionLock() {
     }
 }
 
+/// Eye-Tracked Convergence: the rows and their locks, what the frame passes get, and a live
+/// convergence that reaches the core but neither the store nor the player's Convergence.
+void EyeTracked() {
+    g_name = "eye-tracked convergence";
+    namespace EC = EyeConvergence;
+    MemorySettingsStore store;
+    UI::SetDefaults(store);
+    const auto shown = [](const UI::SettingState& st, UI::SettingId id) {
+        const auto rows = UI::GetRows(UI::MenuSection::Display, st);
+        return std::any_of(rows.begin(), rows.end(), [&](const auto* r) { return r->id == id; });
+    };
+    using enum UI::SettingId;
+    UI::SettingState st;
+    st.console = UI::Console::PS2;
+    st.has_game = true;
+    st.values = UI::ReadSettings(store, "");
+    CHECK(st.Get(EyeTrackedConvergence) == 0.0 && st.Get(EyeConvergenceSpeed) == 25.0);
+    st.Set(EyeTrackedConvergence, 1);
+    CHECK(!shown(st, EyeTrackedConvergence) && !shown(st, EyeConvergenceSpeed)); // no eye tracking
+    st.gaze_available = true;
+    CHECK(shown(st, EyeTrackedConvergence) && shown(st, EyeConvergenceSpeed));
+    st.Set(EyeTrackedConvergence, 0);
+    CHECK(shown(st, EyeTrackedConvergence) && !shown(st, EyeConvergenceSpeed));
+    const auto lock = [&] { return UI::GetLock(UI::GetSettingRow(EyeTrackedConvergence), st); };
+    st.Set(ThreeDDepth, 0);
+    CHECK(lock() == UI::Lock::No3D);
+    st.Set(ThreeDDepth, 50);
+    st.Set(ThreeDConversion, Keys::kThreeDGeometry);
+    CHECK(lock() == UI::Lock::None);
+    st.three_d.known = true;
+    st.three_d.geometry_eyes = false;
+    CHECK(lock() == UI::Lock::Not3DMode);
+    st.Set(ThreeDConversion, Keys::kThreeDZBuffer);
+    CHECK(lock() == UI::Lock::None);
+
+    const std::string key = "psxr_ps1_stereo_convergence";
+    {
+        FakeCore core = FakeCore::Ps1();
+        StereoScreen s(store, kCrash, "PS1");
+        s.Attach(core.Access());
+        UI::WriteSetting(store, ThreeDDepth, 50, UI::Scope::PerGame, kCrash);
+        UI::WriteSetting(store, ThreeDConversion, Keys::kThreeDGeometry, UI::Scope::PerGame, kCrash);
+        UI::WriteSetting(store, Convergence, 20, UI::Scope::PerGame, kCrash);
+        CHECK(!EC::On() && s.Caps().geometry_eyes);
+        UI::WriteSetting(store, EyeTrackedConvergence, 1, UI::Scope::PerGame, kCrash);
+        UI::WriteSetting(store, EyeConvergenceSpeed, 60, UI::Scope::PerGame, kCrash);
+        CHECK(EC::On() && EC::GetRows().speed == 60);
+        CHECK(EC::GetGeometry().kind == EC::Geometry::Kind::Offset && EC::GetGeometry().rest == 20.0f);
+        const size_t before = core.sets.size();
+        s.Poll();
+        CHECK(core.sets.size() == before); // nothing to send
+        EC::SetLive(-37.4f);
+        s.Poll();
+        CHECK(core.values[key] == "-37");
+        EC::SetLive(-37.2f); // within the dead band
+        s.Poll();
+        CHECK(core.sets.size() == before + 1);
+        CHECK(store.GetInt(UI::PerGameKey(Keys::kConvergence, kCrash), 0) == 20);
+        // The player's Convergence changes meanwhile: the eyes keep the option, it's the new rest.
+        UI::WriteSetting(store, Convergence, 40, UI::Scope::PerGame, kCrash);
+        CHECK(core.values[key] == "-37" && EC::GetGeometry().rest == 40.0f);
+        EC::SetLive(std::nullopt);
+        s.Poll();
+        CHECK(core.values[key] == "40");
+        const size_t after = core.sets.size();
+        s.Poll();
+        CHECK(core.sets.size() == after);
+        UI::WriteSetting(store, ThreeDConversion, Keys::kThreeDZBuffer, UI::Scope::PerGame, kCrash);
+        CHECK(EC::On() && EC::GetGeometry().kind == EC::Geometry::Kind::None);
+        UI::WriteSetting(store, ThreeDDepth, 0, UI::Scope::PerGame, kCrash);
+        CHECK(!EC::On()); // plain 2D: the gaze isn't asked for
+    }
+    CHECK(!EC::On());
+    {
+        // PS2: only with a way past its settings (PsxrVrHost.cpp), never through the option.
+        UI::WriteSetting(store, ThreeDDepth, 50, UI::Scope::PerGame, kDq8);
+        UI::WriteSetting(store, ThreeDConversion, Keys::kThreeDGeometry, UI::Scope::PerGame, kDq8);
+        UI::WriteSetting(store, EyeTrackedConvergence, 1, UI::Scope::PerGame, kDq8);
+        FakeCore core = FakeCore::Ps2Depth();
+        StereoScreen s(store, kDq8, "PS2");
+        s.Attach(core.Access());
+        CHECK(!s.Caps().geometry_eyes && !EC::On());
+        std::optional<float> live;
+        auto access = core.Access();
+        access.set_live = [&](std::optional<float> c) { live = c; };
+        s.Attach(std::move(access));
+        CHECK(s.Caps().geometry_eyes && EC::On());
+        CHECK(EC::GetGeometry().kind == EC::Geometry::Kind::Depth);
+        CHECK(std::abs(EC::GetGeometry().far_shift - 0.02f) < 1e-5f); // 3D Depth 50: 100 %
+        const size_t before = core.sets.size();
+        EC::SetLive(12.5f);
+        s.Poll();
+        CHECK(live && *live == 12.5f && core.sets.size() == before);
+        EC::SetLive(std::nullopt);
+        s.Poll();
+        CHECK(!live && core.sets.size() == before);
+    }
+}
+
 int main() {
     DefaultOn();
+    EyeTracked();
     OldSwitchRead();
     ConsolesOptions();
     ToggleImmersive();

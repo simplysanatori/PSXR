@@ -38,8 +38,12 @@ public:
 
     /// Z-Buffer 3D: a mono frame with depth made into two eyes while on (the core's thread).
     /// `holo`: Window Parallax's move; `max_shift`: the widest the eyes may be apart (a share of
-    /// the picture's width). Returns `in` or the pass's frame.
-    CoreFrame MakeEyes(const CoreFrame& in, float holo, float max_shift);
+    /// the picture's width); `convergence_depth`: Eye-Tracked Convergence's (ZBufferSettings).
+    /// Returns `in` or the pass's frame.
+    CoreFrame MakeEyes(const CoreFrame& in, float holo, float max_shift,
+                       float convergence_depth = 0.0f);
+    /// Z-Buffer 3D is on.
+    bool ZBufferOn();
     /// Super Resolution, then the Shader, as `settings` say for `game` (its own values, else the
     /// global ones). Off, a tracked frame and Immersive: false, show `in`.
     bool Shade(const CoreFrame& in, SettingsStore* settings, const std::string& game,

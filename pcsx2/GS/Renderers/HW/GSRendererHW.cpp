@@ -14186,7 +14186,10 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 					separation = ui_detect ? 0.01f : (GSConfig.StereoSeparation + 0.000001f) * 0.001f;
 				}
 
-				float convergence = ui_detect ? 1.0f : GSConfig.StereoConvergence * GSConfig.StereoConvergence * 50.0f;
+				const float set_convergence = GSPsxrEyes::s_live_convergence_frame > 0.0f ?
+				                                  GSPsxrEyes::s_live_convergence_frame :
+				                                  GSConfig.StereoConvergence;
+				float convergence = ui_detect ? 1.0f : set_convergence * set_convergence * 50.0f;
 				float screen_depth = ui_detect ? ui_depth * 100.0f : GSConfig.StereoCloseDepthFix ? 1.0f :
 				                                                                                    0.0f;
 				// The HUD: what ui_detect found above (not the sky), and anything flat put over the picture without
@@ -14360,6 +14363,7 @@ void GSRendererHW::LatchHeadMove(bool new_picture)
 		return;
 	m_head_vsyncs = 0;
 	GSPsxrEyes::s_head_frame = GSPsxrEyes::s_head.load(std::memory_order_relaxed);
+	GSPsxrEyes::s_live_convergence_frame = GSPsxrEyes::s_live_convergence.load(std::memory_order_relaxed);
 	const auto scale = [](const std::atomic<int>& percent) { // 0 % is a hundredth, as Azahar's kZeroScale
 		return std::clamp(static_cast<float>(percent.load(std::memory_order_relaxed)) / 100.0f, 0.01f, 1.5f);
 	};
