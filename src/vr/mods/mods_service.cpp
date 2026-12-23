@@ -1429,8 +1429,8 @@ private:
             if ((p.id == id || (!other.empty() && p.id == other)) && place) {
                 Tex::Pack gone = p;
 #ifdef PSXR_OPTIMIZE_PACKS
-                // Off the game's list first, the others stay on. (DeletePack refuses one put there by hand.)
-                if (p.active && p.managed && Tex::ReadMarker(p.path)) {
+                // Off the game's list first, the others stay on.
+                if (p.active && p.managed) {
                     gone.active = !SetPackOn(*place, p, false).ok;
                 }
 #endif
@@ -1438,6 +1438,8 @@ private:
                 tex_needs_restart |= p.active && cur.console != "PS2";
                 if (r.ok) {
                     crash.TurnedOff(cur.console, cur.key, CrashItem::Kind::Pack, p.id);
+                } else {
+                    TheBus().Toast("Texture Pack Not Deleted");
                 }
                 VR_LOG_INFO("mods: texture pack %s deleted: %s", p.name.c_str(),
                             r.ok ? "done" : r.error.c_str());
@@ -1926,7 +1928,12 @@ private:
                     pending_optimize.clear();
                     pending_remove.clear();
                     Menu::DeletePackText text;
-                    text.both = !PairedWith(p.id).empty(); // PSXR next-optimize: Azahar's texrow
+                    const std::string other = PairedWith(p.id);
+                    text.both = !other.empty(); // PSXR next-optimize: Azahar's texrow
+                    // Azahar's PackOriginOf: a pack without a download marker can't be fetched again
+                    if (!Tex::ReadMarker(p.path) && (other.empty() || !Tex::ReadMarker(other))) {
+                        text.origin = Menu::PackOrigin::Own;
+                    }
                     tex_dialog = {Menu::ModsDialogKind::DeletePack, p.name, Menu::DeletePackBody(text)};
                 }
             }

@@ -315,6 +315,33 @@ TEST_CASE("Delete: an unfinished copy goes with its pack; a finished one stays",
     CHECK(fs::exists(lib / "Other-astc4x4")); // a pair's Delete takes both (the service: PairedWith)
 }
 
+TEST_CASE("Delete takes a pack put there by hand, and nothing outside the library", "[optimize]") {
+    const fs::path root = Scratch("byhand");
+    Tex::Place place;
+    place.textures_root = (root / "textures").string();
+    place.folder = "SLUS-21207";
+    const fs::path lib = place.Library();
+    fs::create_directories(lib / "Mine/replacements"); // no marker
+    std::ofstream(lib / "Mine/replacements/a.png") << "x";
+    fs::create_directories(root / "elsewhere/replacements");
+    std::ofstream(root / "elsewhere/replacements/a.png") << "x";
+    fs::create_directory_symlink(root / "elsewhere", lib / "Linked");
+    std::vector<Tex::Pack> packs = Tex::ListPacks(place, {});
+    REQUIRE(packs.size() == 2);
+    for (const Tex::Pack& p : packs) {
+        CHECK(Tex::DeletePack(place, p).ok == (fs::path(p.path).filename() == "Mine"));
+    }
+    CHECK_FALSE(fs::exists(lib / "Mine"));
+    CHECK(fs::exists(root / "elsewhere/replacements/a.png"));
+    // the player's own folder at the game's place: not ours to delete
+    fs::create_directories(fs::path(place.Load()) / "replacements");
+    std::ofstream(fs::path(place.Load()) / "replacements/b.png") << "x";
+    for (const Tex::Pack& p : Tex::ListPacks(place, {})) {
+        CHECK_FALSE(Tex::DeletePack(place, p).ok);
+    }
+    CHECK(fs::exists(fs::path(place.Load()) / "replacements/b.png"));
+}
+
 TEST_CASE("The catalogue: a copy is not the download; with its original gone the pack is offered again", "[optimize]") {
     const fs::path root = Scratch("catalogue");
     Tex::Place place;

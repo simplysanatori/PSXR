@@ -1034,8 +1034,9 @@ Result Deactivate(const Place& place) {
 Result DeletePack(const Place& place, const Pack& pack) {
     Result r;
     std::error_code ec;
-    if (!pack.managed || !ReadMarker(pack.path)) {
-        r.error = "Not a downloaded pack";
+    // Azahar's delete.cpp: any pack in the library, also one from a zip or put there by hand
+    if (!pack.managed) {
+        r.error = "Not in the library";
         return r;
     }
     if (pack.active) {
@@ -1053,7 +1054,7 @@ Result DeletePack(const Place& place, const Pack& pack) {
         }
     }
     if (Canonical(dir).rfind(Canonical(place.Library()) + "/", 0) != 0) {
-        r.error = "Not a downloaded pack";
+        r.error = "Not in the library";
         return r;
     }
     // PSXR next-optimize: an Optimize for Frame copy still being made or stopped (no marker) goes
