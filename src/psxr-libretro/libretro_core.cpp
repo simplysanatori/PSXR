@@ -168,6 +168,7 @@ static const retro_variable s_core_variables[] = {
                                   "90|100"},
   {"psxr_ps1_hud_depth", "HUD Depth; 0|-50|-40|-30|-20|-10|10|20|30|40|50"},
   {"psxr_ps1_3d_fov", "3D Field of View; 100|110|120|130|140|150|160"},
+  {"psxr_ps1_dominant_eye", "Dominant Eye; both|left|right"},
   {"psxr_ps1_window_parallax", "Window Parallax; disabled|enabled"},
   {"psxr_depth", "Depth Layer; disabled|enabled"},
   // Read back: the core sets it (SET_VARIABLE) once the game draws 3D, so the frontend can offer 2D modes instead.
@@ -338,6 +339,10 @@ static bool ApplyCoreOptionsOnly()
   cfg.convergence = int_option("psxr_ps1_stereo_convergence", 0, -100, 100);
   cfg.hud_depth = int_option("psxr_ps1_hud_depth", 0, -50, 50);
   cfg.fov_pct = static_cast<u32>(int_option("psxr_ps1_3d_fov", 100, 100, 160));
+  const char* dominant_value = GetCoreVariable("psxr_ps1_dominant_eye");
+  cfg.dominant = (dominant_value && std::strcmp(dominant_value, "left") == 0)  ? PSXRStereo::DominantEye::Left :
+                 (dominant_value && std::strcmp(dominant_value, "right") == 0) ? PSXRStereo::DominantEye::Right :
+                                                                                 PSXRStereo::DominantEye::Both;
   const char* parallax_value = GetCoreVariable("psxr_ps1_window_parallax");
   s_window_parallax = (parallax_value && std::strcmp(parallax_value, "enabled") == 0);
   const char* depth_value = GetCoreVariable("psxr_depth");

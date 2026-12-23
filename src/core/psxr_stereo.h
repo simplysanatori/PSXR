@@ -43,7 +43,10 @@
 // distances, is added to each eye's side: x += (eye + head) * shift * ..., 3D batches only, one value a game picture
 // (Azahar VR's g_holo_frame, vk_rasterizer.cpp SyncLeftEyeShift). Not with Immersive.
 //
-// Not done here: Dominant Eye, interlaced (480i) and 24-bit display in stereo (both halves then
+// Dominant Eye (psxr_ps1_dominant_eye, Azahar VR's): that eye keeps its place and the other gets both shifts, for
+// the 3D, HUD Depth and the Convergence move alike (EyeFactor). Not with Immersive.
+//
+// Not done here: interlaced (480i) and 24-bit display in stereo (both halves then
 // show the left eye), downsampling, texture replacements (only the left eye gets them).
 
 #pragma once
@@ -61,6 +64,13 @@ enum class Mode : u8
   ZBuffer,
 };
 
+enum class DominantEye : u8
+{
+  Both,
+  Left,
+  Right,
+};
+
 /// What the libretro frontend asked for (core options). Read by the GPU at the start of each frame.
 struct Config
 {
@@ -69,6 +79,7 @@ struct Config
   s32 convergence = 0;       // psxr_ps1_stereo_convergence, -100..100: the eye pictures' sideways move
   s32 hud_depth = 0;         // psxr_ps1_hud_depth, -50..50: 2D pieces moved as a whole (-50 out, +50 deeper)
   u32 fov_pct = 100;         // psxr_ps1_3d_fov, 100..160: 3D drawn smaller by this much (3D Field of View)
+  DominantEye dominant = DominantEye::Both; // psxr_ps1_dominant_eye: the eye that sees the picture unshifted
   float head = 0.0f;         // PSXR_GET_HEAD_OFFSET, -1..1, with psxr_ps1_window_parallax on (else 0)
   bool depth = false;        // psxr_depth or zbuffer: keep the shown frame's depth for the host
   bool layers = false;       // psxr_layers: split a 2D game's frame into Diorama layers (PSXR layers below)
@@ -120,6 +131,16 @@ constexpr float ShiftOfW(float u, float u_c)
   if (!(u_c > 0.0f) || !(u > kWBufferLayerEps))
     return 1.0f;
   return std::clamp(1.0f - u_c / u, -kNearLimit, 1.0f);
+}
+
+/// The eye's part of a shift (Azahar VR's LayerDepth::EyeShift): -1 / +1, Left 0 / +2, Right -2 / 0.
+constexpr float EyeFactor(bool right_eye, DominantEye dominant)
+{
+  if (dominant == DominantEye::Left)
+    return right_eye ? 2.0f : 0.0f;
+  if (dominant == DominantEye::Right)
+    return right_eye ? 0.0f : -2.0f;
+  return right_eye ? 1.0f : -1.0f;
 }
 
 /// HUD Depth's shift per eye in NDC of the picture (right eye positive).

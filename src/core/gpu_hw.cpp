@@ -4519,11 +4519,12 @@ void GPU_HW::PSXRSetEyeUniforms(int eye)
   const GTE::ImmersiveView& immersive = GTE::GetImmersiveView();
   const bool is_3d = (eye != 0 && m_batch.use_depth_buffer && !m_batch.psxr_flat_near);
   const float eye_f = static_cast<float>(eye);
-  const float shift = (is_3d && !immersive.camera) ? (eye_f + m_head_frame) * m_eye_shift_ndc : 0.0f;
+  const float side = immersive.camera ? eye_f : PSXRStereo::EyeFactor(eye > 0, m_dominant_eye);
+  const float shift = (is_3d && !immersive.camera) ? (side + m_head_frame) * m_eye_shift_ndc : 0.0f;
   const float parallax = (is_3d && immersive.camera) ? -eye_f * immersive.eye_parallax : 0.0f;
   // HUD Depth with Immersive: 2D at zero shift is at infinity (no screen plane), so it can only come nearer.
   const float hud_ndc = immersive.camera ? std::min(m_hud_shift_ndc, 0.0f) : m_hud_shift_ndc;
-  const float hud = (eye != 0 && !is_3d) ? eye_f * hud_ndc : 0.0f;
+  const float hud = (eye != 0 && !is_3d) ? side * hud_ndc : 0.0f;
   const float zoom = (is_3d && !immersive.camera) ? m_camera_zoom : 1.0f;
   const float conv = m_convergence.value;
 
@@ -4661,6 +4662,7 @@ void GPU_HW::PSXRBeginFrame()
     m_head_frame = cfg.head;
   }
   m_hud_shift_ndc = PSXRStereo::HudDepthNdc(cfg.hud_depth) * 0.5f * picture_ndc;
+  m_dominant_eye = cfg.dominant;
   m_camera_zoom = static_cast<float>(std::clamp<u32>(cfg.fov_pct, 100, 160)) / 100.0f;
   // Azahar's balanced convergence: 1 / mix(mean of 1/w, largest 1/w, 0.25) over the points that hit 3D; a frame
   // whose points are all at one depth (a flat full-screen pass) gives none.
@@ -4720,9 +4722,13 @@ bool GPU_HW::PSXRRenderEyes(GPUTexture* color, GPUTexture* depth, bool sbs)
                                        static_cast<float>(draw_rect.width()))) :
           0;
 
+  const PSXRStereo::DominantEye dominant = PSXRStereo::GetConfig().dominant;
+  const s32 eye_px[2] = {static_cast<s32>(PSXRStereo::EyeFactor(false, dominant)) * conv_px,
+                         static_cast<s32>(PSXRStereo::EyeFactor(true, dominant)) * conv_px};
+
   // PSXR foveation: the convergence shift moves each eye's picture, so its rings move the other way in VRAM.
   if (m_psxr_fov)
-    PSXRFoveation::SetEyeShift(static_cast<float>(conv_px) * m_psxr_fov_kx, -static_cast<float>(conv_px) * m_psxr_fov_kx);
+    PSXRFoveation::SetEyeShift(static_cast<float>(-eye_px[0]) * m_psxr_fov_kx, static_cast<float>(-eye_px[1]) * m_psxr_fov_kx);
 
   g_gpu_device->ClearRenderTarget(color, GPUDevice::DEFAULT_CLEAR_COLOR);
   if (depth)
@@ -4737,7 +4743,7 @@ bool GPU_HW::PSXRRenderEyes(GPUTexture* color, GPUTexture* depth, bool sbs)
   for (u32 eye = 0; eye < (sbs ? 2u : 1u); eye++)
   {
     const s32 half_x = static_cast<s32>(eye) * eye_width;
-    const s32 dx = half_x + (sbs ? (eye ? conv_px : -conv_px) : 0);
+    const s32 dx = half_x + (sbs ? eye_px[eye] : 0);
     const GSVector4i eye_rect = draw_rect.add32(GSVector4i(dx, 0, dx, 0));
     const GSVector4i clip = GSVector4i(half_x, 0, half_x + eye_width, eye_height);
 

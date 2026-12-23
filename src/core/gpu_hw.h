@@ -423,6 +423,7 @@ private:
   u32 m_head_shown_at = 0;           // the display area's place in VRAM then: another one is a new picture
   u32 m_head_frames = 0;
   float m_hud_shift_ndc = 0.0f;
+  PSXRStereo::DominantEye m_dominant_eye = PSXRStereo::DominantEye::Both;
   float m_camera_zoom = 1.0f;
   float m_eye_view_rect[4] = {};
   float m_eye_view_center[2] = {};
