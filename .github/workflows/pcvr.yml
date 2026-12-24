@@ -109,26 +109,40 @@ jobs:
       - name: Version
         shell: bash
         run: scripts/release/check-version.sh
+      # Two steps: build-dependencies.bat ends with "exit", which would end this one before build-extra-deps.sh.
+      - name: Cache all the libraries
+        id: alldeps
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: deps
+          key: pcvr-windows-2022-all-deps-${{ hashFiles('.github/workflows/scripts/windows/build-dependencies.bat', '.github/workflows/scripts/common/*.patch', 'scripts/pcvr/build-extra-deps.sh') }}
       - name: Cache the libraries
         id: deps
+        if: steps.alldeps.outputs.cache-hit != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: deps
           key: pcvr-windows-2022-deps-${{ hashFiles('.github/workflows/scripts/windows/build-dependencies.bat', '.github/workflows/scripts/common/*.patch', 'scripts/pcvr/build-extra-deps.sh') }}
       - name: Libraries
-        if: steps.deps.outputs.cache-hit != 'true'
+        if: steps.alldeps.outputs.cache-hit != 'true' && steps.deps.outputs.cache-hit != 'true'
         env:
           DEBUG: 0
-        run: |
-          call .github\workflows\scripts\windows\build-dependencies.bat || exit /b 1
-          cd /d "%GITHUB_WORKSPACE%"
-          call scripts\pcvr\windows.bat scripts/pcvr/build-extra-deps.sh deps
+        run: call .github\workflows\scripts\windows\build-dependencies.bat
       - name: Keep the libraries
-        if: steps.deps.outputs.cache-hit != 'true'
+        if: steps.alldeps.outputs.cache-hit != 'true' && steps.deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: deps
           key: ${{ steps.deps.outputs.cache-primary-key }}
+      - name: More libraries
+        if: steps.alldeps.outputs.cache-hit != 'true'
+        run: scripts\pcvr\windows.bat scripts/pcvr/build-extra-deps.sh deps
+      - name: Keep all the libraries
+        if: steps.alldeps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: deps
+          key: ${{ steps.alldeps.outputs.cache-primary-key }}
       - name: Cores
         shell: bash
         run: |
