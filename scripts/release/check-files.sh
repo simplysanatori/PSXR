@@ -39,7 +39,8 @@ $homes"
 # GnuTLS has the keys of its self tests in it, the same in every copy.
 keys=$(cd "$DIR" && LC_ALL=C grep -rlaE --exclude='libgnutls.so*' -- '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----.{0,3}[A-Za-z0-9+/]{20}' . 2> /dev/null || true)
 [ -z "$keys" ] || no "a private key in: $keys"
-dev=$(cd "$DIR" && LC_ALL=C grep -rlaE 'PSXR[ _-]Dev([^a-z]|$)' . 2> /dev/null || true)
+# (the Frame's install.sh names the old Dev data folder: it moves the saves out of it)
+dev=$(cd "$DIR" && LC_ALL=C grep -rlaE 'PSXR[ _-]Dev([^a-z]|$)' . 2> /dev/null | grep -vxF './install.sh' || true)
 [ -z "$dev" ] || no "a Dev copy's name in: $dev"
 upd=$(cd "$DIR" && LC_ALL=C grep -rlaP 'a\x00?p\x00?i\x00?\.\x00?(a\x00?r\x00?m\x00?s\x00?x|p\x00?c\x00?s\x00?x)\x00?2\x00?\.\x00?n\x00?e\x00?t' . 2> /dev/null || true)
 [ -z "$upd" ] || no "ARMSX2's or PCSX2's update server in: $upd"
