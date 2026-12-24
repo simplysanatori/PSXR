@@ -65,7 +65,7 @@ cat > "$WORK/qmake" << QMAKE
 QMAKE
 chmod +x "$WORK/qmake"
 (cd "$WORK" && PATH="$WORK/plugins:$PATH" LD_LIBRARY_PATH="$SDEPS/lib" QMAKE="$WORK/qmake" NO_STRIP=1 \
-  EXTRA_QT_MODULES="svg;waylandclient;waylandcompositor;xcbqpa" EXTRA_PLATFORM_PLUGINS="libqwayland.so;libqxcb.so" \
+  EXTRA_QT_MODULES="svg;waylandclient;waylandcompositor;xcbqpa" EXTRA_PLATFORM_PLUGINS="libqwayland.so;libqxcb.so;libqoffscreen.so" \
   "$DL/linuxdeploy-x86_64.AppImage" --appdir "$APP" --plugin qt \
   --executable "$U/bin/psxr" --deploy-deps-only "$U/lib/psxr_ps1_libretro.so" --deploy-deps-only "$U/lib/ppsspp_libretro.so" \
   --library "$SDEPS/lib/libshaderc_shared.so.1" --library "$SDEPS/lib/libopenxr_loader.so.1" \
@@ -77,7 +77,9 @@ for so in "$U/lib/psxr_ps1_libretro.so" "$U/lib/ppsspp_libretro.so"; do
 done
 
 # The program's own files. AppRun (psxr.sh) starts the program itself: Qt's start hooks are not used.
-[ ! -d "$APP/apprun-hooks" ] || mv "$APP/apprun-hooks" "$WORK/unused-hooks"
+mkdir -p "$WORK/unused"
+for f in apprun-hooks AppRun AppRun.wrapped; do [ ! -e "$APP/$f" ] || mv "$APP/$f" "$WORK/unused/"; done
+install -m 755 "$ROOT/scripts/pcvr/psxr.sh" "$APP/AppRun"
 [ ! -d "$U/translations" ] || mv "$U/translations" "$WORK/unused-translations"
 cp -a "$BUILD/app/bin/resources" "$U/bin/resources"
 cp -a "$BUILD/app/bin/translations" "$U/bin/translations"
@@ -85,6 +87,15 @@ cp -a "$BUILD/app/host/shaders" "$U/bin/shaders"
 cp -a "$BUILD/ps1/bin/resources" "$U/lib/resources"
 cp -a "$PSP_SRC/assets" "$U/bin/system/PPSSPP"
 bash "$ROOT/scripts/release/licences.sh" "$U/share/doc/psxr" "$PS1_SRC" "$PSP_SRC"
+# The licences of the libraries that came from the distribution's packages.
+for so in "$U"/lib/*.so*; do
+  sys=/usr/lib/x86_64-linux-gnu/${so##*/}
+  { [ -e "$sys" ] && [ ! -e "$DEPS/lib/${so##*/}" ]; } || continue
+  real=$(basename "$(readlink -f "$sys")") # Debian says /lib or /usr/lib: the name is enough
+  pkg=$(dpkg -S "*/x86_64-linux-gnu/$real" 2> /dev/null | awk -F: 'NR == 1 {print $1}' || true)
+  { [ -n "$pkg" ] && [ -s "/usr/share/doc/$pkg/copyright" ]; } || { echo "package-linux: no licence for ${so##*/}" >&2; exit 1; }
+  cp -L "/usr/share/doc/$pkg/copyright" "$U/share/doc/psxr/libraries/$pkg.txt"
+done
 echo "$VERSION" > "$U/share/doc/psxr/VERSION"
 
 # Every library a file here names is here, or one the system always has.
@@ -103,5 +114,9 @@ mv -f "$WORK/$NAME.AppImage" "$OUT/$NAME.AppImage"
 mv "$U" "$WORK/$NAME"
 install -m 755 "$ROOT/scripts/pcvr/psxr.sh" "$WORK/$NAME/psxr"
 tar -C "$WORK" --owner=0 --group=0 --numeric-owner -czf "$OUT/$NAME.tar.gz" "$NAME"
+for f in "$OUT/$NAME.AppImage" "$WORK/$NAME/psxr"; do # both start
+  QT_QPA_PLATFORM=offscreen "$f" -version > "$WORK/version.txt" 2>&1 || true
+  grep -qF "$VERSION" "$WORK/version.txt" || { echo "package-linux: $f doesn't start:" >&2; cat "$WORK/version.txt" >&2; exit 1; }
+done
 (cd "$OUT" && sha256sum "$NAME.AppImage" "$NAME.tar.gz" > SHA256SUMS-linux-x86_64.txt)
 ls -l "$OUT"

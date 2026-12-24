@@ -30,12 +30,14 @@ while IFS= read -r l; do
   case "$t" in "$DIR"/*) [ -e "$t" ] || no "a broken link: $l" ;; *) no "a link that leaves the package: $l" ;; esac
 done < <(find "$DIR" -type l)
 
-# Inside the files: any /home/NAME/ or C:\Users\NAME\. /home/user and the like are upstream's own examples.
+# Inside the files: any /home/NAME/ or C:\Users\NAME\. /home/user and the like are upstream's own examples, and
+# /home/nand is in a web address in one of ReShade's shaders.
 homes=$(cd "$DIR" && LC_ALL=C grep -raoE '/home/[A-Za-z0-9._-]+/|/Users/[A-Za-z0-9._-]+/|[A-Za-z]:\\Users\\[A-Za-z0-9._ -]+\\' . 2> /dev/null |
-  grep -vE ':(/home/(user|username|web_user|deck)/|[A-Za-z]:\\Users\\(user|username)\\)$' | sort | uniq -c | sort -rn | head -20 || true)
+  grep -vE ':(/home/(user|username|web_user|deck|nand)/|[A-Za-z]:\\Users\\(user|username)\\)$' | sort | uniq -c | sort -rn | head -20 || true)
 [ -z "$homes" ] || no "a home folder in these files (count file:path):
 $homes"
-keys=$(cd "$DIR" && LC_ALL=C grep -rlaE -- '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----.{0,3}[A-Za-z0-9+/]{20}' . 2> /dev/null || true)
+# GnuTLS has the keys of its self tests in it, the same in every copy.
+keys=$(cd "$DIR" && LC_ALL=C grep -rlaE --exclude='libgnutls.so*' -- '-----BEGIN ([A-Z]+ )?PRIVATE KEY-----.{0,3}[A-Za-z0-9+/]{20}' . 2> /dev/null || true)
 [ -z "$keys" ] || no "a private key in: $keys"
 dev=$(cd "$DIR" && LC_ALL=C grep -rlaE 'PSXR[ _-]Dev([^a-z]|$)' . 2> /dev/null || true)
 [ -z "$dev" ] || no "a Dev copy's name in: $dev"
