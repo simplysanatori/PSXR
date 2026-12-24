@@ -23,7 +23,7 @@ if(WIN32)
 	set_target_properties(updater PROPERTIES WIN32_EXECUTABLE TRUE)
 endif()
 
-if(NOT PACKAGE_MODE)
+if(NOT PACKAGE_MODE AND NOT PSXR_VR) # PSXR ships no updater
 	install(TARGETS updater DESTINATION ${CMAKE_SOURCE_DIR}/bin)
 	if(MSVC)
 		install(FILES $<TARGET_PDB_FILE:updater> DESTINATION ${CMAKE_SOURCE_DIR}/bin)
