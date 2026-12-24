@@ -29,7 +29,8 @@ cmake --install "$BUILD/app"
 for d in archive.dll libcurl.dll openxr_loader.dll; do
   cp "$DEPS/bin/$d" "$S/$d"
 done
-cp "$BUILD/app/bin/resources/patches.zip" "$S/resources/patches.zip"
+# PCSX2's game patches: the copy in the tree, as pcsx2_copy_runtime_resources takes it elsewhere.
+cp "$ROOT/platforms/android/app/src/main/assets/resources/patches.zip" "$S/resources/patches.zip"
 [ -d "$S/translations" ] || cp -r "$BUILD/app/bin/translations" "$S/translations"
 cp -r "$BUILD/app/host/shaders" "$S/shaders"
 core() { # NAME: wherever the generator put it
