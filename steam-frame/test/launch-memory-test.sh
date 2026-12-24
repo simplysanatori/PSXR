@@ -169,4 +169,15 @@ printf 'nothing here\n' > "$T/meminfo"
 launch
 check "no MemTotal: runs directly, exit status 7" "no 7" "$(grep -q 'psxr-' "$O/cg" && echo yes || echo no) $RC"
 check "  logged" 1 "$(grep -c '^memory: no MemTotal in /proc/meminfo, running without a memory limit$' "$LOG")"
+# Direct drawing's file for the driver (src/vr/direct_drawing.h).
+tu() { sed -n "s|^TU_DEBUG_FILE=||p" "$O/env"; }
+echo sysmem > "$T/data/driver-options"
+launch PSXR_MEMORY_SCOPE=0
+check "direct drawing: the driver's file named, one a crash left emptied" "$T/data/driver-options 0" "$(tu) $(stat -c %s "$T/data/driver-options")"
+launch PSXR_MEMORY_SCOPE=0 TU_DEBUG=nolrz
+check "  a TU_DEBUG of my own: no file" "" "$(tu)"
+echo DIRECT_DRAWING=0 > "$T/data/launch.conf"
+launch PSXR_MEMORY_SCOPE=0
+check "  DIRECT_DRAWING=0 in launch.conf: no file" "" "$(tu)"
+rm -f "$T/data/launch.conf"
 [ "$FAILS" = 0 ] && echo "all passed" || { echo "$FAILS failed"; exit 1; }

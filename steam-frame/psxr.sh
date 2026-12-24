@@ -9,7 +9,7 @@
 # Without arguments it reads $PSXR_HOME/launch.conf if there is one (shell lines: GAME=, STATE= a state for it as
 # above, CONSOLE=ps1/ps2/psp (optional; with ps2 a STATE that is not a .p2s is left out), BIGPICTURE=1 for
 # pcsx2-qt's controller UI instead of its window, GAMES_DIR= a folder for the game list, read on the first start
-# only). Without a game: the VR menu's Games tab in the headset (Flat: pcsx2-qt's game list).
+# only, DIRECT_DRAWING=0 below). Without a game: the VR menu's Games tab in the headset (Flat: pcsx2-qt's game list).
 # First start (no ARMSX2/inis/PCSX2.ini yet): pcsx2-qt writes its default settings (-testconfig), without its setup
 # wizard, which would wait in the window behind the headset's view. The PS2 BIOS goes in ARMSX2/bios.
 # PSXR_HOME: the data folder (default ~/.local/share/PSXR). pcsx2-qt keeps everything in ARMSX2/ there
@@ -55,6 +55,17 @@ if [ -z "${XR_RUNTIME_JSON:-}" ] && [ ! -e "$HOME/.config/openxr/1/active_runtim
   export XR_RUNTIME_JSON=/opt/steamvr/steamxr_linuxarm64.json
 fi
 echo "XR_RUNTIME_JSON=${XR_RUNTIME_JSON:-default lookup}"
+
+# Direct drawing (src/vr/direct_drawing.h): the driver watches this file, and the emulator writes "sysmem" in it
+# while a game runs that it helps (Dragon Quest VIII). Emptied here: the driver reads it when it starts too.
+# DIRECT_DRAWING=0 in launch.conf leaves it to the driver; so does a TU_DEBUG or TU_DEBUG_FILE already set.
+if [ "${DIRECT_DRAWING:-1}" = 0 ]; then
+  echo "direct drawing: off (DIRECT_DRAWING=0)"
+elif [ -n "${TU_DEBUG:-}${TU_DEBUG_FILE:-}" ]; then
+  echo "direct drawing: TU_DEBUG or TU_DEBUG_FILE is set already, left alone"
+elif : > "$DATA/driver-options"; then
+  export TU_DEBUG_FILE=$DATA/driver-options
+fi
 
 INI=$DATA/ARMSX2/inis/PCSX2.ini
 if [ ! -f "$INI" ]; then

@@ -27,6 +27,11 @@ add_executable(preload_budget_test "${CMAKE_CURRENT_SOURCE_DIR}/../tests/preload
 target_include_directories(preload_budget_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../..")
 add_test(NAME preload_budget COMMAND preload_budget_test)
 
+# PSXR: the driver option for the games drawn straight to memory (header only), its test
+add_executable(direct_drawing_test "${CMAKE_CURRENT_SOURCE_DIR}/../tests/direct_drawing_test.cpp")
+target_include_directories(direct_drawing_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../..")
+add_test(NAME direct_drawing COMMAND direct_drawing_test)
+
 # The service's backend: HTTPS (libcurl on the desktop and the Frame, HttpsURLConnection through
 # JNI on Android), archives (the tree's libzip for zips everywhere; libarchive for 7z and rar), the
 # catalogue, the cheat index and cheat files, texture packs, a CHD's serial (libchdr).

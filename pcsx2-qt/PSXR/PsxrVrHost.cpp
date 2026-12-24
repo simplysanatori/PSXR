@@ -46,9 +46,11 @@
 #include "common/cpu_affinity.h" // PSXR next-picture: Use All CPU Cores (vr_shared)
 #include "frame_xr/immersive_names.h" // PSXR next-scale: World Scale's stops (vr_shared)
 #include "vr/diorama/core_layers_state.h"
+#include "vr/direct_drawing.h"
 #include "vr/dynamic_res.h" // PSXR next-rows: Dynamic Resolution
 #include "vr/flat/flat_presenter.h"
 #include "vr/framegen/dll_files.h"
+#include "vr/log.h"
 #include "vr/post/post_shaders.h"
 #include "vr/post/shader_files.h"
 #include "vr/session.h"
@@ -982,6 +984,26 @@ void AttachGame()
 		s_flat->SetGame(s_game);
 }
 
+// The driver's option for the games it helps (vr/direct_drawing.h); nothing without psxr.sh's variable.
+static void DrawDirectly(const std::string& serial)
+{
+	namespace DD = VR::DirectDrawing;
+	const char* file = std::getenv(DD::kFileVariable);
+	if (!file || !*file)
+		return;
+	static bool s_on = false;
+	const bool on = DD::HelpsGame(serial);
+	if (on == s_on)
+		return;
+	if (!DD::Write(file, serial))
+	{
+		VR_LOG_WARNING("direct drawing: the driver's file can't be written");
+		return;
+	}
+	s_on = on;
+	VR_LOG_INFO("direct drawing: %s", on ? "asked for (this game)" : "back to the driver's own choice");
+}
+
 // Where the picture should go now: the headset, or Flat; Flat goes through the presenter while
 // Flat 3D is on or a pass runs (Super Resolution, a Shader: the game's own values or the global),
 // and where the window's own device would hold the app (PsxrCoreHost::WindowHolds).
@@ -1388,6 +1410,7 @@ namespace PsxrVrHost
 			if (serial == s_game)
 				return;
 			s_game = serial;
+			DrawDirectly(serial);
 			OnQtThread(Follow); // the game's own Super Resolution or Shader may want the presenter
 			PSXRImmersive::Reset();
 			PsxrFrameCalls::Reset();
