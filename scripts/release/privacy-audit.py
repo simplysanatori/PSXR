@@ -5,10 +5,10 @@
   scripts/release/privacy-audit.py REPO HEAD BASE [BASE...]
 
 Looks at the commits in HEAD that are in no BASE (upstream's, public already): author, committer, message, file
-names and added lines. The identity a commit of ours must have is in OURS; a commit by someone else is upstream
-work brought over and is counted by author. This machine's own names (user, host, tailnet, git's global name and
-address) are read when it runs and never written down here. A match is never printed: only its kind, its place
-and its length. Ends with 1 when something was found.
+names, added lines and binary files. The identity a commit of ours must have is in OURS; a commit by someone else is
+upstream work brought over and is counted by author. This machine's own names (user, host, tailnet, git's global
+name and address) are read when it runs and never written down here. A match is never printed: only its kind, its
+place and its length. Ends with 1 when something was found.
 """
 import collections
 import json
@@ -150,6 +150,25 @@ def main():
                 found["file name"].append(f"{commit} {name}")
     if proc.wait() != 0:
         sys.exit("git log -p failed")
+
+    # The binary files, which have no lines: this machine's names in them, and what a camera or an editor adds.
+    blobs = [r.split(" ", 1) for r in git(repo, "rev-list", "--objects", *span).splitlines() if " " in r]
+    cat = subprocess.Popen(["git", "-C", repo, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    ours = [(k, w.encode()) for k, ws in machine_words().items() if k != "user name" for w in ws]
+    ours.append(("home folder", b"/home/" + os.environ.get("USER", "?").encode()))
+    for sha, path in blobs:
+        cat.stdin.write(sha.encode() + b"\n")
+        cat.stdin.flush()
+        kind, size = cat.stdout.readline().split()[1:3]
+        data = cat.stdout.read(int(size) + 1)
+        if kind != b"blob" or b"\0" not in data[:8000]:
+            continue
+        for what, word in ours:
+            if word in data:
+                found[what].append(f"{sha[:10]} {path} (binary)")
+        if re.search(r"(?i)\.(png|jpe?g|webp)$", path) and any(t in data for t in (b"Exif\0", b"eXIf", b"tEXt", b"iTXt")):
+            found["text inside a picture"].append(f"{sha[:10]} {path}")
+    cat.stdin.close()
 
     print(f"{repo}: {count} commits, {others} by others")
     for a, n in authors.most_common(20):
