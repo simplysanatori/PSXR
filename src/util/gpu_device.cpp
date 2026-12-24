@@ -1477,8 +1477,8 @@ bool GPUDevice::CompileGLSLShaderToVulkanSpv(GPUShaderStage stage, GPUShaderLang
 
   dyn_libs::shaderc_compile_options_set_source_language(options, shaderc_source_language_glsl);
   dyn_libs::shaderc_compile_options_set_target_env(options, shaderc_target_env_vulkan, 0);
-#ifdef PSXR_LIBRETRO
-  // The core loads the system's stock shaderc, whose debug-info call takes only the options.
+#if defined(PSXR_LIBRETRO) && !defined(SHADERC_PCSX2_CUSTOM)
+  // The system's stock shaderc: its debug-info call takes only the options. (The PC packages have PCSX2's.)
   if (m_debug_device)
     dyn_libs::shaderc_compile_options_set_generate_debug_info(options);
 #else
