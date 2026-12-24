@@ -5,13 +5,13 @@
 #   src/vr/android/build-apk.sh [OUT.apk]
 #
 # PSXR_ANDROID_FLAVOR: quest (default) or xrelite (VIVE XR Elite: Android 10, HTC's categories).
-# PSXR_VERSION: as 0.1.0 (default 0.0.0). PSXR_RELEASE=1: aligned, then signed with the release
+# PSXR_VERSION: as 0.1.0 (default: psxr-version.txt's). PSXR_RELEASE=1: aligned, then signed with the release
 # key through ~/.local/share/psxr-signing/sign.sh. PSXR_UNSIGNED=1: aligned, not signed (CI).
 # Otherwise signed with PSXR's own debug key (~/.cache/psxr-android-debug.keystore).
 # Where the parts are (defaults: the build dirs in docs, notes/ANDROID.md):
 #   PSXR_ANDROID_BUILD   ~/frame-build/psxr-android   (host/, ps1/, ps2/, psp/, deps/)
 #   PSXR_PPSSPP_SRC      PPSSPP's tree the PSP core is from, for its assets/
-#                        (default ~/Documents/Projects/PSXR/worktrees/ppsspp-android)
+#                        (default cores/psp)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
@@ -30,9 +30,9 @@ BUILD_TOOLS="${ANDROID_BUILD_TOOLS:-$SDK_DIR/build-tools/35.0.0}"
 ANDROID_JAR="$SDK_DIR/platforms/android-34/android.jar"
 export JAVA_HOME="${JAVA_HOME:-$HOME/Android/jdk-21}"
 export PATH="$JAVA_HOME/bin:$PATH"
-PPSSPP_SRC="${PSXR_PPSSPP_SRC:-$HOME/Documents/Projects/PSXR/worktrees/ppsspp-android}"
+PPSSPP_SRC="${PSXR_PPSSPP_SRC:-$ROOT/cores/psp}"
 OUT_APK="${1:-$B/$APK_NAME}"
-VERSION="${PSXR_VERSION:-0.0.0}"
+VERSION="${PSXR_VERSION:-$(head -n 1 "$ROOT/psxr-version.txt")}"
 if [[ ! "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
     echo "error: PSXR_VERSION is not a version: $VERSION" >&2
     exit 1
@@ -89,15 +89,17 @@ for dst in "${!PACKS[@]}"; do
     mkdir -p "$STAGE/assets/system/$(dirname "$dst")"
     cp -a "${PACKS[$dst]}" "$STAGE/assets/system/$dst"
 done
+# PCSX2's game patches: in a clean tree they are only in ARMSX2's Android folder.
+if [[ ! -f "$STAGE/assets/system/pcsx2/resources/patches.zip" ]]; then
+    cp "$ROOT/platforms/android/app/src/main/assets/resources/patches.zip" "$STAGE/assets/system/pcsx2/resources/"
+fi
 LIB_DST="$STAGE/apk/lib/arm64-v8a"
 for name in "${!LIBS[@]}"; do
     cp "${LIBS[$name]}" "$LIB_DST/$name"
     [[ "$name" == libopenxr_loader.so ]] || "$STRIP" --strip-unneeded "$LIB_DST/$name"
 done
-# No build machine paths in what ships.
-if grep -l "/home/" "$LIB_DST"/*.so >/dev/null 2>&1; then
-    echo "warning: build paths in: $(grep -l "/home/" "$LIB_DST"/*.so | xargs -n1 basename | tr '\n' ' ')" >&2
-fi
+# No BIOS, game, key or Dev name, and no build machine paths in what ships.
+"$ROOT/scripts/release/check-files.sh" "$STAGE" "${OUT_APK%.apk}.files.txt"
 
 echo "[3/5] Manifest ($FLAVOR)"
 MANIFEST="$STAGE/AndroidManifest.xml"

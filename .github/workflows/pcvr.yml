@@ -1,0 +1,158 @@
+# PSXR for PC VR: Linux x86_64 (AppImage and tarball) and Windows x64 (zip). The steps are scripts/pcvr's: the
+# same ones run on a PC at home. Runs on a push to main or a ci/** branch, on a v* tag, or by hand.
+# A tag must be psxr-version.txt's version: its build looks for updates and says only the version. It also makes
+# a release here, always a draft: publishing it is done by hand.
+name: PC VR
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Build as a release of psxr-version.txt's version (nothing is published)
+        type: boolean
+        default: false
+  push:
+    branches: [main, 'ci/**']
+    tags: ['v*']
+    paths-ignore: ['**/*.md', 'src/vr/android/**', 'platforms/**', '.github/workflows/android.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pcvr-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  PSXR_RELEASE: ${{ (github.ref_type == 'tag' || inputs.release) && '1' || '0' }}
+
+jobs:
+  linux-x86_64:
+    name: Linux x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: pch_defines,time_macros
+      CCACHE_MAXSIZE: 2G
+      PSXR_DEPS: /opt/psxr-deps
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Version
+        run: scripts/release/check-version.sh
+      - name: Packages
+        run: |
+          scripts/pcvr/packages-ubuntu.sh
+          sudo install -d -o "$USER" "$PSXR_DEPS"
+      - name: Cache the libraries
+        id: deps
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /opt/psxr-deps
+          key: pcvr-linux-deps-${{ hashFiles('.github/workflows/scripts/linux/build-dependencies-qt.sh', '.github/workflows/scripts/common/*.patch', 'scripts/pcvr/build-deps-linux.sh', 'scripts/pcvr/build-extra-deps.sh', 'scripts/pcvr/packages-ubuntu.sh') }}
+      - name: Libraries
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: scripts/pcvr/build-deps-linux.sh "$RUNNER_TEMP/deps"
+      - name: Cores
+        run: scripts/get-cores.sh
+      # A tag's run only sees main's caches.
+      - name: Cache the compiler's work
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: pcvr-linux-ccache-${{ github.sha }}
+          restore-keys: pcvr-linux-ccache-
+      - name: Tests
+        run: scripts/pcvr/build.sh build tests
+      - name: Build
+        run: scripts/pcvr/build.sh build
+      - name: Pack
+        run: scripts/pcvr/package-linux.sh build artifacts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: psxr-linux-x86_64
+          path: artifacts/
+          if-no-files-found: error
+
+  windows-x64:
+    name: Windows x64
+    runs-on: windows-2025
+    timeout-minutes: 330
+    defaults:
+      run:
+        shell: cmd
+    env:
+      PSXR_DEPS: ${{ github.workspace }}\deps
+    steps:
+      - name: Long paths
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Version
+        shell: bash
+        run: scripts/release/check-version.sh
+      - name: Cache the libraries
+        id: deps
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: deps
+          key: pcvr-windows-deps-${{ hashFiles('.github/workflows/scripts/windows/build-dependencies.bat', '.github/workflows/scripts/common/*.patch', 'scripts/pcvr/build-extra-deps.sh') }}
+      - name: Libraries
+        if: steps.deps.outputs.cache-hit != 'true'
+        env:
+          DEBUG: 0
+        run: |
+          call .github\workflows\scripts\windows\build-dependencies.bat || exit /b 1
+          cd /d "%GITHUB_WORKSPACE%"
+          call scripts\pcvr\windows.bat scripts/pcvr/build-extra-deps.sh deps
+      - name: Cores
+        shell: bash
+        run: |
+          scripts/get-cores.sh
+          echo "CORES=$(git rev-parse HEAD:cores/ps1)-$(git rev-parse HEAD:cores/psp)" >> "$GITHUB_ENV"
+      # Windows has no compiler cache here: the finished cores are kept until one of them, or a library, changes.
+      - name: Cache the cores
+        id: cores
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/ps1/bin
+            build/psp/lib
+          key: pcvr-windows-cores-${{ env.CORES }}-${{ hashFiles('.github/workflows/scripts/windows/build-dependencies.bat', 'scripts/pcvr/build.sh', 'scripts/pcvr/windows.bat') }}
+      - name: Build the cores
+        if: steps.cores.outputs.cache-hit != 'true'
+        run: scripts\pcvr\windows.bat scripts/pcvr/build.sh build ps1 psp
+      - name: Build
+        run: scripts\pcvr\windows.bat scripts/pcvr/build.sh build app
+      - name: Pack
+        run: scripts\pcvr\windows.bat scripts/pcvr/package-windows.sh build artifacts
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: psxr-windows-x64
+          path: artifacts/
+          if-no-files-found: error
+
+  # A v tag only: a draft pre-release with the PC files and no text. The signed APKs, the Steam Frame's files, the
+  # SHA256SUMS and the notes are added by hand before it is published.
+  draft:
+    name: Draft release
+    if: github.ref_type == 'tag'
+    needs: [linux-x86_64, windows-x64]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: files
+          pattern: psxr-*
+          merge-multiple: true
+      - name: Draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd files
+          sha256sum --check SHA256SUMS-*.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease \
+            --title "PSXR ${GITHUB_REF_NAME#v}" --notes "" \
+            psxr-*.AppImage psxr-*.tar.gz psxr-*.zip SHA256SUMS-*.txt

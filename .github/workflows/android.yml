@@ -1,0 +1,91 @@
+# PSXR for Quest and VIVE XR Elite: the two APKs, aligned but not signed. The signing key is not on GitHub: a
+# release's APKs are signed by hand from these. The steps are src/vr/android's scripts, the same as at home.
+name: Quest and XR Elite
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, 'ci/**']
+    tags: ['v*']
+    paths-ignore: ['**/*.md', 'steam-frame/**', 'pcsx2-qt/**', 'scripts/pcvr/**', '.github/workflows/pcvr.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  apks:
+    name: APKs (not signed)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: pch_defines,time_macros
+      CCACHE_MAXSIZE: 2G
+      PSXR_ANDROID_BUILD: ${{ github.workspace }}/android-build
+      OPENXR_ANDROID_DIR: ${{ github.workspace }}/android-build/openxr
+      ANDROID_NDK_VERSION: 28.2.13676358
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Version
+        run: scripts/release/check-version.sh
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ccache ninja-build nasm autoconf automake libtool flex bison zip unzip
+      - name: Android tools
+        run: |
+          SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          "$SDKMANAGER" --install "ndk;$ANDROID_NDK_VERSION" "platforms;android-34" "build-tools;35.0.0" > /dev/null
+          echo "ANDROID_NDK_ROOT=$ANDROID_SDK_ROOT/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+          echo "JOBS=$(nproc)" >> "$GITHUB_ENV"
+      - name: OpenXR loader
+        run: |
+          mkdir -p "$OPENXR_ANDROID_DIR"
+          curl -fL --retry 5 -o openxr.aar \
+            https://github.com/KhronosGroup/OpenXR-SDK-Source/releases/download/release-1.1.65/openxr_loader_for_android-1.1.65.aar
+          echo "a298c326085b09181c85235fb04d37510939bd30938ed4322c093c09780e8643  openxr.aar" | sha256sum -c -
+          unzip -q openxr.aar -d "$OPENXR_ANDROID_DIR"
+      - name: Cores
+        run: scripts/get-cores.sh
+      - name: Cache the libraries
+        id: deps
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            android-build/deps
+            android-build/deps-glslang
+          key: android-deps-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('.github/workflows/scripts/android/build-dependencies.sh', '.github/workflows/scripts/common/*.patch', 'src/vr/android/build-native.sh') }}
+      - name: Libraries
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: src/vr/android/build-native.sh deps
+      # A tag's run only sees main's caches.
+      - name: Cache the compiler's work
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: android-ccache-${{ github.sha }}
+          restore-keys: android-ccache-
+      - name: Build
+        run: |
+          for part in host ps2 ps1 psp; do src/vr/android/build-native.sh "$part"; done
+      - name: Pack
+        run: |
+          V=$(head -n 1 psxr-version.txt)
+          export PSXR_UNSIGNED=1
+          PSXR_ANDROID_FLAVOR=quest src/vr/android/build-apk.sh "$PWD/artifacts/psxr-$V-quest-unsigned.apk"
+          PSXR_ANDROID_FLAVOR=xrelite src/vr/android/build-apk.sh "$PWD/artifacts/psxr-$V-xr-elite-unsigned.apk"
+          cd artifacts && sha256sum ./*.apk > SHA256SUMS-android-unsigned.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: psxr-android-unsigned
+          path: artifacts/
+          if-no-files-found: error
