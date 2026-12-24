@@ -348,7 +348,7 @@ target_link_libraries(pcsx2-qt PRIVATE
 	Qt6::Widgets
 )
 
-if(NOT WIN32 AND NOT APPLE)
+if((NOT WIN32 OR PSXR_VR) AND NOT APPLE)
 	target_link_libraries(pcsx2-qt PRIVATE Qt6::GuiPrivate)
 endif()
 
