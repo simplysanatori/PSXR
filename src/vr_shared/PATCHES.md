@@ -237,3 +237,10 @@ encoding and with the copy's decoded base level after it. The converter then kee
 transparent and a texel can be four palette indices, which ASTC may change; PSXR keeps those
 (src/vr/mods/optimize_packs.cpp `Ps1Request`). `KtxSize` takes `max_levels`, so the size said first is
 right for a copy with fewer levels. Without them nothing changes for Azahar VR.
+
+## 0182-ktx-keep-file.patch (core/custom_tex/ktx_encode.h/.cpp)
+
+`KtxForm::keep_file`: the same question by the PNG's file, before it is decoded. PPSSPP reads a 16-bit
+PNG and one with a gamma of its own another way than the converter, and a texture of textures.ini's
+`[indexed]` has to stay a palette or grey PNG (src/vr/mods/optimize_packs.cpp `PspRequest`). Without it
+nothing changes for Azahar VR.

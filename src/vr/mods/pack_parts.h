@@ -35,6 +35,8 @@ uint64_t NameHash(std::string_view file_name);
 
 /// The pack's textures, by their paths from the folder its parts are in.
 std::vector<P::File> Files(const std::string& pack);
+/// PPSSPP: textures.ini, or the game's own ini it names, has a texture in [indexed].
+bool HasIndexed(const std::string& pack);
 /// Azahar's Parts::Build with these names.
 P::Layout Build(const std::vector<P::File>& files, const P::Hints& hints);
 /// What comes before a part's folder in the core's lists: "replacements/", or nothing (PPSSPP).

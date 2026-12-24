@@ -22,6 +22,7 @@
 #include "core/custom_tex/convert.h"
 #include "core/custom_tex/optimize.h"
 #include "vr/mods/optimize_packs.h"
+#include "vr/mods/pack_parts.h"
 #include "vr/mods/textures.h"
 
 namespace fs = std::filesystem;
@@ -55,8 +56,9 @@ void Chunk(std::vector<uint8_t>& png, const char* type, const std::vector<uint8_
 
 /// A PNG of `w` x `h` with colour type `type` (0 grey, 2 RGB, 3 palette, 6 RGBA) and `depth` bits,
 /// its samples from `sample(x, y, channel)`; a palette PNG gets a 4-colour palette.
+/// `gamma`: a gAMA chunk (0: none).
 template <typename Sample>
-void WritePng(const fs::path& path, uint32_t w, uint32_t h, int type, int depth, Sample sample) {
+void WritePng(const fs::path& path, uint32_t w, uint32_t h, int type, int depth, Sample sample, uint32_t gamma = 0) {
     const int channels = type == 2 ? 3 : type == 6 ? 4 : 1;
     std::vector<uint8_t> raw;
     for (uint32_t y = 0; y < h; y++) {
@@ -81,6 +83,11 @@ void WritePng(const fs::path& path, uint32_t w, uint32_t h, int type, int depth,
     Put32Be(ihdr, h);
     ihdr.insert(ihdr.end(), {static_cast<uint8_t>(depth), static_cast<uint8_t>(type), 0, 0, 0});
     Chunk(png, "IHDR", ihdr);
+    if (gamma != 0) {
+        std::vector<uint8_t> gama;
+        Put32Be(gama, gamma);
+        Chunk(png, "gAMA", gama);
+    }
     if (type == 3) {
         Chunk(png, "PLTE", {255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255});
     }
@@ -229,12 +236,7 @@ TEST_CASE("Every folder of a pack is converted, on each console", "[optimize]") 
         Conv::Request (*request)(const std::string&);
     };
     for (const Pack& pack : {Pack{"PS1", "", Opt::Ps1Request}, Pack{"PS2", "replacements", Opt::Pcsx2Request},
-                             // PSP is not offered this; the converter alone, as Azahar sets it
-                             Pack{"PSP", "", [](const std::string& png) {
-                                      Conv::Request r;
-                                      r.pack = png;
-                                      return r;
-                                  }}}) {
+                             Pack{"PSP", "", Opt::PspRequest}}) {
         const fs::path png = Scratch(std::string("folders-") + pack.what) / "HD";
         // Side by side, below each other, a name with a space, one with no texture of its own
         std::vector<fs::path> textures;
@@ -343,6 +345,103 @@ TEST_CASE("DuckStation's form: one level, and the PNG where ASTC would change wh
     CHECK(wrong == 0);
 }
 
+TEST_CASE("PPSSPP's form: one level, textures.ini as it is, and the PNGs libpng reads another way kept", "[optimize]") {
+    const fs::path library = Scratch("psp") / ".psxr-packs/ULUS10336";
+    const auto rgb = [](uint32_t x, uint32_t y, int c) -> unsigned { return c == 3 ? 255 : c == 0 ? 231 : c == 1 ? y * 3 : x * 2; };
+    const auto make = [&](const std::string& name, const std::string& more) {
+        const fs::path pack = library / name;
+        fs::create_directories(pack / "Menus/Deep");
+        fs::create_directories(pack / "Faces");
+        WritePng(pack / "Menus/Deep/A.png", 64, 48, 2, 8, rgb);
+        WritePng(pack / "Menus/Deep/A_1.png", 32, 24, 2, 8, rgb);
+        WritePng(pack / "Faces/fade.png", 66, 30, 6, 8, [&](uint32_t x, uint32_t y, int c) -> unsigned {
+            return c == 3 ? x * 3 : rgb(x, y, c);
+        }, 45455);
+        WritePng(pack / "Faces/grey.png", 32, 32, 0, 8, [](uint32_t x, uint32_t, int) -> unsigned { return 100 + x; });
+        WritePng(pack / "Faces/palette.png", 32, 32, 3, 8, [](uint32_t x, uint32_t, int) -> unsigned { return x % 4; });
+        WritePng(pack / "Faces/deep.png", 32, 32, 6, 16, rgb);
+        WritePng(pack / "Faces/linear.png", 32, 32, 6, 8, rgb, 100000);
+        WritePng(pack / "090000000000000900000009.png", 4, 2, 6, 8, rgb);
+        std::ofstream(pack / "Faces/z.zim") << "ZIMG";
+        std::ofstream(pack / "Faces/d.dds") << "DDS ";
+        std::ofstream(pack / "textures.ini") << "[options]\nhash = quick\n[games]\nULUS10336 = us.ini\n[hashes]\n"
+                                                "090000000000000100000001 = menus\\deep\\a.PNG\n"
+                                                "090000000000000100000001_1 = Menus/Deep/A_1.png\n"
+                                                "090000000000000200000002 = Faces/fade.png\n"
+                                                "090000000000000300000003 = Faces/z.zim\n"
+                                                "090000000000000400000004 = Faces/d.dds\n"
+                                                "[hashranges]\n09000000,512,512 = 480,272\n";
+        std::ofstream(pack / "us.ini") << "[options]\nhash = quick\n[hashes]\n"
+                                          "090000000000000500000005 = Faces/grey.png\n" << more;
+        return pack;
+    };
+    const auto files = [](const fs::path& pack) {
+        std::map<std::string, std::vector<uint8_t>> out;
+        for (const auto& e : fs::recursive_directory_iterator(pack)) {
+            if (e.is_regular_file()) {
+                out[e.path().lexically_relative(pack).generic_string()] = ReadAll(e.path());
+            }
+        }
+        return out;
+    };
+    for (const char* indexed : {"", "[indexed]\n090000000000000500000005 = false\n", "[indexed]\n090000000000000500000005 = gpu\n"}) {
+        const bool keeps = std::string(indexed).find("gpu") != std::string::npos;
+        const fs::path pack = make("HD", indexed);
+        CHECK(PSXR::VR::Mods::PackParts::HasIndexed(pack.string()) == keeps);
+        const auto before = files(pack);
+        Conv::Request request = Opt::RequestFor("PSP", pack.string());
+        request.jobs = 2;
+        const Conv::Result result = Conv::Converter(request).Run();
+        REQUIRE(result.code == Conv::kOk);
+        CHECK(files(pack) == before);
+        const fs::path copy = pack.string() + "-astc4x4";
+        const auto after = files(copy);
+        std::vector<std::string> kept = {"Faces/deep.png", "Faces/linear.png"};
+        if (keeps) {
+            kept.insert(kept.end(), {"Faces/grey.png", "Faces/palette.png"});
+        }
+        CHECK(result.kept_as_png.size() == kept.size());
+        for (const auto& [name, bytes] : before) {
+            const bool as_it_is = !name.ends_with(".png") || std::find(kept.begin(), kept.end(), name) != kept.end();
+            const std::string ktx = name.substr(0, name.size() - 4) + ".ktx";
+            if (as_it_is) {
+                REQUIRE(after.count(name) == 1);
+                CHECK(after.at(name) == bytes);
+            } else {
+                CHECK(after.count(name) == 0);
+                REQUIRE(after.count(ktx) == 1);
+                const Ktx k = ParseKtx(after.at(ktx));
+                CHECK(k.levels == 1);
+                CHECK(k.key_value == std::string("\x17\0\0\0KTXorientation\0S=r,T=d\0\0", 28));
+            }
+        }
+        const Ktx fade = ParseKtx(after.at("Faces/fade.ktx"));
+        CHECK(fade.width == 66);
+        CHECK(fade.height == 30);
+        const std::vector<uint8_t> px = Decode(fade);
+        CHECK(Diff(px[65 * 4 + 3], 195) <= 4);
+        CHECK(Diff(px[29 * 66 * 4 + 1], 87) <= 4); // top row first
+        CHECK(Decode(ParseKtx(after.at("Menus/Deep/A.ktx")))[3] == 255);
+        // The Customize page and Enabled Textures see the same textures in the same folders
+        const auto names = [](const fs::path& p) {
+            std::vector<std::string> out;
+            for (const auto& f : PSXR::VR::Mods::PackParts::Files(p.string())) {
+                out.push_back(f.path);
+            }
+            std::sort(out.begin(), out.end());
+            return out;
+        };
+        CHECK(names(copy) == names(pack));
+        CHECK(names(copy).size() == 6);
+        // Its pictures are the original's
+        const auto page = PSXR::VR::Mods::PackParts::Read(copy.string(), pack.string(), true, false);
+        CHECK(page.layout.PartCount() == 2);
+        CHECK(page.previews.size() == 2);
+        fs::remove_all(pack);
+        fs::remove_all(copy);
+    }
+}
+
 TEST_CASE("The library: a copy being made is left out; a complete one is a pair, one row", "[optimize]") {
     const fs::path root = Scratch("library");
     Tex::Place place;
@@ -365,7 +464,8 @@ TEST_CASE("The library: a copy being made is left out; a complete one is a pair,
     CHECK(Opt::InLibrary(place, packs[0]));
     CHECK(Opt::OfferedFor("PS2"));
     CHECK(Opt::OfferedFor("PS1"));
-    CHECK_FALSE(Opt::OfferedFor("PSP"));
+    CHECK(Opt::OfferedFor("PSP"));
+    CHECK_FALSE(Opt::OfferedFor(""));
 
     // Complete: the marker names its source
     std::ofstream(lib / "HD-astc4x4" / Tex::kOptimizedMarker) << R"({"source": "../HD"})";

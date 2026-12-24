@@ -212,6 +212,20 @@ bool ReadsIni(const std::string& pack) {
     return !fs::is_directory(fs::path(pack) / kFolder, ec) && fs::is_regular_file(fs::path(pack) / kIni, ec);
 }
 
+/// The values of a section of textures.ini, then those of the game's own ini, which [games] names.
+IniValues PackIniSection(const std::string& pack, std::string_view section) {
+    IniValues values = IniSection((fs::path(pack) / kIni).string(), section);
+    const std::string game = Lower(GameOf(pack));
+    for (const auto& [id, file] : IniSection((fs::path(pack) / kIni).string(), "games")) {
+        if (Lower(id) == game && !file.empty() && file.find("..") == std::string::npos && Lower(file) != kIni) {
+            const IniValues more = IniSection((fs::path(pack) / file).string(), section);
+            values.insert(values.end(), more.begin(), more.end());
+            break;
+        }
+    }
+    return values;
+}
+
 struct IniTexture {
     std::string texture; ///< 24 hex digits
     std::string file;    ///< its path in the pack, as it is on disk
@@ -224,22 +238,15 @@ std::vector<IniTexture> IniTextures(const std::string& pack) {
     for (const P::File& f : P::ListFiles(pack)) {
         disk.emplace(Lower(f.path), std::make_pair(f.path, f.size));
     }
-    IniValues hashes = IniSection((fs::path(pack) / kIni).string(), "hashes");
-    const std::string game = Lower(GameOf(pack));
-    for (const auto& [id, file] : IniSection((fs::path(pack) / kIni).string(), "games")) {
-        if (Lower(id) == game && !file.empty() && file.find("..") == std::string::npos && Lower(file) != kIni) {
-            const IniValues more = IniSection((fs::path(pack) / file).string(), "hashes");
-            hashes.insert(hashes.end(), more.begin(), more.end());
-            break;
-        }
-    }
+    const IniValues hashes = PackIniSection(pack, "hashes");
     std::vector<IniTexture> out;
     // Files in the pack's own folder named after their texture, which textures.ini needn't name
     for (auto& [name, file] : disk) {
         const std::string hash = name.substr(0, name.rfind('.'));
         const bool level = hash.size() > 25 && hash[24] == '_';
         if (name.find('/') == std::string::npos && (hash.size() == 24 || level) && AllHex(hash.substr(0, 24)) &&
-            (name.ends_with(".png") || name.ends_with(".dds") || name.ends_with(".ktx2") || name.ends_with(".zim"))) {
+            (name.ends_with(".png") || name.ends_with(".dds") || name.ends_with(".ktx2") || name.ends_with(".ktx") ||
+             name.ends_with(".zim"))) {
             out.push_back({level && hash.substr(25) != "0" ? "" : hash.substr(0, 24), file.first,
                            std::exchange(file.second, 0)});
         }
@@ -258,7 +265,10 @@ std::vector<IniTexture> IniTextures(const std::string& pack) {
         while (path.starts_with("./")) {
             path.erase(0, 2);
         }
-        const auto it = disk.find(path);
+        auto it = disk.find(path);
+        if (it == disk.end() && path.ends_with(".png")) { // an optimized copy, with the pack's own textures.ini
+            it = disk.find(path.replace(path.size() - 4, 4, ".ktx"));
+        }
         if (it == disk.end()) {
             continue;
         }
@@ -339,6 +349,12 @@ std::vector<P::File> Files(const std::string& pack) {
     return out;
 }
 
+bool HasIndexed(const std::string& pack) {
+    const IniValues indexed = PackIniSection(pack, "indexed");
+    return std::any_of(indexed.begin(), indexed.end(),
+                       [](const auto& v) { return Lower(v.second) != "false" && v.second != "0"; });
+}
+
 P::Layout Build(const std::vector<P::File>& files, const P::Hints& hints) {
     UseNames();
     return P::Build(files, hints);
@@ -386,9 +402,14 @@ Pack Read(const std::string& pack, const std::string& original, bool previews, b
     if (!previews) {
         return r;
     }
-    const std::map<std::string, std::string> ini_previews =
-        ini ? IniPreviews(pack, r.layout) : std::map<std::string, std::string>{};
+    std::map<std::string, std::string> ini_previews;
     // An optimized copy has KTX files: the pictures come from the pack it was made from
+    if (ini && !original.empty()) {
+        ini_previews = IniPreviews(original, r.layout);
+    }
+    if (ini) {
+        ini_previews.merge(IniPreviews(pack, r.layout));
+    }
     P::Layout from;
     const std::string from_dir = original.empty() ? "" : (fs::path(original) / kFolder).string();
     if (!from_dir.empty() && fs::is_directory(from_dir, ec)) {

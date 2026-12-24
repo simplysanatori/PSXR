@@ -266,6 +266,11 @@ std::string AstcEncoder::EncodeFile(const std::string& in_path, const std::strin
             return in_path + ": not an 8-bit RGB or RGBA PNG (kept as PNG for the reader)";
         }
     }
+    if (form_.keep_file) {
+        if (const std::string why = form_.keep_file(in_path); !why.empty()) {
+            return in_path + ": " + why;
+        }
+    }
     int w = 0, h = 0, channels = 0;
     stbi_uc* decoded = stbi_load(in_path.c_str(), &w, &h, &channels, 4);
     if (!decoded) {

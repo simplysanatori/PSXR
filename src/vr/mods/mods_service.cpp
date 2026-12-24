@@ -2034,10 +2034,10 @@ private:
     // "<pack>-astc4x4" beside it in the library (never the folder the game reads). It goes on when
     // the menu closes; Stop ends it, and Optimize carries on from there. When it is done the copy
     // is the game's pack at once (Azahar's waits for the next start; PCSX2 looks every texture up
-    // again: PsxrModsSink; a PS1 game asks for its restart, as when a pack is turned on); Use
+    // again: PsxrModsSink; a PS1 or PSP game asks for its restart, as when a pack is turned on); Use
     // Original does the same the other way. Azahar's queued calls to the
     // GUI thread are the mail below, which this thread reads every 250 ms while something runs.
-    // PS1 and PS2 (their cores read ASTC KTX files; optimize_packs.h), not on Android.
+    // Every console (their cores read ASTC KTX files; optimize_packs.h), not on Android.
 
     bool OptimizeBusy() const {
 #ifdef PSXR_OPTIMIZE_PACKS

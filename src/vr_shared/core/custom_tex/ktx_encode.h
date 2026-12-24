@@ -59,6 +59,9 @@ struct KtxForm {
     /// lossy copy could lose (a transparent colour, palette indices). RGBA8, as stored in the KTX.
     /// Asked before the encoding with no `copy`, then with the base level as it decodes.
     std::function<std::string(const u8* png, const u8* copy, u32 width, u32 height)> keep_png;
+    /// The same by the PNG's file, asked first, before it is decoded: for a reader that takes some kinds
+    /// of PNG another way than stb_image (a gamma, 16 bits, palette indices).
+    std::function<std::string(const std::string& path)> keep_file;
 };
 
 /// One compression context (not thread safe, except Cancel); reused for every texture.
