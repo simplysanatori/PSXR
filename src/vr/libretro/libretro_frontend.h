@@ -239,7 +239,10 @@ public:
   bool ResetCheats();
   bool SetCheat(unsigned index, bool enabled, const std::string& code);
   /// The core's RETRO_MEMORY_SYSTEM_RAM (null, size 0: it gives none).
-  uint8_t* SystemRam(size_t* size);
+  uint8_t* SystemRam(size_t* size) { return Memory(RETRO_MEMORY_SYSTEM_RAM, size); }
+  /// PSXR achievements: any of the core's memories by its id (RETRO_MEMORY_*, or
+  /// PSXR_MEMORY_SCRATCHPAD); null, size 0: it gives none.
+  uint8_t* Memory(unsigned id, size_t* size);
   /// The last presented image as RGBA8 (waits for the GPU).
   bool ReadLastImage(std::vector<uint8_t>* rgba, unsigned* w, unsigned* h);
   unsigned FramesPresented() const;

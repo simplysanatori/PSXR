@@ -16,6 +16,10 @@
 
 #include "common/StringUtil.h"
 
+#ifdef PSXR_DESKTOP
+#include "PSXR/PsxrAchievements.h"
+#endif
+
 #include <QtCore/QCoreApplication>
 #include <QtCore/QPointer>
 #include <QtCore/QThreadPool>
@@ -485,6 +489,14 @@ void SetupWizardDialog::setupRetroAchievementsPage()
 		m_ui.raContentWidget->setVisible(false);
 		return;
 	}
+
+#ifdef PSXR_DESKTOP
+	// PSXR achievements: its own account and switches in the place of PCSX2's (all three consoles)
+	m_ui.raContentWidget->setVisible(false);
+	if (QLayout* const around = m_ui.raContentWidget->parentWidget()->layout())
+		around->addWidget(PsxrAchievements::CreatePage(m_ui.raContentWidget->parentWidget(), false));
+	return;
+#endif
 
 	SettingWidgetBinder::BindWidgetToBoolSetting(
 		nullptr, m_ui.raEnableAchievements, "Achievements", "Enabled", false);

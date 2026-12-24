@@ -994,6 +994,13 @@ void MainWindow::onAchievementsHardcoreModeChanged(bool enabled)
 
 	// refresh emulation actions to show/hide load state buttons based on hardcore mode
 	updateEmulationActions(s_vm_valid, s_vm_valid, false);
+#ifdef PSXR_DESKTOP
+	if (PsxrCoreHost::Running()) // PSXR achievements: a PS1 or PSP game's, as onPsxrCoreState
+	{
+		updateEmulationActions(false, true, false);
+		m_ui.actionSaveGSDump->setEnabled(false);
+	}
+#endif
 
 	if (enabled)
 	{

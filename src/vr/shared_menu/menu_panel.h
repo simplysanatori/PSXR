@@ -135,6 +135,7 @@ private:
     Controls::PadPicture posted_pad;
     EditControls edit_controls; ///< PSXR next-controls: Azahar's remap half (menu_edit.cpp)
     OnlinePage online; ///< PSXR online: the Online tab (menu_online.cpp)
+    OnlinePage::On online_on = OnlinePage::On::First; ///< another of its pages: from its top
     Menu::MenuLayout layout; ///< as last drawn
     int scope = 1;
     std::array<bool, 2> trigger_down{};

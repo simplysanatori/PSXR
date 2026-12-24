@@ -11,6 +11,8 @@
 #include "vr/shell/vr_shell.h"
 #include "vr/stereo/stereo_screen.h"
 
+#include <atomic>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -63,6 +65,16 @@ public:
 
 private:
   void Detach();
+
+  /// PSXR achievements: the console's memory as the core shows it, taken again after each frame.
+  struct Memory
+  {
+    uint32_t ram_most = 0; ///< where the scratchpad starts in RetroAchievements' map
+    std::atomic<const uint8_t*> ram{nullptr}, scratch{nullptr};
+    std::atomic<uint32_t> ram_size{0}, scratch_size{0};
+    void Take(Libretro::LibretroCore& core);
+    uint32_t Read(uint32_t address, uint8_t* out, uint32_t bytes) const;
+  } memory;
 
   CoreGameOptions options;
   VR::ShellGame game;

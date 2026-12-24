@@ -26,6 +26,30 @@ namespace Achievements
 		TokenInvalid,
 	};
 
+	/// PSXR achievements: a frontend's own client, for all its consoles, in place of this file's
+	/// (pcsx2-qt/PSXR/PsxrAchievements.cpp). Set before the first VM; this file then makes no client,
+	/// reads no login and asks no server. What it still does: the hash of the game, the frame, and
+	/// what Hardcore Mode forbids (IsHardcoreModeActive's callers). Null: as upstream.
+	struct HostClient
+	{
+		bool (*is_active)();
+		bool (*is_hardcore)();
+		/// The game's hash; empty: it ended, or its executable can't be read.
+		void (*game_changed)(const std::string& hash);
+		void (*frame)();
+		/// The console was reset, or boots. True: Hardcore Mode changed with it.
+		bool (*reset)(bool is_booting);
+		void (*disable_hardcore)();
+		std::vector<u8> (*save_progress)();
+		void (*load_progress)(std::span<const u8> data);
+		bool (*login)(const char* username, const char* password, Error* error);
+		void (*logout)();
+	};
+	void SetHostClient(const HostClient* client);
+
+	/// RetroAchievements' map of the PS2: main memory, the scratchpad behind it. How many were read.
+	u32 ReadMemory(u32 address, u8* buffer, u32 num_bytes);
+
 	/// Acquires the achievements lock. Must be held when accessing any achievement state from another thread.
 	std::unique_lock<std::recursive_mutex> GetLock();
 

@@ -58,6 +58,10 @@ namespace PsxrCoreHost
 	void Reset();
 	/// Paused, then exactly one frame of the game (PCSX2's Frame Advance hotkey).
 	void FrameAdvance();
+	/// The slot's game shows in the headset (the Qt thread).
+	bool InVr();
+	/// A line for the player: the headset's toast, or the window's status bar (the Qt thread).
+	void ShowMessage(const std::string& text);
 	/// Loads a save state of the running game (a file its core made).
 	void LoadState(const std::string& path);
 

@@ -5,6 +5,7 @@
 #include "PsxrCoreHost.h"
 #include "PsxrGameList.h"
 #include "PsxrMemWarn.h"
+#include "PsxrAchievements.h"
 #include "PsxrOnline.h"
 #include "PsxrVrHost.h"
 #include "PsxrWindow.h"
@@ -950,6 +951,7 @@ namespace PsxrDesktop
 			ApplyCpuCores(b ? *b : PSXR::VR::Keys::kUseAllCpuCoresDefault);
 		});
 		PsxrOnline::Start(*s_store); // before the shell and the pages: they show it
+		PsxrAchievements::Start(*s_store);
 		PsxrVrHost::Initialize(*s_store);
 		PsxrMemWarn::Start(); // PSXR next-memory
 #ifdef PSXR_DESKTOP_TEST_DRIVER
@@ -968,6 +970,7 @@ namespace PsxrDesktop
 		delete s_pad_nav;
 		s_pad_nav = nullptr;
 		PsxrVrHost::Shutdown();
+		PsxrAchievements::Stop();
 		PsxrOnline::Stop();
 		if (s_store)
 		{

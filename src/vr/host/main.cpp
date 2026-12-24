@@ -45,8 +45,10 @@
 
 #include "host_run.h"
 
+#include "vr/achievements/achievements.h"
 #include "vr/covers/cover_feed.h"
 #include "vr/online/key_files.h"
+#include "vr/online/online_http.h"
 #include "vr/online/romm_session.h"
 #include "vr/mods/mods_service.h" // PSXR mods
 #include "vr/audio/audio_output.h" // PSXR audio
@@ -524,6 +526,14 @@ int RunHost(int argc, char* argv[])
     };
     online.rescan = [library = library.get()] { library->Rescan(); };
     RomM::Init(std::move(online));
+    // PSXR achievements: RetroAchievements for every core here (pcsx2-qt's: PsxrAchievements.cpp)
+    namespace Ach = PSXR::VR::Achievements;
+#ifndef __ANDROID__
+    if (const char* hosts = std::getenv("PSXR_ONLINE_TEST_HOSTS"); hosts && *hosts)
+      PSXR::VR::Online::SetTestHosts(hosts); // the test runs' fake server
+#endif
+    Ach::Init({.version = PSXR_HOST_VERSION, .settings = &s_vr_settings, .unlock_sound = {}, .hardcore_changed = {}});
+    Ach::SetNotice([](const Ach::Notice& notice) { s_shell->ShowNotice(notice); });
   }
 
   // The runs in order; a game the menu started goes next. After the last, --idle waits for one.
@@ -580,6 +590,7 @@ int RunHost(int argc, char* argv[])
     passed += ok ? 1 : 0;
     results.push_back(std::string(ok ? "PASS " : "FAIL ") + next->run.core + " " + next->run.game);
   }
+  PSXR::VR::Achievements::Shutdown();
   PSXR::VR::Online::RomM::Shutdown(); // PSXR online: it asks the library to scan
   library.reset();
   covers.reset();

@@ -3444,6 +3444,7 @@ struct LibretroSeen {
     uint64_t packs = 0;
     bool reload_back_on = false; ///< PS1: replacements were off for a frame; on again now
     unsigned resets = 0;
+    bool no_codes = false; ///< PSXR achievements: Hardcore Mode
 };
 LibretroSeen g_libretro;
 
@@ -3491,7 +3492,7 @@ void SetPs2Sink(std::function<void(const Wanted&)> sink) {
     The().SetPs2Sink(std::move(sink));
 }
 
-void LibretroBeforeFrame(Libretro::LibretroCore& core) {
+void LibretroBeforeFrame(Libretro::LibretroCore& core, bool no_codes) {
     The().GameFrame();
     const uint64_t gen = The().Generation();
     if (&core != g_libretro.core) {
@@ -3504,10 +3505,17 @@ void LibretroBeforeFrame(Libretro::LibretroCore& core) {
         g_libretro.resets = core.Resets();
         The().Restarted(); // the game started again: the snackbar's change is in
     }
+    if (no_codes != g_libretro.no_codes) {
+        g_libretro.no_codes = no_codes;
+        g_libretro.generation = ~0ull; // PSXR achievements: the codes go, or come back
+    }
     if ((gen != g_libretro.generation && gen != 0) || g_libretro.reload_back_on) {
         const bool new_wanted = gen != g_libretro.generation;
         g_libretro.generation = gen;
-        const Wanted w = The().GetWanted();
+        Wanted w = The().GetWanted();
+        if (no_codes) {
+            w.codes.clear();
+        }
         if (w.console == "PS1" || w.console == "PSP") {
             if (new_wanted && (g_libretro.codes > 0 || !w.codes.empty())) {
                 const bool reset = core.ResetCheats();

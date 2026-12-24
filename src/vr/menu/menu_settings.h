@@ -277,7 +277,8 @@ enum class Lock { None, GlobalOnly, NoGame, CannotCurve, NoImmersive, No3D, Not3
                   Game3D, NoScreen, NoLosslessDll, CannotFoveate, AtLowest, PadModeLocked,
                   ImmersiveOff, NoWorldScale, NoHudSpacing, ConversionOff,
                   // Black Frame Insertion
-                  DioramaOn, FrameGenOn, NotAt120Hz, No120Hz };
+                  DioramaOn, FrameGenOn, NotAt120Hz, No120Hz,
+                  Hardcore }; ///< RetroAchievements' Hardcore Mode
 
 /// Refresh Rate's choices (Azahar's RefreshRate::kHz).
 inline constexpr std::array<int, 3> kRefreshRates{72, 90, 120};

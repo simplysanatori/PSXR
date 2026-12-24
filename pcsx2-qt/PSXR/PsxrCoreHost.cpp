@@ -24,6 +24,7 @@
 #include "common/Path.h"
 
 #include "adapter_internal.h" // vr/libretro: the shared Vulkan device
+#include "vr/achievements/achievement_words.h"
 #include "core_game.h"        // vr/host: psxr-vrhost's game wiring
 #include "vr/flat/flat_presenter.h"
 #include "vr/input/bindings.h"
@@ -324,6 +325,15 @@ void ShowToast(const std::string& text)
 		shell->ShowToast(text);
 	else
 		Notice(text); // the Flat picture has no OSD: the window's status bar
+}
+
+/// PSXR achievements: what Hardcore Mode forbids says so (the core refuses it too).
+bool HardcoreRefuses()
+{
+	if (!VR::Achievements::HardcoreActive())
+		return false;
+	ShowToast(VR::Achievements::Words::kRefused);
+	return true;
 }
 
 void Finish();
@@ -703,9 +713,12 @@ namespace PsxrCoreHost
 		s_audio.SetPaused(paused);
 	}
 
+	bool InVr() { return s_running && s_vr; }
+	void ShowMessage(const std::string& text) { ShowToast(text); }
+
 	void FrameAdvance()
 	{
-		if (!s_running || !s_game)
+		if (!s_running || !s_game || HardcoreRefuses())
 			return;
 		s_paused = true; // the game stays paused after its one frame
 		s_audio.SetPaused(true);
@@ -743,7 +756,7 @@ namespace PsxrCoreHost
 
 	void LoadSlot(int slot)
 	{
-		if (!s_running || !s_game || slot < 1 || slot > kSlots)
+		if (!s_running || !s_game || slot < 1 || slot > kSlots || HardcoreRefuses())
 			return;
 		const std::string path = SlotPath(slot);
 		if (!FileSystem::FileExists(path.c_str()))
@@ -859,7 +872,7 @@ namespace PsxrCoreHost
 
 	void LoadState(const std::string& path)
 	{
-		if (!s_running || !s_game)
+		if (!s_running || !s_game || HardcoreRefuses())
 			return;
 		s_game->Core().Request(VR::CoreCommand::LoadState, path, [path](const VR::CoreCommandResult& r) {
 			::Console.WriteLn("PSXR: state %s: %s", path.c_str(), r.ok ? "loaded" : "NOT loaded");

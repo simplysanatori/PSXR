@@ -97,6 +97,12 @@ struct retro_psxr_depth_image {
 #define PSXR_DEVICE_ID_JOYPAD_ANALOG 16
 #endif
 
+/* PSXR achievements: retro_get_memory_data's id for the console's scratchpad (PS1 1 KB, PS2 16 KB).
+ * A core without one gives null. */
+#ifndef PSXR_MEMORY_SCRATCHPAD
+#define PSXR_MEMORY_SCRATCHPAD 0x5053
+#endif
+
 /* PSXR diorama: a 2D game's layers for the Diorama (notes/WAVE2-CONTRACT.md "Layers"). Copied
  * verbatim into each core. Only while the core option psxr_layers = enabled; once per presented
  * frame, after set_image. `false` from the host: don't call again this session. */

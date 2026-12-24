@@ -204,6 +204,7 @@ namespace Achievements
 #endif
 
 	static std::recursive_mutex s_achievements_mutex;
+	static const HostClient* s_host_client; // PSXR achievements
 	static rc_client_t* s_client;
 	static std::string s_image_directory;
 	static std::unique_ptr<HTTPDownloader> s_http_downloader;
@@ -515,8 +516,18 @@ void Achievements::DownloadImage(std::string url, std::string cache_filename)
 	s_http_downloader->CreateRequest(std::move(url), std::move(callback));
 }
 
+void Achievements::SetHostClient(const HostClient* client)
+{
+	const auto lock = GetLock();
+	s_host_client = client;
+	ClearGameHash(); // the next GameChanged tells it
+}
+
 bool Achievements::IsActive()
 {
+	if (s_host_client)
+		return s_host_client->is_active();
+
 #ifdef ENABLE_RAINTEGRATION
 	return (s_client != nullptr) || s_using_raintegration;
 #else
@@ -526,6 +537,9 @@ bool Achievements::IsActive()
 
 bool Achievements::IsHardcoreModeActive()
 {
+	if (s_host_client)
+		return s_host_client->is_hardcore();
+
 #ifdef ENABLE_RAINTEGRATION
 	if (IsUsingRAIntegration())
 		return RA_HardcoreModeIsActive() != 0;
@@ -843,7 +857,7 @@ const std::string& Achievements::GetGameIconURL()
 
 bool Achievements::Initialize()
 {
-	if (IsUsingRAIntegration())
+	if (s_host_client || IsUsingRAIntegration())
 		return true;
 
 	EnsureCacheDirectoriesExist();
@@ -1022,7 +1036,7 @@ void Achievements::UpdateNotificationPosition()
 
 void Achievements::UpdateSettings(const Pcsx2Config::AchievementsOptions& old_config)
 {
-	if (IsUsingRAIntegration())
+	if (s_host_client || IsUsingRAIntegration())
 		return;
 
 	if (!EmuConfig.Achievements.Enabled)
@@ -1090,6 +1104,9 @@ void Achievements::UpdateSettings(const Pcsx2Config::AchievementsOptions& old_co
 
 bool Achievements::Shutdown(bool allow_cancel)
 {
+	if (s_host_client)
+		return true;
+
 #ifdef ENABLE_RAINTEGRATION
 	if (IsUsingRAIntegration())
 	{
@@ -1140,6 +1157,11 @@ void Achievements::ClientMessageCallback(const char* message, const rc_client_t*
 }
 
 uint32_t Achievements::ClientReadMemory(uint32_t address, uint8_t* buffer, uint32_t num_bytes, rc_client_t* client)
+{
+	return ReadMemory(address, buffer, num_bytes);
+}
+
+u32 Achievements::ReadMemory(u32 address, u8* buffer, u32 num_bytes)
 {
 	if ((static_cast<u64>(address) + num_bytes) > GetExposedEEMemorySize()) [[unlikely]]
 	{
@@ -1208,7 +1230,7 @@ void Achievements::ClientServerCall(
 
 void Achievements::IdleUpdate()
 {
-	if (!IsActive())
+	if (s_host_client || !IsActive()) // a host's client keeps its own time
 		return;
 
 #ifdef ENABLE_RAINTEGRATION
@@ -1224,6 +1246,13 @@ void Achievements::IdleUpdate()
 
 void Achievements::FrameUpdate()
 {
+	if (s_host_client)
+	{
+		if (VMManager::Internal::HasBootedELF())
+			s_host_client->frame();
+		return;
+	}
+
 	if (!IsActive())
 		return;
 
@@ -1376,7 +1405,8 @@ void Achievements::GameChanged(u32 disc_crc, u32 crc)
 {
 	std::unique_lock lock(s_achievements_mutex);
 
-	if (!IsActive())
+	// (a host's client knows the game before it is signed in: it can be meanwhile)
+	if (!s_host_client && !IsActive())
 		return;
 
 	IdentifyGame(disc_crc, crc);
@@ -1400,6 +1430,12 @@ void Achievements::IdentifyGame(u32 disc_crc, u32 crc)
 	ClearGameHash();
 	s_game_crc = crc_to_use;
 	s_game_hash = std::move(game_hash);
+
+	if (s_host_client)
+	{
+		s_host_client->game_changed(s_game_hash);
+		return;
+	}
 
 #ifdef ENABLE_RAINTEGRATION
 	if (IsUsingRAIntegration())
@@ -1922,6 +1958,9 @@ void Achievements::HandleServerReconnectedEvent(const rc_client_event_t* event)
 
 void Achievements::ResetClient()
 {
+	if (s_host_client)
+		return; // ResetHardcoreMode did it
+
 #ifdef ENABLE_RAINTEGRATION
 	if (IsUsingRAIntegration())
 	{
@@ -1950,6 +1989,12 @@ void Achievements::DisableHardcoreMode()
 	if (!IsActive())
 		return;
 
+	if (s_host_client)
+	{
+		s_host_client->disable_hardcore();
+		return;
+	}
+
 #ifdef ENABLE_RAINTEGRATION
 	if (IsUsingRAIntegration())
 	{
@@ -1973,6 +2018,9 @@ bool Achievements::ResetHardcoreMode(bool is_booting)
 {
 	if (!IsActive())
 		return false;
+
+	if (s_host_client)
+		return s_host_client->reset(is_booting);
 
 #ifdef ENABLE_RAINTEGRATION
 	if (IsUsingRAIntegration())
@@ -2052,6 +2100,12 @@ void Achievements::LoadState(std::span<const u8> data)
 	// this assumes that the CRC and ELF name has been loaded prior to the cheevos state (it should be).
 	GameChanged(VMManager::GetDiscCRC(), VMManager::GetCurrentCRC());
 
+	if (s_host_client)
+	{
+		s_host_client->load_progress(data);
+		return;
+	}
+
 #ifdef ENABLE_RAINTEGRATION
 	if (IsUsingRAIntegration())
 	{
@@ -2100,6 +2154,18 @@ void Achievements::LoadState(std::span<const u8> data)
 void Achievements::SaveState(SaveStateBase& writer)
 {
 	const auto lock = GetLock();
+
+	if (s_host_client)
+	{
+		const std::vector<u8> progress = s_host_client->save_progress();
+		if (!progress.empty())
+		{
+			writer.PrepBlock(static_cast<int>(progress.size()));
+			std::memcpy(writer.GetBlockPtr(), progress.data(), progress.size());
+			writer.CommitBlock(static_cast<int>(progress.size()));
+		}
+		return;
+	}
 
 #ifdef ENABLE_RAINTEGRATION
 	if (IsUsingRAIntegration())
@@ -2206,6 +2272,9 @@ bool Achievements::CanEnableHardcoreMode()
 
 bool Achievements::Login(const char* username, const char* password, Error* error)
 {
+	if (s_host_client)
+		return s_host_client->login(username, password, error);
+
 	const std::string custom_host = Host::GetBaseStringSettingValue("Achievements", "Host", "");
 
 	auto lock = GetLock();
@@ -2370,6 +2439,12 @@ std::string Achievements::GetLoggedInUserBadgePath()
 
 void Achievements::Logout()
 {
+	if (s_host_client)
+	{
+		s_host_client->logout();
+		return;
+	}
+
 	if (IsActive())
 	{
 		const auto lock = GetLock();

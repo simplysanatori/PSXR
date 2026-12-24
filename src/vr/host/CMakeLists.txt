@@ -8,7 +8,14 @@
 # pcsx2-qt's PS1/PSP slot (pcsx2-qt/PSXR/PsxrCoreHost) alike.
 add_library(psxr_vr_coregame STATIC core_game.cpp core_game.h)
 target_include_directories(psxr_vr_coregame PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(psxr_vr_coregame PUBLIC psxr_libretro psxr_vr_shell psxr_vr_stereo psxr_vr psxr_vr_mods psxr_vr_covers)
+target_link_libraries(psxr_vr_coregame PUBLIC psxr_libretro psxr_vr_shell psxr_vr_stereo psxr_vr psxr_vr_mods psxr_vr_covers psxr_vr_achievements)
+# PSXR achievements: PSXR/<version> for RetroAchievements, as pcsx2-qt's (BuildVersion::GitRev).
+execute_process(COMMAND git describe --tags --always WORKING_DIRECTORY "${PSXR_ROOT}"
+	OUTPUT_VARIABLE PSXR_HOST_VERSION OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT PSXR_HOST_VERSION)
+	set(PSXR_HOST_VERSION "0")
+endif()
+set_source_files_properties(main.cpp PROPERTIES COMPILE_DEFINITIONS "PSXR_HOST_VERSION=\"${PSXR_HOST_VERSION}\"")
 # PSXR android: on Android the same code is libpsxr.so, started by the APK's activity
 # (src/vr/android).
 if(ANDROID)

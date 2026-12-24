@@ -304,7 +304,8 @@ bool ModsClick(Target t, const Menu::MenuModel& model, Menu::MenuView& view,
         return true;
     }
     case Id::Cheat:
-        if (t.index >= 0) {
+        // PSXR achievements: locked in Hardcore Mode, its tooltip says so
+        if (t.index >= 0 && model.locked[static_cast<std::size_t>(Id::Cheat)] == Menu::Lock::None) {
             // AzaharFrame compat: a cheat for another version asks before it turns on
             const auto& cheats = model.mods.cheats.cheats;
             if (t.index < static_cast<int>(cheats.size())) {

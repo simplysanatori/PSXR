@@ -102,8 +102,9 @@ uint64_t WantedGeneration();
 void SetPs2Sink(std::function<void(const Wanted&)> sink);
 
 /// PS1 and PSP on a libretro core: the core's thread, before each frame (CoreGame). Applies a new
-/// Wanted (retro_cheat_reset/set, psxr_ps1_ini, the texture option) and the test peeks.
-void LibretroBeforeFrame(Libretro::LibretroCore& core);
+/// Wanted (retro_cheat_reset/set, psxr_ps1_ini, the texture option) and the test peeks. PSXR
+/// achievements: with `no_codes` (Hardcore Mode) the core gets no cheats while it lasts.
+void LibretroBeforeFrame(Libretro::LibretroCore& core, bool no_codes = false);
 
 /// Tests (PSXR_MODS_PEEK="addr[:bytes],..."): RAM read back. The sinks call it with a reader of
 /// the console's memory every 60 frames; it logs "mods: peek <addr> = <value>" on a change.
