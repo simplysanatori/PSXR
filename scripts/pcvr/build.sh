@@ -48,7 +48,8 @@ flags() { # SOURCE NAME
   [ -n "$WINDOWS" ] || printf '%s\n' "-DCMAKE_C_FLAGS=-ffile-prefix-map=$1=$2" "-DCMAKE_CXX_FLAGS=-ffile-prefix-map=$1=$2" \
     "-DCMAKE_ASM_FLAGS=-ffile-prefix-map=$1=$2"
 }
-build() { cmake --build "$1" --parallel ${JOBS:+"$JOBS"} --target "${@:2}"; }
+# On Windows it goes on after an error, so one run on GitHub lists them all.
+build() { cmake --build "$1" --parallel ${JOBS:+"$JOBS"} --target "${@:2}" ${WINDOWS:+-- -k 0}; }
 
 ps1() {
   mapfile -t f < <(flags "$PS1_SRC" duckstation)

@@ -162,6 +162,7 @@ jobs:
             build/psp/lib
           key: ${{ steps.cores.outputs.cache-primary-key }}
       - name: Build
+        if: ${{ !cancelled() && steps.cores.outcome == 'success' }} # its errors too when a core has some
         run: scripts\pcvr\windows.bat scripts/pcvr/build.sh build app
       - name: Keep the compiler's work
         if: always() && steps.ccache.outcome == 'success'
