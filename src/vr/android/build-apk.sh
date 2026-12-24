@@ -12,6 +12,7 @@
 #   PSXR_ANDROID_BUILD   ~/frame-build/psxr-android   (host/, ps1/, ps2/, psp/, deps/)
 #   PSXR_PPSSPP_SRC      PPSSPP's tree the PSP core is from, for its assets/
 #                        (default cores/psp)
+#   PSXR_PS1_SRC         DuckStation's tree, for its licences (default cores/ps1)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
@@ -31,6 +32,7 @@ ANDROID_JAR="$SDK_DIR/platforms/android-34/android.jar"
 export JAVA_HOME="${JAVA_HOME:-$HOME/Android/jdk-21}"
 export PATH="$JAVA_HOME/bin:$PATH"
 PPSSPP_SRC="${PSXR_PPSSPP_SRC:-$ROOT/cores/psp}"
+PS1_SRC="${PSXR_PS1_SRC:-$ROOT/cores/ps1}"
 OUT_APK="${1:-$B/$APK_NAME}"
 VERSION="${PSXR_VERSION:-$(head -n 1 "$ROOT/psxr-version.txt")}"
 if [[ ! "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
@@ -84,8 +86,8 @@ javac --release 17 -cp "$ANDROID_JAR" -d "$STAGE/classes" \
 
 echo "[2/5] Assets and native libraries"
 cp "$ROOT"/src/vr/post/slang/* "$STAGE/assets/shaders/"
-cp "$ROOT/COPYING.GPLv3" "$STAGE/assets/licenses/"
-cp "$ROOT"/src/vr/menu/licenses/* "$STAGE/assets/licenses/" 2> /dev/null || true
+"$ROOT/scripts/release/licences.sh" "$STAGE/assets/licenses" "$PS1_SRC" "$PPSSPP_SRC"
+rm -f "${STAGE:?}/assets/licenses/libraries/"Qt* # no Qt in an APK
 for dst in "${!PACKS[@]}"; do
     mkdir -p "$STAGE/assets/system/$(dirname "$dst")"
     cp -a "${PACKS[$dst]}" "$STAGE/assets/system/$dst"
