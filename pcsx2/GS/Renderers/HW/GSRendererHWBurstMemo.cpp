@@ -68,7 +68,7 @@ void GSRendererHW::RefreshBurstMemo()
 	// The copy road has to be on, and nothing may be watching or changing draws the memo would skip.
 	m_burst_memo_enabled = GSConfig.GetStereoRenderMode() == GSStereoMode::Off && !ForcedOff() && GSConfig.UserHacks_CPUSpriteRenderBW != 0 && !GSConfig.DumpGSData &&
 	                       !GSConfig.UserHacks_RewriteLargeSTCoords &&
-	                       GSConfig.UserHacks_GPUTargetCLUTMode == GSGPUTargetCLUTMode::Disabled && !m_gsc &&
+	                       GSConfig.UserHacks_GPUTargetCLUTMode == GSGPUTargetCLUTMode::Disabled && !SkipHookMayTouchCopies() &&
 	                       GSConfig.SkipDrawEnd == 0;
 }
 

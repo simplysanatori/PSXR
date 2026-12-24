@@ -19,6 +19,9 @@ static GIFRegTEX0 s_burnout_downsample_fb;
 static GIFRegTEX0 s_burnout_bloom_fb;
 static bool s_polyphony_shuffle_hle_active = false;
 static u32 s_polyphony_shuffle_fbmsk = 0;
+static u64 s_dq8_glow_draw = 0; // the glow's newest draw, 0 when none
+static u32 s_dq8_glow_marked = 0; // block of the small picture of the marked pixels
+static u32 s_dq8_glow_blur = 0; // block of the picture that gets blurred
 
 void GSHwHack::ResetState()
 {
@@ -30,6 +33,9 @@ void GSHwHack::ResetState()
 	memset(&s_burnout_bloom_fb, 0, sizeof(s_burnout_bloom_fb));
 	s_polyphony_shuffle_hle_active = false;
 	s_polyphony_shuffle_fbmsk = 0;
+	s_dq8_glow_draw = 0;
+	s_dq8_glow_marked = 0;
+	s_dq8_glow_blur = 0;
 }
 
 #define RPRIM r.PRIM
@@ -969,6 +975,84 @@ bool GSHwHack::GSC_Turok(GSRendererHW& r, int& skip)
 	return true;
 }
 
+////////////////////////////////////////////////////////////////////////////////
+// Left out on purpose
+////////////////////////////////////////////////////////////////////////////////
+
+bool GSHwHack::GSC_DragonQuest8(GSRendererHW& r, int& skip)
+{
+	// The glow round windows and other bright things. The game marks what glows with an alpha above
+	// 128 while it draws the scene, then once a picture, one draw right after the other:
+	//   1. the frame into a small picture (192 pixels wide), only pixels with alpha > 128
+	//   2. that times its alpha into a second small picture, then minus itself: what is left is the glow
+	//   3. a black edge round it
+	//   4. the second picture added to itself, a bit further out each time: the blur (Auto Flush cuts
+	//      this one into 56 draws with a copy each)
+	//   5. the second picture added to the frame
+	// All of it is skipped from 1. on. The first small picture is still cleared just before, so
+	// anything else that would read it finds black. The shadows are blurred the same way, but start
+	// from another picture without the alpha test, so they never get in here.
+	const GIFRegTEX0& TEX0 = RTEX0;
+	const GIFRegFRAME& FRAME = RFRAME;
+	const GIFRegALPHA& ALPHA = RCONTEXT->ALPHA;
+
+	const bool follows = s_dq8_glow_draw != 0 && r.s_n == s_dq8_glow_draw + 1;
+	if (!follows)
+		s_dq8_glow_draw = 0;
+
+	if (RPRIM->PRIM != GS_SPRITE || FRAME.PSM != PSMCT32 || FRAME.FBMSK != 0 || (RTME && TEX0.PSM != PSMCT32))
+		return true;
+
+	const auto skip_this = [&r, &skip](const char* what) {
+		GL_INS("GSC_DragonQuest8(): %s", what);
+		s_dq8_glow_draw = r.s_n;
+		skip = 1;
+		return true;
+	};
+
+	// 1.
+	if (RTME && !RPRIM->ABE && RTEST.ATE && RTEST.ATST == ATST_GREATER && RTEST.AREF == 128 && RTEST.AFAIL == AFAIL_KEEP &&
+		FRAME.FBW > 1 && FRAME.FBW < TEX0.TBW && RFBP != RTBP0)
+	{
+		s_dq8_glow_marked = RFBP;
+		s_dq8_glow_blur = 0;
+		return skip_this("marked pixels");
+	}
+
+	if (!follows)
+		return true;
+
+	// 2. The first of the two says where the second picture is.
+	if (RTME && RPRIM->ABE && RTBP0 == s_dq8_glow_marked && FRAME.FBW == TEX0.TBW && RFBP != s_dq8_glow_marked &&
+		(s_dq8_glow_blur == 0 || RFBP == s_dq8_glow_blur))
+	{
+		s_dq8_glow_blur = RFBP;
+		return skip_this("glow from the marked pixels");
+	}
+
+	if (s_dq8_glow_blur == 0)
+		return true;
+
+	// 3.
+	if (!RTME && !RPRIM->ABE && RFBP == s_dq8_glow_blur)
+		return skip_this("edge");
+
+	// 4. and 5.: Cs * FIX + Cd
+	if (RTME && RPRIM->ABE && RTBP0 == s_dq8_glow_blur && ALPHA.A == 0 && ALPHA.B == 2 && ALPHA.C == 2 && ALPHA.D == 1)
+	{
+		if (RFBP == s_dq8_glow_blur)
+			return skip_this("blur");
+
+		if (FRAME.FBW > TEX0.TBW)
+		{
+			skip_this("onto the frame");
+			s_dq8_glow_draw = 0; // done
+		}
+	}
+
+	return true;
+}
+
 bool GSHwHack::OI_PointListPalette(GSRendererHW& r, GSTexture* rt, GSTexture* ds, GSTextureCache::Source* t)
 {
 	const u32 n_vertices = r.m_vertex->next;
@@ -1446,6 +1530,13 @@ bool GSHwHack::MV_Ico(GSRendererHW& r)
 #undef RDX
 #undef RDY
 
+bool GSRendererHW::SkipHookMayTouchCopies() const
+{
+	// Dragon Quest VIII's only skips draws into a picture wider than 64 pixels and changes nothing
+	// else, so while the copy road takes 64 and no more, the copies' short cuts can stay on.
+	return m_gsc && (m_gsc != &GSHwHack::GSC_DragonQuest8 || GSConfig.UserHacks_CPUSpriteRenderBW > 1);
+}
+
 ////////////////////////////////////////////////////////////////////////////////
 
 #define CRC_F(name) { #name, &GSHwHack::name }
@@ -1475,6 +1566,9 @@ const GSHwHack::Entry<GSRendererHW::GSC_Ptr> GSHwHack::s_get_skip_count_function
 
 	// Depth Issue
 	CRC_F(GSC_BurnoutGames),
+
+	// Left out on purpose
+	CRC_F(GSC_DragonQuest8),
 };
 
 const GSHwHack::Entry<GSRendererHW::OI_Ptr> GSHwHack::s_before_draw_functions[] = {

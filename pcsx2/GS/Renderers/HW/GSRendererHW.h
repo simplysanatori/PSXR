@@ -531,6 +531,8 @@ private:
 
 	// CRC Hacks
 	bool IsBadFrame();
+	/// Whether the game's skip-draw hook may skip or change a draw the copy road takes.
+	bool SkipHookMayTouchCopies() const;
 	GSC_Ptr m_gsc = nullptr;
 	OI_Ptr m_oi = nullptr;
 	MV_Ptr m_mv = nullptr;
