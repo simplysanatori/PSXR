@@ -24,6 +24,8 @@
 #include "common/FileSystem.h"
 #include "common/Path.h"
 
+#include "fmt/format.h"
+
 #include "GS/GSCacheFile.h"
 #include "GS/GSXXH.h"
 
