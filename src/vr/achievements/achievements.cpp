@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <mutex>
 #include <optional>
+#include <string_view>
 #include <thread>
 
 #include <rc_client.h>
@@ -60,6 +61,7 @@ bool g_load_asked = false;
 bool g_loading = false;
 std::string g_failure;
 std::optional<std::vector<uint8_t>> g_waiting_progress; ///< of a state loaded while the set was not there
+bool g_was_hardcore = false; ///< the game that stopped was in Hardcore Mode
 Clock::time_point g_last_frame;
 Clock::time_point g_progress_shown;
 bool g_view_dirty = false;
@@ -73,7 +75,6 @@ std::shared_ptr<const View> g_view = std::make_shared<const View>();
 
 std::mutex g_account_mutex;
 std::string g_user, g_token;
-std::string g_asking; ///< the name a sign-in is on its way with
 std::string g_message;
 uint32_t g_messages = 0;
 
@@ -251,20 +252,17 @@ uint32_t OnRead(uint32_t address, uint8_t* out, uint32_t bytes, rc_client_t*) {
 }
 
 void OnLog(const char* message, const rc_client_t*) {
-    // Not who plays: the user name out of "Attempting to log in ..." and the rest.
-    std::string text = message ? message : "";
-    std::string names[2];
-    {
-        std::scoped_lock lock{g_account_mutex};
-        names[0] = g_user;
-        names[1] = g_asking;
+    // Not who plays (rc_client.c's three lines with the name in them).
+    const std::string_view text = message ? message : "";
+    if (text.starts_with("Attempting to log in ")) {
+        VR_LOG_INFO("achievements: signing in");
+        return;
     }
-    for (const std::string& user : names) {
-        for (std::size_t at = 0; !user.empty() && (at = text.find(user, at)) != std::string::npos; at += 6) {
-            text.replace(at, user.size(), "<user>");
-        }
+    if (text.ends_with(" logged in successfully") || (text.starts_with("Logging ") && text.ends_with(" out"))) {
+        VR_LOG_INFO("achievements: %s", text.ends_with("out") ? "signing out" : "signed in");
+        return;
     }
-    VR_LOG_INFO("achievements: %s", text.c_str());
+    VR_LOG_INFO("achievements: %.*s", static_cast<int>(text.size()), text.data());
 }
 
 /// Under the client's lock: the request is copied and sent on a thread of the session's.
@@ -739,10 +737,6 @@ void SignIn(const std::string& user, const std::string& password) {
             return;
         }
         g_logging_in = true;
-        {
-            std::scoped_lock account{g_account_mutex};
-            g_asking = user;
-        }
         rc_client_begin_login_with_password(g_client, user.c_str(), password.c_str(), OnPassword, nullptr);
     }
     MakeView();
@@ -790,7 +784,9 @@ void GameStarted(Game game) {
     g_memory_ready = false;
     g_last_frame = Clock::now();
     g_hash_asked = g_hash_known = !g_game.hash.empty() || g_game.path.empty();
-    if (g_game.from_start) {
+    if (g_game.goes_on) {
+        SetHardcore(g_was_hardcore && HardcoreWanted());
+    } else if (g_game.from_start) {
         SetHardcore(HardcoreWanted());
     }
     LoadIfReady();
@@ -805,6 +801,7 @@ void GameStopped() {
         if (!g_has_game) {
             return;
         }
+        g_was_hardcore = g_hardcore;
         SetHardcore(false);
         DropSet();
         g_has_game = false;

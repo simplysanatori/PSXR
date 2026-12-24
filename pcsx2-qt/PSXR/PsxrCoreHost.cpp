@@ -341,7 +341,7 @@ void RestartPadPoll();
 
 // Makes the device the game goes on and starts its core (the Qt thread). `state`: a state to load
 // once the core runs (a VR <-> Flat switch), empty none.
-bool Launch(bool vr, const std::string& state)
+bool Launch(bool vr, const std::string& state, bool same_game = false)
 {
 	PSXR::Libretro::FrontendOptions fo;
 	PsxrVrHost::FillFrontendOptions(&fo);
@@ -419,6 +419,7 @@ bool Launch(bool vr, const std::string& state)
 	o.run.pace = true;
 	o.run.idle_us = 500;
 	o.run.load_state = state;
+	o.run.same_game = same_game && !state.empty(); // PSXR achievements
 	o.xr = xr;
 	o.shell = shell;
 	o.settings = PsxrDesktop::Store();
@@ -914,7 +915,7 @@ namespace PsxrCoreHost
 			::Console.Warning("PSXR: the game's state was not saved: it starts again");
 		if (saved)
 			s_switch_state = std::move(state);
-		const bool ok = Launch(want_vr, s_switch_state);
+		const bool ok = Launch(want_vr, s_switch_state, true);
 		s_switching = false;
 		if (!ok)
 		{

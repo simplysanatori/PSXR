@@ -265,6 +265,18 @@ int main() {
     store.Set(Keys::kAchievementsHardcore, true);
     A::GameStopped();
     CHECK(!A::HardcoreActive());
+    // VR <-> Flat: the same game in another core keeps its mode, whatever the switch says by now.
+    A::Game over = TestGame(dir + "/one.cue");
+    over.goes_on = true;
+    A::GameStarted(over);
+    CHECK(!A::HardcoreActive() && A::HardcoreWanted());
+    A::GameStopped();
+    A::GameStarted(TestGame(dir + "/one.cue"));
+    CHECK(A::HardcoreActive());
+    A::GameStopped();
+    A::GameStarted(over);
+    CHECK(A::HardcoreActive());
+    A::GameStopped();
 
     // The next run: the kept token, hardcore from the first frame, a leaderboard, and an unlock the
     // server didn't take at first.

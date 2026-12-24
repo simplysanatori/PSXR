@@ -973,9 +973,9 @@ bool SaveState(const std::string& path, size_t* out_size)
   return f.good();
 }
 
-bool LoadState(const std::string& path, bool log = true)
+bool LoadState(const std::string& path, bool log = true, bool same_game = false)
 {
-  if (VR::Achievements::HardcoreActive()) // PSXR achievements
+  if (!same_game && VR::Achievements::HardcoreActive()) // PSXR achievements
   {
     Log("load state %s: refused, Hardcore Mode is on", path.c_str());
     return false;
@@ -1585,7 +1585,7 @@ bool LibretroCore::Run()
     }
 
     bool state_ok = true;
-    if (!spec.load_state.empty() && VR::Achievements::HardcoreActive())
+    if (!spec.load_state.empty() && !spec.same_game && VR::Achievements::HardcoreActive())
       Log("load state %s: not loaded, Hardcore Mode is on", spec.load_state.c_str()); // PSXR achievements
     else if (!spec.load_state.empty())
     {
@@ -1595,14 +1595,14 @@ bool LibretroCore::Run()
       // the BIOS (about 95 frames), which took more than 10 s on a loaded desktop (integ, 2026-12-09).
       RunFrames(2);
       int tries = 1;
-      state_ok = Libretro::LoadState(spec.load_state, false);
+      state_ok = Libretro::LoadState(spec.load_state, false, spec.same_game);
       const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(30);
       std::error_code ec;
       for (; !state_ok && std::filesystem::exists(spec.load_state, ec) && std::chrono::steady_clock::now() < give_up; tries++)
       {
         std::this_thread::sleep_for(std::chrono::milliseconds(16));
         RunFrames(1);
-        state_ok = Libretro::LoadState(spec.load_state, false);
+        state_ok = Libretro::LoadState(spec.load_state, false, spec.same_game);
       }
       Log("load state %s: %s (frame %u, %d tries)", spec.load_state.c_str(), state_ok ? "ok" : "FAILED", session.frame,
           tries);

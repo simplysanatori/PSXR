@@ -198,6 +198,7 @@ void CoreGame::Start()
     g.console = name == "PS1" ? Ach::Console::PS1 : name == "PSP" ? Ach::Console::PSP : Ach::Console::PS2;
     memory.ram_most = g.console == Ach::Console::PS1 ? 0x200000u : g.console == Ach::Console::PS2 ? 0x02000000u : 0x04000000u;
     g.path = options.run.game;
+    g.goes_on = options.run.same_game;
     g.read = [this](uint32_t address, uint8_t* out, uint32_t bytes) { return memory.Read(address, out, bytes); };
     Ach::GameStarted(std::move(g));
   }

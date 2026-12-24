@@ -130,6 +130,7 @@ struct RunOptions
   double pace_fps = 0.0; ///< PSXR frame gen, tests: pace at this rate instead (50: a PAL game's timing)
   unsigned idle_us = 0;  ///< sleep after a duped frame (unpaced runs: keeps the host from spinning a core)
   std::string load_state; ///< loaded after two settling frames, before the loop
+  bool same_game = false; ///< load_state is this game's own, handed over a moment ago (VR <-> Flat): Hardcore Mode takes it
 };
 
 class LibretroCore;

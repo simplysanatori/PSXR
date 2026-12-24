@@ -107,6 +107,8 @@ struct Game {
     /// Hardcore Mode, when it is on, counts from here; false: only GameReset turns it on (PS2, whose
     /// games start other executables on the way, each its own game to PCSX2).
     bool from_start = true;
+    /// The game that just stopped goes on in another core (VR <-> Flat): Hardcore Mode stays as it was.
+    bool goes_on = false;
 };
 /// Another game: the one before ends.
 void GameStarted(Game game);
