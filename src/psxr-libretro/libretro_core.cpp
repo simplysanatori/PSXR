@@ -16,6 +16,7 @@
 #include "core/bus.h"
 #include "core/cheats.h"
 #include "core/controller.h"
+#include "core/cpu_core.h"
 #include "core/fullscreen_ui.h"
 #include "core/game_list.h"
 #include "core/gpu.h"
@@ -113,6 +114,11 @@ struct CoreState
 // The host's input id for the DualShock's Analog button (src/vr/libretro/psxr_libretro_vr.h).
 #ifndef PSXR_DEVICE_ID_JOYPAD_ANALOG
 #define PSXR_DEVICE_ID_JOYPAD_ANALOG 16
+#endif
+
+// The host's memory id for the scratchpad (the same header): its achievements read it.
+#ifndef PSXR_MEMORY_SCRATCHPAD
+#define PSXR_MEMORY_SCRATCHPAD 0x5053
 #endif
 
 static CoreState s_core;
@@ -1344,14 +1350,19 @@ RETRO_EXPORT unsigned retro_get_region(void)
   return (System::IsValid() && System::GetRegion() == ConsoleRegion::PAL) ? RETRO_REGION_PAL : RETRO_REGION_NTSC;
 }
 
-// PSXR: the PS1's main RAM for the frontend (cheat search, RAM watches); nothing else is exposed.
+// PSXR: the PS1's main RAM for the frontend (cheat search, RAM watches, achievements) and its
+// scratchpad (achievements); nothing else is exposed.
 RETRO_EXPORT void* retro_get_memory_data(unsigned id)
 {
+  if (id == PSXR_MEMORY_SCRATCHPAD && System::IsValid())
+    return CPU::g_state.scratchpad.data();
   return (id == RETRO_MEMORY_SYSTEM_RAM && System::IsValid()) ? Bus::g_ram : nullptr;
 }
 
 RETRO_EXPORT size_t retro_get_memory_size(unsigned id)
 {
+  if (id == PSXR_MEMORY_SCRATCHPAD && System::IsValid())
+    return CPU::g_state.scratchpad.size();
   return (id == RETRO_MEMORY_SYSTEM_RAM && System::IsValid()) ? Bus::g_ram_size : 0;
 }
 
