@@ -40,6 +40,8 @@ if [ -n "$WINDOWS" ]; then
 else
   : "${CC:=clang-18}" "${CXX:=clang++-18}"
   PSP_CC=$CC PSP_CXX=$CXX
+  # GNU ld takes the PS1 core's libraries in one order only; lld doesn't mind.
+  COMMON+=(-DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -DCMAKE_SHARED_LINKER_FLAGS=-fuse-ld=lld)
 fi
 # No build machine paths in what ships.
 flags() { # SOURCE NAME
