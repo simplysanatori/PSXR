@@ -10,6 +10,7 @@
 #include "fmt/format.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <functional>
 #include <pthread.h>
 #include <signal.h>
@@ -166,6 +167,8 @@ bool HTTPDownloaderCurl::StartRequest(HTTPDownloader::Request* request)
 {
 	Request* req = static_cast<Request*>(request);
 	curl_easy_setopt(req->handle, CURLOPT_URL, request->url.c_str());
+	if (const char* ca = std::getenv("PSXR_CA_BUNDLE")) // PSXR: see src/vr/mods/http_curl.cpp
+		curl_easy_setopt(req->handle, CURLOPT_CAINFO, ca);
 	curl_easy_setopt(req->handle, CURLOPT_USERAGENT, m_user_agent.c_str());
 	curl_easy_setopt(req->handle, CURLOPT_WRITEFUNCTION, &HTTPDownloaderCurl::WriteCallback);
 	curl_easy_setopt(req->handle, CURLOPT_WRITEDATA, req);

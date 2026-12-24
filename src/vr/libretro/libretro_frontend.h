@@ -68,6 +68,7 @@ void Log(const char* fmt, ...);
 struct FrontendOptions
 {
   std::string system_dir;
+  std::string psp_system_dir; // where the PSP core's PPSSPP/ is when it isn't in system_dir (a PC package's own)
   std::string save_dir;
   bool validate = false;
   bool probe = false;

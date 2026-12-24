@@ -433,7 +433,7 @@ template <typename Line>
 void EachLine(const std::string& path, Line&& line) {
 #ifdef _WIN32 // AzaharVR: the name is UTF-8
     std::ifstream in;
-    OpenFStream(in, path, std::ios::in);
+    in.open(std::filesystem::path(std::u8string(path.begin(), path.end())));
 #else
     std::ifstream in(path);
 #endif

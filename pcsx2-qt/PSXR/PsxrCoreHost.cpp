@@ -27,6 +27,7 @@
 #include "core_game.h"        // vr/host: psxr-vrhost's game wiring
 #include "vr/flat/flat_presenter.h"
 #include "vr/input/bindings.h"
+#include "vr/platform.h"
 #include "vr/session.h"
 #include "vr/shell/vr_shell.h"
 #include "vr/stereo/stereo_screen.h"
@@ -89,7 +90,7 @@ std::string CorePath(const std::string& console)
 	const char* env = std::getenv(console == "PSP" ? "PSXR_CORE_PSP" : "PSXR_CORE_PS1");
 	if (env && *env)
 		return env;
-	const std::string file = console == "PSP" ? "ppsspp_libretro.so" : "psxr_ps1_libretro.so";
+	const std::string file = std::string(console == "PSP" ? "ppsspp_libretro" : "psxr_ps1_libretro") + VR::Platform::kCoreSuffix;
 	for (const std::string& dir : {Path::Combine(EmuFolders::AppRoot, "../lib"), Path::Combine(EmuFolders::AppRoot, "lib"),
 			 EmuFolders::AppRoot})
 	{
@@ -107,6 +108,8 @@ VR::Flat::Window FlatWindowOf(const WindowInfo& wi)
 		w.type = VR::Flat::Window::Type::Xlib;
 	else if (wi.type == WindowInfo::Type::Wayland)
 		w.type = VR::Flat::Window::Type::Wayland;
+	else if (wi.type == WindowInfo::Type::Win32)
+		w.type = VR::Flat::Window::Type::Win32;
 	w.display = wi.display_connection;
 	w.window = wi.window_handle;
 	w.width = wi.surface_width;
@@ -649,7 +652,8 @@ namespace PsxrCoreHost
 		const std::string core = CorePath(console);
 		if (core.empty())
 		{
-			Notice(console == "PSP" ? "No PSP core (ppsspp_libretro.so) beside PSXR." : "No PS1 core (psxr_ps1_libretro.so) beside PSXR."); // draft
+			Notice(std::string(console == "PSP" ? "No PSP core (ppsspp_libretro" : "No PS1 core (psxr_ps1_libretro") +
+				VR::Platform::kCoreSuffix + ") beside PSXR."); // draft
 			return false;
 		}
 		s_path = path;

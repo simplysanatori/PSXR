@@ -1339,6 +1339,11 @@ namespace PsxrVrHost
 		PsxrMods::Init(); // PSXR mods: before a PS1 or PSP game's first start
 		fo->system_dir = Path::Combine(EmuFolders::DataRoot, "system");
 		fo->save_dir = Path::Combine(EmuFolders::DataRoot, "saves");
+		// The PC packages have PPSSPP's files beside the program (scripts/pcvr); the Frame's install links them in.
+		if (const std::string own = Path::Combine(EmuFolders::AppRoot, "system");
+			!FileSystem::FileExists(Path::Combine(fo->system_dir, "PPSSPP/compat.ini").c_str()) &&
+			FileSystem::FileExists(Path::Combine(own, "PPSSPP/compat.ini").c_str()))
+			fo->psp_system_dir = own;
 		FileSystem::EnsureDirectoryExists(fo->system_dir.c_str(), false);
 		FileSystem::EnsureDirectoryExists(fo->save_dir.c_str(), false);
 		fo->validate = std::getenv("PSXR_VK_VALIDATE") != nullptr;

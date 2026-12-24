@@ -30,9 +30,9 @@ target_sources(psxr_vr PRIVATE
 	"${CMAKE_CURRENT_SOURCE_DIR}/super_res_pass.cpp") # PSXR super resolution
 target_include_directories(psxr_vr PRIVATE "${PSXR_GLSLANG_INCLUDE}")
 target_link_libraries(psxr_vr PUBLIC psxr_vr_post_cpu ${PSXR_GLSLANG_LIB} ${PSXR_GLSLANG_LIMITS_LIB})
-# PSXR android: glslang is static there (shaderc's copy, notes/ANDROID.md): its SPIR-V half and
-# SPIRV-Tools come with it.
-if(ANDROID)
+# A static glslang (Android: shaderc's copy; PC: scripts/pcvr/build-extra-deps.sh) needs its SPIR-V half
+# and SPIRV-Tools too.
+if(ANDROID OR PSXR_GLSLANG_LIB MATCHES "\\.(a|lib)$")
 	find_library(PSXR_GLSLANG_SPIRV_LIB SPIRV REQUIRED)
 	find_library(PSXR_SPIRV_TOOLS_OPT_LIB SPIRV-Tools-opt REQUIRED)
 	find_library(PSXR_SPIRV_TOOLS_LIB SPIRV-Tools REQUIRED)

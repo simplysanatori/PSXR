@@ -236,7 +236,7 @@ std::string ExtractZip(const std::string& path, const std::string& out_dir, uint
             break;
         }
         fs::create_directories(dst.parent_path(), ec);
-        std::FILE* out = std::fopen(dst.c_str(), "wb");
+        std::FILE* out = std::fopen(dst.string().c_str(), "wb");
         if (!out) {
             zip_fclose(in);
             error = "Not enough free space to unpack";
@@ -352,7 +352,7 @@ std::string ExtractLibarchive(const std::string& path, const std::string& out_di
             continue;
         }
         fs::create_directories(dst.parent_path(), ec);
-        std::FILE* out = std::fopen(dst.c_str(), "wb");
+        std::FILE* out = std::fopen(dst.string().c_str(), "wb");
         if (!out) {
             error = "Not enough free space to unpack";
             break;

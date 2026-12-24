@@ -4,6 +4,10 @@
 #if defined(__linux__)
 #define VK_USE_PLATFORM_XLIB_KHR
 #define VK_USE_PLATFORM_WAYLAND_KHR
+#elif defined(_WIN32)
+#define VK_USE_PLATFORM_WIN32_KHR
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
 #endif
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
@@ -58,6 +62,8 @@ std::vector<const char*> InstanceExtensions() {
 #if defined(__linux__)
     out.push_back(VK_KHR_XLIB_SURFACE_EXTENSION_NAME);
     out.push_back(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME);
+#elif defined(_WIN32)
+    out.push_back(VK_KHR_WIN32_SURFACE_EXTENSION_NAME);
 #endif
     return out;
 }
@@ -102,6 +108,8 @@ struct FlatPresenter::Impl {
 #if defined(__linux__)
     PFN_vkCreateXlibSurfaceKHR vkCreateXlibSurfaceKHR = nullptr;
     PFN_vkCreateWaylandSurfaceKHR vkCreateWaylandSurfaceKHR = nullptr;
+#elif defined(_WIN32)
+    PFN_vkCreateWin32SurfaceKHR vkCreateWin32SurfaceKHR = nullptr;
 #endif
 
     VkInstance instance = VK_NULL_HANDLE;
@@ -346,6 +354,13 @@ struct FlatPresenter::Impl {
             ci.surface = static_cast<wl_surface*>(window.window);
             r = vkCreateWaylandSurfaceKHR(instance, &ci, nullptr, &surface);
         }
+#elif defined(_WIN32)
+        if (window.type == Window::Type::Win32 && vkCreateWin32SurfaceKHR) {
+            VkWin32SurfaceCreateInfoKHR ci{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
+            ci.hinstance = GetModuleHandleW(nullptr);
+            ci.hwnd = static_cast<HWND>(window.window);
+            r = vkCreateWin32SurfaceKHR(instance, &ci, nullptr, &surface);
+        }
 #endif
         if (r != VK_SUCCESS) {
             VR_LOG_ERROR("flat: no surface for the window (%d)", static_cast<int>(r));
@@ -538,6 +553,8 @@ bool FlatPresenter::Init(PFN_vkGetInstanceProcAddr gipa, VkInstance instance, Vk
 #if defined(__linux__)
     PSXR_FLAT_INSTANCE(vkCreateXlibSurfaceKHR)
     PSXR_FLAT_INSTANCE(vkCreateWaylandSurfaceKHR)
+#elif defined(_WIN32)
+    PSXR_FLAT_INSTANCE(vkCreateWin32SurfaceKHR)
 #endif
 #undef PSXR_FLAT_INSTANCE
     if (!s.vkDestroySurfaceKHR || !s.vkGetPhysicalDeviceSurfaceCapabilitiesKHR) {

@@ -12,6 +12,8 @@
 #include <filesystem>
 #include <utility>
 
+#include "vr/calendar.h"
+
 namespace PSXR::VR::Autosave {
 
 namespace {
@@ -62,7 +64,7 @@ int64_t StampTime(std::string_view name) {
     tm.tm_hour = std::stoi(s.substr(9, 2));
     tm.tm_min = std::stoi(s.substr(11, 2));
     tm.tm_sec = std::stoi(s.substr(13, 2));
-    return static_cast<int64_t>(timegm(&tm));
+    return static_cast<int64_t>(Calendar::FromUtc(tm));
 }
 
 void Remove(const fs::path& p) {
@@ -72,9 +74,7 @@ void Remove(const fs::path& p) {
 
 std::tm LocalTm(int64_t unix_seconds) {
     const std::time_t t = static_cast<std::time_t>(unix_seconds);
-    std::tm tm{};
-    localtime_r(&t, &tm);
-    return tm;
+    return Calendar::Local(t);
 }
 
 /// Days since 1970-01-01 of a civil date (Howard Hinnant's days_from_civil).
@@ -156,8 +156,7 @@ std::string Prefix(const std::string& key) {
 
 std::string PathFor(const std::string& dir, const std::string& key, int64_t unix_seconds) {
     const std::time_t t = static_cast<std::time_t>(unix_seconds);
-    std::tm tm{};
-    gmtime_r(&t, &tm);
+    const std::tm tm = Calendar::Utc(t);
     char stamp[32];
     std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm);
     return dir + Prefix(key) + stamp + std::string(kStateExt);

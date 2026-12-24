@@ -12,11 +12,15 @@
 
 #include "vr/mods/disc_patch.h"
 
+#include "vr/platform.h"
+
 #include <zlib.h>
 
+#ifndef _WIN32
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -24,10 +28,12 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <optional>
 #include <string_view>
+#include <system_error>
 
 namespace PSXR::VR::Mods::DiscPatch {
 
@@ -59,7 +65,7 @@ constexpr size_t kBlock = 4096;              // the granularity of IPS, PPF, BPS
 Result Make(Status s, std::string e = {}) { return {s, std::move(e)}; }
 
 std::string LowerExt(const std::string& path) {
-    const auto slash = path.find_last_of('/');
+    const auto slash = path.find_last_of(Platform::kSlashes);
     const auto dot = path.rfind('.');
     std::string ext = dot == std::string::npos || (slash != std::string::npos && dot < slash)
                           ? std::string{}
@@ -70,12 +76,12 @@ std::string LowerExt(const std::string& path) {
 }
 
 std::string BaseName(const std::string& path) {
-    const auto slash = path.find_last_of('/');
+    const auto slash = path.find_last_of(Platform::kSlashes);
     return slash == std::string::npos ? path : path.substr(slash + 1);
 }
 
 std::string DirName(const std::string& path) {
-    const auto slash = path.find_last_of('/');
+    const auto slash = path.find_last_of(Platform::kSlashes);
     return slash == std::string::npos ? std::string(".") : path.substr(0, slash);
 }
 
@@ -114,6 +120,85 @@ void Put64(Bytes& b, uint64_t v) {
 // Files
 //////////////////////////////////////////////////////////////////////////
 
+#ifdef _WIN32
+// PSXR: the same calls by Win32 (reads and writes at an offset; the names are UTF-8, as the program's code page).
+class File {
+public:
+    File() = default;
+    File(const File&) = delete;
+    File& operator=(const File&) = delete;
+    ~File() {
+        if (IsOpen()) {
+            CloseHandle(file_);
+        }
+    }
+    bool Open(const std::string& path, bool write) {
+        return Create(path, write ? GENERIC_READ | GENERIC_WRITE : GENERIC_READ, OPEN_EXISTING);
+    }
+    bool CreateNew(const std::string& path) { return Create(path, GENERIC_WRITE, CREATE_ALWAYS); }
+    bool IsOpen() const { return file_ != INVALID_HANDLE_VALUE; }
+    uint64_t Size() const {
+        LARGE_INTEGER size{};
+        return GetFileSizeEx(file_, &size) ? static_cast<uint64_t>(size.QuadPart) : 0;
+    }
+    /// Up to `n` bytes at `off` (fewer at the end of the file); -1 on an error.
+    int64_t ReadSome(uint64_t off, void* dst, size_t n) const {
+        size_t done = 0;
+        while (done < n) {
+            OVERLAPPED at = At(off + done);
+            DWORD got = 0;
+            if (!ReadFile(file_, static_cast<uint8_t*>(dst) + done, Piece(n - done), &got, &at)) {
+                if (GetLastError() != ERROR_HANDLE_EOF) {
+                    return -1;
+                }
+                break;
+            }
+            if (got == 0) {
+                break;
+            }
+            done += got;
+        }
+        return static_cast<int64_t>(done);
+    }
+    bool Read(uint64_t off, void* dst, size_t n) const {
+        return ReadSome(off, dst, n) == static_cast<int64_t>(n);
+    }
+    bool Write(uint64_t off, const void* src, size_t n) {
+        size_t done = 0;
+        while (done < n) {
+            OVERLAPPED at = At(off + done);
+            DWORD put = 0;
+            if (!WriteFile(file_, static_cast<const uint8_t*>(src) + done, Piece(n - done), &put, &at) || put == 0) {
+                return false;
+            }
+            done += put;
+        }
+        return true;
+    }
+    bool Truncate(uint64_t size) {
+        LARGE_INTEGER to{};
+        to.QuadPart = static_cast<LONGLONG>(size);
+        return SetFilePointerEx(file_, to, nullptr, FILE_BEGIN) && SetEndOfFile(file_);
+    }
+    bool Sync() { return FlushFileBuffers(file_) != 0; }
+
+private:
+    bool Create(const std::string& path, DWORD access, DWORD how) {
+        file_ = CreateFileW(std::filesystem::path(path).c_str(), access, FILE_SHARE_READ, nullptr, how,
+                            FILE_ATTRIBUTE_NORMAL, nullptr);
+        return IsOpen();
+    }
+    static OVERLAPPED At(uint64_t off) {
+        OVERLAPPED at{};
+        at.Offset = static_cast<DWORD>(off);
+        at.OffsetHigh = static_cast<DWORD>(off >> 32);
+        return at;
+    }
+    static DWORD Piece(size_t n) { return static_cast<DWORD>(std::min<size_t>(n, 1u << 30)); }
+
+    HANDLE file_ = INVALID_HANDLE_VALUE;
+};
+#else
 class File {
 public:
     File() = default;
@@ -176,10 +261,16 @@ public:
 private:
     int fd_ = -1;
 };
+#endif
 
 bool Exists(const std::string& path) {
-    struct stat st {};
-    return ::stat(path.c_str(), &st) == 0;
+    std::error_code ec;
+    return std::filesystem::exists(path, ec);
+}
+
+void Unlink(const std::string& path) {
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
 }
 
 std::optional<Bytes> ReadAll(const std::string& path, uint64_t max) {
@@ -201,6 +292,22 @@ std::optional<Bytes> ReadAll(const std::string& path, uint64_t max) {
 /// `data` to `path` through a temporary file, synced, then renamed over it.
 bool WriteAtomically(const std::string& path, const Bytes& data) {
     const std::string tmp = path + ".tmp";
+#ifdef _WIN32
+    bool ok = false;
+    {
+        File f;
+        ok = f.CreateNew(tmp) && f.Write(0, data.data(), data.size()) && f.Sync();
+    }
+    std::error_code ec;
+    if (ok) {
+        std::filesystem::rename(tmp, path, ec);
+    }
+    if (!ok || ec) {
+        Unlink(tmp);
+        return false;
+    }
+    return true;
+#else
     const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
     if (fd < 0) {
         return false;
@@ -221,7 +328,7 @@ bool WriteAtomically(const std::string& path, const Bytes& data) {
     ok = ok && ::fsync(fd) == 0;
     ok = (::close(fd) == 0) && ok;
     if (!ok || ::rename(tmp.c_str(), path.c_str()) != 0) {
-        ::unlink(tmp.c_str());
+        Unlink(tmp);
         return false;
     }
     const int dir = ::open(DirName(path).c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -230,6 +337,7 @@ bool WriteAtomically(const std::string& path, const Bytes& data) {
         ::close(dir);
     }
     return true;
+#endif
 }
 
 //////////////////////////////////////////////////////////////////////////
@@ -271,7 +379,7 @@ std::vector<std::string> CueFiles(const std::string& cue) {
                 const size_t sp = rest.rfind(' ');
                 name = sp == std::string::npos ? rest : rest.substr(0, sp);
             }
-            files.push_back(!name.empty() && name[0] == '/' ? name : dir + "/" + name);
+            files.push_back(std::filesystem::path(name).is_absolute() ? name : dir + "/" + name);
         } else if (upper.rfind("TRACK ", 0) == 0 && upper.find("MODE") != std::string::npos &&
                    data_file < 0 && !files.empty()) {
             data_file = static_cast<int>(files.size()) - 1;
@@ -591,7 +699,7 @@ Result Commit(std::vector<FilePlan>& plans, Format format, const std::string& re
     auto undo = [&](Status s, const char* why) {
         const bool back = Rollback(open);
         if (back && !restore.empty()) {
-            ::unlink(restore.c_str());
+            Unlink(restore);
         }
         // Not back: the restore file stays for Remove.
         return Make(back ? s : Status::Failed, back ? why : kWriteFailed);
@@ -1892,7 +2000,7 @@ Result Remove(const Image& image, const std::string& restore, const Progress& pr
             return w;
         }
     }
-    ::unlink(restore.c_str());
+    Unlink(restore);
     job.Report(100);
     return Make(Status::Ok);
 }

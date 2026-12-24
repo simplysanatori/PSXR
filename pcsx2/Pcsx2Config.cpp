@@ -2631,6 +2631,14 @@ std::string EmuFolders::GetPortableModePath()
 	return std::string(trimmed_path);
 }
 
+// PSXR: its own folder, apart from an ARMSX2 on the same PC. -datapath keeps ARMSX2/ in the folder it is given
+// (the Steam Frame's installs have it there).
+#ifdef PSXR_DATA_FOLDER
+static constexpr const char* DATA_FOLDER = "PSXR";
+#else
+static constexpr const char* DATA_FOLDER = "ARMSX2";
+#endif
+
 bool EmuFolders::SetDataDirectory(Error* error)
 {
 	// Portable mode has the absolute priority.
@@ -2645,7 +2653,7 @@ bool EmuFolders::SetDataDirectory(Error* error)
 			if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, NULL, &documents_directory)))
 			{
 				if (std::wcslen(documents_directory) > 0)
-					DataRoot = Path::Combine(StringUtil::WideStringToUTF8String(documents_directory), "ARMSX2");
+					DataRoot = Path::Combine(StringUtil::WideStringToUTF8String(documents_directory), DATA_FOLDER);
 				CoTaskMemFree(documents_directory);
 			}
 #elif defined(__linux__) || defined(__FreeBSD__)
@@ -2653,7 +2661,7 @@ bool EmuFolders::SetDataDirectory(Error* error)
 			const char* xdg_config_home = getenv("XDG_CONFIG_HOME");
 			if (xdg_config_home && Path::IsAbsolute(xdg_config_home))
 			{
-				DataRoot = Path::RealPath(Path::Combine(xdg_config_home, "ARMSX2"));
+				DataRoot = Path::RealPath(Path::Combine(xdg_config_home, DATA_FOLDER));
 			}
 			else
 			{
@@ -2666,7 +2674,7 @@ bool EmuFolders::SetDataDirectory(Error* error)
 					if (!FileSystem::DirectoryExists(config_dir.c_str()))
 						FileSystem::CreateDirectoryPath(config_dir.c_str(), false);
 
-					DataRoot = Path::RealPath(Path::Combine(config_dir, "ARMSX2"));
+					DataRoot = Path::RealPath(Path::Combine(config_dir, DATA_FOLDER));
 				}
 			}
 #elif defined(__APPLE__)
@@ -2690,7 +2698,7 @@ bool EmuFolders::SetDataDirectory(Error* error)
 		if (getenv("APPIMAGE"))
 		{
 			std::string_view appimage_path = Path::GetDirectory(getenv("APPIMAGE"));
-			DataRoot = Path::RealPath(Path::Combine(appimage_path, "ARMSX2"));
+			DataRoot = Path::RealPath(Path::Combine(appimage_path, DATA_FOLDER));
 		}
 		else
 			DataRoot = Path::Combine(AppRoot, GetPortableModePath());

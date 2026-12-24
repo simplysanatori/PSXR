@@ -3,6 +3,7 @@
 
 #include "core_game.h"
 
+#include "vr/platform.h"
 #include "vr/diorama/diorama_settings.h"
 #include "vr/log.h"
 #include "vr/mods/mods_service.h"
@@ -18,7 +19,7 @@ using Libretro::Log;
 
 const char* ConsoleOfCore(const std::string& core_path)
 {
-  const std::string file = core_path.substr(core_path.find_last_of('/') + 1);
+  const std::string file = core_path.substr(core_path.find_last_of(VR::Platform::kSlashes) + 1);
   return file.find("ppsspp") != std::string::npos ? "PSP" :
          file.find("ps1") != std::string::npos || file.find("duckstation") != std::string::npos ? "PS1" :
                                                                                                 "PS2";

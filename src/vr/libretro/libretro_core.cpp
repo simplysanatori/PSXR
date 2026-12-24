@@ -8,31 +8,28 @@
 // threads it leaves, and CoreControl. See libretro_frontend.h.
 
 #include "adapter_internal.h"
+#include "process_watch.h"
 #include "vr_calls.h"
 
 #include "vr_shared/common/transient_memory.h" // PSXR next-memory
 #include "vr/audio/audio_output.h" // PSXR audio
 #include "vr/core_frame.h"
 #include "vr/dynamic_res.h" // PSXR next-rows: Dynamic Resolution
+#include "vr/platform.h"
 #include "vr/post/post_shaders.h"
 #include "vr/shell/autosave.h" // PSXR next-controls: an autosave's picture
 #include "vr/ui/png_write.h"
 
 #include <algorithm>
 #include <chrono>
-#include <climits>
 #include <cmath>
-#include <csignal>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <dirent.h>
-#include <dlfcn.h>
 #include <filesystem>
 #include <fstream>
 #include <thread>
-#include <unistd.h>
 
 namespace PSXR::Libretro {
 
@@ -513,7 +510,8 @@ bool Environment(unsigned cmd, void* data)
       return true;
 
     case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
-      *static_cast<const char**>(data) = s_opt.system_dir.c_str();
+      *static_cast<const char**>(data) =
+        (s_opt.psp_system_dir.empty() || s_tag.find("ppsspp") == std::string::npos ? s_opt.system_dir : s_opt.psp_system_dir).c_str();
       return true;
 
     case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
@@ -815,93 +813,7 @@ int16_t InputState(unsigned port, unsigned device, unsigned index, unsigned id)
 // Signals, threads, mappings
 //////////////////////////////////////////////////////////////////////////
 
-const int kSignals[] = {SIGSEGV, SIGBUS, SIGILL, SIGSYS, SIGFPE, SIGABRT, SIGTRAP};
-
-struct SignalSnapshot
-{
-  struct sigaction sa[sizeof(kSignals) / sizeof(kSignals[0])];
-  void Take()
-  {
-    for (size_t i = 0; i < std::size(kSignals); i++)
-      sigaction(kSignals[i], nullptr, &sa[i]);
-  }
-  void Restore() const
-  {
-    for (size_t i = 0; i < std::size(kSignals); i++)
-      sigaction(kSignals[i], &sa[i], nullptr);
-  }
-};
-
-void* HandlerAddress(const struct sigaction& sa)
-{
-  return (sa.sa_flags & SA_SIGINFO) ? reinterpret_cast<void*>(sa.sa_sigaction) : reinterpret_cast<void*>(sa.sa_handler);
-}
-
-std::string DescribeHandler(const struct sigaction& sa)
-{
-  void* addr = HandlerAddress(sa);
-  if (addr == reinterpret_cast<void*>(SIG_DFL))
-    return "SIG_DFL";
-  if (addr == reinterpret_cast<void*>(SIG_IGN))
-    return "SIG_IGN";
-  Dl_info info = {};
-  char buf[512];
-  if (dladdr(addr, &info) && info.dli_fname)
-  {
-    const char* base = std::strrchr(info.dli_fname, '/');
-    std::snprintf(buf, sizeof(buf), "%s:%s", base ? base + 1 : info.dli_fname,
-                  info.dli_sname ? info.dli_sname : "?");
-  }
-  else
-  {
-    std::snprintf(buf, sizeof(buf), "%p (not in any loaded object)", addr);
-  }
-  return buf;
-}
-
-void DiffSignals(const char* when, const SignalSnapshot& before, const SignalSnapshot& after)
-{
-  for (size_t i = 0; i < std::size(kSignals); i++)
-  {
-    if (HandlerAddress(before.sa[i]) != HandlerAddress(after.sa[i]))
-      Log("%s: %s %s -> %s", when, strsignal(kSignals[i]), DescribeHandler(before.sa[i]).c_str(),
-          DescribeHandler(after.sa[i]).c_str());
-  }
-}
-
-std::vector<std::string> ThreadNames()
-{
-  std::vector<std::string> names;
-  if (DIR* d = opendir("/proc/self/task"))
-  {
-    while (dirent* e = readdir(d))
-    {
-      if (e->d_name[0] == '.')
-        continue;
-      std::ifstream f(std::string("/proc/self/task/") + e->d_name + "/comm");
-      std::string name;
-      std::getline(f, name);
-      names.push_back(name);
-    }
-    closedir(d);
-  }
-  return names;
-}
-
-bool Mapped(const std::string& path)
-{
-  char real[PATH_MAX];
-  const std::string want = realpath(path.c_str(), real) ? real : path;
-  std::ifstream maps("/proc/self/maps");
-  std::string line;
-  while (std::getline(maps, line))
-  {
-    if (line.find(want) != std::string::npos)
-      return true;
-  }
-  return false;
-}
-
+// process_watch.h
 
 //////////////////////////////////////////////////////////////////////////
 // Running one core
@@ -911,15 +823,15 @@ std::map<std::string, void*> s_kept_handles;
 
 bool LoadCore(Core& c, const std::string& path)
 {
-  c.handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+  c.handle = VR::Platform::OpenLibrary(path.c_str());
   if (!c.handle)
   {
-    Log("dlopen(%s) failed: %s", path.c_str(), dlerror());
+    Log("could not load %s: %s", path.c_str(), VR::Platform::LibraryError().c_str());
     return false;
   }
   bool ok = true;
 #define LOAD(name)                                                                                                     \
-  c.name = reinterpret_cast<decltype(c.name)>(dlsym(c.handle, #name));                                                 \
+  c.name = reinterpret_cast<decltype(c.name)>(VR::Platform::LibrarySymbol(c.handle, #name));                                                 \
   if (!c.name)                                                                                                         \
   {                                                                                                                    \
     Log("core is missing %s", #name);                                                                                  \
@@ -944,10 +856,10 @@ bool LoadCore(Core& c, const std::string& path)
   LOAD(retro_reset);
 #undef LOAD
   // Optional: cheats and system RAM.
-  c.retro_cheat_reset = reinterpret_cast<decltype(c.retro_cheat_reset)>(dlsym(c.handle, "retro_cheat_reset"));
-  c.retro_cheat_set = reinterpret_cast<decltype(c.retro_cheat_set)>(dlsym(c.handle, "retro_cheat_set"));
-  c.retro_get_memory_data = reinterpret_cast<decltype(c.retro_get_memory_data)>(dlsym(c.handle, "retro_get_memory_data"));
-  c.retro_get_memory_size = reinterpret_cast<decltype(c.retro_get_memory_size)>(dlsym(c.handle, "retro_get_memory_size"));
+  c.retro_cheat_reset = reinterpret_cast<decltype(c.retro_cheat_reset)>(VR::Platform::LibrarySymbol(c.handle, "retro_cheat_reset"));
+  c.retro_cheat_set = reinterpret_cast<decltype(c.retro_cheat_set)>(VR::Platform::LibrarySymbol(c.handle, "retro_cheat_set"));
+  c.retro_get_memory_data = reinterpret_cast<decltype(c.retro_get_memory_data)>(VR::Platform::LibrarySymbol(c.handle, "retro_get_memory_data"));
+  c.retro_get_memory_size = reinterpret_cast<decltype(c.retro_get_memory_size)>(VR::Platform::LibrarySymbol(c.handle, "retro_get_memory_size"));
   return ok;
 }
 
@@ -1495,10 +1407,10 @@ bool LibretroCore::Run()
   session.vr.vr_status = spec.vr_status;
   s_session = &session;
   s_core = this;
-  const char* slash = std::strrchr(spec.core.c_str(), '/');
-  s_tag = slash ? slash + 1 : spec.core;
-  if (s_tag.size() > 3 && s_tag.compare(s_tag.size() - 3, 3, ".so") == 0)
-    s_tag.resize(s_tag.size() - 3);
+  const size_t slash = spec.core.find_last_of(VR::Platform::kSlashes);
+  s_tag = slash == std::string::npos ? spec.core : spec.core.substr(slash + 1);
+  if (s_tag.ends_with(VR::Platform::kCoreSuffix))
+    s_tag.resize(s_tag.rfind('.'));
 
   Log("=== %s: %s, %u frames ===", spec.core.c_str(), spec.game.c_str(), spec.frames);
   SignalSnapshot sig_before;
@@ -1782,17 +1694,13 @@ bool LibretroCore::Run()
   }
   else
   {
-    const int rc = dlclose(c.handle);
-    void* again = dlopen(spec.core.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_NOLOAD);
-    Log("dlclose: rc %d, still loaded (RTLD_NOLOAD) %s, still mapped %s", rc, again ? "YES" : "no",
-        Mapped(spec.core) ? "YES" : "no");
-    if (again)
-      dlclose(again);
+    VR::Platform::CloseLibrary(c.handle);
+    Log("unloaded: still mapped %s", Mapped(spec.core) ? "YES" : "no");
     const std::vector<std::string> after = ThreadNames();
     std::string names;
     for (const std::string& n : after)
       names += " " + n;
-    Log("threads after dlclose: %zu (before load %zu):%s", after.size(), threads_before, names.c_str());
+    Log("threads after unloading: %zu (before load %zu):%s", after.size(), threads_before, names.c_str());
   }
 
   {

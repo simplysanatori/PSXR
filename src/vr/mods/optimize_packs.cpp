@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #endif
 
+#include "common/folder_link.h"
 #include "core/custom_tex/optimize.h"
 
 namespace PSXR::VR::Mods::Optimize {
@@ -109,7 +110,7 @@ bool OfferedFor(const std::string& console) {
 
 bool InLibrary(const Tex::Place& place, const Tex::Pack& pack) {
     std::error_code ec;
-    if (pack.path.empty() || fs::is_symlink(fs::symlink_status(pack.path, ec))) {
+    if (pack.path.empty() || Common::FS::IsLink(pack.path, ec)) {
         return false;
     }
     const fs::path real = fs::weakly_canonical(pack.path, ec);

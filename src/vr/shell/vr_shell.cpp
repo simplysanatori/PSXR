@@ -24,6 +24,7 @@
 #include "frame_xr/optimize_probe.h"
 #include "frame_xr/motion_clarity.h" // PSXR next-picture: Black Frame Insertion's note (UnevenHz)
 #include "frame_xr/menu/md3.h"
+#include "vr/calendar.h"
 #include "vr/controls/controls_page.h"
 #include "vr/covers/cover_feed.h" // PSXR covers: a tile's Options
 #include "vr/diorama/core_layers_state.h"
@@ -228,8 +229,7 @@ std::string When(const std::filesystem::path& path) {
     const auto sys = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
         t - std::filesystem::file_time_type::clock::now() + std::chrono::system_clock::now());
     const std::time_t tt = std::chrono::system_clock::to_time_t(sys);
-    std::tm tm{};
-    localtime_r(&tt, &tm);
+    const std::tm tm = Calendar::Local(tt);
     char text[32];
     std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M", &tm);
     return text;
@@ -616,8 +616,7 @@ struct VrShell::State {
             return;
         }
         const std::time_t now = std::time(nullptr);
-        std::tm tm{};
-        localtime_r(&now, &tm);
+        const std::tm tm = Calendar::Local(now);
         char stamp[32];
         std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm);
         const std::string dir = opt.screenshots_dir.empty() ? game.states_dir + "/../screenshots"

@@ -11,12 +11,12 @@
 #include "vr/foveation/foveation_state.h" // PSXR foveation
 #include "vr/dynamic_res.h"                // PSXR next-rows: Dynamic Resolution
 #include "vr/dynamic_res_timer.h"
+#include "vr/platform.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <dlfcn.h>
 
 namespace PSXR::Libretro {
 
@@ -47,18 +47,14 @@ VKAPI_ATTR VkBool32 VKAPI_CALL DebugMessenger(VkDebugUtilsMessageSeverityFlagBit
 bool LoadVulkan()
 {
   Vk& vk = s_vk;
-#ifdef __ANDROID__
-  constexpr const char* kLoader = "libvulkan.so"; // PSXR android: no versioned name there
-#else
-  constexpr const char* kLoader = "libvulkan.so.1";
-#endif
-  vk.loader = dlopen(kLoader, RTLD_NOW | RTLD_LOCAL);
+  constexpr const char* kLoader = VR::Platform::kVulkanLoaders[0];
+  vk.loader = VR::Platform::OpenLibrary(kLoader);
   if (!vk.loader)
   {
-    Log("dlopen(%s) failed: %s", kLoader, dlerror());
+    Log("could not load %s: %s", kLoader, VR::Platform::LibraryError().c_str());
     return false;
   }
-  vk.GetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(vk.loader, "vkGetInstanceProcAddr"));
+  vk.GetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(VR::Platform::LibrarySymbol(vk.loader, "vkGetInstanceProcAddr"));
   if (!vk.GetInstanceProcAddr)
     return false;
   vk.CreateInstance = reinterpret_cast<PFN_vkCreateInstance>(vk.GetInstanceProcAddr(nullptr, "vkCreateInstance"));

@@ -85,6 +85,10 @@ add_library(psxr_vr_mods_backend STATIC
 	cheat_db.cpp
 	chd_disc.cpp
 	textures.cpp)
+if(WIN32) # a pack's folder link: a junction
+	target_sources(psxr_vr_mods_backend PRIVATE "${PSXR_ROOT}/src/vr_shared/common/folder_link.cpp")
+endif()
+target_include_directories(psxr_vr_mods_backend PRIVATE "${PSXR_ROOT}/src/vr_shared") # common/folder_link.h
 target_include_directories(psxr_vr_mods_backend PUBLIC "${PSXR_ROOT}/src")
 target_include_directories(psxr_vr_mods_backend PRIVATE "${PSXR_ROOT}/3rdparty/rapidjson/include")
 target_compile_features(psxr_vr_mods_backend PUBLIC cxx_std_20)
@@ -141,6 +145,9 @@ if(NOT ANDROID)
 		"${PSXR_ROOT}/src/vr_shared" PRIVATE "${PSXR_ROOT}/3rdparty/nlohmann_json")
 	target_compile_features(vr_shared_custom_tex PUBLIC cxx_std_20)
 	target_link_libraries(vr_shared_custom_tex PUBLIC Threads::Threads PRIVATE psxr_vr_log astcenc fmt::fmt)
+	if(WIN32) # folder_link.cpp
+		target_link_libraries(vr_shared_custom_tex PRIVATE psxr_vr_mods_backend)
+	endif()
 	if(NOT MSVC)
 		target_compile_options(vr_shared_custom_tex PRIVATE -w) # Azahar's files as they are
 	endif()

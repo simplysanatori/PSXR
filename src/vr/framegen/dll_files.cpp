@@ -14,6 +14,7 @@
 
 #include "vr/framegen/lsfg/lsfg.h"
 #include "vr/log.h"
+#include "vr/platform.h"
 
 namespace PSXR::VR::FrameGen {
 namespace {
@@ -36,8 +37,7 @@ State& S() {
 }
 
 std::string Home() {
-    const char* home = std::getenv("HOME");
-    return home ? home : "";
+    return Platform::HomeFolder();
 }
 
 bool Exists(const std::string& path) {

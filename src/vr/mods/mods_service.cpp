@@ -20,6 +20,7 @@
 #include <rapidjson/prettywriter.h>
 #include <rapidjson/stringbuffer.h>
 
+#include "common/folder_link.h"
 #include "frame_xr/menu/cheat_entry.h"
 #include "frame_xr/menu/mods_tab.h"
 #include "vr/framegen/dll_files.h"
@@ -36,6 +37,7 @@
 #include "vr/mods/mods_bus.h"
 #include "vr/mods/mods_util.h"
 #include "vr/mods/preload_budget.h"
+#include "vr/platform.h"
 #include "pcsx2/GS/Renderers/HW/PsxrTextureParts.h"
 #include "vr/mods/textures.h"
 #ifdef PSXR_OPTIMIZE_PACKS // PSXR next-optimize: Optimize for Frame (not on Android)
@@ -338,8 +340,8 @@ std::string NoLink(const std::string&) {
 // ---- PSXR next-files: Install from Zip's browser (Azahar's frame_mods.cpp) -----------------
 
 std::string HomeDir() {
-    const char* home = std::getenv("HOME");
-    return home && *home ? fs::path(home).lexically_normal().string() : std::string{};
+    const std::string home = Platform::HomeFolder();
+    return home.empty() ? home : fs::path(home).lexically_normal().string();
 }
 
 /// "~/Downloads/Packs" for a folder under the home folder.
@@ -348,7 +350,7 @@ std::string FolderText(const std::string& folder) {
     if (!home.empty() && folder == home) {
         return "~";
     }
-    if (!home.empty() && folder.rfind(home + "/", 0) == 0) {
+    if (!home.empty() && folder.rfind(home + static_cast<char>(fs::path::preferred_separator), 0) == 0) {
         return "~" + folder.substr(home.size());
     }
     return folder;
@@ -1431,7 +1433,7 @@ private:
 #ifdef PSXR_OPTIMIZE_PACKS
                 // Off the game's list first, the others stay on. (DeletePack refuses a link out of the library.)
                 std::error_code lec;
-                if (p.active && p.managed && !fs::is_symlink(p.path, lec)) {
+                if (p.active && p.managed && !Common::FS::IsLink(p.path, lec)) {
                     gone.active = !SetPackOn(*place, p, false).ok;
                 }
 #endif
@@ -1585,13 +1587,14 @@ private:
         if (!zip.open || folder_in.empty() || !fs::path(folder_in).is_absolute()) {
             return;
         }
-        std::string folder = fs::path(folder_in).lexically_normal().string();
-        while (folder.size() > 1 && folder.back() == '/') {
-            folder.pop_back();
+        fs::path at = fs::path(folder_in).lexically_normal();
+        if (at.has_relative_path() && !at.has_filename()) {
+            at = at.parent_path(); // the slash at the end
         }
+        const std::string folder = at.string();
         zip.folder = folder;
         zip.folder_text = FolderText(folder);
-        zip.can_go_up = folder != "/";
+        zip.can_go_up = at.has_relative_path(); // not at "/", or at a drive
         zip.error.clear();
         const Listing listing = ListFolder(folder, zip.target); // quick: a folder, 1000 at most
         zip.loading = false;
