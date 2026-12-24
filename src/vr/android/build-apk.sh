@@ -72,6 +72,7 @@ for req in "${LIBS[@]}" "$ANDROID_JAR" "$BUILD_TOOLS/aapt2" "$JAVA_HOME/bin/java
     fi
 done
 
+mkdir -p "$(dirname "$OUT_APK")"
 rm -rf "$STAGE"
 mkdir -p "$STAGE"/{classes,dex,assets/shaders,assets/licenses,apk/lib/arm64-v8a}
 
@@ -132,7 +133,6 @@ cp "$STAGE/dex/classes.dex" "$STAGE/apk/"
 (cd "$STAGE/apk" && zip -q -r -u "$STAGE/unaligned.apk" classes.dex lib)
 "$BUILD_TOOLS/zipalign" -f -p 4 "$STAGE/unaligned.apk" "$STAGE/aligned.apk"
 
-mkdir -p "$(dirname "$OUT_APK")"
 if [[ -n "${PSXR_UNSIGNED:-}" ]]; then
     cp "$STAGE/aligned.apk" "$OUT_APK"
     ls -lh "$OUT_APK"
