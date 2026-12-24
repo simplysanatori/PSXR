@@ -130,6 +130,45 @@ ToastFit::Box DrawToast(frame_xr::ui::Canvas& canvas, const std::string& text) {
     return box;
 }
 
+// PSXR achievements: a card: the toast's box and row, the picture at its left.
+ToastFit::Box DrawCard(frame_xr::ui::Canvas& canvas, const HudToast::Card& card) {
+    namespace ui = frame_xr::ui;
+    ui::InitFonts();
+    constexpr float kPicture = 72.0f, kGap = 18.0f, kLeft = 14.0f;
+    const auto& pic = card.picture;
+    const bool has_picture = pic && pic->w > 0 && pic->h > 0 &&
+                             pic->rgba.size() >= static_cast<std::size_t>(pic->w) * static_cast<std::size_t>(pic->h) * 4;
+    const float x0 = has_picture ? kLeft + kPicture + kGap : ToastFit::kPadPx;
+    const float room = static_cast<float>(kToastWidth) - x0 - ToastFit::kPadPx;
+    const auto fit = [&](int font, const std::string& text) {
+        const std::vector<std::string> lines = ui::WrapText(font, text, room, 1);
+        return lines.empty() ? std::string{} : lines[0];
+    };
+    int title_font = ui::kFontLarge;
+    if (ui::TextWidth(title_font, card.title.c_str()) > room) {
+        title_font = ui::kFontSmall;
+    }
+    const std::string title = fit(title_font, card.title), detail = fit(ui::kFontSmall, card.detail);
+    const float need = std::max(ui::TextWidth(title_font, title.c_str()), ui::TextWidth(ui::kFontSmall, detail.c_str()));
+    // (Fit adds its padding on both sides; the picture takes more of the left one)
+    const ToastFit::Box box = ToastFit::Fit(need + x0 - ToastFit::kPadPx, [&] { return need; });
+    canvas.Init(static_cast<int>(kToastWidth), static_cast<int>(kToastHeight));
+    canvas.Clear({0.0f, 0.0f, 0.0f, 0.0f});
+    canvas.RoundRect(2, 2, static_cast<float>(box.box_px) - 2, kToastHeight - 2, 36, ui::rgb(28, 28, 34, 0.92f));
+    if (has_picture) {
+        const float y = (static_cast<float>(kToastHeight) - kPicture) * 0.5f;
+        canvas.BlitRGBA(pic->rgba.data(), pic->w, pic->h, kLeft, y, kLeft + kPicture, y + kPicture, true, 14.0f);
+    }
+    const ui::Color white = ui::rgb(240, 240, 245);
+    if (detail.empty()) {
+        canvas.Text(x0, title_font == ui::kFontLarge ? 62.0f : 58.0f, title_font, title.c_str(), white);
+    } else {
+        canvas.Text(x0, 46.0f, title_font, title.c_str(), white);
+        canvas.Text(x0, 80.0f, ui::kFontSmall, detail.c_str(), ui::rgb(200, 200, 210));
+    }
+    return box;
+}
+
 struct Placed {
     Fx::Posef pose;
     float width = 0.0f;
@@ -211,6 +250,14 @@ void HudToast::Show(const std::string& text, ToastTime time) {
     requested = true;
 }
 
+void HudToast::ShowCard(Card card) {
+    std::scoped_lock lock{mutex};
+    card.at = std::chrono::steady_clock::now();
+    if (cards.size() < 16) {
+        cards.push_back(std::move(card));
+    }
+}
+
 void HudToast::Hide(const std::string& text) {
     std::scoped_lock lock{mutex};
     if (requested && request == text) {
@@ -223,6 +270,7 @@ void HudToast::Hide(const std::string& text) {
 void HudToast::Clear() {
     std::scoped_lock lock{mutex};
     requested = false;
+    cards.clear();
     clear_requested = true;
 }
 
@@ -232,6 +280,10 @@ void HudToast::Frame(const FrameInput& in, FrameOverlay* out) {
     std::string text;
     ToastTime text_time = ToastTime::Short;
     bool has_text = false;
+    bool has_card = false;
+    if (showing && time - since_ns > length_ns) {
+        showing = false;
+    }
     {
         std::scoped_lock lock{mutex};
         if (std::exchange(clear_requested, false)) {
@@ -249,6 +301,16 @@ void HudToast::Frame(const FrameInput& in, FrameOverlay* out) {
             text_time = request_time;
             requested = false;
             has_text = true;
+            if (showing && card_showing && !shown_card.passing && time - since_ns < length_ns / 2) {
+                cards.push_front(std::move(shown_card)); // again, after the text
+            }
+        }
+        const auto late = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+        std::erase_if(cards, [&](const Card& c) { return c.passing && c.at < late; });
+        if (!has_text && !showing && !cards.empty() && head_valid) {
+            shown_card = std::move(cards.front());
+            cards.pop_front();
+            has_card = true;
         }
     }
     // In front of where you look now, level, and it stays there.
@@ -272,7 +334,28 @@ void HudToast::Frame(const FrameInput& in, FrameOverlay* out) {
                         static_cast<float>(box.box_px) / static_cast<float>(kToastHeight),
                         kCornerHeight);
     };
+    if (has_card) {
+        box = DrawCard(canvas, shown_card);
+        OverlayPixels& up = out->upload[static_cast<int>(OverlayImage::Toast)];
+        up.pixels = canvas.px.data();
+        up.width = static_cast<uint32_t>(canvas.w);
+        up.height = static_cast<uint32_t>(canvas.h);
+        up.fresh = true;
+        own_kind = true; // a text after it takes its own place
+        card_showing = true;
+        corner = in.screen.visible && InView(in, corner_place());
+        pose = ahead();
+        ease.Reset();
+        showing = true;
+        shown_text.clear();
+        since_ns = time;
+        length_ns = ToastFit::DurationNs(shown_card.time);
+        VR_LOG_INFO("xr: card \"%s\" (%s)%s %s, %.1f s", shown_card.title.c_str(), shown_card.detail.c_str(),
+                    shown_card.picture ? " with a picture" : "", corner ? "in the screen's corner" : "ahead",
+                    length_ns / 1e9);
+    }
     if (has_text) {
+        card_showing = false;
         const bool own = OwnToast(text);
         // Nudged again while a text toast shows: it stays where it is, with the new text.
         const bool showing_text = showing && !own_kind && !own && time - since_ns <= length_ns;

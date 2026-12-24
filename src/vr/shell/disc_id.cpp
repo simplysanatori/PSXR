@@ -268,8 +268,8 @@ bool FindIn(Sectors& disc, const Entry& dir, const std::string& name, Entry* out
     return false;
 }
 
-/// A file's bytes ("PSP_GAME/PARAM.SFO"), at most kMaxSmallFile.
-bool ReadFile(Sectors& disc, const std::string& path, std::vector<uint8_t>* out) {
+/// A file by its path from the root ("PSP_GAME/PARAM.SFO").
+bool FindPath(Sectors& disc, const std::string& path, Entry* out) {
     Entry at;
     if (!RootOf(disc, &at)) {
         return false;
@@ -286,7 +286,14 @@ bool ReadFile(Sectors& disc, const std::string& path, std::vector<uint8_t>* out)
         }
         pos = slash + 1;
     }
-    if (at.dir || at.size > kMaxSmallFile) {
+    *out = at;
+    return !at.dir;
+}
+
+/// A file's bytes, at most kMaxSmallFile.
+bool ReadFile(Sectors& disc, const std::string& path, std::vector<uint8_t>* out) {
+    Entry at;
+    if (!FindPath(disc, path, &at) || at.size > kMaxSmallFile) {
         return false;
     }
     out->assign(((at.size + kSector - 1) / kSector) * kSector, 0);
@@ -616,6 +623,28 @@ DiscId ReadDiscId(const std::string& path) {
 
 DiscId ReadDiscIdFrom(DiscSectors& disc) {
     return FromVolume(disc);
+}
+
+std::unique_ptr<DiscSectors> OpenDiscSectors(const std::string& path, std::string* why) {
+    if (Extension(path) != "cso") {
+        return OpenImage(path, why);
+    }
+    std::ifstream f(path, std::ios::binary);
+    if (!f) {
+        *why = "can't open the file";
+        return nullptr;
+    }
+    return CsoSectors::Open(std::move(f), why);
+}
+
+bool FindDiscFile(DiscSectors& disc, const std::string& path, uint32_t* lba, uint32_t* size) {
+    Entry at;
+    if (!FindPath(disc, path, &at)) {
+        return false;
+    }
+    *lba = at.lba;
+    *size = at.size;
+    return true;
 }
 
 std::string DiscFileOf(const std::string& path) {

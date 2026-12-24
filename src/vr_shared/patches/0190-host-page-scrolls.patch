@@ -1,0 +1,49 @@
+--- a/frame_xr/menu/tab_menu.cpp
++++ b/frame_xr/menu/tab_menu.cpp
+@@ -3851,10 +3851,27 @@
+     case Tab::Host:
+         if (model.host_page) {
+             const HostPage& page = *model.host_page;
+-            page.Draw(kit, view, pane, [&](const Rect& r, int item) {
+-                AddHit(r, {Id::HostItem, item}, pane);
+-                anchors.push_back({Id::HostItem, r.x0, r.y0, Lock::None, item, r.Cx(), page.Tip(item)});
+-            });
++            const auto hit_in = [&](const Rect& clip) {
++                return [this, &page, clip](const Rect& r, int item) {
++                    AddHit(r, {Id::HostItem, item}, clip);
++                    anchors.push_back(
++                        {Id::HostItem, r.x0, r.y0, Lock::None, item, r.Cx(), page.Tip(item)});
++                };
++            };
++            page.Draw(kit, view, pane, hit_in(pane));
++            if (page.list_h > 0.0f) {
++                const Rect list{pane.x0, pane.y0 + page.list_top, pane.x1, pane.y1 - 8.0f};
++                // Whole rows, as the Settings tab's
++                layout.max_scroll = std::max(
++                    0.0f, std::ceil((page.list_h - list.H()) / page.list_row_h) * page.list_row_h);
++                layout.scroll_step = page.list_row_h;
++                const float scroll = std::clamp(view.scroll[static_cast<std::size_t>(Tab::Host)],
++                                                0.0f, layout.max_scroll);
++                kit.Clip(list);
++                page.DrawList(kit, view, list, scroll, hit_in(list));
++                kit.ClearClip();
++                DrawScrollbar(kit, view, list, pane.x1, page.list_h, layout.max_scroll, scroll);
++            }
+         }
+         break;
+     default:
+--- a/frame_xr/menu/tab_menu.h
++++ b/frame_xr/menu/tab_menu.h
+@@ -624,6 +624,12 @@
+     /// An item of the page as the beam finds it: Target{Id::HostItem, item}, its tooltip Tip(item).
+     using Hit = std::function<void(const Rect& r, int item)>;
+     virtual void Draw(Kit& kit, const MenuView& view, const Rect& pane, const Hit& hit) const = 0;
++    /// What scrolls, for a page taller than the pane: `list_h` tall in rows of `list_row_h`, from
++    /// `list_top` under the pane's top (0: nothing). DrawList draws it `scroll` further up, cut to
++    /// `list`; Draw draws what stays.
++    float list_h = 0.0f, list_top = 0.0f, list_row_h = kRowH;
++    virtual void DrawList(Kit&, const MenuView&, const Rect& /*list*/, float /*scroll*/,
++                          const Hit&) const {}
+     virtual std::string Tip(int item) const = 0; ///< "" none
+ };
+ 

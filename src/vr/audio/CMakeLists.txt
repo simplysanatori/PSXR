@@ -7,7 +7,8 @@ if(NOT TARGET pcsx2-soundtouch)
 	add_subdirectory("${PSXR_ROOT}/3rdparty/soundtouch" "${CMAKE_BINARY_DIR}/3rdparty/soundtouch" EXCLUDE_FROM_ALL)
 endif()
 
-add_library(psxr_vr_audio STATIC audio_mixer.cpp audio_mixer.h audio_output.cpp audio_output.h)
+add_library(psxr_vr_audio STATIC audio_mixer.cpp audio_mixer.h audio_output.cpp audio_output.h
+	play_wav.cpp play_wav.h)
 target_include_directories(psxr_vr_audio PUBLIC "${PSXR_ROOT}/src")
 target_link_libraries(psxr_vr_audio PUBLIC psxr_vr_settings psxr_vr_log PRIVATE pcsx2-soundtouch)
 target_compile_features(psxr_vr_audio PUBLIC cxx_std_20)

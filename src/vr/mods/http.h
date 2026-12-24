@@ -35,6 +35,7 @@ struct Request {
     /// Asked all through the request, for a body kept in memory too (bytes so far, the whole or 0):
     /// false stops it, as `cancel` does. On Android also from another thread.
     std::function<bool(uint64_t done, uint64_t total)> keep_going;
+    std::string user_agent;   ///< PSXR achievements: in place of kUserAgent ("" that)
     std::string proxy;        ///< curl's proxy URL ("" none; not on Android)
     long connect_timeout_s = 10;
     long timeout_s = 0;       ///< the whole request's (0: only a stall ends it)
@@ -61,7 +62,7 @@ Reply Get(const Request& request);
 /// Android: the JavaVM (android_main.cpp's), before the first Get.
 void SetJavaVm(void* vm);
 
-/// The User-Agent every request sends (no user or device details).
+/// The User-Agent of a request that names none (no user or device details).
 constexpr const char* kUserAgent = "PSXR";
 
 } // namespace PSXR::VR::Mods::Http

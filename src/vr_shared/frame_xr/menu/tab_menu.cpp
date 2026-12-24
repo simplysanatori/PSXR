@@ -3851,10 +3851,27 @@ void TabMenu::Draw(Kit& kit, const MenuModel& model, const MenuView& view) {
     case Tab::Host:
         if (model.host_page) {
             const HostPage& page = *model.host_page;
-            page.Draw(kit, view, pane, [&](const Rect& r, int item) {
-                AddHit(r, {Id::HostItem, item}, pane);
-                anchors.push_back({Id::HostItem, r.x0, r.y0, Lock::None, item, r.Cx(), page.Tip(item)});
-            });
+            const auto hit_in = [&](const Rect& clip) {
+                return [this, &page, clip](const Rect& r, int item) {
+                    AddHit(r, {Id::HostItem, item}, clip);
+                    anchors.push_back(
+                        {Id::HostItem, r.x0, r.y0, Lock::None, item, r.Cx(), page.Tip(item)});
+                };
+            };
+            page.Draw(kit, view, pane, hit_in(pane));
+            if (page.list_h > 0.0f) {
+                const Rect list{pane.x0, pane.y0 + page.list_top, pane.x1, pane.y1 - 8.0f};
+                // Whole rows, as the Settings tab's
+                layout.max_scroll = std::max(
+                    0.0f, std::ceil((page.list_h - list.H()) / page.list_row_h) * page.list_row_h);
+                layout.scroll_step = page.list_row_h;
+                const float scroll = std::clamp(view.scroll[static_cast<std::size_t>(Tab::Host)],
+                                                0.0f, layout.max_scroll);
+                kit.Clip(list);
+                page.DrawList(kit, view, list, scroll, hit_in(list));
+                kit.ClearClip();
+                DrawScrollbar(kit, view, list, pane.x1, page.list_h, layout.max_scroll, scroll);
+            }
         }
         break;
     default:
@@ -3970,11 +3987,16 @@ void TabMenu::DrawMain(Kit& kit, const MenuModel& model, const MenuView& view, c
         if (HostLeavesOut(tiles[i].id, model.core)) { // its place stays empty
             continue;
         }
-        const bool enabled = tiles[i].id != Id::QuickLoad || model.quick_load_available;
+        const Lock lock = model.locked[static_cast<std::size_t>(tiles[i].id)];
+        const bool enabled = lock == Lock::None &&
+                             (tiles[i].id != Id::QuickLoad || model.quick_load_available);
         kit.Tile(r, tiles[i].style, tiles[i].icon, LabelFor(tiles[i].id),
                  StateOf(view, {tiles[i].id}, enabled));
-        if (enabled) {
+        if (enabled || lock != Lock::None) { // a locked one says why
             AddHit(r, {tiles[i].id}, pane);
+        }
+        if (lock != Lock::None) {
+            anchors.push_back({tiles[i].id, r.x0, r.y0, lock, -1, r.Cx()});
         }
     }
 }

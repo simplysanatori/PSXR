@@ -237,3 +237,16 @@ encoding and with the copy's decoded base level after it. The converter then kee
 transparent and a texel can be four palette indices, which ASTC may change; PSXR keeps those
 (src/vr/mods/optimize_packs.cpp `Ps1Request`). `KtxSize` takes `max_levels`, so the size said first is
 right for a copy with fewer levels. Without them nothing changes for Azahar VR.
+
+## 0190-host-page-scrolls.patch (menu/tab_menu.h/.cpp)
+
+A host's page (0110) taller than the pane: `HostPage::list_h`, `list_top`, `list_row_h` and `DrawList`
+say what scrolls; the menu clips it, moves it in whole rows and draws the scrollbar as it does for the
+Settings tab. PSXR's Online tab has RetroAchievements' rows and a game's achievements there. With
+`list_h` 0 a page is as before.
+
+## 0191-host-locks-tiles-and-cheats.patch (menu/tab_menu.cpp, menu/cheats_tab.cpp)
+
+`MenuModel::locked` counts for the Main tab's tiles and, at `Id::Cheat`, for the cheat list's switches
+too: greyed, with the lock's reason as the tooltip. PSXR locks Quick Load, Load State and the cheats
+in RetroAchievements' Hardcore Mode. Azahar VR locks none of them, so nothing changes there.
