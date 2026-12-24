@@ -82,6 +82,7 @@ for f in apprun-hooks AppRun AppRun.wrapped; do [ ! -e "$APP/$f" ] || mv "$APP/$
 install -m 755 "$ROOT/scripts/pcvr/psxr.sh" "$APP/AppRun"
 [ ! -d "$U/translations" ] || mv "$U/translations" "$WORK/unused-translations"
 cp -a "$BUILD/app/bin/resources" "$U/bin/resources"
+rm -rf "${U:?}/bin/resources/arcade" # a memory card with Namco's data on it
 cp -a "$BUILD/app/bin/translations" "$U/bin/translations"
 cp -a "$BUILD/app/host/shaders" "$U/bin/shaders"
 cp -a "$BUILD/ps1/bin/resources" "$U/lib/resources"

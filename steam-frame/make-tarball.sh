@@ -55,6 +55,7 @@ for so in "$PS2/bin/armsx2_libretro.so" "$PS1/bin/psxr_ps1_libretro.so" "$PSP/li
   "$STRIP" --strip-unneeded -o "$STAGE/lib/$(basename "$so")" "$so"
 done
 cp -a "$APPB/bin/resources" "$STAGE/bin/resources"      # PCSX2: <program>/resources (vr-profiles in it)
+rm -rf "${STAGE:?}/bin/resources/arcade"                # a memory card with Namco's data on it
 [ -d "$APPB/bin/translations" ] && cp -a "$APPB/bin/translations" "$STAGE/bin/translations"
 cp -a "$APPB/host/shaders" "$STAGE/bin/shaders"         # Custom Shader's starter set and LICENSES.txt, next to the program
 ln -s ../bin/shaders "$STAGE/tools/shaders"             # psxr-vrhost looks next to itself

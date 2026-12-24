@@ -24,7 +24,7 @@ mkdir -p "$S/lib" "$S/system"
 # PCSX2's install step puts the program, its DLLs and Qt (windeployqt) in the tree's bin/.
 cmake --install "$BUILD/app"
 (cd "$ROOT/bin" && tar --exclude='*.pdb' --exclude='*.ilk' --exclude='*.lib' --exclude='*.exp' --exclude=./docs \
-  --exclude=./utils --exclude=./resources-overlay --exclude=updater.exe -cf - .) | tar -C "$S" -xf -
+  --exclude=./utils --exclude=./resources-overlay --exclude=./resources/arcade --exclude=updater.exe -cf - .) | tar -C "$S" -xf -
 [ -f "$S/PSXR.exe" ] || { echo "package-windows: no PSXR.exe in bin/" >&2; exit 1; }
 for d in archive.dll libcurl.dll openxr_loader.dll; do
   cp "$DEPS/bin/$d" "$S/$d"

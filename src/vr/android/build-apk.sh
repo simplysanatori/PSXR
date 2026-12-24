@@ -89,6 +89,7 @@ for dst in "${!PACKS[@]}"; do
     mkdir -p "$STAGE/assets/system/$(dirname "$dst")"
     cp -a "${PACKS[$dst]}" "$STAGE/assets/system/$dst"
 done
+rm -rf "${STAGE:?}/assets/system/pcsx2/resources/arcade" # a memory card with Namco's data on it
 # PCSX2's game patches: in a clean tree they are only in ARMSX2's Android folder.
 if [[ ! -f "$STAGE/assets/system/pcsx2/resources/patches.zip" ]]; then
     cp "$ROOT/platforms/android/app/src/main/assets/resources/patches.zip" "$STAGE/assets/system/pcsx2/resources/"

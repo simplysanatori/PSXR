@@ -17,7 +17,7 @@ while IFS= read -r f; do
   case "$n" in
     *.iso | *.cso | *.chd | *.cue | *.gdi | *.mdf | *.nrg | *.pbp | *.ecm | *.m3u | *.elf | *.erom | *.nvm | *.mec) no "a game or BIOS file: $f" ;;
     scph*.bin | ps-*.bin | ps1_rom.bin | ps2-*.bin | rom[0-9].bin | gba_bios* | openbios*) no "a BIOS: $f" ;;
-    *.p2s | *.sav | *.state | *.ppst | *.ps2 | *.mcd | *.mcr | *.gs | *.gs.xz | *.gs.zst) no "a state, card or dump: $f" ;;
+    *.p2s | *.sav | *.state | *.ppst | *.ps2 | *.mcd | *.mcr | *.conquestcard* | *.gs | *.gs.xz | *.gs.zst) no "a state, card or dump: $f" ;;
     lossless*.dll) no "Lossless Scaling's DLL: $f" ;;
     launch.conf | *.log | *.pem | *.key | *.jks | *.keystore | *.p12 | .env | *dsn* | pcsx2.ini | ppsspp.ini | settings.ini) no "a config, log or key: $f" ;;
     *_test | *_test.exe | *-test.exe | *-tests.exe | *.pdb | *.lib | *.exp | *.ilk | *.a | *.la | *.debug | updater.exe | *.orig | *.rej)
