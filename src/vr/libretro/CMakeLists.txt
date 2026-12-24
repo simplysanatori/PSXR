@@ -15,3 +15,4 @@ target_link_libraries(psxr_libretro PUBLIC psxr_vr psxr_vr_audio Threads::Thread
 target_link_libraries(psxr_libretro PRIVATE psxr_vr_png) # screenshots
 target_link_libraries(psxr_libretro PRIVATE psxr_vr_autosave) # PSXR next-controls: autosaves' pictures
 target_link_libraries(psxr_libretro PRIVATE psxr_vr_mods_bus) # PSXR next-memory: the preload stop's toast
+target_link_libraries(psxr_libretro PRIVATE psxr_vr_achievements) # the progress in a state, Hardcore Mode's rules

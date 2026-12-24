@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -44,6 +45,11 @@ public:
 };
 /// The serial and the console of such a volume (PARAM.SFO, SYSTEM.CNF, UMD_DATA.BIN).
 DiscId ReadDiscIdFrom(DiscSectors& disc);
+/// PSXR achievements: the sectors of an .iso, .bin, .img or .cso (a .chd's: vr/mods/chd_disc.h);
+/// null: none there, `why` says so.
+std::unique_ptr<DiscSectors> OpenDiscSectors(const std::string& path, std::string* why);
+/// PSXR achievements: where a file of such a volume is ("PSP_GAME/PARAM.SFO", any case).
+bool FindDiscFile(DiscSectors& disc, const std::string& path, uint32_t* lba, uint32_t* size);
 /// The disc file a game file leads to, as ReadDiscId follows it: a .cue's first FILE, an .m3u's
 /// first disc (nested up to twice); the path itself for anything else; "" when a playlist names
 /// none.

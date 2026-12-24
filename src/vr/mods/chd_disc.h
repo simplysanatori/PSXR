@@ -9,12 +9,18 @@
 
 #pragma once
 
+#include <memory>
 #include <string>
+
+#include "vr/shell/disc_id.h"
 
 namespace PSXR::VR::Mods {
 
 /// "SCUS-94900", "NPUH-10125"; "" when the game isn't a CHD or its disc names no serial (`how`,
 /// may be null, says why, for the log).
 std::string ChdSerial(const std::string& game_path, std::string* how = nullptr);
+
+/// PSXR achievements: a .chd's sectors; null: none there, `why` says so.
+std::unique_ptr<Games::DiscSectors> OpenChdSectors(const std::string& path, std::string* why);
 
 } // namespace PSXR::VR::Mods

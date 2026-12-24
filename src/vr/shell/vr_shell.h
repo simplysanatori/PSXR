@@ -14,6 +14,7 @@
 #include <mutex>
 #include <string>
 
+#include "vr/achievements/achievements.h"
 #include "vr/core_control.h"
 #include "vr/frame_hooks.h"
 #include "vr/menu/toast_fit.h"
@@ -99,6 +100,9 @@ public:
     /// Azahar VR's places (vr/ui/hud_toast.h): its own toasts ("Quick Saved") in the screen's
     /// corner for 1.5 s, the others ahead for `time` (Short 2 s, Long 5 s). Any thread.
     void ShowToast(const std::string& text, FrameXr::ToastTime time = FrameXr::ToastTime::Short);
+    /// PSXR achievements: what the session says (vr/achievements SetNotice), a card with its badge;
+    /// they show one after another. Any thread.
+    void ShowNotice(const Achievements::Notice& notice);
     /// The game stopped on its own (it could not start, or its core asked to shut down): back to
     /// the Games tab, with `reason` as a toast when there is one. Any thread; after SetCore(null).
     void GameEnded(const std::string& reason);

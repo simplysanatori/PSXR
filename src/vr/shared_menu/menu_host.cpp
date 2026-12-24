@@ -460,6 +460,11 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
         }
         ShowRow(m.core, r.id, shown);
     }
+    if (playing && host.hardcore) { // PSXR achievements: what its rules forbid
+        for (const Id id : {Id::QuickLoad, Id::LoadState, Id::Cheat}) {
+            m.locked[static_cast<std::size_t>(id)] = MenuLock(UI::Lock::Hardcore);
+        }
+    }
     ShowTab(m.core, Menu::Tab::Main, playing);
     if (!RowShown(m.core, Id::LayerDepth)) {
         m.layer_depth = 0; // a 3D game: nothing drops down under a row that isn't there

@@ -289,6 +289,20 @@ inline constexpr int kFrameGenDefault = 0; ///< Off
 inline constexpr const char* kFrameGenFlow = "VR/frame_gen_flow";
 inline constexpr double kFrameGenFlowDefault = 75.0;
 
+// PSXR achievements: RetroAchievements (vr/achievements), every console. PCSX2's own keys, so its
+// PCSX2.ini has them where it always had. Global.
+inline constexpr const char* kAchievements = "Achievements/Enabled";
+inline constexpr bool kAchievementsDefault = false; ///< on with the sign-in
+inline constexpr const char* kAchievementsHardcore = "Achievements/ChallengeMode"; ///< off
+inline constexpr const char* kAchievementPopUps = "Achievements/Notifications";
+inline constexpr bool kAchievementPopUpsDefault = true;
+inline constexpr const char* kAchievementSound = "Achievements/UnlockSound";
+inline constexpr bool kAchievementSoundDefault = true;
+// The Qt page's only; from the next game. All off.
+inline constexpr const char* kAchievementsEncore = "Achievements/EncoreMode";
+inline constexpr const char* kAchievementsSpectator = "Achievements/SpectatorMode";
+inline constexpr const char* kAchievementsUnofficial = "Achievements/UnofficialTestMode";
+
 // PSXR desktop: pcsx2-qt's window only (the VR page's top rows; not on the VR menu, whose Switch
 // to Flat bar sets kFlat). Global.
 /// Flat: the game in the window, no headset (false: VR when a headset is there).

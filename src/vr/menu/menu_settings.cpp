@@ -1032,6 +1032,8 @@ std::string ExplainLock(Lock lock) {
         return "Set Refresh Rate to Auto or 120 Hz to change it.";
     case Lock::No120Hz:
         return "This headset's display doesn't run at 120 Hz.";
+    case Lock::Hardcore: // PSXR achievements, draft (achievement_words.h kLockedByHardcore)
+        return "Off in Hardcore Mode.";
     case Lock::None:
         break;
     }

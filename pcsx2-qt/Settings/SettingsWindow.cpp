@@ -44,6 +44,7 @@
 #include <QtWidgets/QTextEdit>
 
 #ifdef PSXR_DESKTOP
+#include "PSXR/PsxrAchievements.h"
 #include "PSXR/PsxrDesktop.h"
 #endif
 
@@ -227,6 +228,13 @@ void SettingsWindow::setupUi(const GameList::Entry* game)
 		QString help_text =
 			tr("<strong>Achievements Settings</strong><hr>"
 			   "These options control the RetroAchievements implementation in PCSX2, allowing you to earn achievements in your games.");
+#ifdef PSXR_DESKTOP
+		// PSXR achievements: the VR menu's rows, for all three consoles. The sign-in is the player's,
+		// not a game's.
+		if (!isPerGameSettings())
+			addWidget(PsxrAchievements::CreatePage(m_ui.settingsContainer, true), std::move(title), std::move(icon_text),
+				tr("<strong>Achievements</strong><hr>Earns achievements in games with your RetroAchievements account.")); // draft
+#else
 		if (Achievements::IsUsingRAIntegration())
 		{
 			QLabel* placeholder_label =
@@ -239,6 +247,7 @@ void SettingsWindow::setupUi(const GameList::Entry* game)
 			addWidget((m_achievement_settings = new AchievementSettingsWidget(this, m_ui.settingsContainer)), std::move(title),
 				std::move(icon_text), std::move(help_text));
 		}
+#endif
 	}
 
 	if (show_advanced_settings)

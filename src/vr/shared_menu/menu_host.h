@@ -95,6 +95,7 @@ struct HostState {
     unsigned refresh_rates = 0;  ///< RefreshRate::g_offered (bit i: kHz[i])
     bool android = false;        ///< Quest / XR Elite: Immersive takes no extra resolution steps
     bool pad_mode_locked = false; ///< CoreControl::PadModeLocked: Analog locked
+    bool hardcore = false;       ///< RetroAchievements' Hardcore Mode is on for this game
     int frame_gen_state = 0;     ///< Azahar's FrameGenState (Frame Generation's note)
     /// The Stats tab's rows, Azahar's stats_rows.h groups (FillStats).
     std::vector<std::vector<std::pair<std::string, std::string>>> stats;

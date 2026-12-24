@@ -124,4 +124,12 @@ std::string ChdSerial(const std::string& game_path, std::string* how) {
     return {};
 }
 
+std::unique_ptr<Games::DiscSectors> OpenChdSectors(const std::string& path, std::string* why) {
+    auto disc = std::make_unique<ChdSectors>();
+    if (!disc->Open(path, why)) {
+        return nullptr;
+    }
+    return disc;
+}
+
 } // namespace PSXR::VR::Mods

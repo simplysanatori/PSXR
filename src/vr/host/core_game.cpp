@@ -3,14 +3,17 @@
 
 #include "core_game.h"
 
-#include "vr/platform.h"
+#include "vr/achievements/achievements.h"
 #include "vr/diorama/diorama_settings.h"
 #include "vr/log.h"
 #include "vr/mods/mods_service.h"
+#include "vr/platform.h"
 #include "vr/session.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <string_view>
 
 namespace PSXR::Host {
 
@@ -61,7 +64,8 @@ CoreGame::CoreGame(CoreGameOptions options_, Libretro::RunHooks hooks) : options
   wired.before_frame = [before = hooks.before_frame, pad_fn = options.pad, shell](LibretroCore& core, unsigned frame) {
     if (before)
       before(core, frame);
-    VR::Mods::LibretroBeforeFrame(core); // PSXR mods: the cheats and settings switched on (mods_service.h)
+    // PSXR mods: the cheats and settings switched on (mods_service.h); no cheats in Hardcore Mode
+    VR::Mods::LibretroBeforeFrame(core, VR::Achievements::HardcoreActive());
     if (!pad_fn && !shell)
       return;
     Libretro::PadState pad{};
@@ -88,13 +92,22 @@ CoreGame::CoreGame(CoreGameOptions options_, Libretro::RunHooks hooks) : options
     }
   };
   // PSXR host3d: the 3D (vr/stereo/stereo_screen.h), polled after each frame for the core's read-backs.
-  wired.after_frame = [after = hooks.after_frame, s = stereo.get(), d = diorama.get()](LibretroCore& core) {
+  wired.after_frame = [after = hooks.after_frame, s = stereo.get(), d = diorama.get(), m = &memory](LibretroCore& core) {
+    // PSXR achievements: from the first frame with the console's memory there
+    m->Take(core);
+    if (m->ram)
+      VR::Achievements::Frame();
     if (s)
       s->Poll();
     if (after)
       after(core);
     if (d && core.Frames() % 60 == 1)
       d->Poll();
+  };
+  wired.stopped = [stopped = hooks.stopped](LibretroCore& core) {
+    VR::Achievements::GameStopped(); // before the core lets go of its memory
+    if (stopped)
+      stopped(core);
   };
   core = std::make_unique<LibretroCore>(run, wired);
   LibretroCore* c = core.get();
@@ -140,6 +153,28 @@ CoreGame::CoreGame(CoreGameOptions options_, Libretro::RunHooks hooks) : options
   }
 }
 
+void CoreGame::Memory::Take(LibretroCore& core)
+{
+  size_t size = 0;
+  ram = core.SystemRam(&size);
+  ram_size = static_cast<uint32_t>(std::min<size_t>(size, ram_most));
+  scratch = core.Memory(PSXR_MEMORY_SCRATCHPAD, &size);
+  scratch_size = static_cast<uint32_t>(size);
+}
+
+uint32_t CoreGame::Memory::Read(uint32_t address, uint8_t* out, uint32_t bytes) const
+{
+  const bool in_scratch = address >= ram_most;
+  const uint8_t* const from = in_scratch ? scratch.load() : ram.load();
+  const uint32_t at = in_scratch ? address - ram_most : address;
+  const uint32_t size = in_scratch ? scratch_size.load() : ram_size.load();
+  if (!from || at >= size)
+    return 0;
+  bytes = std::min(bytes, size - at);
+  std::memcpy(out, from + at, bytes);
+  return bytes;
+}
+
 CoreGame::~CoreGame()
 {
   if (!joined && core)
@@ -155,6 +190,19 @@ void CoreGame::Start()
     options.shell->SetCore(core.get(), game);
   attached = true;
   VR::Mods::SetGame({console, game.key, game.title, options.run.game, {}}); // PSXR mods: before the core opens it
+  {
+    // PSXR achievements: RetroAchievements' map of each console (rcheevos consoleinfo.c): the main
+    // memory from 0, then the scratchpad; the PSP's whole memory in one piece.
+    namespace Ach = VR::Achievements;
+    const std::string_view name = console;
+    Ach::Game g;
+    g.console = name == "PS1" ? Ach::Console::PS1 : name == "PSP" ? Ach::Console::PSP : Ach::Console::PS2;
+    memory.ram_most = g.console == Ach::Console::PS1 ? 0x200000u : g.console == Ach::Console::PS2 ? 0x02000000u : 0x04000000u;
+    g.path = options.run.game;
+    g.goes_on = options.run.same_game;
+    g.read = [this](uint32_t address, uint8_t* out, uint32_t bytes) { return memory.Read(address, out, bytes); };
+    Ach::GameStarted(std::move(g));
+  }
   core->Start();
 }
 
@@ -178,7 +226,10 @@ void CoreGame::Detach()
   if (attached && shell)
     shell->SetCore(nullptr, {});
   if (attached)
+  {
     VR::Mods::SetGame({}); // PSXR mods
+    VR::Achievements::GameStopped(); // a core that never ran
+  }
   if (shell)
   {
     shell->SetStereoToggle({});

@@ -624,6 +624,12 @@ struct HostPage {
     /// An item of the page as the beam finds it: Target{Id::HostItem, item}, its tooltip Tip(item).
     using Hit = std::function<void(const Rect& r, int item)>;
     virtual void Draw(Kit& kit, const MenuView& view, const Rect& pane, const Hit& hit) const = 0;
+    /// What scrolls, for a page taller than the pane: `list_h` tall in rows of `list_row_h`, from
+    /// `list_top` under the pane's top (0: nothing). DrawList draws it `scroll` further up, cut to
+    /// `list`; Draw draws what stays.
+    float list_h = 0.0f, list_top = 0.0f, list_row_h = kRowH;
+    virtual void DrawList(Kit&, const MenuView&, const Rect& /*list*/, float /*scroll*/,
+                          const Hit&) const {}
     virtual std::string Tip(int item) const = 0; ///< "" none
 };
 

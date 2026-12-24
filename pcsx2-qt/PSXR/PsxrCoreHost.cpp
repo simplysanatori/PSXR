@@ -24,6 +24,7 @@
 #include "common/Path.h"
 
 #include "adapter_internal.h" // vr/libretro: the shared Vulkan device
+#include "vr/achievements/achievement_words.h"
 #include "core_game.h"        // vr/host: psxr-vrhost's game wiring
 #include "vr/flat/flat_presenter.h"
 #include "vr/input/bindings.h"
@@ -329,12 +330,21 @@ void ShowToast(const std::string& text)
 		Notice(text); // the Flat picture has no OSD: the window's status bar
 }
 
+/// PSXR achievements: what Hardcore Mode forbids says so (the core refuses it too).
+bool HardcoreRefuses()
+{
+	if (!VR::Achievements::HardcoreActive())
+		return false;
+	ShowToast(VR::Achievements::Words::kRefused);
+	return true;
+}
+
 void Finish();
 void RestartPadPoll();
 
 // Makes the device the game goes on and starts its core (the Qt thread). `state`: a state to load
 // once the core runs (a VR <-> Flat switch), empty none.
-bool Launch(bool vr, const std::string& state)
+bool Launch(bool vr, const std::string& state, bool same_game = false)
 {
 	PSXR::Libretro::FrontendOptions fo;
 	PsxrVrHost::FillFrontendOptions(&fo);
@@ -412,6 +422,7 @@ bool Launch(bool vr, const std::string& state)
 	o.run.pace = true;
 	o.run.idle_us = 500;
 	o.run.load_state = state;
+	o.run.same_game = same_game && !state.empty(); // PSXR achievements
 	o.xr = xr;
 	o.shell = shell;
 	o.settings = PsxrDesktop::Store();
@@ -707,9 +718,12 @@ namespace PsxrCoreHost
 		s_audio.SetPaused(paused);
 	}
 
+	bool InVr() { return s_running && s_vr; }
+	void ShowMessage(const std::string& text) { ShowToast(text); }
+
 	void FrameAdvance()
 	{
-		if (!s_running || !s_game)
+		if (!s_running || !s_game || HardcoreRefuses())
 			return;
 		s_paused = true; // the game stays paused after its one frame
 		s_audio.SetPaused(true);
@@ -747,7 +761,7 @@ namespace PsxrCoreHost
 
 	void LoadSlot(int slot)
 	{
-		if (!s_running || !s_game || slot < 1 || slot > kSlots)
+		if (!s_running || !s_game || slot < 1 || slot > kSlots || HardcoreRefuses())
 			return;
 		const std::string path = SlotPath(slot);
 		if (!FileSystem::FileExists(path.c_str()))
@@ -863,7 +877,7 @@ namespace PsxrCoreHost
 
 	void LoadState(const std::string& path)
 	{
-		if (!s_running || !s_game)
+		if (!s_running || !s_game || HardcoreRefuses())
 			return;
 		s_game->Core().Request(VR::CoreCommand::LoadState, path, [path](const VR::CoreCommandResult& r) {
 			::Console.WriteLn("PSXR: state %s: %s", path.c_str(), r.ok ? "loaded" : "NOT loaded");
@@ -905,7 +919,7 @@ namespace PsxrCoreHost
 			::Console.Warning("PSXR: the game's state was not saved: it starts again");
 		if (saved)
 			s_switch_state = std::move(state);
-		const bool ok = Launch(want_vr, s_switch_state);
+		const bool ok = Launch(want_vr, s_switch_state, saved); // an older state is a load like any other: Hardcore Mode refuses it
 		s_switching = false;
 		if (!ok)
 		{

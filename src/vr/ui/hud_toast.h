@@ -15,8 +15,12 @@
 #include "vr/frame_hooks.h"
 #include "vr/menu/toast_fit.h"
 #include "vr/ui/toast_depth.h"
+#include "frame_xr/menu/games_snapshot.h"
 #include "frame_xr/ui/ui_canvas.h"
 
+#include <chrono>
+#include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 
@@ -25,6 +29,20 @@ namespace PSXR::VR::UI
 class HudToast
 {
 public:
+    /// PSXR achievements: a picture, a line and a smaller one under it, in the same box: in the
+    /// screen's corner where both eyes see it, else ahead. One after another: a card waits for what
+    /// shows, and one that a text replaces early shows again.
+    struct Card
+    {
+        std::string title;
+        std::string detail;
+        std::shared_ptr<const FrameXr::Menu::GameIcon> picture;
+        FrameXr::ToastTime time = FrameXr::ToastTime::Long;
+        bool passing = false; ///< shows now or not at all (a progress)
+        std::chrono::steady_clock::time_point at; ///< ShowCard's
+    };
+    /// Any thread.
+    void ShowCard(Card card);
     /// Any thread. One of Azahar's own toasts by its text goes in the corner (ToastTimeOf: Brief);
     /// any other text ahead for `time`.
     void Show(const std::string& text, FrameXr::ToastTime time = FrameXr::ToastTime::Short);
@@ -44,6 +62,9 @@ private:
     std::string hide_request;    ///< mutex
     bool hide_requested = false; ///< mutex
     bool clear_requested = false; ///< mutex
+    std::deque<Card> cards;      ///< mutex
+    Card shown_card;
+    bool card_showing = false;
 
     frame_xr::ui::Canvas canvas;
     FrameXr::ToastFit::Box box;

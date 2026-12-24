@@ -11,6 +11,8 @@ if(NOT Qt6Widgets_FOUND)
 endif()
 
 add_library(psxr_vr_qt STATIC
+	achievements_page.cpp
+	achievements_page.h
 	edit_controls_page.cpp
 	edit_controls_page.h
 	games_folders_page.cpp
@@ -35,7 +37,7 @@ set_target_properties(psxr_vr_qt PROPERTIES AUTOMOC ON)
 # The menu's headers have a member named `slots`: Q_SIGNALS and Q_EMIT here, not the keywords.
 # PRIVATE: pcsx2-qt links this and keeps its keywords (its PSXR files turn them off themselves).
 target_compile_definitions(psxr_vr_qt PRIVATE QT_NO_KEYWORDS)
-target_link_libraries(psxr_vr_qt PUBLIC Qt6::Widgets psxr_vr_menu psxr_vr_input psxr_vr_padart psxr_vr_controls psxr_vr_log psxr_vr_online)
+target_link_libraries(psxr_vr_qt PUBLIC Qt6::Widgets psxr_vr_menu psxr_vr_input psxr_vr_padart psxr_vr_controls psxr_vr_log psxr_vr_online psxr_vr_achievements)
 if(NOT MSVC)
 	target_compile_options(psxr_vr_qt PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 endif()
@@ -65,5 +67,12 @@ if(NOT ANDROID)
 		add_test(NAME qt_online COMMAND ${Python3_EXECUTABLE} -I
 			${PSXR_ROOT}/src/vr/online/tests/fake_servers.py --run $<TARGET_FILE:qt_online_test>)
 		set_tests_properties(qt_online PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
+		# PSXR achievements: the page and the VR menu's rows against its made-up server
+		add_executable(qt_achievements_test tests/qt_achievements_test.cpp)
+		target_link_libraries(qt_achievements_test PRIVATE psxr_vr_qt psxr_vr_shared_menu)
+		target_compile_definitions(qt_achievements_test PRIVATE QT_NO_KEYWORDS)
+		add_test(NAME qt_achievements COMMAND ${Python3_EXECUTABLE} -I
+			${PSXR_ROOT}/src/vr/achievements/tests/fake_ra.py --run $<TARGET_FILE:qt_achievements_test>)
+		set_tests_properties(qt_achievements PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
 	endif()
 endif()

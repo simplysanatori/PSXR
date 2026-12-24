@@ -28,6 +28,7 @@
 #include "vr/settings_store.h"
 #include "vr/controls/controls_page.h"
 #include "vr/mods/mods_bus.h"
+#include "vr/achievements/achievements.h"
 #include "vr/online/key_files.h"
 #include "vr/online/romm_session.h"
 #include "vr/shared_menu/menu_host.h"
@@ -617,8 +618,51 @@ int main() {
         for (const std::string& t : seen.texts) {
             CHECK(!std::regex_search(t, kBanned));
         }
+        // PSXR achievements: its rows with its session only, greyed till the sign-in
+        CHECK(!seen.texts.count("RetroAchievements"));
+        PSXR::VR::Achievements::Init({.version = "0", .settings = &store, .unlock_sound = {}, .hardcore_changed = {}});
+        online.Fill(m, true);
+        Seen ra;
+        Look(m, v, &ra);
+        for (const char* text : {"RetroAchievements", "Account", "Sign In", "Achievements", "Hardcore Mode", "Pop-Ups",
+                                 "This Game's Achievements"}) {
+            CHECK(ra.texts.count(text));
+        }
+        CHECK(!ra.texts.count("Unlock Sound")); // no file for it here
+        CHECK(m.host_page->list_h > Menu::kPanelH); // it scrolls
+        CHECK(m.host_page->Tip(SM::OnlinePage::Hardcore) == "Sign in first.");
+        online.Click({Id::HostItem, SM::OnlinePage::Hardcore});
+        online.Click({Id::HostItem, SM::OnlinePage::ShowList});
+        CHECK(!store.GetBool(Keys::kAchievementsHardcore, false) && online.Showing() == SM::OnlinePage::On::First);
+        for (const std::string& t : ra.texts) {
+            CHECK(!std::regex_search(t, kBanned));
+        }
+        PSXR::VR::Achievements::Shutdown();
         PSXR::VR::Online::RomM::Shutdown();
         std::filesystem::remove_all(dir);
+    }
+
+    // ---- PSXR achievements: Hardcore Mode greys the loads and the cheats, and says why ----
+    {
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        SM::HostState host = HostFor(UI::Console::PSP, true);
+        host.quick_save = true;
+        Menu::MenuModel m;
+        for (const bool hardcore : {false, true}) {
+            host.hardcore = hardcore;
+            SM::BuildModel(store, host, 0, &m);
+            for (const Id id : {Id::QuickLoad, Id::LoadState, Id::Cheat}) {
+                CHECK((m.locked[static_cast<std::size_t>(id)] != Menu::Lock::None) == hardcore);
+            }
+            CHECK(m.locked[static_cast<std::size_t>(Id::SaveState)] == Menu::Lock::None);
+        }
+        Menu::MenuView v;
+        v.tab = Menu::Tab::Main;
+        v.tooltip = Id::LoadState;
+        Seen seen;
+        Look(m, v, &seen);
+        CHECK(seen.texts.count("Off in Hardcore Mode."));
     }
 
     // ---- PSXR online: the keyboard for a key: no capital first, dots in its field ----

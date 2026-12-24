@@ -2953,13 +2953,22 @@ RETRO_API unsigned retro_get_region(void)
 	return RETRO_REGION_NTSC;
 }
 
+// PSXR achievements: the scratchpad's id, as in src/vr/libretro/psxr_libretro_vr.h.
+#ifndef PSXR_MEMORY_SCRATCHPAD
+#define PSXR_MEMORY_SCRATCHPAD 0x5053
+#endif
+
 // PSXR: EE RAM as system RAM (cheat tools, the test host's peek=).
 RETRO_API void* retro_get_memory_data(unsigned id)
 {
+	if (id == PSXR_MEMORY_SCRATCHPAD && eeMem && VMManager::HasValidVM())
+		return eeMem->Scratch; // PSXR achievements
 	return (id == RETRO_MEMORY_SYSTEM_RAM && eeMem && VMManager::HasValidVM()) ? eeMem->Main : nullptr;
 }
 
 RETRO_API size_t retro_get_memory_size(unsigned id)
 {
+	if (id == PSXR_MEMORY_SCRATCHPAD && eeMem && VMManager::HasValidVM())
+		return Ps2MemSize::Scratch;
 	return (id == RETRO_MEMORY_SYSTEM_RAM && eeMem && VMManager::HasValidVM()) ? Ps2MemSize::MainRam : 0;
 }

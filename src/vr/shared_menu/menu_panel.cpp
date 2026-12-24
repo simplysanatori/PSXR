@@ -9,6 +9,7 @@
 #include "vr/shared_menu/menu_panel.h"
 
 #include <algorithm>
+#include <utility>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -306,13 +307,17 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
         ask(Action::QuickSave);
         break;
     case Id::QuickLoad:
-        ask(Action::QuickLoad);
+        if (model.locked[static_cast<std::size_t>(t.id)] == Menu::Lock::None) { // Hardcore Mode
+            ask(Action::QuickLoad);
+        }
         break;
     case Id::SaveState:
         view.page = Menu::Page::SaveSlots;
         break;
     case Id::LoadState:
-        view.page = Menu::Page::LoadSlots;
+        if (model.locked[static_cast<std::size_t>(t.id)] == Menu::Lock::None) { // Hardcore Mode
+            view.page = Menu::Page::LoadSlots;
+        }
         break;
     case Id::SlotsBack:
         view.page = Menu::Page::Tabs;
@@ -698,6 +703,9 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
     model.games.search = GamesSearchText(); // PSXR next-files: the keyboard's answer
     FillMods(model, view, now_ns / 1000000); // the mods service's Mods tab (menu_mods.cpp)
     online.Fill(model, view.tab == Menu::Tab::Host);
+    if (std::exchange(online_on, online.Showing()) != online.Showing()) {
+        view.scroll[static_cast<std::size_t>(Menu::Tab::Host)] = 0.0f;
+    }
     if (view.tab == Menu::Tab::Controls) { // the bindings read only where the picture shows
         pad = Controls::GetPadPicture(store, host.profile, host.console, host.game);
     }

@@ -138,7 +138,7 @@ Reply Get(const Request& req) {
     call_void("setConnectTimeout", "(I)V", static_cast<jint>(req.connect_timeout_s * 1000));
     call_void("setReadTimeout", "(I)V", jint{30000});
     call_void("setUseCaches", "(Z)V", JNI_FALSE);
-    set_header("User-Agent", kUserAgent);
+    set_header("User-Agent", req.user_agent.empty() ? std::string(kUserAgent) : req.user_agent);
     set_header("Accept-Encoding", "identity");
     if (!req.accept.empty()) {
         set_header("Accept", req.accept);

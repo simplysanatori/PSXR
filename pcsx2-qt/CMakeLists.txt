@@ -408,6 +408,8 @@ endif()
 # PSXR's headers use `slots` as a name: those files build without Qt's keywords.
 if(PSXR_VR)
 	target_sources(pcsx2-qt PRIVATE
+		PSXR/PsxrAchievements.cpp
+		PSXR/PsxrAchievements.h
 		PSXR/PsxrCoreHost.cpp
 		PSXR/PsxrCoreHost.h
 		PSXR/PsxrDesktop.cpp
@@ -441,7 +443,7 @@ if(PSXR_VR)
 		PSXR/flat_fit.h
 		PSXR/frame_log.h
 	)
-	set_source_files_properties(PSXR/PsxrCoreHost.cpp PSXR/PsxrDesktop.cpp PSXR/PsxrFlatVr.cpp PSXR/PsxrGameList.cpp PSXR/PsxrMemWarn.cpp PSXR/PsxrVrHost.cpp
+	set_source_files_properties(PSXR/PsxrAchievements.cpp PSXR/PsxrCoreHost.cpp PSXR/PsxrDesktop.cpp PSXR/PsxrFlatVr.cpp PSXR/PsxrGameList.cpp PSXR/PsxrMemWarn.cpp PSXR/PsxrVrHost.cpp
 		PSXR/PsxrModsSink.cpp PSXR/PsxrOnline.cpp PSXR/PsxrTextureLayers.cpp PSXR/PsxrWindow.cpp PSXR/frame_mirror.cpp PSXR/frame_offscreen.cpp
 		PSXR/frame_flat_dialog.cpp PROPERTIES COMPILE_DEFINITIONS QT_NO_KEYWORDS)
 	target_compile_definitions(pcsx2-qt PRIVATE PSXR_DESKTOP)

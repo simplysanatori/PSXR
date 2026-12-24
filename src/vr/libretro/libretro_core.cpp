@@ -12,6 +12,8 @@
 #include "vr_calls.h"
 
 #include "vr_shared/common/transient_memory.h" // PSXR next-memory
+#include "vr/achievements/achievement_words.h"
+#include "vr/achievements/achievements.h"
 #include "vr/audio/audio_output.h" // PSXR audio
 #include "vr/core_frame.h"
 #include "vr/dynamic_res.h" // PSXR next-rows: Dynamic Resolution
@@ -874,16 +876,22 @@ bool SaveState(const std::string& path, size_t* out_size)
   std::vector<uint8_t> state(size);
   if (!size || !c.retro_serialize(state.data(), size))
     return false;
+  VR::Achievements::AppendProgress(&state); // PSXR achievements: behind the core's bytes
   std::ofstream f(path, std::ios::binary);
-  f.write(reinterpret_cast<const char*>(state.data()), static_cast<std::streamsize>(size));
+  f.write(reinterpret_cast<const char*>(state.data()), static_cast<std::streamsize>(state.size()));
   Log("saved state %s (%zu bytes) at frame %u", path.c_str(), size, s_session->frame);
   if (out_size)
     *out_size = size;
   return f.good();
 }
 
-bool LoadState(const std::string& path, bool log = true)
+bool LoadState(const std::string& path, bool log = true, bool same_game = false)
 {
+  if (!same_game && VR::Achievements::HardcoreActive()) // PSXR achievements
+  {
+    Log("load state %s: refused, Hardcore Mode is on", path.c_str());
+    return false;
+  }
   // One read (a byte at a time took ~200 ms for a 71 MB PS2 state, each retry, while the core's VM waited).
   std::ifstream f(path, std::ios::binary | std::ios::ate);
   std::vector<uint8_t> state;
@@ -894,7 +902,10 @@ bool LoadState(const std::string& path, bool log = true)
     if (!f.read(reinterpret_cast<char*>(state.data()), static_cast<std::streamsize>(state.size())))
       state.clear();
   }
+  const std::vector<uint8_t> progress = VR::Achievements::TakeProgress(&state);
   const bool ok = !state.empty() && s_session->core.retro_unserialize(state.data(), state.size());
+  if (ok)
+    VR::Achievements::LoadProgress(progress);
   if (ok && s_audio)
     s_audio->Reset(); // PSXR audio: the sound before the load is not the game's any more
   if (log)
@@ -1068,6 +1079,12 @@ bool LibretroCore::RunCommands()
         break;
       case VR::CoreCommand::FrameAdvance:
       {
+        if (VR::Achievements::HardcoreActive()) // PSXR achievements
+        {
+          r.ok = false;
+          r.detail = VR::Achievements::Words::kRefused;
+          break;
+        }
         // PSXR qt-cores: one retro_run, here between two (the loop runs none while paused).
         if (!paused)
           paused = true;
@@ -1331,6 +1348,7 @@ void LibretroCore::Reset()
 {
   session->core.retro_reset();
   resets++;
+  VR::Achievements::GameReset(); // PSXR achievements: Hardcore Mode starts here
 }
 
 bool LibretroCore::ResetCheats()
@@ -1349,11 +1367,11 @@ bool LibretroCore::SetCheat(unsigned index, bool enabled, const std::string& cod
   return true;
 }
 
-uint8_t* LibretroCore::SystemRam(size_t* size)
+uint8_t* LibretroCore::Memory(unsigned id, size_t* size)
 {
   const Core& c = session->core;
-  uint8_t* ram = c.retro_get_memory_data ? static_cast<uint8_t*>(c.retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM)) : nullptr;
-  *size = ram && c.retro_get_memory_size ? c.retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM) : 0;
+  uint8_t* ram = c.retro_get_memory_data ? static_cast<uint8_t*>(c.retro_get_memory_data(id)) : nullptr;
+  *size = ram && c.retro_get_memory_size ? c.retro_get_memory_size(id) : 0;
   return *size ? ram : nullptr;
 }
 
@@ -1479,7 +1497,9 @@ bool LibretroCore::Run()
     }
 
     bool state_ok = true;
-    if (!spec.load_state.empty())
+    if (!spec.load_state.empty() && !spec.same_game && VR::Achievements::HardcoreActive())
+      Log("load state %s: not loaded, Hardcore Mode is on", spec.load_state.c_str()); // PSXR achievements
+    else if (!spec.load_state.empty())
     {
       // Let the core settle before unserialize: ARMSX2 boots its VM on its own thread and refuses a state
       // until the VM is up, so a slow disc start fails a load after a fixed 2 frames. A retry each frame
@@ -1487,14 +1507,14 @@ bool LibretroCore::Run()
       // the BIOS (about 95 frames), which took more than 10 s on a loaded desktop (integ, 2026-12-09).
       RunFrames(2);
       int tries = 1;
-      state_ok = Libretro::LoadState(spec.load_state, false);
+      state_ok = Libretro::LoadState(spec.load_state, false, spec.same_game);
       const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(30);
       std::error_code ec;
       for (; !state_ok && std::filesystem::exists(spec.load_state, ec) && std::chrono::steady_clock::now() < give_up; tries++)
       {
         std::this_thread::sleep_for(std::chrono::milliseconds(16));
         RunFrames(1);
-        state_ok = Libretro::LoadState(spec.load_state, false);
+        state_ok = Libretro::LoadState(spec.load_state, false, spec.same_game);
       }
       Log("load state %s: %s (frame %u, %d tries)", spec.load_state.c_str(), state_ok ? "ok" : "FAILED", session.frame,
           tries);

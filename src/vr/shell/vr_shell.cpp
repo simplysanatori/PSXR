@@ -24,6 +24,7 @@
 #include "frame_xr/optimize_probe.h"
 #include "frame_xr/motion_clarity.h" // PSXR next-picture: Black Frame Insertion's note (UnevenHz)
 #include "frame_xr/menu/md3.h"
+#include "vr/achievements/achievement_words.h"
 #include "vr/calendar.h"
 #include "vr/controls/controls_page.h"
 #include "vr/covers/cover_feed.h" // PSXR covers: a tile's Options
@@ -1025,6 +1026,9 @@ struct VrShell::State {
             VR_LOG_WARNING("shell: load state: no game runs");
             return;
         }
+        if (HardcoreRefuses()) {
+            return;
+        }
         undo_saved = false;
         load_slot = slot;
         load_time = time;
@@ -1032,8 +1036,18 @@ struct VrShell::State {
         Request(CoreCommand::LoadState, path, quick, kTagLoad);
     }
 
+    /// PSXR achievements: no state is loaded in Hardcore Mode, from the menu or by a shortcut.
+    bool HardcoreRefuses() {
+        if (!Achievements::HardcoreActive()) {
+            return false;
+        }
+        VR_LOG_INFO("shell: load state: refused, Hardcore Mode is on");
+        ShowToastText(Achievements::Words::kRefused);
+        return true;
+    }
+
     void UndoLoad() {
-        if (!undo_available || !core) {
+        if (!undo_available || !core || HardcoreRefuses()) {
             return;
         }
         VR_LOG_INFO("autosave: Undo Load");
@@ -1189,6 +1203,7 @@ struct VrShell::State {
         host.refresh_rates = RefreshRate::g_offered.load(std::memory_order_relaxed);
         host.android = Platform::kAndroid;
         host.pad_mode_locked = playing && core->PadModeLocked(); // PSXR next-rows: Analog
+        host.hardcore = playing && Achievements::HardcoreActive(); // PSXR achievements
         FillAutosaves(); // PSXR next-controls: Load State's card
     }
 
@@ -1230,6 +1245,9 @@ struct VrShell::State {
     void QuickLoad() {
         if (!core || game.key.empty()) {
             VR_LOG_WARNING("shell: quick load: no game runs");
+            return;
+        }
+        if (HardcoreRefuses()) {
             return;
         }
         if (!std::filesystem::exists(StatePath("quick"))) {
@@ -2304,6 +2322,13 @@ void VrShell::CloseMenu() {
 void VrShell::ShowToast(const std::string& text, FrameXr::ToastTime time) {
     VR_LOG_INFO("shell: toast \"%s\"", text.c_str());
     s->hud.Show(text, time);
+}
+
+void VrShell::ShowNotice(const Achievements::Notice& n) {
+    VR_LOG_INFO("shell: notice \"%s\" (%s)", n.title.c_str(), n.detail.c_str());
+    const bool progress = n.kind == Achievements::Notice::Kind::Progress;
+    s->hud.ShowCard({n.title, n.detail, n.badge,
+                     progress ? FrameXr::ToastTime::Short : FrameXr::ToastTime::Long, progress, {}});
 }
 
 } // namespace PSXR::VR

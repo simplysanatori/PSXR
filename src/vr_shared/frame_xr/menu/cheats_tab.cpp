@@ -450,9 +450,14 @@ void TabMenu::DrawCheats(Kit& kit, const MenuModel& model, const MenuView& view,
         const int i = rows[n].index;
         const CheatItem& cheat = m.cheats[static_cast<std::size_t>(i)];
         const Target t{Id::Cheat, i};
-        const State st = StateOf(view, t);
+        // The host's lock on every cheat (Id::Cheat): greyed, and the one under the beam says why
+        const Lock lock = model.locked[static_cast<std::size_t>(Id::Cheat)];
+        const State st = StateOf(view, t, lock == Lock::None);
         kit.StateLayer(row, 12.0f, Tok::kOnSurface, st);
         AddHit(row, t, list);
+        if (lock != Lock::None && view.hover == t) {
+            anchors.push_back({Id::Cheat, c.x0, y, lock, -1, row.Cx()});
+        }
         kit.Switch({c.x1 - kSwitchW, row.y0, c.x1, row.y1}, cheat.enabled, st);
         float right = c.x1 - kSwitchW - kNameGap; // where the name must end
         const std::string version = VersionChip(cheat.version_note);

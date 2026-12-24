@@ -208,7 +208,7 @@ Reply Get(const Request& req) {
     if (const char* ca = std::getenv("PSXR_CA_BUNDLE")) { // the PC packages' start script, where the system's
         curl_easy_setopt(curl, CURLOPT_CAINFO, ca);       // certificates aren't in Debian's place
     }
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, kUserAgent);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, req.user_agent.empty() ? kUserAgent : req.user_agent.c_str());
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "identity");
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, req.connect_timeout_s);
     if (req.timeout_s > 0) {
