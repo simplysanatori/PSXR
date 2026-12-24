@@ -90,13 +90,18 @@ jobs:
 
   windows-x64:
     name: Windows x64
-    runs-on: windows-2025
+    # Not 2025: its Visual Studio 2026 wants a newer clang-cl than the image has.
+    runs-on: windows-2022
     timeout-minutes: 330
     defaults:
       run:
         shell: cmd
     env:
       PSXR_DEPS: ${{ github.workspace }}\deps
+      CCACHE_DIR: ${{ github.workspace }}\.ccache
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: pch_defines,time_macros
+      CCACHE_MAXSIZE: 2G
     steps:
       - name: Long paths
         run: git config --global core.longpaths true
@@ -109,7 +114,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: deps
-          key: pcvr-windows-deps-${{ hashFiles('.github/workflows/scripts/windows/build-dependencies.bat', '.github/workflows/scripts/common/*.patch', 'scripts/pcvr/build-extra-deps.sh') }}
+          key: pcvr-windows-2022-deps-${{ hashFiles('.github/workflows/scripts/windows/build-dependencies.bat', '.github/workflows/scripts/common/*.patch', 'scripts/pcvr/build-extra-deps.sh') }}
       - name: Libraries
         if: steps.deps.outputs.cache-hit != 'true'
         env:
@@ -129,7 +134,14 @@ jobs:
         run: |
           scripts/get-cores.sh
           echo "CORES=$(git rev-parse HEAD:cores/ps1)-$(git rev-parse HEAD:cores/psp)" >> "$GITHUB_ENV"
-      # Windows has no compiler cache here: the finished cores are kept until one of them, or a library, changes.
+      - name: Cache the compiler's work
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: pcvr-windows-2022-ccache-${{ github.sha }}
+          restore-keys: pcvr-windows-2022-ccache-
+      # The finished cores are kept until one of them, or a library, changes.
       - name: Cache the cores
         id: cores
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -137,7 +149,7 @@ jobs:
           path: |
             build/ps1/bin
             build/psp/lib
-          key: pcvr-windows-cores-${{ env.CORES }}-${{ hashFiles('.github/workflows/scripts/windows/build-dependencies.bat', 'scripts/pcvr/build.sh', 'scripts/pcvr/windows.bat') }}
+          key: pcvr-windows-2022-cores-${{ env.CORES }}-${{ hashFiles('.github/workflows/scripts/windows/build-dependencies.bat', 'scripts/pcvr/build.sh', 'scripts/pcvr/windows.bat') }}
       - name: Build the cores
         if: steps.cores.outputs.cache-hit != 'true'
         run: scripts\pcvr\windows.bat scripts/pcvr/build.sh build ps1 psp
@@ -151,6 +163,12 @@ jobs:
           key: ${{ steps.cores.outputs.cache-primary-key }}
       - name: Build
         run: scripts\pcvr\windows.bat scripts/pcvr/build.sh build app
+      - name: Keep the compiler's work
+        if: always() && steps.ccache.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: Pack
         run: scripts\pcvr\windows.bat scripts/pcvr/package-windows.sh build artifacts
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
