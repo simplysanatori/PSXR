@@ -17,6 +17,13 @@ get_filename_component(PSXR_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 if(NOT PSXR_VR_STANDALONE AND NOT MSVC)
 	add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fexceptions>")
 endif()
+if(NOT PSXR_VR_STANDALONE AND MSVC)
+	# The same on Windows, where PCSX2 also takes the standard library's own exceptions out.
+	get_directory_property(PSXR_DEFINITIONS COMPILE_DEFINITIONS)
+	list(REMOVE_ITEM PSXR_DEFINITIONS "_HAS_EXCEPTIONS=0")
+	set_directory_properties(PROPERTIES COMPILE_DEFINITIONS "${PSXR_DEFINITIONS}")
+	add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/EHsc>")
+endif()
 
 find_package(Threads REQUIRED)
 find_package(ZLIB REQUIRED)

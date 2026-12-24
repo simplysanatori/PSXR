@@ -20,6 +20,10 @@
 // PSXR: names of ours that windows.h defines away
 #undef near
 #undef far
+#undef NEAR // these two stand for near and far: empty, for zlib.h and Windows' other headers
+#undef FAR
+#define NEAR
+#define FAR
 #undef GetObject
 #else
 #include <dlfcn.h>
