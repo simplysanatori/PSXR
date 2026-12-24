@@ -236,6 +236,9 @@ if(WIN32)
     d3d12_stream_buffer.h
     d3d12_texture.cpp
     d3d12_texture.h
+  )
+  if(NOT BUILD_LIBRETRO_CORE) # PSXR: the libretro core brings its own (none), as on Linux
+    target_sources(util PRIVATE
     dinput_source.cpp
     dinput_source.h
     http_downloader_winhttp.cpp
@@ -245,7 +248,8 @@ if(WIN32)
     win32_raw_input_source.h
     xinput_source.cpp
     xinput_source.h
-  )
+    )
+  endif()
   target_link_libraries(util PRIVATE d3d12ma)
   target_link_libraries(util PRIVATE d3d11.lib d3d12.lib d3dcompiler.lib dxgi.lib winmm.lib Dwmapi.lib winhttp.lib)
 

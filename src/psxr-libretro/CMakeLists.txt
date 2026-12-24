@@ -51,13 +51,18 @@ target_link_libraries(psxr-libretro PRIVATE core util common scmversion)
 
 # Only retro_* leaves the core: nothing of DuckStation's or its static deps may collide with the host process
 # (another core, the XR runtime, Qt).
-target_link_options(psxr-libretro PRIVATE
-  "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/link.T"
-  "-Wl,-Bsymbolic"
-  "-Wl,--exclude-libs,ALL"
-  "-Wl,--no-undefined"
-)
+# On Windows a DLL exports only what says dllexport: the same retro_*.
+if(NOT WIN32)
+  target_link_options(psxr-libretro PRIVATE
+    "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/link.T"
+    "-Wl,-Bsymbolic"
+    "-Wl,--exclude-libs,ALL"
+    "-Wl,--no-undefined"
+  )
+endif()
 
 add_core_resources(psxr-libretro)
 
-add_subdirectory(test_host)
+if(NOT WIN32) # dlopen and signals
+  add_subdirectory(test_host)
+endif()

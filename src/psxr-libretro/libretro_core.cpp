@@ -64,7 +64,12 @@
 #include <cstdarg>
 #include <cstdlib>
 #include <cstring>
+
+#ifdef _WIN32
+#include "common/windows_headers.h"
+#else
 #include <dlfcn.h>
+#endif
 
 Log_SetChannel(PSXRLibretro);
 
@@ -379,10 +384,25 @@ static bool ApplyCoreOptionsOnly()
 
 static std::string GetCoreDirectory()
 {
+#ifdef _WIN32
+  HMODULE module = nullptr;
+  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          reinterpret_cast<LPCWSTR>(&GetCoreDirectory), &module))
+  {
+    return {};
+  }
+  std::wstring path(MAX_PATH, L'\0');
+  DWORD length;
+  while ((length = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()))) == path.size())
+    path.resize(path.size() * 2);
+  path.resize(length);
+  return std::string(Path::GetDirectory(StringUtil::WideStringToUTF8String(path)));
+#else
   Dl_info info = {};
   if (dladdr(reinterpret_cast<const void*>(&GetCoreDirectory), &info) && info.dli_fname)
     return std::string(Path::GetDirectory(Path::Canonicalize(info.dli_fname)));
   return {};
+#endif
 }
 
 static bool InitializeConfig()
@@ -923,7 +943,11 @@ static void OutputAudio()
 // libretro API
 //////////////////////////////////////////////////////////////////////////
 
+#ifdef _WIN32
+#define RETRO_EXPORT extern "C" __declspec(dllexport)
+#else
 #define RETRO_EXPORT extern "C" __attribute__((visibility("default")))
+#endif
 
 RETRO_EXPORT unsigned retro_api_version(void)
 {

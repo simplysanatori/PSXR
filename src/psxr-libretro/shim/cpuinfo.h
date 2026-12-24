@@ -7,6 +7,9 @@
 #pragma once
 
 #include <cstdint>
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 
 struct cpuinfo_cache
 {
@@ -29,7 +32,13 @@ static inline bool cpuinfo_initialize()
 #if defined(__x86_64__) || defined(_M_X64)
 static inline bool cpuinfo_has_x86_sse4_1()
 {
+#ifdef _MSC_VER
+  int regs[4] = {};
+  __cpuid(regs, 1);
+  return (regs[2] & (1 << 19)) != 0;
+#else
   return __builtin_cpu_supports("sse4.1");
+#endif
 }
 #endif
 

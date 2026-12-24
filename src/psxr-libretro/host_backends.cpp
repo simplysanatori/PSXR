@@ -11,8 +11,11 @@
 
 #include "common/error.h"
 
-#include <csignal>
+#ifdef _WIN32
+#include "common/windows_headers.h"
+#else
 #include <unistd.h>
+#endif
 
 std::vector<std::pair<std::string, std::string>> AudioStream::GetCubebDriverNames()
 {
@@ -45,6 +48,23 @@ std::unique_ptr<InputSource> InputSource::CreateSDLSource()
   return {};
 }
 
+#ifdef _WIN32
+std::unique_ptr<InputSource> InputSource::CreateDInputSource()
+{
+  return {};
+}
+
+std::unique_ptr<InputSource> InputSource::CreateXInputSource()
+{
+  return {};
+}
+
+std::unique_ptr<InputSource> InputSource::CreateWin32RawInputSource()
+{
+  return {};
+}
+#endif
+
 std::unique_ptr<HTTPDownloader> HTTPDownloader::Create(std::string user_agent)
 {
   return {};
@@ -65,8 +85,14 @@ void PlatformMisc::ResumeScreensaver()
 
 size_t PlatformMisc::GetRuntimePageSize()
 {
+#ifdef _WIN32
+  SYSTEM_INFO si = {};
+  GetSystemInfo(&si);
+  return si.dwPageSize;
+#else
   const long res = sysconf(_SC_PAGESIZE);
   return (res > 0) ? static_cast<size_t>(res) : 0;
+#endif
 }
 
 bool PlatformMisc::PlaySoundAsync(const char* path)

@@ -85,6 +85,7 @@ static bool s_installed = false;
 
 namespace PageFaultHandler {
 static LONG ExceptionHandler(PEXCEPTION_POINTERS exi);
+static PVOID s_vectored_handler = nullptr; // PSXR: for Uninstall
 }
 
 LONG PageFaultHandler::ExceptionHandler(PEXCEPTION_POINTERS exi)
@@ -123,7 +124,10 @@ LONG PageFaultHandler::ExceptionHandler(PEXCEPTION_POINTERS exi)
 bool PageFaultHandler::Install(Error* error)
 {
   std::unique_lock lock(s_exception_handler_mutex);
-  AssertMsg(!s_installed, "Page fault handler has already been installed.");
+
+  // PSXR: the libretro core can be initialised again in the same process.
+  if (s_installed)
+    return true;
 
   PVOID handle = AddVectoredExceptionHandler(1, ExceptionHandler);
   if (!handle)
@@ -132,12 +136,19 @@ bool PageFaultHandler::Install(Error* error)
     return false;
   }
 
+  s_vectored_handler = handle;
   s_installed = true;
   return true;
 }
 
 void PageFaultHandler::Uninstall()
 {
+  // The host can't take a vectored handler back for us, and one left behind would point into an unloaded DLL.
+  std::unique_lock lock(s_exception_handler_mutex);
+  if (s_vectored_handler)
+    RemoveVectoredExceptionHandler(s_vectored_handler);
+  s_vectored_handler = nullptr;
+  s_installed = false;
 }
 
 #else
