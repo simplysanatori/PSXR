@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <set>
 #include <system_error>
@@ -16,6 +18,7 @@
 #endif
 
 #include "core/custom_tex/optimize.h"
+#include "vr/mods/pack_parts.h"
 
 namespace PSXR::VR::Mods::Optimize {
 
@@ -104,7 +107,7 @@ std::vector<PackRow> PackRows(const std::vector<Tex::Pack>& packs) {
 }
 
 bool OfferedFor(const std::string& console) {
-    return console == "PS2" || console == "PS1";
+    return console == "PS2" || console == "PS1" || console == "PSP";
 }
 
 bool InLibrary(const Tex::Place& place, const Tex::Pack& pack) {
@@ -188,8 +191,55 @@ CustomTex::Convert::Request Ps1Request(const std::string& png) {
     return r;
 }
 
+std::string KeepPspPng(const std::string& path, bool indexed) {
+    std::ifstream in(fs::path(path), std::ios::binary);
+    const auto be = [](const uint8_t* b) {
+        return (uint32_t{b[0]} << 24) | (uint32_t{b[1]} << 16) | (uint32_t{b[2]} << 8) | b[3];
+    };
+    uint8_t head[33] = {}; // the signature and IHDR
+    if (!in.read(reinterpret_cast<char*>(head), sizeof(head))) {
+        return {}; // (the converter says what is wrong with it)
+    }
+    const uint8_t depth = head[24], type = head[25];
+    if (depth == 16) {
+        return "16 bits a channel";
+    }
+    if (indexed && (type == 0 || type == 3)) {
+        return "may hold palette indices ([indexed])";
+    }
+    // The chunks before the picture
+    for (uint8_t chunk[8]; in.read(reinterpret_cast<char*>(chunk), sizeof(chunk));) {
+        const uint32_t size = be(chunk);
+        const auto is = [&chunk](const char* name) { return std::memcmp(chunk + 4, name, 4) == 0; };
+        if (is("IDAT") || is("IEND") || is("sRGB")) {
+            break;
+        }
+        if (is("gAMA") && size == 4) {
+            uint8_t gamma[4] = {};
+            in.read(reinterpret_cast<char*>(gamma), sizeof(gamma));
+            // libpng's png_gamma_significant, against sRGB's 1/2.2
+            const double product = be(gamma) / 100000.0 * 2.2;
+            return product < 0.95 || product > 1.05 ? "a gamma of its own" : "";
+        }
+        in.seekg(static_cast<std::streamoff>(size) + 4, std::ios::cur);
+    }
+    return {};
+}
+
+CustomTex::Convert::Request PspRequest(const std::string& png) {
+    CustomTex::Convert::Request r;
+    r.pack = png;
+    r.flip_default = false;
+    r.form.orientation = true;
+    r.form.max_levels = 1;
+    r.form.keep_file = [indexed = PackParts::HasIndexed(png)](const std::string& path) {
+        return KeepPspPng(path, indexed);
+    };
+    return r;
+}
+
 CustomTex::Convert::Request RequestFor(const std::string& console, const std::string& png) {
-    return console == "PS1" ? Ps1Request(png) : Pcsx2Request(png);
+    return console == "PS1" ? Ps1Request(png) : console == "PSP" ? PspRequest(png) : Pcsx2Request(png);
 }
 
 Menu::PackOptimize OptimizeRow(const RowInput& in) {

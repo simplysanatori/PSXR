@@ -1,0 +1,28 @@
+diff -ru a/core/custom_tex/ktx_encode.cpp b/core/custom_tex/ktx_encode.cpp
+--- a/core/custom_tex/ktx_encode.cpp
++++ b/core/custom_tex/ktx_encode.cpp
+@@ -266,6 +266,11 @@
+             return in_path + ": not an 8-bit RGB or RGBA PNG (kept as PNG for the reader)";
+         }
+     }
++    if (form_.keep_file) {
++        if (const std::string why = form_.keep_file(in_path); !why.empty()) {
++            return in_path + ": " + why;
++        }
++    }
+     int w = 0, h = 0, channels = 0;
+     stbi_uc* decoded = stbi_load(in_path.c_str(), &w, &h, &channels, 4);
+     if (!decoded) {
+diff -ru a/core/custom_tex/ktx_encode.h b/core/custom_tex/ktx_encode.h
+--- a/core/custom_tex/ktx_encode.h
++++ b/core/custom_tex/ktx_encode.h
+@@ -59,6 +59,9 @@
+     /// lossy copy could lose (a transparent colour, palette indices). RGBA8, as stored in the KTX.
+     /// Asked before the encoding with no `copy`, then with the base level as it decodes.
+     std::function<std::string(const u8* png, const u8* copy, u32 width, u32 height)> keep_png;
++    /// The same by the PNG's file, asked first, before it is decoded: for a reader that takes some kinds
++    /// of PNG another way than stb_image (a gamma, 16 bits, palette indices).
++    std::function<std::string(const std::string& path)> keep_file;
+ };
+ 
+ /// One compression context (not thread safe, except Cancel); reused for every texture.
