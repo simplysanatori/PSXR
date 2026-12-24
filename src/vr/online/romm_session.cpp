@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Boto VR's UICommon/RomMSession.cpp (9c1a1418ce), function by function. PSXR's own: three
-// consoles, games of several files (game_set.h), which folder a game goes to, and no plain http
-// at all.
+// consoles, games of several files (game_set.h), which folder a game goes to, and plain http
+// for a server the player typed as one.
 
 #include "vr/online/romm_session.h"
 
@@ -161,7 +161,7 @@ OnlineLibrary::Result<Api::Client> MakeClient(const Account& account, uint32_t s
         };
         return OnlineRequest(stoppable);
     };
-    auto client = Api::Client::Create(account.server, http, {.allow_plain_http = false});
+    auto client = Api::Client::Create(account.server, http, {.allow_plain_http = true});
     if (client && !account.token.empty()) {
         if (const auto status = client.value().SetToken(account.token); !status) {
             return status.error();
@@ -766,10 +766,14 @@ void StartSignIn() {
 
 } // namespace
 
-void SetServer(const std::string& address) {
+void SetServer(const std::string& typed) {
     std::string server;
-    if (!Trimmed(address).empty()) {
-        const auto normal = OnlineLibrary::NormalizeServerUrl(address, {.allow_plain_http = false});
+    if (std::string address{Trimmed(typed)}; !address.empty()) {
+        // Without http:// or https:// a server at home is http (it rarely has a certificate).
+        if (address.find("://") == std::string::npos && IsHomeAddress(address)) {
+            address = "http://" + address;
+        }
+        const auto normal = OnlineLibrary::NormalizeServerUrl(address, {.allow_plain_http = true});
         if (!normal) {
             Say(Describe(normal.error().code));
             return;

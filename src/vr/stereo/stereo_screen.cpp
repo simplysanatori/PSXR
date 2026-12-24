@@ -588,7 +588,7 @@ void StereoScreen::Poll() {
         // more in Immersive), and the factor the core was told.
         const bool immersive = ImmersiveActive();
         const int base = BaseScale();
-        DynamicRes::NoteFactor(settings.GetBool(Keys::kDynamicResolution, Keys::kDynamicResolutionDefault),
+        DynamicRes::NoteFactor(settings.GetBool(Keys::kDynamicResolution, Keys::DynamicResolutionDefault()),
                                base, ImmersiveResolution(base, immersive),
                                static_cast<int>(g_drawn_scale.load(std::memory_order_relaxed)),
                                ImmersiveResolution(4, immersive) - 4, InternalResolutionFor(console).max);

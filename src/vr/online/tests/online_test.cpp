@@ -28,6 +28,7 @@
 #include "vr/online/game_set.h"
 #include "vr/online/key_files.h"
 #include "vr/online/online_http.h"
+#include "vr/mods/http.h"
 #include "vr/online/romm_session.h"
 #include "vr/shell/game_scan.h"
 
@@ -145,8 +146,19 @@ int main() {
     // ---- The HTTP function ----
     {
         OnlineLibrary::HttpRequest r;
-        r.url = "http://romm.test/test/log";
-        CHECK(Online::OnlineRequest(r).failure == TransportFailure::NoConnection); // plain http
+        r.url = "http://romm.test/test/log"; // plain http: the player's own server
+        CHECK(Online::OnlineRequest(r).status == 200);
+        PSXR::VR::Mods::Http::Request plain; // nothing else may ask for it (mods, packs, covers)
+        plain.url = std::string("http://127.0.0.1:") + romm + "/test/log";
+        CHECK(PSXR::VR::Mods::Http::Get(plain).status == 0);
+        plain.plain_http = true;
+        CHECK(PSXR::VR::Mods::Http::Get(plain).status == 200);
+        for (const char* at : {"localhost:8080", "192.168.1.20", "10.0.0.2:3000", "172.16.4.4", "100.100.1.1", "nas:8080", "nas.local"}) {
+            CHECK(Online::IsHomeAddress(at));
+        }
+        for (const char* at : {"romm.example.com", "8.8.8.8", "172.32.0.1", "192.169.1.1", "192.168.1.20.example.com", "pc.tail.ts.net", ""}) {
+            CHECK(!Online::IsHomeAddress(at));
+        }
         r.url = "https://other.test/";
         CHECK(Online::OnlineRequest(r).failure == TransportFailure::NoConnection);
         r.url = "https://gone.test/";
@@ -231,8 +243,6 @@ int main() {
                           .rescan = [&] { rescans++; }};
     RomM::Init(host);
     CHECK(RomM::GetView().server.empty());
-    RomM::SetServer("http://romm.test");
-    CHECK(RomM::GetView().message == "The Server Needs an https Address" && RomM::GetView().server.empty());
     RomM::SetServer("romm test");
     CHECK(RomM::GetView().message == "Not a Server Address");
     CHECK(!fs::exists(data / "RomM.key"));
@@ -258,6 +268,17 @@ int main() {
     CHECK(mode("RomM.key") == 0600);
     const std::string account = Read(data / "RomM.key");
     CHECK(account.rfind(kServer + "\n" + kToken + "\npsxr-", 0) == 0 && account.back() == '\n');
+    // The same over plain http to the server itself, typed without http://, then over https again.
+    Online::SetTestHosts("");
+    Get("/test/set?answer=approve");
+    {
+        const uint32_t before = RomM::GetView().messages;
+        RomM::SetServer(std::string("127.0.0.1:") + romm);
+        CHECK(Until([&](const auto& v) { return v.messages > before && !v.connecting; }));
+        CHECK(RomM::GetView().message == "Signed In to RomM" && RomM::GetView().signed_in);
+        CHECK(Read(data / "RomM.key").rfind(std::string("http://127.0.0.1:") + romm + "\n" + kToken, 0) == 0);
+    }
+    Online::SetTestHosts(hosts);
     // Boto's file, as the player copies it.
     RomM::Shutdown();
     Write(data / "RomM.key", kServer + "\n" + kToken + "\nbotovr-0123456789abcdef0123456789abcdef\n");

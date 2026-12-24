@@ -19,7 +19,7 @@
 namespace PSXR::VR::Mods::Http {
 
 struct Request {
-    std::string url;          ///< https only
+    std::string url;          ///< https only, unless plain_http
     std::string file;         ///< "" keeps the body in Reply::body; else appended to this file
     uint64_t resume = 0;      ///< with `file`: bytes already there (a Range request)
     uint64_t max_bytes = 0;   ///< 0: no cap; past it the request fails ("Reply too large")
@@ -38,6 +38,7 @@ struct Request {
     std::string proxy;        ///< curl's proxy URL ("" none; not on Android)
     long connect_timeout_s = 10;
     long timeout_s = 0;       ///< the whole request's (0: only a stall ends it)
+    bool plain_http = false;  ///< http:// too: only for the player's own RomM server
     int loopback_port = 0;    ///< tests: plain http to this port of 127.0.0.1 in place of the host
 };
 

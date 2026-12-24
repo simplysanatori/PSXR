@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "vr/platform.h"
+
 namespace PSXR::VR::Keys {
 
 /// Metres from the eyes to the screen's middle (Azahar's normal screen: 2 m ahead).
@@ -320,7 +322,10 @@ inline constexpr int kRefreshRateDefault = 120;
 /// while the GPU misses frames and back up when it holds them, never under the Internal
 /// Resolution setting (vr/dynamic_resolution.h). Global, as Azahar's.
 inline constexpr const char* kDynamicResolution = "VR/dynamic_resolution";
-inline constexpr bool kDynamicResolutionDefault = false;
+/// On where the headset runs the game itself (Steam Frame, Quest, XR Elite), off on a PC (owner).
+inline bool DynamicResolutionDefault() {
+    return Platform::Standalone();
+}
 /// Show Stats (Azahar's vr_show_stats): the stats panel while a game runs. Global.
 inline constexpr const char* kShowStats = "VR/show_stats";
 inline constexpr bool kShowStatsDefault = false;

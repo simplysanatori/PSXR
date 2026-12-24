@@ -96,7 +96,8 @@ void SetJavaVm(void* vm) {
 
 Reply Get(const Request& req) {
     Reply reply;
-    if (req.url.rfind("https://", 0) != 0) {
+    const bool plain = req.plain_http && req.url.rfind("http://", 0) == 0;
+    if (!plain && req.url.rfind("https://", 0) != 0) {
         reply.error = "Not an https address";
         return reply;
     }
@@ -120,7 +121,7 @@ Reply Get(const Request& req) {
     jobject url = env->NewObject(url_cls, url_ctor, env->NewStringUTF(req.url.c_str()));
     jobject conn = url ? env->CallObjectMethod(url, open) : nullptr;
     if (std::string ex = TakeException(env); !ex.empty() || !conn ||
-                                             !env->IsInstanceOf(conn, https_cls)) {
+                                             !env->IsInstanceOf(conn, plain ? http_cls : https_cls)) {
         reply.error = ex.empty() ? "Not an https address" : ex;
         env->PopLocalFrame(nullptr);
         return reply;

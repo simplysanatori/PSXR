@@ -35,6 +35,7 @@
         android:extractNativeLibs="true"
         android:requestLegacyExternalStorage="true"
         android:allowBackup="false"
+        android:usesCleartextTraffic="true"
         android:allowNativeHeapPointerTagging="false">
 
         <!-- Meta Quest Horizon OS metadata -->

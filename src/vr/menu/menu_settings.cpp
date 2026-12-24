@@ -344,7 +344,7 @@ std::vector<SettingRow> MakeRows() {
     // Immersive (GetLock).
     rows.push_back(Row(DynamicResolution, Keys::kDynamicResolution, MenuSection::Display, RowKind::Switch,
                        "Dynamic Resolution", "Lowers the resolution a step while the GPU cannot keep up.",
-                       Stored::Bool, Keys::kDynamicResolutionDefault ? 1.0 : 0.0, Scope::Global));
+                       Stored::Bool, Keys::DynamicResolutionDefault() ? 1.0 : 0.0, Scope::Global));
     {
         std::vector<SettingOption> rates{{"Off", 0, {}}, {"Auto", 1, {}}};
         for (const int hz : kRefreshRates) {

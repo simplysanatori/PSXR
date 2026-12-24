@@ -72,6 +72,7 @@ std::string TailnetProxy(const std::string& url) {
         Http::Request probe;
         probe.url = url.substr(0, url.find('/', url.find("://") + 3)) + '/';
         probe.max_bytes = 4u << 20;
+        probe.plain_http = true;
         probe.proxy = g_proxy;
         // A tailnet path that has not been used for a while takes a few seconds to come up.
         probe.connect_timeout_s = kConnectTimeout;
@@ -133,6 +134,23 @@ bool IsTailnetAddress(std::string_view address) {
            b >= 64 && b <= 127 && c <= 255 && d <= 255;
 }
 
+bool IsHomeAddress(std::string_view address) {
+    const std::string host = HostOf(address);
+    if (host.empty() || host.starts_with('[')) {
+        return false;
+    }
+    if (host.find('.') == std::string::npos || host.ends_with(".local")) {
+        return true;
+    }
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    char end = 0;
+    if (std::sscanf(host.c_str(), "%3u.%3u.%3u.%3u%c", &a, &b, &c, &d, &end) != 4 || b > 255 || c > 255 || d > 255) {
+        return false;
+    }
+    return a == 10 || a == 127 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) ||
+           (a == 100 && b >= 64 && b <= 127);
+}
+
 OnlineLibrary::HttpResponse OnlineRequest(const OnlineLibrary::HttpRequest& request) {
     using OnlineLibrary::TransportFailure;
     OnlineLibrary::HttpResponse answer;
@@ -142,6 +160,7 @@ OnlineLibrary::HttpResponse OnlineRequest(const OnlineLibrary::HttpRequest& requ
     http.file = request.output_path;
     http.resume = to_file ? request.resume_from : 0;
     http.max_bytes = request.max_bytes;
+    http.plain_http = true; // the library asks for it only where the player's own server is http
     http.post = request.method == OnlineLibrary::Method::Post;
     http.post_body = request.body;
     http.keep_going = request.progress;

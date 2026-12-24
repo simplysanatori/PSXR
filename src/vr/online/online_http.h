@@ -21,6 +21,9 @@ OnlineLibrary::HttpResponse OnlineRequest(const OnlineLibrary::HttpRequest& requ
 /// through Tailscale's proxy on the machine itself (no network device there), as Boto VR found.
 bool IsTailnetAddress(std::string_view address);
 
+/// A server at home: a private or Tailscale IPv4 address, localhost, a name without a dot or a .local one.
+bool IsHomeAddress(std::string_view address);
+
 /// Tests: "host=port,host=port": https to these hosts goes to a plain HTTP server at that port of
 /// 127.0.0.1, and every other host gets no connection. "" as always.
 void SetTestHosts(const std::string& hosts);

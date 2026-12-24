@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "vr/settings_keys.h"
 #include "vr/display_period.h"
 #include "vr/dynamic_res.h"
 #include "vr/dynamic_resolution_link.h"
@@ -103,6 +104,7 @@ int main(int argc, char** argv) {
 #ifndef _WIN32
     setenv("PSXR_STANDALONE", pc ? "0" : "1", 1);
 #endif
+    CHECK(PSXR::VR::Keys::DynamicResolutionDefault() == !pc); // on by default on the headsets only
     {
         DisplayPeriod p;
         constexpr int64_t k120 = 8'333'333;

@@ -167,7 +167,8 @@ Reply Get(const Request& req) {
     static std::once_flag once;
     std::call_once(once, [] { curl_global_init(CURL_GLOBAL_DEFAULT); });
     Reply reply;
-    if (req.url.rfind("https://", 0) != 0) {
+    const bool plain = req.plain_http && req.url.rfind("http://", 0) == 0;
+    if (!plain && req.url.rfind("https://", 0) != 0) {
         reply.error = "Not an https address";
         return reply;
     }
@@ -181,7 +182,7 @@ Reply Get(const Request& req) {
         local = true;
     }
     if (req.loopback_port > 0) { // tests: the host's place is taken by a server on this machine
-        const std::size_t path = url.find('/', std::strlen("https://"));
+        const std::size_t path = url.find('/', url.find("://") + 3);
         url = "http://127.0.0.1:" + std::to_string(req.loopback_port) +
               (path == std::string::npos ? std::string("/") : url.substr(path));
         local = true;
@@ -200,7 +201,7 @@ Reply Get(const Request& req) {
     ctx.req = &req;
     ctx.reply = &reply;
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, local ? "http" : "https");
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, local || plain ? "http" : "https");
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
