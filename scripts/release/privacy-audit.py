@@ -55,16 +55,17 @@ def machine_words():
     except ValueError:
         pass
     common = {"localhost", "localhost.localdomain", "root", "user", "linux", "steamdeck", "android", OURS[0], OURS[1]}
-    # A machine called by a plain word ("frame") can't be told from the word.
+    # A machine called by one of these can't be told from the word.
+    plain = {"frame", "steamframe", "desktop", "laptop", "phone", "thor", "quest", "windows"}
     names = ("host name", "tailnet name")
     return {kind: sorted((w for w in ws if w and len(w) >= 4 and w.lower() not in common and
-                          not (kind in names and w.isalpha())), key=len, reverse=True)
+                          not (kind in names and w.lower() in plain)), key=len, reverse=True)
             for kind, ws in words.items()}
 
 
 # Kind, what a line must have in it (lower case) before the pattern is tried, pattern.
 PATTERNS = [
-    ("home folder", ("/home/", "/users/"), r"/home/(?!user/|username/|runner/|deck/|steamos/|web_user/|USER/|NAME/)[A-Za-z0-9._-]+/|/Users/(?!runner/|username/|USER/)[A-Za-z0-9._-]+/"),
+    ("home folder", ("/home/", "/users/", "\\users\\"), r"[A-Za-z]:\\+Users\\+(?!user\\|username\\|Public\\|USER\\|NAME\\)[A-Za-z0-9._ -]+\\|/home/(?!user/|username/|runner/|deck/|steamos/|web_user/|USER/|NAME/)[A-Za-z0-9._-]+/|/Users/(?!runner/|username/|USER/)[A-Za-z0-9._-]+/"),
     ("GitHub or GitLab token", ("gh", "glpat"), r"\b(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|glpat-[A-Za-z0-9_-]{16,})"),
     ("API key", ("akia", "aiza", "xox", "sk-", "hf_", "tskey"), r"\b(AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|xox[abprs]-[0-9A-Za-z-]{10,}|sk-[A-Za-z0-9_-]{24,}|hf_[A-Za-z0-9]{30,}|tskey-[A-Za-z0-9-]{10,})"),
     ("Sentry DSN or token", ("https://", "sntry", "sentry.io"), r"https://[0-9a-f]{32}@|\bsntry[su]_[A-Za-z0-9_=+/-]{20,}|ingest\.(us\.|de\.)?sentry\.io"),
