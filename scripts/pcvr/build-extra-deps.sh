@@ -90,7 +90,8 @@ else
   fetch openxr-windows.zip 859d7de35b7a968112db770b09ed8bddeed3cb16fd8ae070643a857676bea6fd \
     "https://github.com/KhronosGroup/OpenXR-SDK-Source/releases/download/release-$OPENXR/openxr_loader_windows-$OPENXR.zip"
   mkdir -p "$PREFIX/bin"
-  unzip -o -j "$DL/openxr-windows.zip" x64/bin/openxr_loader.dll -d "$PREFIX/bin"
+  (cd "$WORK" && cmake -E tar xf "$DL/openxr-windows.zip" x64/bin/openxr_loader.dll) # no unzip in Git's bash there
+  cp "$WORK/x64/bin/openxr_loader.dll" "$PREFIX/bin/"
 
   fetch xz.tar.gz 7393bd41ebac79c9817547f27b599a55db5574978f5902453f5a9e6665fec789 \
     "https://github.com/tukaani-project/xz/releases/download/v$XZ/xz-$XZ.tar.gz"
