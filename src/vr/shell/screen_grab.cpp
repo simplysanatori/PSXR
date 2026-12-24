@@ -10,8 +10,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <system_error>
 
 namespace PSXR::VR
 {
@@ -79,7 +81,9 @@ void ScreenGrab::WriteFile() {
             return;
         }
     }
-    if (std::rename(tmp.c_str(), path.c_str()) != 0) { // atomic, as Azahar's WriteFileAtomic
+    std::error_code ec;
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) { // atomic, as Azahar's WriteFileAtomic
         VR_LOG_WARNING("xr: could not save the screen placement");
     }
 }

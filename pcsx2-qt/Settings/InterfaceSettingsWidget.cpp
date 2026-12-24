@@ -3,6 +3,9 @@
 
 #include "InterfaceSettingsWidget.h"
 #include "AutoUpdaterDialog.h"
+#ifdef PSXR_DESKTOP
+#include "PSXR/PsxrUpdate.h"
+#endif
 #include "Common.h"
 #include "Host.h"
 #include "MainWindow.h"
@@ -171,6 +174,17 @@ InterfaceSettingsWidget::InterfaceSettingsWidget(SettingsWindow* settings_dialog
 		m_ui.autoUpdateCurrentVersion->setText(tr("%1 (%2)").arg(AutoUpdaterDialog::getCurrentVersion()).arg(AutoUpdaterDialog::getCurrentVersionLocalDate()));
 		connect(m_ui.checkForUpdates, &QPushButton::clicked, this, []() { g_main_window->checkForUpdates(true, true); });
 	}
+#ifdef PSXR_DESKTOP
+	else if (!dialog()->isPerGameSettings() && PsxrUpdate::IsSupported())
+	{
+		// PSXR's own releases (PsxrUpdate.h): no channels
+		SettingWidgetBinder::BindWidgetToBoolSetting(sif, m_ui.autoUpdateEnabled, "AutoUpdater", "CheckAtStartup", true);
+		m_ui.updaterChannelLabel->hide();
+		m_ui.autoUpdateTag->hide();
+		m_ui.autoUpdateCurrentVersion->setText(AutoUpdaterDialog::getCurrentVersion());
+		connect(m_ui.checkForUpdates, &QPushButton::clicked, this, []() { g_main_window->checkForUpdates(true, true); });
+	}
+#endif
 	else if (dialog()->isPerGameSettings())
 	{
 		m_ui.verticalLayout->removeWidget(m_ui.automaticUpdaterGroup);

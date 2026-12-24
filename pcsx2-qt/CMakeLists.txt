@@ -425,6 +425,8 @@ if(PSXR_VR)
 		PSXR/PsxrOnline.h
 		PSXR/PsxrTextureLayers.cpp
 		PSXR/PsxrTextureLayers.h
+		PSXR/PsxrUpdate.cpp
+		PSXR/PsxrUpdate.h
 		PSXR/PsxrVrHost.cpp
 		PSXR/PsxrVrHost.h
 		# PSXR display: PSXR's window in the headset (Azahar VR's FrameMirror and its helpers)
@@ -443,6 +445,9 @@ if(PSXR_VR)
 		PSXR/PsxrModsSink.cpp PSXR/PsxrOnline.cpp PSXR/PsxrTextureLayers.cpp PSXR/PsxrWindow.cpp PSXR/frame_mirror.cpp PSXR/frame_offscreen.cpp
 		PSXR/frame_flat_dialog.cpp PROPERTIES COMPILE_DEFINITIONS QT_NO_KEYWORDS)
 	target_compile_definitions(pcsx2-qt PRIVATE PSXR_DESKTOP)
+	if(PSXR_RELEASE_BUILD)
+		target_compile_definitions(pcsx2-qt PRIVATE PSXR_RELEASE_BUILD)
+	endif()
 	# The desktop runs' script driver (PSXR_DESKTOP_SCRIPT): test builds only.
 	option(PSXR_DESKTOP_TEST_DRIVER "pcsx2-qt reads PSXR_DESKTOP_SCRIPT (desktop test runs)" OFF)
 	if(PSXR_DESKTOP_TEST_DRIVER)
@@ -464,4 +469,7 @@ if(UNIX AND NOT APPLE)
 	set_target_properties(pcsx2-qt PROPERTIES OUTPUT_NAME armsx2-qt)
 elseif(WIN32)
 	set_target_properties(pcsx2-qt PROPERTIES OUTPUT_NAME ARMSX2)
+	if(PSXR_VR)
+		set_target_properties(pcsx2-qt PROPERTIES OUTPUT_NAME PSXR)
+	endif()
 endif()

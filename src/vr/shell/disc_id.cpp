@@ -10,6 +10,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 
@@ -434,7 +435,7 @@ std::string CueData(const std::string& path) {
         } else {
             name = t.substr(5, t.find(' ', 5) - 5);
         }
-        return name.empty() || name[0] == '/' ? name : Folder(path) + name;
+        return name.empty() || std::filesystem::path(name).is_absolute() ? name : Folder(path) + name;
     }
     return {};
 }
@@ -448,7 +449,7 @@ std::string M3uFirst(const std::string& path) {
         if (t.empty() || t[0] == '#') {
             continue;
         }
-        return t[0] == '/' ? t : Folder(path) + t;
+        return std::filesystem::path(t).is_absolute() ? t : Folder(path) + t;
     }
     return {};
 }

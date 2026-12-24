@@ -18,6 +18,7 @@
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
+#include "common/folder_link.h"
 #include "vr/log.h"
 #include "vr/mods/archive.h"
 #include "vr/mods/http.h"
@@ -260,7 +261,7 @@ bool IsDir(const fs::path& p) {
 
 bool IsLink(const fs::path& p) {
     std::error_code ec;
-    return fs::is_symlink(fs::symlink_status(p, ec));
+    return Common::FS::IsLink(p, ec);
 }
 
 std::string Canonical(const fs::path& p) {
@@ -892,7 +893,8 @@ Result BackUpRealFolder(const Place& place, const fs::path& load) {
         r.error = "Could not move the existing folder into the library: " + ec.message();
         return r;
     }
-    VR_LOG_INFO("mods: textures: moved %s to %s", load.c_str(), target.c_str());
+    VR_LOG_INFO("mods: textures: moved %s to %s", load.string().c_str(),
+                target.string().c_str());
     r.ok = true;
     r.moved = target.string();
     return r;
@@ -904,7 +906,7 @@ Result ClearLoadPlace(const Place& place, const fs::path& load) {
     if (!fs::exists(st)) {
         return {true, {}};
     }
-    if (fs::is_symlink(st)) {
+    if (Common::FS::IsLink(st)) {
         fs::remove(load, ec);
         return ec ? Result{false, "Could not remove the link: " + ec.message()} : Result{true, {}};
     }
@@ -935,7 +937,7 @@ std::optional<Pack> ActivePack(const Place& place, const Catalog& catalog) {
     if (!fs::exists(st) || !IsDir(load) || fs::is_empty(load, ec)) {
         return std::nullopt;
     }
-    if (fs::is_symlink(st)) {
+    if (Common::FS::IsLink(st)) {
         const fs::path target = fs::canonical(load, ec);
         if (ec) {
             return std::nullopt;
@@ -1002,7 +1004,7 @@ Result Activate(const Place& place, const Pack& pack) {
     const fs::path tmp = load.parent_path() / ("." + place.folder + ".tmp");
     fs::remove(tmp, ec);
     ec.clear();
-    fs::create_directory_symlink(target, tmp, ec);
+    Common::FS::CreateFolderLink(target, tmp, ec); // Windows: a junction
     if (!ec) {
         fs::rename(tmp, load, ec); // atomic
         if (!ec) {
@@ -1015,7 +1017,7 @@ Result Activate(const Place& place, const Pack& pack) {
         return r;
     }
     // PSXR: no symlinks here (Android's shared storage): the pack itself moves into place.
-    VR_LOG_INFO("mods: textures: no link at %s (%s): the pack moves into place", tmp.c_str(),
+    VR_LOG_INFO("mods: textures: no link at %s (%s): the pack moves into place", tmp.string().c_str(),
                 ec.message().c_str());
     ec.clear();
     fs::rename(target, load, ec);
@@ -1074,7 +1076,7 @@ Result DeletePack(const Place& place, const Pack& pack) {
     if (unfinished_copy) {
         std::error_code cec;
         fs::remove_all(copy, cec);
-        VR_LOG_INFO("mods: textures: the unfinished optimized copy %s %s", copy.c_str(),
+        VR_LOG_INFO("mods: textures: the unfinished optimized copy %s %s", copy.string().c_str(),
                     cec ? ("stays: " + cec.message()).c_str() : "is deleted too");
     }
     return r;
@@ -1616,7 +1618,7 @@ void Downloader::Run(Entry entry, Place place, std::string update_folder) {
     }
     fs::remove(part, ec);
     fs::remove(part + ".version", ec);
-    VR_LOG_INFO("mods: textures: %s installed in %s", entry.id.c_str(), dst.c_str());
+    VR_LOG_INFO("mods: textures: %s installed in %s", entry.id.c_str(), dst.string().c_str());
     std::lock_guard lock{mutex_};
     state_.phase = State::Phase::Done;
     state_.text = "Installed";
@@ -1693,7 +1695,8 @@ LocalInstall InstallLocalPack(const std::string& archive, const Place& place, Pa
         out.error = "Cannot move the pack into the library";
         return out;
     }
-    VR_LOG_INFO("mods: textures: %s installed in %s", fs::path(archive).filename().c_str(), dst.c_str());
+    VR_LOG_INFO("mods: textures: %s installed in %s", fs::path(archive).filename().string().c_str(),
+                dst.string().c_str());
     out.result = LocalInstall::Result::Ok;
     out.folder = dst.string();
     return out;

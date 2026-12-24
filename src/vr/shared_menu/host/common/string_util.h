@@ -7,21 +7,14 @@
 #pragma once
 
 #ifdef _WIN32
+#include <filesystem>
 #include <string>
-#include <windows.h>
 
 namespace Common {
 
-inline std::wstring UTF8ToUTF16W(const std::string& s) {
-    if (s.empty()) {
-        return {};
-    }
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    std::wstring out(static_cast<size_t>(n > 0 ? n : 0), L'\0');
-    if (n > 0) {
-        MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), n);
-    }
-    return out;
+/// A path rather than Azahar's wide string: std::ifstream opens one on every compiler.
+inline std::filesystem::path UTF8ToUTF16W(const std::string& s) {
+    return std::filesystem::path(std::u8string(s.begin(), s.end()));
 }
 
 } // namespace Common

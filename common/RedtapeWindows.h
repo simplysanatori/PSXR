@@ -20,4 +20,8 @@
 
 #include <Windows.h>
 
+// PSXR: a macro for DrawStateW, and GSRendererHW has a DrawState of its own (GSRendererHW.cpp gets this header
+// through Vulkan's after the class is declared).
+#undef DrawState
+
 #endif

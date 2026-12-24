@@ -17,6 +17,10 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+// PSXR: names of ours that windows.h defines away
+#undef near
+#undef far
+#undef GetObject
 #else
 #include <dlfcn.h>
 #endif
@@ -84,6 +88,26 @@ inline bool Standalone() {
     return on;
 }
 
+/// PSXR: what a libretro core's file name ends with, and the characters that end a folder in a path
+/// (Windows takes both; elsewhere a backslash is part of a name).
+#ifdef _WIN32
+inline constexpr const char* kCoreSuffix = ".dll";
+inline constexpr const char* kSlashes = "/\\";
+#else
+inline constexpr const char* kCoreSuffix = ".so";
+inline constexpr const char* kSlashes = "/";
+#endif
+
+/// PSXR: the player's home folder ("" when the system doesn't say).
+inline std::string HomeFolder() {
+#ifdef _WIN32
+    const char* home = std::getenv("USERPROFILE");
+#else
+    const char* home = std::getenv("HOME");
+#endif
+    return home ? home : "";
+}
+
 /// PSXR: SteamVR's vrcmd on the Frame and on PC Linux (for dock and overlay jobs, later lanes).
 inline constexpr const char* kVrcmdPaths[] = {"/opt/steamvr/bin/linuxarm64/vrcmd",
                                               "/opt/steamvr/bin/linux64/vrcmd"};
@@ -96,7 +120,19 @@ inline constexpr bool kHasMemoryGuard = !kWindows && !kAndroid;
 /// A shared library, opened now with its symbols kept local; null on failure (LibraryError says why).
 inline void* OpenLibrary(const char* path) {
 #ifdef _WIN32
-    return reinterpret_cast<void*>(LoadLibraryA(path));
+    // PSXR: paths are UTF-8; one with a folder also finds the DLLs beside the library.
+    const int n = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
+    std::wstring wide(n > 0 ? static_cast<std::size_t>(n) : 1, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wide.data(), n);
+    bool folder = false;
+    for (wchar_t& c : wide) {
+        c = c == L'/' ? L'\\' : c;
+        folder |= c == L'\\';
+    }
+    return reinterpret_cast<void*>(
+        folder ? LoadLibraryExW(wide.c_str(), nullptr,
+                                LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)
+               : LoadLibraryW(wide.c_str()));
 #else
     return dlopen(path, RTLD_NOW | RTLD_LOCAL);
 #endif
@@ -107,6 +143,15 @@ inline void* LibrarySymbol(void* library, const char* name) {
     return reinterpret_cast<void*>(GetProcAddress(reinterpret_cast<HMODULE>(library), name));
 #else
     return dlsym(library, name);
+#endif
+}
+
+/// PSXR: lets go of an OpenLibrary (a core that isn't kept loaded).
+inline void CloseLibrary(void* library) {
+#ifdef _WIN32
+    FreeLibrary(reinterpret_cast<HMODULE>(library));
+#else
+    dlclose(library);
 #endif
 }
 

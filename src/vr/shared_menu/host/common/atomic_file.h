@@ -6,9 +6,10 @@
 
 #pragma once
 
-#include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <string>
+#include <system_error>
 
 #ifndef _WIN32
 #include <fcntl.h>
@@ -41,7 +42,10 @@ inline bool WriteFileAtomic(const std::string& path, const std::string& text) {
         }
     }
     SyncPath(tmp);
-    if (std::rename(tmp.c_str(), path.c_str()) != 0) {
+    // std::filesystem's: it replaces the file on Windows too, where std::rename fails.
+    std::error_code ec;
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) {
         return false;
     }
     const std::size_t slash = path.rfind('/');

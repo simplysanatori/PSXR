@@ -5,6 +5,7 @@
 #include "PSXR/PsxrCoreHost.h"
 #include "PSXR/PsxrDesktop.h"
 #include "PSXR/PsxrGameList.h"
+#include "PSXR/PsxrUpdate.h"
 #endif
 #include "AboutDialog.h"
 #include "ArcadeLaunch.h"
@@ -2226,6 +2227,13 @@ void MainWindow::onAboutActionTriggered()
 
 void MainWindow::checkForUpdates(bool display_message, bool force_check)
 {
+#ifdef PSXR_DESKTOP
+	if (PsxrUpdate::IsSupported())
+	{
+		PsxrUpdate::Check(this, force_check);
+		return;
+	}
+#endif
 	if (!AutoUpdaterDialog::isSupported())
 	{
 		if (display_message)

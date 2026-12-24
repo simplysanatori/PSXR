@@ -3,6 +3,7 @@
 
 #include "vr/shared_menu/menu_mods.h"
 
+#include <filesystem>
 #include <map>
 #include <set>
 #include <string>
@@ -262,10 +263,7 @@ bool ModsClick(Target t, const Menu::MenuModel& model, Menu::MenuView& view,
     case Id::ZipUp:
         if (model.mods.zip.can_go_up) {
             TabScrollTop(view);
-            const std::string& folder = model.mods.zip.folder;
-            const std::size_t slash = folder.find_last_of('/');
-            Ask(Command::ZipBrowse,
-                slash == std::string::npos || slash == 0 ? std::string("/") : folder.substr(0, slash));
+            Ask(Command::ZipBrowse, std::filesystem::path(model.mods.zip.folder).parent_path().string());
         }
         return true;
     case Id::ZipEntry:

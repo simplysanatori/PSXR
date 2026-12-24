@@ -30,10 +30,10 @@ namespace PSXR::VR::Flat {
 /// A native window to draw into. The instance must have the window system's surface extension
 /// (InstanceExtensions).
 struct Window {
-    enum class Type { NoWindow, Xlib, Wayland };
+    enum class Type { NoWindow, Xlib, Wayland, Win32 };
     Type type = Type::NoWindow;
-    void* display = nullptr;  ///< Xlib: Display*; Wayland: wl_display*
-    void* window = nullptr;   ///< Xlib: the Window (an XID, as a pointer); Wayland: wl_surface*
+    void* display = nullptr;  ///< Xlib: Display*; Wayland: wl_display*; Win32: nothing
+    void* window = nullptr;   ///< Xlib: the Window (an XID, as a pointer); Wayland: wl_surface*; Win32: HWND
     uint32_t width = 0, height = 0; ///< the size in pixels (Wayland has no other way to say it)
 };
 

@@ -107,6 +107,21 @@ function(get_git_version_info)
 		endif()
 	endif()
 
+	# PSXR: its version is psxr-version.txt's (the packages, the APKs and the workflows read the same file); the
+	# tags in the history are ARMSX2's and PCSX2's. Only a release build (PSXR_RELEASE_BUILD) says it plainly,
+	# any other says its commit too.
+	set(PSXR_VERSION_FILE "${PROJECT_SOURCE_DIR}/psxr-version.txt")
+	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PSXR_VERSION_FILE}")
+	file(STRINGS "${PSXR_VERSION_FILE}" PSXR_VERSION LIMIT_COUNT 1)
+	if (PSXR_RELEASE_BUILD)
+		set(PCSX2_GIT_REV "${PSXR_VERSION}")
+		set(PCSX2_GIT_TAG "${PSXR_VERSION}")
+	else()
+		string(SUBSTRING "${PCSX2_GIT_HASH}" 0 10 PSXR_SHORT_HASH)
+		set(PCSX2_GIT_REV "${PSXR_VERSION}-${PSXR_SHORT_HASH}")
+		set(PCSX2_GIT_TAG "")
+	endif()
+
 	set(PCSX2_GIT_REV "${PCSX2_GIT_REV}" PARENT_SCOPE)
 	set(PCSX2_GIT_TAG "${PCSX2_GIT_TAG}" PARENT_SCOPE)
 	set(PCSX2_GIT_HASH "${PCSX2_GIT_HASH}" PARENT_SCOPE)

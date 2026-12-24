@@ -42,6 +42,14 @@ include(SearchForStuff)
 get_git_version_info()
 write_svnrev_h()
 
+# PSXR: a release has no path of the machine that built it (scripts/release/check-files.sh looks).
+if(PSXR_RELEASE_BUILD AND NOT MSVC)
+	add_compile_options("-ffile-prefix-map=${CMAKE_BINARY_DIR}=build" "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=psxr")
+	foreach(_path IN LISTS CMAKE_PREFIX_PATH CMAKE_SYSROOT)
+		add_compile_options("-ffile-prefix-map=${_path}=deps")
+	endforeach()
+endif()
+
 # make common
 add_subdirectory(common)
 
@@ -121,6 +129,8 @@ endif()
 option(PSXR_VR "Build PSXR's VR module (src/vr) and the psxr-vrhost test program" OFF)
 if(PSXR_VR)
 	add_subdirectory(src/vr)
+	# PSXR's own data folder (Pcsx2Config.cpp), apart from an ARMSX2 on the same PC
+	set_source_files_properties(pcsx2/Pcsx2Config.cpp TARGET_DIRECTORY PCSX2 PROPERTIES COMPILE_DEFINITIONS PSXR_DATA_FOLDER)
 endif()
 
 # Out-of-tree frontend: a frontend kept in its own source tree, built against this core. The core's

@@ -3,6 +3,7 @@
 # PSXR src/OnlineLibrary: fails when a file is not as its MANIFEST has it (edited here, added or
 # gone). It is Boto VR's; change it there and copy it again (the MANIFEST says how).
 #   cmake -DDIR=<src/OnlineLibrary> -P check_library.cmake      (ctest online_library_manifest)
+cmake_minimum_required(VERSION 3.16) # IN_LIST, with CMake 3
 file(STRINGS "${DIR}/MANIFEST" lines)
 set(listed MANIFEST)
 set(bad 0)

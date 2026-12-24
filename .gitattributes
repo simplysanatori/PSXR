@@ -6,3 +6,8 @@
 *.props text eol=crlf
 *.vcxproj text eol=crlf
 *.vcxproj.filters text eol=crlf
+
+# PSXR: bash runs its scripts on Windows too, and reads the version from there.
+*.sh text eol=lf
+*.bat text eol=crlf
+psxr-version.txt text eol=lf

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=PSXR
+GenericName=PlayStation VR Emulator
+Comment=PS1, PS2 and PSP games in VR
+Exec=psxr
+Icon=psxr
+Terminal=false
+Categories=Game;Emulator;
