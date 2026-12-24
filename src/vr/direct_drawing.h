@@ -25,9 +25,21 @@ namespace PSXR::VR::DirectDrawing {
 
 constexpr const char* kFileVariable = "TU_DEBUG_FILE";
 
-/// Dragon Quest VIII: Asia, Europe, Japan (first print, Ultimate Hits), USA and its demo.
-constexpr std::array<std::string_view, 6> kGames{"SCAJ-20110", "SLES-53974", "SLPM-65888",
-                                                 "SLPM-66481", "SLUS-21207", "SLUS-29157"};
+/// The same game in every region. The last three: 16 scenes of 8 games replayed on the Frame at 2x, flat
+/// and Geometry 3D, 60 loops, two rounds (notes/handoff/perf.md). Left out, 7% or less: Shadow of the
+/// Colossus, Budokai Tenkaichi 3, Valkyrie Profile 2; 0 to 11%: Star Ocean 3; none: NFS Underground 2.
+constexpr std::array<std::string_view, 28> kGames{
+    // Dragon Quest VIII: Asia, Europe, Japan (first print, Ultimate Hits), USA and its demo.
+    "SCAJ-20110", "SLES-53974", "SLPM-65888", "SLPM-66481", "SLUS-21207", "SLUS-29157",
+    // Rogue Galaxy, 17 to 23% less GPU time: Asia, Europe, Korea, Japan (first print, Director's Cut,
+    // the Best), USA and its demo.
+    "SCAJ-20162", "SCES-54552", "SCKA-30005", "SCPS-15102", "SCPS-17013", "SCPS-19254", "SCUS-97490",
+    "SCUS-97572",
+    // Persona 3 FES, 8 to 27%: Korea (three), Europe, Japan (four), USA and its demo.
+    "SCKA-20109", "SCKA-20112", "SCKA-20126", "SLES-55354", "SLPM-66689", "SLPM-66690", "SLPM-74277",
+    "SLPM-83770", "SLUS-21621", "SLUS-28068",
+    // Tales of the Abyss, 8 to 33%: Asia, Japan (first print, the Best), USA.
+    "SCAJ-20163", "SLPS-25586", "SLPS-73252", "SLUS-21386"};
 
 constexpr bool HelpsGame(std::string_view serial) {
     return std::find(kGames.begin(), kGames.end(), serial) != kGames.end();
