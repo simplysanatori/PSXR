@@ -58,7 +58,7 @@ jobs:
         run: scripts/get-cores.sh
       - name: Cache the libraries
         id: deps
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             android-build/deps
@@ -67,9 +67,18 @@ jobs:
       - name: Libraries
         if: steps.deps.outputs.cache-hit != 'true'
         run: src/vr/android/build-native.sh deps
+      - name: Keep the libraries
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            android-build/deps
+            android-build/deps-glslang
+          key: ${{ steps.deps.outputs.cache-primary-key }}
       # A tag's run only sees main's caches.
       - name: Cache the compiler's work
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.CCACHE_DIR }}
           key: android-ccache-${{ github.sha }}
@@ -77,6 +86,12 @@ jobs:
       - name: Build
         run: |
           for part in host ps2 ps1 psp; do src/vr/android/build-native.sh "$part"; done
+      - name: Keep the compiler's work
+        if: always() && steps.ccache.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
       - name: Pack
         run: |
           V=$(head -n 1 psxr-version.txt)
