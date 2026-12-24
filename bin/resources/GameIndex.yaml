@@ -1923,12 +1923,13 @@ SCAJ-20110:
   name: "Dragon Quest VIII - Sora to Daichi to Norowareshi Himegimi"
   region: "NTSC-Unk"
   gsHWFixes:
-    autoFlush: 1 # Fixes missing bloom from surfaces like windows.
+    autoFlush: 1 # Needed for the characters' shadows.
     halfPixelOffset: 2 # Sharpens world in far distances, aligns some bloom better.
     roundSprite: 1 # Fixes font artifacts.
     nativeScaling: 2 # Fixes background DOF blur in battles.
     cpuSpriteRenderBW: 1 # Fixes water and other sprite errors.
     cpuSpriteRenderLevel: 2 # Needed for above.
+    getSkipCount: "GSC_DragonQuest8" # Leaves out the glow of windows and other bright surfaces.
 SCAJ-20111:
   name: "Crash Bandicoot 5"
   region: "NTSC-Unk"
@@ -25355,12 +25356,13 @@ SLES-53974:
   region: "PAL-M5"
   compat: 5
   gsHWFixes:
-    autoFlush: 1 # Fixes missing bloom from surfaces like windows.
+    autoFlush: 1 # Needed for the characters' shadows.
     halfPixelOffset: 2 # Sharpens world in far distances, aligns some bloom better.
     roundSprite: 1 # Fixes font artifacts.
     nativeScaling: 2 # Fixes background DOF blur in battles.
     cpuSpriteRenderBW: 1 # Fixes water and other sprite errors.
     cpuSpriteRenderLevel: 2 # Needed for above.
+    getSkipCount: "GSC_DragonQuest8" # Leaves out the glow of windows and other bright surfaces.
 SLES-53976:
   name: "Evolution GT"
   region: "PAL-M5"
@@ -46528,13 +46530,14 @@ SLPM-65888:
   region: "NTSC-J"
   compat: 5
   gsHWFixes:
-    autoFlush: 1 # Fixes missing bloom from surfaces like windows.
+    autoFlush: 1 # Needed for the characters' shadows.
     halfPixelOffset: 2 # Sharpens world in far distances, aligns some bloom better.
     roundSprite: 1 # Fixes font artifacts.
     nativeScaling: 2 # Fixes background DOF blur in battles.
     PCRTCOverscan: 1 # Fixes offscreen image.
     cpuSpriteRenderBW: 1 # Fixes water and other sprite errors.
     cpuSpriteRenderLevel: 2 # Needed for above.
+    getSkipCount: "GSC_DragonQuest8" # Leaves out the glow of windows and other bright surfaces.
 SLPM-65889:
   name: "家族計画～心の絆～"
   name-sort: "かぞくけいかく こころのきずな"
@@ -50308,12 +50311,13 @@ SLPM-66481:
   name-en: "Dragon Quest VIII - Sora to Umi to Daichi to Norowareshi Himegimi [Ultimate Hits]"
   region: "NTSC-J"
   gsHWFixes:
-    autoFlush: 1 # Fixes missing bloom from surfaces like windows.
+    autoFlush: 1 # Needed for the characters' shadows.
     halfPixelOffset: 2 # Sharpens world in far distances, aligns some bloom better.
     roundSprite: 1 # Fixes font artifacts.
     nativeScaling: 2 # Fixes background DOF blur in battles.
     cpuSpriteRenderBW: 1 # Fixes water and other sprite errors.
     cpuSpriteRenderLevel: 2 # Needed for above.
+    getSkipCount: "GSC_DragonQuest8" # Leaves out the glow of windows and other bright surfaces.
 SLPM-66482:
   name: "ときめきメモリアル Girl's Side 2nd Kiss [リピート生産版]"
   name-sort: "ときめきめもりある がーるずさいど 2nd Kiss [りぴーとせいさんばん]"
@@ -71008,12 +71012,13 @@ SLUS-21207:
   region: "NTSC-U"
   compat: 5
   gsHWFixes:
-    autoFlush: 1 # Fixes missing bloom from surfaces like windows.
+    autoFlush: 1 # Needed for the characters' shadows.
     halfPixelOffset: 2 # Sharpens world in far distances, aligns some bloom better.
     roundSprite: 1 # Fixes font artifacts.
     nativeScaling: 2 # Fixes background DOF blur in battles.
     cpuSpriteRenderBW: 1 # Fixes water and other sprite errors.
     cpuSpriteRenderLevel: 2 # Needed for above.
+    getSkipCount: "GSC_DragonQuest8" # Leaves out the glow of windows and other bright surfaces.
 SLUS-21208:
   name: "Tony Hawk's American Wasteland"
   region: "NTSC-U"
@@ -76195,12 +76200,13 @@ SLUS-29157:
   name: "Dragon Quest VIII - Journey of the Cursed King [Demo]"
   region: "NTSC-U"
   gsHWFixes:
-    autoFlush: 1 # Fixes missing bloom from surfaces like windows.
+    autoFlush: 1 # Needed for the characters' shadows.
     halfPixelOffset: 2 # Sharpens world in far distances, aligns some bloom better.
     roundSprite: 1 # Fixes font artifacts.
     nativeScaling: 2 # Fixes background DOF blur in battles.
     cpuSpriteRenderBW: 1 # Fixes water and other sprite errors.
     cpuSpriteRenderLevel: 2 # Needed for above.
+    getSkipCount: "GSC_DragonQuest8" # Leaves out the glow of windows and other bright surfaces.
 SLUS-29159:
   name: "One Piece - Grand Battle [Demo]"
   region: "NTSC-U"

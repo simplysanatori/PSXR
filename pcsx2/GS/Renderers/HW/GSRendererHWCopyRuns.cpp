@@ -99,7 +99,7 @@ void GSRendererHW::CopyRunArm()
 	const bool mip_possible = m_mipmap && ctx.TEX1.MXL > 0 && ctx.TEX1.MMIN >= 2 && ctx.TEX1.MMIN <= 5;
 	if (!prim.TME || !prim.FST || prim.ABE || prim.AA1 || GSUtil::GetPrimClass(prim.PRIM) != GS_SPRITE_CLASS ||
 		ctx.TEST.ATE || ctx.TEST.DATE || (ctx.TEST.ZTE && ctx.TEST.ZTST != ZTST_ALWAYS) || mip_possible ||
-		!m_copy_road_no_targets || m_copy_road_frame_checked || m_gsc || m_skip != 0 ||
+		!m_copy_road_no_targets || m_copy_road_frame_checked || SkipHookMayTouchCopies() || m_skip != 0 ||
 		GSConfig.SkipDrawEnd != 0 || GSConfig.DumpGSData || GSConfig.DebugLabels || GSDrawLog::IsActive() ||
 		GSConfig.UserHacks_RewriteLargeSTCoords || GSConfig.UserHacks_GPUTargetCLUTMode != GSGPUTargetCLUTMode::Disabled ||
 		m_mem.m_clut.GetGPUTexture() || g_gs_device->GetColorClipTexture() || m_channel_shuffle ||
