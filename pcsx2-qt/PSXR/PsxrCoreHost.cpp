@@ -915,7 +915,7 @@ namespace PsxrCoreHost
 			::Console.Warning("PSXR: the game's state was not saved: it starts again");
 		if (saved)
 			s_switch_state = std::move(state);
-		const bool ok = Launch(want_vr, s_switch_state, true);
+		const bool ok = Launch(want_vr, s_switch_state, saved); // an older state is a load like any other: Hardcore Mode refuses it
 		s_switching = false;
 		if (!ok)
 		{
