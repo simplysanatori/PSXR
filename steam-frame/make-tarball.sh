@@ -15,7 +15,7 @@
 #   PSXR_ART          the official art (portrait, wide, hero, logo, icon, icon-64/128/256), shipped as it is
 #                     default assets/art/final
 #   PSXR_SYSROOT      the Frame sysroot, for the libraries the program needs  default ~/frame-build/sysroot
-#   PSXR_VERSION      default: git describe of this tree, without a leading v
+#   PSXR_VERSION      default: psxr-version.txt's
 # No BIOS, games, states or keys go in.
 set -euo pipefail
 OUT=${1:?usage: make-tarball.sh OUTDIR}
@@ -29,7 +29,7 @@ PSP=${PSXR_PSP_BUILD:-$B/psp-fov-aarch64}
 PPSSPP_SRC=${PSXR_PPSSPP_SRC:-$P/worktrees/ppsspp/.claude/worktrees/psp-fov}
 ART=${PSXR_ART:-$P/assets/art/final}
 SYSROOT=${PSXR_SYSROOT:-$HOME/frame-build/sysroot}
-VERSION=${PSXR_VERSION:-$(git -C "$TREE" describe --tags --always 2> /dev/null || true)}
+VERSION=${PSXR_VERSION:-$(head -n 1 "$TREE/psxr-version.txt")}
 VERSION=${VERSION#v}
 VERSION=${VERSION//\//-}
 [ -n "$VERSION" ] || { echo "make-tarball: no version (set PSXR_VERSION)" >&2; exit 1; }
@@ -119,6 +119,9 @@ for f in COPYING licenses/DuckStation-LICENSE.txt licenses/astcenc-LICENSE.txt l
          bin/resources/vr-profiles/LICENSE.md; do
   [ -s "$STAGE/$f" ] || { echo "make-tarball: no $f" >&2; exit 1; }
 done
+
+# No BIOS, game, key or Dev name, and no build machine paths (tools/psxr-vrhost is a test tool on purpose).
+"$TREE/scripts/release/check-files.sh" "$STAGE" "$OUT/$NAME.files.txt"
 
 tar -C "$STAGE" -czf "$OUT/$NAME.tar.gz" .
 echo "$OUT/$NAME.tar.gz ($(du -h "$OUT/$NAME.tar.gz" | cut -f1))"

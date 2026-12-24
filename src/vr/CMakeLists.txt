@@ -94,6 +94,11 @@ if(NOT WIN32)
 	add_test(NAME dynamic_res_pc COMMAND dynamic_res_test pc)
 endif()
 
+# PSXR: which GitHub release is newer than this build (release_check.h).
+add_executable(release_check_test tests/release_check_test.cpp)
+target_link_libraries(release_check_test PRIVATE psxr_vr_headers)
+add_test(NAME release_check COMMAND release_check_test)
+
 # PSXR android: the settings kept in an INI file.
 add_executable(settings_ini_test tests/settings_ini_test.cpp)
 target_link_libraries(settings_ini_test PRIVATE psxr_vr_settings)

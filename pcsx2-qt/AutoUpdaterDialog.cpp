@@ -63,8 +63,15 @@ static constexpr u32 HTTP_POLL_INTERVAL = 10;
 #define UPDATE_ADDITIONAL_TAGS "SSE4"
 #endif
 
+#ifdef PSXR_DESKTOP
+// PSXR never offers ARMSX2's or PCSX2's builds: isSupported() is false, and there is no address to ask.
+// Its own releases: PSXR/PsxrUpdate.h.
+#define LATEST_RELEASE_URL "%1"
+#define CHANGES_URL "%1%2"
+#else
 #define LATEST_RELEASE_URL "https://api.armsx2.net/v1/%1Releases?pageSize=1"
 #define CHANGES_URL "https://api.github.com/repos/ARMSX2/ARMSX2/compare/%1...%2"
+#endif
 
 // Available release channels.
 static const char* UPDATE_TAGS[] = {"stable", "nightly"};
