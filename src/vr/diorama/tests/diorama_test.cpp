@@ -256,6 +256,35 @@ TEST_CASE(RouterRoles, "[frame_xr][diorama]") {
     CHECK(b_high[1] == b_high[0]);
 }
 
+TEST_CASE(SceneIsNoHud, "[psxr][diorama]") {
+    g_case = "PSXR: By Role pulls only the layer the core marks as the HUD";
+    OwnedStack stack{};
+    stack.width = 40;
+    stack.height = 40;
+    stack.count = 3;
+    // A wall at both sides of a hole, somebody on it, the HUD: the same picture, other marks.
+    for (uint32_t i = 0; i < 3; i++) {
+        stack.layers[i].layer_id = i;
+        stack.layers[i].depth_norm = 0.5f - 0.2f * static_cast<float>(i);
+        stack.layers[i].pixels.assign(1600, 0u);
+        for (uint32_t y = 0; y < 40; ++y) {
+            stack.layers[i].pixels[y * 40 + 1] = stack.layers[i].pixels[y * 40 + 38] = 0xFF336699u;
+        }
+    }
+    stack.layers[1].is_sprite = true;
+    stack.layers[2].is_hud = true;
+    DynamicDepthRouter router;
+    auto bias = router.Update(stack, AutoDepthMode::Dynamic);
+    CHECK(bias[0] < 0.0f); // the router alone
+    CHECK(bias[1] < 0.0f);
+    const float hud = bias[2];
+    PSXR::VR::Diorama::KeepSceneBack(stack, bias);
+    CHECK(bias[0] == 0.0f);
+    CHECK(bias[1] == 0.0f);
+    CHECK(hud < 0.0f);
+    CHECK(bias[2] == hud);
+}
+
 TEST_CASE(WindowBox, "[diorama]") {
     g_case = "Diorama window box: every layer fills the screen's frame from the middle";
     const float d = 1.5f;
@@ -584,6 +613,7 @@ int main() {
     SkipAndSlices();
     ExtrudedWalls();
     RouterRoles();
+    SceneIsNoHud();
     WindowBox();
     ShadowCasters();
     FillHiddenReference();

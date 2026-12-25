@@ -610,7 +610,8 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
             }
             router_serial = st.serial;
         }
-        const auto auto_bias = router.Update(router_stack, cfg.auto_depth);
+        auto auto_bias = router.Update(router_stack, cfg.auto_depth);
+        KeepSceneBack(router_stack, auto_bias);
         router_used = true;
         last_bias = auto_bias;
         for (std::size_t i = 0; i < Common::Diorama::kMaxLayers; ++i) {

@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <functional>
 #include <map>
@@ -44,6 +45,18 @@ StereoScreenRows ReadStereoScreen(const SettingsStore& settings, const std::stri
 /// Layer Separation above 0 (ReadConfig gives 0 while 3D Depth is Off): the layers are shown, as 3D Style says (Stereo Screen: moved sideways
 /// per eye on the screen; Diorama: Azahar's IsDioramaActive, each at its own distance).
 bool LayersShown(const Common::Diorama::Config& cfg);
+
+/// By Role's biases with the cores' word on what is the HUD: they mark theirs, so a layer without
+/// the mark is never pulled forward as one. The router takes a still wall with holes for a HUD
+/// (Castlevania's, which came with the character on it in front of the ground).
+template <std::size_t N>
+void KeepSceneBack(const Common::Diorama::OwnedStack& by_id, std::array<float, N>& bias) {
+    for (std::size_t i = 0; i < N && i < by_id.layers.size(); i++) {
+        if (!by_id.layers[i].is_hud && bias[i] < 0.0f) {
+            bias[i] = 0.0f;
+        }
+    }
+}
 
 /// A core's option and its value now (the core's own, SET_VARIABLE, else its default).
 struct CoreOptionInfo {
