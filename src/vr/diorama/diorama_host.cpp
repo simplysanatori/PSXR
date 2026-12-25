@@ -296,16 +296,14 @@ const XrCompositionLayerBaseHeader* DioramaHost::Shown(XrSpace space) {
     }
     for (std::size_t e = 0; e < 2; e++) {
         const XrView& eye = shown.eyes[e];
-        const EyeRect& r = shown.rect[e];
-        const auto fov = RectFov({eye.fov.angleLeft, eye.fov.angleRight, eye.fov.angleUp, eye.fov.angleDown},
-                                 r, eye_w, eye_h);
         XrCompositionLayerProjectionView& pv = proj_views[e];
         pv = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
         pv.pose = eye.pose;
-        pv.fov = {fov[0], fov[1], fov[2], fov[3]};
+        pv.fov = eye.fov;
         pv.subImage.swapchain = swapchain;
-        pv.subImage.imageRect = {{static_cast<int32_t>(shown.at[e]), 0},
-                                 {static_cast<int32_t>(r.width), static_cast<int32_t>(r.height)}};
+        // The whole eye: all but the layers' part is clear (see `dirty`).
+        pv.subImage.imageRect = {{static_cast<int32_t>(eye_w * e), 0},
+                                 {static_cast<int32_t>(eye_w), static_cast<int32_t>(eye_h)}};
         pv.subImage.imageArrayIndex = 0;
     }
     layer = {XR_TYPE_COMPOSITION_LAYER_PROJECTION};
@@ -329,11 +327,12 @@ bool DioramaHost::EnsureTargets(VkFormat format) {
     att[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     att[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     att[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    att[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    att[0].initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; // its other parts are kept
     att[0].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL; // as OpenXR hands them out
     att[1] = att[0];
     att[1].format = depth_format;
     att[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    att[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     att[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
     VkAttachmentReference color_ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
     VkAttachmentReference depth_ref{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
@@ -465,6 +464,7 @@ bool DioramaHost::EnsureSwapchain(XrSession session, XrSystemId system, XrInstan
     }
     for (const auto& img : imgs) {
         images.push_back(img.image);
+        dirty.push_back({EyeRect{0, 0, eye_w, eye_h}, EyeRect{0, 0, eye_w, eye_h}}); // holds anything
         vci.image = img.image;
         vci.format = format;
         vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -499,6 +499,7 @@ void DioramaHost::FreeTargets() {
     framebuffers.clear();
     views.clear();
     images.clear();
+    dirty.clear();
     if (depth_view) {
         vk.vkDestroyImageView(vk.device, depth_view, nullptr);
     }
@@ -763,7 +764,7 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
         return nullptr; // acquired, not waited: the runtime takes it back with the session
     }
 
-    // Each eye's part of the image the layers cover, side by side in the swapchain's.
+    // Each eye's part of its image the layers cover: only that is drawn.
     drawing = {};
     drawing.eyes = eyes;
     drawing.serial = view.stack->serial;
@@ -789,10 +790,14 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
                                     : CoveredRect(mvps[e], place.size.width, place.size.height,
                                                   place.curve_radius, dist, z_far, z_near, eye_w, eye_h);
         }
-        drawing.at = {0, drawing.rect[0].width};
     }
-    const uint32_t area_w = drawing.rect[0].width + drawing.rect[1].width;
-    const uint32_t area_h = std::max(drawing.rect[0].height, drawing.rect[1].height);
+    // And what the last draw into this image covered, to clear it.
+    std::array<EyeRect, 2> area{};
+    uint64_t area_px = 0;
+    for (std::size_t e = 0; e < 2; e++) {
+        area[e] = Union(drawing.rect[e], dirty[index][e]);
+        area_px += uint64_t{area[e].width} * area[e].height;
+    }
 
     vk.vkResetFences(vk.device, 1, &fence);
     vk.vkResetCommandBuffer(cmd, 0);
@@ -808,7 +813,6 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
     VkRenderPassBeginInfo rbi{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     rbi.renderPass = render_pass;
     rbi.framebuffer = framebuffers[index];
-    rbi.renderArea = {{0, 0}, {area_w, area_h}};
     rbi.clearValueCount = 2;
     rbi.pClearValues = clears;
     if (queries) {
@@ -816,22 +820,26 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
         // runs the subpass's commands per tile, so inside it this read 0.01 ms.
         vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries, 0);
     }
-    vk.vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
     for (int e = 0; e < 2; e++) {
+        // A pass an eye: the clear between the two parts would cost more than they do.
         const EyeRect& part = drawing.rect[static_cast<std::size_t>(e)];
-        const auto at_x = static_cast<int32_t>(drawing.at[static_cast<std::size_t>(e)]);
-        const int32_t move_x = at_x - static_cast<int32_t>(part.x), move_y = -static_cast<int32_t>(part.y);
-        const VkViewport vp{static_cast<float>(move_x), static_cast<float>(move_y),
-                            static_cast<float>(eye_w), static_cast<float>(eye_h), 0.0f, 1.0f};
+        const EyeRect& clear = area[static_cast<std::size_t>(e)];
+        const uint32_t eye_x = eye_w * static_cast<uint32_t>(e);
+        rbi.renderArea = {{static_cast<int32_t>(eye_x + clear.x), static_cast<int32_t>(clear.y)},
+                          {clear.width, clear.height}};
+        vk.vkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
+        const VkViewport vp{static_cast<float>(eye_x), 0.0f, static_cast<float>(eye_w),
+                            static_cast<float>(eye_h), 0.0f, 1.0f};
         const Mat& mvp = mvps[static_cast<std::size_t>(e)];
-        const VkRect2D sc{{at_x, 0}, {part.width, part.height}};
+        const VkRect2D sc{{static_cast<int32_t>(eye_x + part.x), static_cast<int32_t>(part.y)},
+                          {part.width, part.height}};
         vk.vkCmdSetViewport(cmd, 0, 1, &vp);
         vk.vkCmdSetScissor(cmd, 0, 1, &sc);
         renderer.Record(cmd, mvp, place.size.width, place.size.height, place.curve_radius, dist,
                         ipd, e, *view.stack, draw_cfg, view.slot, view.tex_scale,
                         diorama ? nullptr : &shift[static_cast<std::size_t>(e)]);
+        vk.vkCmdEndRenderPass(cmd);
     }
-    vk.vkCmdEndRenderPass(cmd);
     if (queries) {
         vk.vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries, 1);
     }
@@ -847,13 +855,14 @@ const XrCompositionLayerBaseHeader* DioramaHost::Frame(XrSession session, XrSyst
         have_picture = false; // its image may be the one just given back
         return nullptr;
     }
+    dirty[index] = drawing.rect;
     in_flight = true;
     stale = false;
     drawn_from = from;
     intake.Hold(static_cast<int>(view.slot));
-    test_done_ns = TestGpu::Queue(TestGpu::Work::Draw, uint64_t{area_w} * area_h);
+    test_done_ns = TestGpu::Queue(TestGpu::Work::Draw, area_px);
     s_draws++;
-    s_pixels += uint64_t{area_w} * area_h;
+    s_pixels += area_px;
     s_router_sum += router_ms;
     if (quick) {
         // A GPU with time to spare (PC VR) finishes it for this refresh.

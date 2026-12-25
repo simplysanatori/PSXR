@@ -103,7 +103,6 @@ private:
     struct Picture { ///< a draw: where it is in the swapchain's image, and the eyes it is for
         std::array<XrView, 2> eyes{{{XR_TYPE_VIEW}, {XR_TYPE_VIEW}}};
         std::array<EyeRect, 2> rect{}; ///< of the eye's own image
-        std::array<uint32_t, 2> at{};  ///< x in the swapchain's image (both at its top)
         uint64_t serial = 0;
     };
     Vk vk;
@@ -122,6 +121,10 @@ private:
     // The projection swapchain: both eyes side by side.
     XrSwapchain swapchain = XR_NULL_HANDLE;
     std::vector<VkImage> images;
+    /// By image: each eye's part that isn't clear, what the last draw into it covered. The next one
+    /// clears it with its own (SteamVR shows what is round a view's part of the image too: old
+    /// pictures showed beside the screen, the Frame, 2026-12-24).
+    std::vector<std::array<EyeRect, 2>> dirty;
     std::vector<VkImageView> views;
     std::vector<VkFramebuffer> framebuffers;
     uint32_t eye_w = 0, eye_h = 0;

@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 PSXR contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 // PSXR diorama: the part of an eye image the layers cover, without Vulkan (tests/pass_scale_test.cpp).
-// The rest of it is clear, so only this part is drawn and handed to the runtime, with the field of
-// view that belongs to it (XrCompositionLayerProjectionView::subImage and fov). The screen covers
-// about a quarter of the Frame's eye.
+// The rest of it is clear, so only this part is drawn. The runtime gets the whole eye image: SteamVR
+// shows what is round a view's part of the image too. The screen covers about a quarter of the
+// Frame's eye.
 
 #pragma once
 
@@ -70,18 +70,11 @@ inline EyeRect CoveredRect(const std::array<float, 16>& mvp, float width, float 
     return {l, t, r - l, b - t};
 }
 
-/// The field of view of a part of an eye image. Angles as XrFovf's: left, right, up, down.
-inline std::array<float, 4> RectFov(const std::array<float, 4>& fov, const EyeRect& r,
-                                    uint32_t eye_w, uint32_t eye_h) {
-    const float l = std::tan(fov[0]), w = std::tan(fov[1]) - l;
-    const float u = std::tan(fov[2]), h = std::tan(fov[3]) - u;
-    const auto x = [&](uint32_t px) {
-        return std::atan(l + w * static_cast<float>(px) / static_cast<float>(eye_w));
-    };
-    const auto y = [&](uint32_t py) {
-        return std::atan(u + h * static_cast<float>(py) / static_cast<float>(eye_h));
-    };
-    return {x(r.x), x(r.x + r.width), y(r.y), y(r.y + r.height)};
+/// The part that holds both.
+inline EyeRect Union(const EyeRect& a, const EyeRect& b) {
+    const uint32_t x = std::min(a.x, b.x), y = std::min(a.y, b.y);
+    return {x, y, std::max(a.x + a.width, b.x + b.width) - x,
+            std::max(a.y + a.height, b.y + b.height) - y};
 }
 
 } // namespace PSXR::VR::Diorama

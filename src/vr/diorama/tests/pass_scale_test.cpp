@@ -87,10 +87,7 @@ int main() {
         const Mat m = Eye(fov, -0.032f, 1.5f);
         const EyeRect r = CoveredRect(m, 1.6f, 1.2f, radius, 1.5f, -0.255f, 0.012f, kW, kH);
         CHECK(r.width < kW && r.height < kH && r.width % 16 == 0 && r.height % 16 == 0);
-        const auto part = RectFov(fov, r, kW, kH);
-        // Every corner of every layer is inside, and lands on the same pixel through the part's own
-        // field of view as in the whole eye image.
-        const Mat p = Eye(part, -0.032f, 1.5f);
+        // Every corner of every layer is inside.
         for (const float z : {-0.255f, -0.1f, 0.0f, 0.012f}) {
             const float window = (1.5f - z) / 1.5f;
             for (const float u : {-1.0f, 1.0f}) {
@@ -105,11 +102,9 @@ int main() {
                         return std::array<float, 2>{(c[0] / c[3] * 0.5f + 0.5f) * static_cast<float>(w),
                                                     (-c[1] / c[3] * 0.5f + 0.5f) * static_cast<float>(h)};
                     };
-                    const auto a = pixel(m, kW, kH), b = pixel(p, r.width, r.height);
-                    CHECK(b[0] >= 0 && b[0] <= static_cast<float>(r.width) && b[1] >= 0 &&
-                          b[1] <= static_cast<float>(r.height));
-                    CHECK(std::abs(a[0] - static_cast<float>(r.x) - b[0]) < 0.02f);
-                    CHECK(std::abs(a[1] - static_cast<float>(r.y) - b[1]) < 0.02f);
+                    const auto a = pixel(m, kW, kH);
+                    CHECK(a[0] >= static_cast<float>(r.x) && a[0] <= static_cast<float>(r.x + r.width));
+                    CHECK(a[1] >= static_cast<float>(r.y) && a[1] <= static_cast<float>(r.y + r.height));
                 }
             }
         }
@@ -119,6 +114,9 @@ int main() {
     // A screen as wide as the view, beside the head at its ends: the whole eye.
     const EyeRect all = CoveredRect(Eye(fov, 0, 0.5f), 4.0f, 3.0f, 0.5f, 0.5f, -0.1f, 0.0f, kW, kH);
     CHECK(all.x == 0 && all.y == 0 && all.width == kW && all.height == kH);
+    // What is drawn next into an image clears what was there, wherever the screen went.
+    const EyeRect both = Union({16, 32, 64, 48}, {64, 0, 160, 40});
+    CHECK(both.x == 16 && both.y == 0 && both.width == 208 && both.height == 80);
     std::printf("pass_scale_test: %s\n", g_failed ? "FAIL" : "PASS");
     return g_failed ? 1 : 0;
 }
