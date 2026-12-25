@@ -7,6 +7,7 @@
 
 #include "vr/foveation/foveation_state.h" // PSXR foveation
 #include "vr/stereo/window_parallax.h"
+#include "vr/stereo/lens_scale.h"
 #include "vr/stereo/world_scale.h"         // PSXR next-scale
 #include "vr/mods/mods_bus.h"        // PSXR next-memory: the preload stop's toast
 #include "vr/mods/preload_budget.h"  // PSXR next-memory
@@ -125,14 +126,15 @@ bool VrEnvironment(VrSide& v, unsigned cmd, void* data, unsigned frame, VR::Runt
         *result = false;
         return true;
       }
-      // Only the read-backs the host reads (<prefix>_has_3d, _known_3d, _immersive_ok, _immersive_3d, _pad_mode); a core setting
+      // Only the read-backs the host reads (<prefix>_has_3d, _known_3d, _immersive_ok, _immersive_3d, _immersive_window, _pad_mode); a core setting
       // its other options this way (PPSSPP's ppsspp_change_mac_address01..12) is answered quietly.
       const std::string key = var->key;
       const auto ends = [&key](const char* tail) {
         const size_t n = std::strlen(tail);
         return key.size() >= n && key.compare(key.size() - n, n, tail) == 0;
       };
-      if (!ends("_has_3d") && !ends("_known_3d") && !ends("_immersive_ok") && !ends("_immersive_3d") && !ends("_pad_mode"))
+      if (!ends("_has_3d") && !ends("_known_3d") && !ends("_immersive_ok") && !ends("_immersive_3d") &&
+          !ends("_immersive_window") && !ends("_pad_mode"))
       {
         *result = true;
         return true;
@@ -240,6 +242,13 @@ bool VrEnvironment(VrSide& v, unsigned cmd, void* data, unsigned frame, VR::Runt
           v.world_scale_logged = now;
         }
       }
+      return true;
+    }
+
+    case RETRO_ENVIRONMENT_PSXR_GET_LENS_SCALE:
+    {
+      auto* out = static_cast<float*>(data);
+      *result = out && PSXR::VR::LensScale::Now(out);
       return true;
     }
 

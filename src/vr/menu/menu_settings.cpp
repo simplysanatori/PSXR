@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <utility>
 
+#include "frame_xr/immersive_layout.h" // Horizontal and Vertical Scale: the range
 #include "frame_xr/immersive_names.h" // PSXR next-scale: World Scale's label, tooltip and stops
 #include "vr/foveation/foveation_rows.h" // PSXR foveation
 #include "vr/menu/menu_settings_3d.h"
@@ -579,6 +580,24 @@ std::vector<SettingRow> MakeRows() {
         rows.push_back(std::move(world));
     }
 
+    // Azahar VR's Horizontal and Vertical Scale: only where the picture is a window of the game's own.
+    {
+        namespace L = FrameXr::Immersive::Layout;
+        namespace Names = FrameXr::Immersive::Names;
+        const auto scale = [&](SettingId id, const char* key, const char* label, const char* tooltip) {
+            SettingRow row = Slider(id, key, MenuSection::Immersive, label, tooltip,
+                                    Keys::kImmersiveScaleDefault, Scope::PerGame, -L::kMaxScalePercent,
+                                    L::kMaxScalePercent, L::kScaleStepPercent, "%", 0);
+            row.shown_if = [](const SettingState& state) {
+                return !state.three_d.known || state.three_d.immersive_window;
+            };
+            rows.push_back(std::move(row));
+        };
+        scale(ImmersiveScaleX, Keys::kImmersiveScaleX, Names::kHorizontalScale,
+              "Makes the screen wider or narrower.");
+        scale(ImmersiveScaleY, Keys::kImmersiveScaleY, Names::kVerticalScale, Names::kVerticalScaleTip);
+    }
+
     // PSXR n-immersive: Azahar VR's Camera Pullback (tab_menu.cpp, the label its own; Azahar's tooltip
     // names its Full modes, so these three are drafts) and HUD Spacing (immersive_names.h). A core
     // without the option has no row.
@@ -966,12 +985,17 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
     // a metre), and Immersive Mode Off each say so.
     // PSXR n-immersive: Camera Pullback (centimetres need the scale too) and HUD Spacing the same way.
     const bool spacing = row.id == SettingId::HudSpacingX || row.id == SettingId::HudSpacingY;
-    if (row.id == SettingId::WorldScale || row.id == SettingId::CameraPullback || spacing) {
+    const bool window = row.id == SettingId::ImmersiveScaleX || row.id == SettingId::ImmersiveScaleY;
+    if (row.id == SettingId::WorldScale || row.id == SettingId::CameraPullback || spacing || window) {
         if (state.three_d.known) {
             if (state.has_game && !state.three_d.immersive_ok) {
                 return Lock::NoImmersive;
             }
-            if (spacing ? !state.three_d.immersive_eyes : !state.three_d.world_scale) {
+            if (window) {
+                if (!state.three_d.immersive_window_sizes) {
+                    return Lock::NoWindowSize;
+                }
+            } else if (spacing ? !state.three_d.immersive_eyes : !state.three_d.world_scale) {
                 return spacing ? Lock::NoHudSpacing : Lock::NoWorldScale;
             }
         }
@@ -1022,6 +1046,8 @@ std::string ExplainLock(Lock lock) {
         return "Turn on Immersive Mode to change it.";
     case Lock::NoWorldScale: // PSXR next-scale, draft
         return "This game's Immersive has no world scale yet.";
+    case Lock::NoWindowSize: // draft
+        return "This game's Immersive screen can't be resized yet.";
     case Lock::NoHudSpacing: // PSXR n-immersive, draft
         return "This game's HUD can't be moved in Immersive yet.";
     case Lock::DioramaOn: // these four: Black Frame Insertion's, drafts

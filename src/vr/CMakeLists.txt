@@ -77,7 +77,9 @@ add_library(psxr_vr STATIC
 	# PSXR foveation: the eye gaze action and each frame's answer for the cores
 	foveation/foveation_xr.cpp
 	# PSXR next-scale: World Scale eased for the cores (PSXR_GET_WORLD_SCALE)
-	stereo/world_scale.cpp)
+	stereo/world_scale.cpp
+	# the size of Immersive's picture (PSXR_GET_LENS_SCALE)
+	stereo/lens_scale.cpp)
 target_link_libraries(psxr_vr PUBLIC psxr_vr_headers psxr_vr_settings psxr_vr_log Threads::Threads ${CMAKE_DL_LIBS})
 # PSXR next-rows: Dynamic Resolution's controller is Azahar's (vr_shared, in the shared menu's library).
 target_link_libraries(psxr_vr PUBLIC vr_shared_menu)

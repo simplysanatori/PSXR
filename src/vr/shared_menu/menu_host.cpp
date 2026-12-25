@@ -296,6 +296,12 @@ void Fill(Menu::MenuModel& m, Id id, double stored, const HostState& host) {
     case Id::CameraPullback: // PSXR n-immersive
         m.camera_pullback = v;
         break;
+    case Id::ScaleX:
+        m.scale_x = v;
+        break;
+    case Id::ScaleY:
+        m.scale_y = v;
+        break;
     case Id::HudSpacingX:
         m.hud_spacing_x = v;
         break;

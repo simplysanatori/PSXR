@@ -589,7 +589,7 @@ TEST(frame_grip_moves_the_screen)
   held.Hand(R).grip = 1.0f;
   held.Hand(R).stick_x = 1.0f;
   held.Hand(R).stick_y = 1.0f;
-  held.Hand(R).buttons |= Bit(kDpadUp);
+  held.Hand(R).buttons |= Bit(kDpadUp) | Bit(kStick);  // R3 too: the size's reset
   held.Step(30);
   CHECK(held.last.events.move_screen[R] && !held.last.events.move_screen[L]);
   CHECK(held.last.joypad == 0);

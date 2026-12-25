@@ -580,6 +580,7 @@ namespace
 		};
 		address("fovAddress", lens.fov_address);
 		address("aspectAddress", lens.aspect_address);
+		address("scaleAddress", lens.scale_address);
 		readOptionalFloat(serial, n, "fov", "camera.lens fov", lens.fov_deg);
 		readOptionalFloat(serial, n, "aspect", "camera.lens aspect", lens.aspect);
 		readOptionalFloat(serial, n, "unitsPerMetre", "camera.lens unitsPerMetre", lens.units_per_metre);

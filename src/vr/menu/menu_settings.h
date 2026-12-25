@@ -125,6 +125,9 @@ enum class SettingId : int {
     CameraPullback,
     HudSpacingX,
     HudSpacingY,
+    // Azahar VR's Horizontal and Vertical Scale (Settings, Immersive; per game)
+    ImmersiveScaleX,
+    ImmersiveScaleY,
     Count,
 };
 
@@ -275,7 +278,7 @@ struct SettingState {
 /// Why a row can't be changed.
 enum class Lock { None, GlobalOnly, NoGame, CannotCurve, NoImmersive, No3D, Not3DMode, NoLayers,
                   Game3D, NoScreen, NoLosslessDll, CannotFoveate, AtLowest, PadModeLocked,
-                  ImmersiveOff, NoWorldScale, NoHudSpacing, ConversionOff,
+                  ImmersiveOff, NoWorldScale, NoHudSpacing, NoWindowSize, ConversionOff,
                   // Black Frame Insertion
                   DioramaOn, FrameGenOn, NotAt120Hz, No120Hz,
                   Hardcore }; ///< RetroAchievements' Hardcore Mode

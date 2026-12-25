@@ -59,6 +59,13 @@ struct retro_vr_frame_state
 #ifndef RETRO_ENVIRONMENT_PSXR_GET_WORLD_SCALE
 #define RETRO_ENVIRONMENT_PSXR_GET_WORLD_SCALE (0x505C | RETRO_ENVIRONMENT_PRIVATE)
 #endif
+/* PSXR: the size of Immersive's picture for a core that draws a window of its own rather than the headset's
+ * whole view (the PS2): Azahar VR's Screen Size times Horizontal and Vertical Scale, eased by the host. data:
+ * float[2], how much wider and taller than the game's own lens the picture is to be drawn (tangents); the
+ * poses the core sends back carry the lens it drew with. Ask once per retro_run while Immersive runs. false: 1, 1. */
+#ifndef RETRO_ENVIRONMENT_PSXR_GET_LENS_SCALE
+#define RETRO_ENVIRONMENT_PSXR_GET_LENS_SCALE (0x505E | RETRO_ENVIRONMENT_PRIVATE)
+#endif
 
 namespace PSXRImmersive
 {
@@ -72,6 +79,7 @@ namespace PSXRImmersive
 		bool s_ok_sent = false;
 		bool s_ok_reported = false;
 		bool s_3d_reported = false;
+		bool s_window_reported = false;
 		float s_half_ipd = 0.032f; // metres, from the frontend's eyes
 		constexpr float kHudMetres = 1.5f; // where the game's HUD stands
 		// PSXR next-scale: World Scale, percent: the frontend's eased value each frame, else armsx2_world_scale.
@@ -314,6 +322,8 @@ namespace PSXRImmersive
 				p *= 100.0f / s_world;
 		EasePullback();
 		head.pullback = s_pullback * 100.0f / s_world;
+		if (float lens[2]; env(RETRO_ENVIRONMENT_PSXR_GET_LENS_SCALE, lens))
+			std::memcpy(head.lens_scale, lens, sizeof(lens));
 		VR::CameraDriver::SetHead(head);
 	}
 
@@ -382,12 +392,17 @@ namespace PSXRImmersive
 		// A game with a profile this port can drive; nothing running: false.
 		const bool ok = st.drivable;
 		const bool three_d = ok && st.has_scale;
-		if (s_ok_sent && s_ok_reported == ok && s_3d_reported == three_d)
+		const bool window = ok && st.has_window;
+		if (s_ok_sent && s_ok_reported == ok && s_3d_reported == three_d && s_window_reported == window)
 			return;
 		// Whether Immersive can draw each eye its own picture here: the frontend then turns Stereo 3D on with it.
 		retro_variable var_3d = {"armsx2_immersive_3d", three_d ? "true" : "false"};
 		env(RETRO_ENVIRONMENT_SET_VARIABLE, &var_3d);
 		s_3d_reported = three_d;
+		// Whether the picture's size can change (Screen Size, Horizontal and Vertical Scale).
+		retro_variable var_window = {"armsx2_immersive_window", window ? "true" : "false"};
+		env(RETRO_ENVIRONMENT_SET_VARIABLE, &var_window);
+		s_window_reported = window;
 		retro_variable var = {"armsx2_immersive_ok", ok ? "true" : "false"};
 		// RETRO_ENVIRONMENT_SET_VARIABLE (70): the frontend reads the option back. A frontend without it just doesn't know.
 		env(RETRO_ENVIRONMENT_SET_VARIABLE, &var);

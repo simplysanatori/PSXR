@@ -144,6 +144,9 @@ namespace VR::ProfileDB
 		/// `unitsPerMetre`: the game's world units in a metre (a person's height in the game against 1.7 m), so each eye
 		/// is drawn from its real place. 0: not measured, both eyes get the same picture.
 		float units_per_metre = 0.0f;
+		/// `scaleAddress`: two floats a cave multiplies the projection's scales with (across, up and down): one over how
+		/// much wider and taller than its own the game draws its picture (0: its own). 0: the profile has no such cave.
+		u32 scale_address = 0;
 	};
 
 	struct CameraBase

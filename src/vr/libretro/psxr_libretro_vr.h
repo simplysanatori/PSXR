@@ -159,6 +159,14 @@ struct retro_psxr_foveation {
 #define RETRO_ENVIRONMENT_PSXR_GET_WORLD_SCALE (0x505C | RETRO_ENVIRONMENT_PRIVATE)
 #endif
 
+/* PSXR: the size of Immersive's picture for a core that draws a window of its own rather than the headset's
+ * whole view (the PS2): Azahar VR's Screen Size times Horizontal and Vertical Scale, eased by the host. data:
+ * float[2], how much wider and taller than the game's own lens the picture is to be drawn (tangents); the
+ * poses the core sends back carry the lens it drew with. Ask once per retro_run while Immersive runs. false: 1, 1. */
+#ifndef RETRO_ENVIRONMENT_PSXR_GET_LENS_SCALE
+#define RETRO_ENVIRONMENT_PSXR_GET_LENS_SCALE (0x505E | RETRO_ENVIRONMENT_PRIVATE)
+#endif
+
 /* PSXR window parallax: the head's sideways move from in front of the screen, for Window Parallax in the
  * core's own stereo 3D (Azahar VR's g_holo_x; notes/WAVE2-CONTRACT.md "Window Parallax"). Copied verbatim
  * into each core. data: float *, -1..1 in half eye distances, right positive, smoothed by the host. An

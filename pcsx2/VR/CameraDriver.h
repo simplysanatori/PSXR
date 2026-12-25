@@ -22,6 +22,9 @@ namespace VR::CameraDriver
 		/// PSXR: Camera Pullback, metres back along the game camera's own axis (World Scale already in it, as in
 		/// `position`), for a profile whose headBasis has `pullback`.
 		float pullback = 0.0f;
+		/// PSXR: how much wider and taller than the game's own its picture is drawn and shown, for a profile whose
+		/// camera.lens has `scaleAddress` (Azahar VR's Screen Size, Horizontal and Vertical Scale).
+		float lens_scale[2] = {1.0f, 1.0f};
 		bool valid = false;
 		u32 serial = 0; ///< PSXR: the frontend's pose this came from (the core's own count; 0: none)
 	};
@@ -46,6 +49,7 @@ namespace VR::CameraDriver
 		bool tracking = false;    ///< armed, and the game's camera took the head lately (PSXR: headBasis counter)
 		bool has_pullback = false; ///< the profile's caves can move the camera back (headBasis pullback, and a scale)
 		bool has_scale = false;   ///< the profile has a lens and the world's scale: each eye its own picture
+		bool has_window = false;  ///< the profile's caves can draw a wider and taller picture (camera.lens scaleAddress)
 		unsigned writes = 0;      ///< camera ops written at the last armed vsync
 	};
 

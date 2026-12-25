@@ -15,6 +15,9 @@ SLUS-21207:
       # and around the second one (the camera's view goes to the renderer)
       - { address: 0x001448BC, equals: 0x27A50040, width: 4 }
       - { address: 0x001448C4, equals: 0x27A60030, width: 4 }
+      # and around the third (a camera's projection)
+      - { address: 0x00157F78, equals: 0xAE22011C, width: 4 }
+      - { address: 0x00157F80, equals: 0xAE20012C, width: 4 }
     # The head's rotation for the cave, every vsync (identity while Immersive is off).
     headBasis:
       # pullback: Camera Pullback in game units, after which the cave keeps each camera's move (4 x 16 bytes).
@@ -22,7 +25,8 @@ SLUS-21207:
     # The world's scale, so each eye is drawn from its real place: the hero stands about 36 units (1.7 m).
     # The lens the game draws with (the frontend shows a tracked frame at it): the field camera's vertical field
     # of view (40.0 degrees) and the projection's height over width (0.5625: 16:9 drawn into the 4:3 picture).
-    lens: { fovAddress: 0x0087E390, aspectAddress: 0x003E57EC, unitsPerMetre: 21 }
+    # scaleAddress: the picture's size (Screen Size, Horizontal and Vertical Scale), for the third cave.
+    lens: { fovAddress: 0x0087E390, aspectAddress: 0x003E57EC, unitsPerMetre: 21, scaleAddress: 0x000F2248 }
     silence:
       # 97 cave words at 0x000F2000-0x000F2183 (SLUS-21207.s)
       - { address: 0x000F2000, on: 0x027D4023, off: 0x00000000 }
@@ -188,3 +192,23 @@ SLUS-21207:
       - { address: 0x000F24F0, on: 0x00000000, off: 0x00000000 }
       # the hook: jal 0x000F2400 in place of 0x0C055F08
       - { address: 0x001448C0, on: 0x0C03C900, off: 0x0C055F08 }
+      # 17 cave words at 0x000F2300-0x000F2343 (SLUS-21207-lens.s)
+      - { address: 0x000F2300, on: 0x8FA80040, off: 0x00000000 }
+      - { address: 0x000F2304, on: 0x3C090014, off: 0x00000000 }
+      - { address: 0x000F2308, on: 0x35294B78, off: 0x00000000 }
+      - { address: 0x000F230C, on: 0x1509000B, off: 0x00000000 }
+      - { address: 0x000F2310, on: 0x3C09000F, off: 0x00000000 }
+      - { address: 0x000F2314, on: 0x8D282248, off: 0x00000000 }
+      - { address: 0x000F2318, on: 0x11000008, off: 0x00000000 }
+      - { address: 0x000F231C, on: 0xC5242248, off: 0x00000000 }
+      - { address: 0x000F2320, on: 0xC525224C, off: 0x00000000 }
+      - { address: 0x000F2324, on: 0xC62600F0, off: 0x00000000 }
+      - { address: 0x000F2328, on: 0xC6270104, off: 0x00000000 }
+      - { address: 0x000F232C, on: 0x46043182, off: 0x00000000 }
+      - { address: 0x000F2330, on: 0x460539C2, off: 0x00000000 }
+      - { address: 0x000F2334, on: 0xE62600F0, off: 0x00000000 }
+      - { address: 0x000F2338, on: 0xE6270104, off: 0x00000000 }
+      - { address: 0x000F233C, on: 0x0804FA00, off: 0x00000000 }
+      - { address: 0x000F2340, on: 0x00000000, off: 0x00000000 }
+      # the hook: jal 0x000F2300 in place of 0x0C04FA00
+      - { address: 0x00157F7C, on: 0x0C03C8C0, off: 0x0C04FA00 }

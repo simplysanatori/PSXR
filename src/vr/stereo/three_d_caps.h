@@ -30,6 +30,10 @@ struct ThreeDCaps {
     bool camera_pullback = true;
     bool hud_spacing = true;
     bool immersive_eyes = true;
+    /// The core draws Immersive in a window of its own (it answers <prefix>_immersive_window: the PS2), and
+    /// this game's can be sized ("true"): Screen Size, Horizontal and Vertical Scale.
+    bool immersive_window = true;
+    bool immersive_window_sizes = true;
     /// In Geometry 3D the core draws the 3D, so a row works only where the core has its option:
     /// <prefix>_stereo_separation, _stereo_convergence, _hud_depth, _dominant_eye, _3d_fov,
     /// _window_parallax.

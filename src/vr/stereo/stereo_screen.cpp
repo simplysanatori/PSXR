@@ -565,7 +565,7 @@ void StereoScreen::Poll() {
             }
             seen_3d = known_3d || (has_3d == "true") || (seen_3d && !ps1);
             rb = has_3d + "/" + core.read_back(prefix + "_immersive_ok") + "/" +
-                 core.read_back(prefix + "_immersive_3d");
+                 core.read_back(prefix + "_immersive_3d") + "/" + core.read_back(prefix + "_immersive_window");
         }
         const float ms = max_shift_fn ? max_shift_fn() : 1.0f;
         // The headset's measured eye distance wanders a little: a new value only past 2 % (on the
@@ -633,6 +633,9 @@ ThreeDCaps StereoScreen::Caps() const {
     // PSXR next-scale: a core with World Scale, and (PS2) a game whose Immersive has a scale.
     c.immersive_eyes = !(core.read_back && core.read_back(prefix + "_immersive_3d") == "false");
     c.world_scale = CoreHas(prefix + "_world_scale", {}) && c.immersive_eyes;
+    const std::string window = core.read_back ? core.read_back(prefix + "_immersive_window") : std::string();
+    c.immersive_window = !window.empty();
+    c.immersive_window_sizes = window == "true";
     c.camera_pullback = CoreHas(prefix + "_camera_pullback", {});
     c.hud_spacing = CoreHas(prefix + "_hud_spacing_x", {}) && CoreHas(prefix + "_hud_spacing_y", {});
     c.geometry_depth = CoreHas(prefix + "_stereo_separation", {});

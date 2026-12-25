@@ -208,6 +208,8 @@ PadOutput PadFilter::Update(const ControllerState& in, int64_t now_ns, bool bloc
       events.move_screen[h] = true;
       m_swallowed[h][kGrip] = true;
       m_stick_swallowed[h] = true;
+      // Held a second it starts Immersive's Screen Size over (vr_shell.cpp SizeFrame), not the game's R3.
+      m_swallowed[RIGHT][kStick] = m_swallowed[RIGHT][kStick] || down[RIGHT][kStick];
       for (const Control c : {kDpadUp, kDpadDown, kDpadLeft, kDpadRight})
       {
         for (int other = 0; other < 2; ++other)

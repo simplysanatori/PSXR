@@ -510,6 +510,10 @@ namespace VR::CameraDriver
 			bool operator==(const PullbackWritten&) const = default;
 		};
 		std::vector<PullbackWritten> s_pullback_written; // the same for Camera Pullback
+		// PSXR: camera.lens scaleAddress. What the picture was made wider and taller by with the last head written: the
+		// take that head belongs to was drawn with it.
+		u32 s_lens_scale_written = 0;
+		float s_lens_scale[2] = {1.0f, 1.0f};
 		u32 s_counter_last = 0;           // the cave's run counter at the last vsync
 		u64 s_counter_moved_vsync = 0;    // when it last changed
 		constexpr u64 kCounterQuietVsyncs = 8; // a 20 fps game updates its camera every 3 vsyncs
@@ -537,6 +541,50 @@ namespace VR::CameraDriver
 					memWrite32(p.kept + i, 0);
 			}
 			s_pullback_written.clear();
+			if (s_lens_scale_written)
+			{
+				memWrite32(s_lens_scale_written, 0);
+				memWrite32(s_lens_scale_written + 4, 0);
+			}
+			s_lens_scale_written = 0;
+			s_lens_scale[0] = s_lens_scale[1] = 1.0f;
+		}
+
+		// Half the picture at most this wide or tall, as a tan (58 degrees): more than a headset shows, and a wider one
+		// only takes pixels from what is seen.
+		constexpr float kWidestTan = 1.6f;
+
+		float ReadGuestFloat(u32 address);
+
+		// The game's own lens. False: the profile has none, or its values make no sense now.
+		bool GameLens(const ProfileDB::CameraProfile& cam, float* tan_h, float* tan_v)
+		{
+			if (!cam.lens.has_value())
+				return false;
+			const ProfileDB::CameraLens& lens = cam.lens.value();
+			const float fov = lens.fov_address ? ReadGuestFloat(lens.fov_address) : lens.fov_deg;
+			const float aspect = lens.aspect_address ? ReadGuestFloat(lens.aspect_address) : lens.aspect;
+			if (!(fov > 1.0f && fov < 179.0f && aspect > 0.1f && aspect < 10.0f))
+				return false;
+			*tan_v = std::tan(fov * 0.5f * 3.14159265f / 180.0f);
+			*tan_h = *tan_v / aspect;
+			return true;
+		}
+
+		void WriteLensScale(const ProfileDB::CameraProfile& cam, const float want[2])
+		{
+			s_lens_scale[0] = s_lens_scale[1] = 1.0f;
+			if (!cam.lens.has_value() || !cam.lens->scale_address)
+				return;
+			float tans[2];
+			if (GameLens(cam, &tans[0], &tans[1]))
+				for (int i = 0; i < 2; i++)
+					if (std::isfinite(want[i]) && want[i] > 0.0f)
+						s_lens_scale[i] = std::clamp(want[i], 0.1f, std::max(1.0f, kWidestTan / tans[i]));
+			const bool own = s_lens_scale[0] == 1.0f && s_lens_scale[1] == 1.0f;
+			s_lens_scale_written = cam.lens->scale_address;
+			for (u32 i = 0; i < 2; i++)
+				memWrite32(s_lens_scale_written + i * 4, own ? 0 : std::bit_cast<u32>(1.0f / s_lens_scale[i]));
 		}
 
 		void WritePullback(const ProfileDB::CameraHeadBasisOp& op, float units)
@@ -792,21 +840,16 @@ namespace VR::CameraDriver
 			return std::bit_cast<float>(static_cast<u32>(memRead32(address)));
 		}
 
-		void NoteTake(u32 serial, const ProfileDB::CameraProfile& cam)
+		// `drawn`: the lens scale written with that head.
+		void NoteTake(u32 serial, const ProfileDB::CameraProfile& cam, const float drawn[2])
 		{
 			Take t;
 			t.serial = serial;
-			if (cam.lens.has_value())
+			if (GameLens(cam, &t.fov_tan_h, &t.fov_tan_v))
 			{
-				const ProfileDB::CameraLens& lens = cam.lens.value();
-				const float fov = lens.fov_address ? ReadGuestFloat(lens.fov_address) : lens.fov_deg;
-				const float aspect = lens.aspect_address ? ReadGuestFloat(lens.aspect_address) : lens.aspect;
-				if (fov > 1.0f && fov < 179.0f && aspect > 0.1f && aspect < 10.0f)
-				{
-					t.fov_tan_v = std::tan(fov * 0.5f * 3.14159265f / 180.0f);
-					t.fov_tan_h = t.fov_tan_v / aspect;
-					t.units_per_metre = lens.units_per_metre;
-				}
+				t.fov_tan_h *= drawn[0];
+				t.fov_tan_v *= drawn[1];
+				t.units_per_metre = cam.lens->units_per_metre;
 			}
 			std::lock_guard lock(s_takes_mutex);
 			if (++s_take_count == 0)
@@ -829,6 +872,7 @@ namespace VR::CameraDriver
 			s_status.drivable = s_status.has_profile && profile->camera->Drivable();
 			s_status.has_scale = s_status.drivable && profile->camera->lens.has_value() &&
 			                     profile->camera->lens->units_per_metre > 0.0f;
+			s_status.has_window = s_status.drivable && profile->camera->lens.has_value() && profile->camera->lens->scale_address != 0;
 			s_status.has_pullback = s_status.has_scale &&
 			                        std::any_of(profile->camera->head_basis.begin(), profile->camera->head_basis.end(),
 										[](const ProfileDB::CameraHeadBasisOp& op) { return op.pullback_address != 0; });
@@ -890,6 +934,7 @@ namespace VR::CameraDriver
 			ResetDeltaState();
 			s_patches.OnStateLoaded();
 			s_basis_written.clear(); // PSXR: guest memory is the state's now
+			s_lens_scale_written = 0;
 			s_pullback_written.clear();
 		}
 
@@ -1057,6 +1102,8 @@ namespace VR::CameraDriver
 			written++;
 		}
 
+		const float prev_lens_scale[2] = {s_lens_scale[0], s_lens_scale[1]};
+		WriteLensScale(cam, pose.lens_scale);
 		WriteCodeHookScratch(euler, pose);
 		s_written_serial = pose.serial;
 
@@ -1079,7 +1126,7 @@ namespace VR::CameraDriver
 			tracking = s_counter_moved_vsync && s_vsync_counter - s_counter_moved_vsync <= kCounterQuietVsyncs;
 		}
 		if (took && prev_written)
-			NoteTake(prev_written, cam);
+			NoteTake(prev_written, cam, prev_lens_scale);
 		PublishStatus(serial, profile, true, written, tracking);
 	}
 

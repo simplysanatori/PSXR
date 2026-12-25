@@ -160,6 +160,15 @@ inline constexpr bool kImmersiveModeDefault = false;
 /// eased (vr/stereo/world_scale.h, PSXR_GET_WORLD_SCALE), else from <prefix>_world_scale.
 inline constexpr const char* kWorldScale = "VR/world_scale";
 inline constexpr double kWorldScaleDefault = 100.0;
+/// Azahar VR's Screen Size in its Full modes, per game: a grip and its stick sideways in Immersive
+/// (0.6..2.5 times the game's own picture; no row, as Azahar). And its Horizontal and Vertical Scale,
+/// percent (-100..100 in steps of 5): the rows, and both grips with the D-pad. For a game that draws a
+/// window of its own (vr/stereo/lens_scale.h).
+inline constexpr const char* kImmersiveSize = "VR/immersive_size";
+inline constexpr double kImmersiveSizeDefault = 1.0;
+inline constexpr const char* kImmersiveScaleX = "VR/immersive_scale_x";
+inline constexpr const char* kImmersiveScaleY = "VR/immersive_scale_y";
+inline constexpr double kImmersiveScaleDefault = 0.0;
 /// PSXR n-immersive: Azahar VR's Camera Pullback (its row says Camera Distance), per game: how far back
 /// Immersive's camera sits from the game's own along its axis, centimetres at the game's World Scale
 /// (-100 forward .. 300 back). Sent as <prefix>_camera_pullback; the core eases it.

@@ -21,6 +21,7 @@
 #include "vr/stereo/immersive_resolution.h"
 #include "vr/stereo/stereo_screen.h"
 #include "vr/stereo/texture_filter.h"
+#include "vr/stereo/lens_scale.h"
 #include "vr/stereo/world_scale.h"
 
 namespace {
@@ -931,6 +932,70 @@ void PullbackAndSpacing() {
           UI::FormatValue(pullback, -50) == "-0.50 m");
 }
 
+/// Immersive's picture where it is a window of the game's own: its size's values, their ease, and the
+/// rows of Horizontal and Vertical Scale with their locks.
+void WindowSize() {
+    g_name = "Immersive's picture size";
+    MemorySettingsStore store;
+    UI::SetDefaults(store);
+    LensScale::Size s = LensScale::Setting(store, kDq8);
+    CHECK(s.size == 1.0f && s.across == 0 && s.up == 0);
+    float now[2];
+    LensScale::Reset();
+    CHECK(!LensScale::Now(now));
+    constexpr int64_t ms = 1'000'000;
+    LensScale::Ease(s, 1000 * ms);
+    CHECK(LensScale::Now(now) && now[0] == 1.0f && now[1] == 1.0f); // as shipped: the game's own
+    store.Set(UI::PerGameKey(Keys::kImmersiveSize, kDq8), 2.0);
+    UI::WriteSetting(store, UI::SettingId::ImmersiveScaleX, 50, UI::Scope::PerGame, kDq8);
+    UI::WriteSetting(store, UI::SettingId::ImmersiveScaleY, -30, UI::Scope::PerGame, kDq8);
+    CHECK(LensScale::Setting(store, kCrash).size == 1.0f); // a game's own
+    s = LensScale::Setting(store, kDq8);
+    CHECK(s.size == 2.0f && s.across == 50 && s.up == -30);
+    float last = 1.0f;
+    for (int64_t t = 1011; t < 4000; t += 11) {
+        LensScale::Ease(s, t * ms);
+        CHECK(LensScale::Now(now) && now[0] >= last - 1e-4f && now[0] - last < 0.1f); // no jump
+        last = now[0];
+    }
+    CHECK(std::abs(now[0] - 3.0f) < 0.02f && std::abs(now[1] - 1.4f) < 0.02f);
+    store.Set(UI::PerGameKey(Keys::kImmersiveSize, kDq8), 40.0);
+    CHECK(LensScale::Setting(store, kDq8).size == 2.5f);
+    LensScale::Reset();
+
+    // The core says whether it draws a window at all, and whether this game's can be sized.
+    FakeCore core = FakeCore::Ps2Depth();
+    core.read_back["armsx2_immersive_ok"] = "true";
+    StereoScreen screen(store, kDq8, "PS2");
+    screen.Attach(core.Access());
+    CHECK(!screen.Caps().immersive_window);
+    core.read_back["armsx2_immersive_window"] = "false";
+    CHECK(screen.Caps().immersive_window && !screen.Caps().immersive_window_sizes);
+    core.read_back["armsx2_immersive_window"] = "true";
+    CHECK(screen.Caps().immersive_window_sizes);
+    screen.Attach(StereoScreen::CoreAccess{});
+
+    UI::SettingState st;
+    st.has_game = true;
+    st.scope = UI::Scope::PerGame;
+    st.console = UI::Console::PS2;
+    st.three_d.known = st.three_d.immersive = true;
+    for (const auto id : {UI::SettingId::ImmersiveScaleX, UI::SettingId::ImmersiveScaleY}) {
+        const UI::SettingRow& row = UI::GetSettingRow(id);
+        CHECK(row.minimum == -100 && row.maximum == 100 && row.step == 5 && row.default_value == 0);
+        UI::SettingState n = st;
+        CHECK(UI::IsShown(row, n) && UI::GetLock(row, n) == UI::Lock::NoImmersive);
+        n.three_d.immersive_ok = true;
+        CHECK(UI::GetLock(row, n) == UI::Lock::ImmersiveOff);
+        n.Set(UI::SettingId::ImmersiveMode, 1);
+        CHECK(UI::GetLock(row, n) == UI::Lock::None);
+        n.three_d.immersive_window_sizes = false;
+        CHECK(UI::GetLock(row, n) == UI::Lock::NoWindowSize && !UI::ExplainLock(UI::Lock::NoWindowSize).empty());
+        n.three_d.immersive_window = false;
+        CHECK(!UI::IsShown(row, n)); // PS1, PSP: the headset's whole view
+    }
+}
+
 /// Texture Filter: each console's own choices, each a value its core takes, the game's own over
 /// the global one.
 void TextureFilter() {
@@ -1154,6 +1219,7 @@ int main() {
     ImmersiveStaysOff();
     WorldScaleRow();
     PullbackAndSpacing();
+    WindowSize();
     TextureFilter();
     BlackFrameInsertionLock();
     std::printf("%s\n", g_failed ? "FAILED" : "all passed");

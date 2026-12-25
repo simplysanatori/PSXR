@@ -210,6 +210,11 @@ const std::vector<RowEntry> kRows = {
     {Id::WorldScale, SettingId::WorldScale, Kind::Slider,
      "stereo/world_scale.cpp (PSXR_GET_WORLD_SCALE), stereo_screen.cpp <prefix>_world_scale "
      "(VR/world_scale)", kGate},
+    // Azahar VR's, for a picture that is a window of the game's own (the PS2)
+    {Id::ScaleX, SettingId::ImmersiveScaleX, Kind::Slider,
+     "stereo/lens_scale.cpp (PSXR_GET_LENS_SCALE; VR/immersive_scale_x)", kGate},
+    {Id::ScaleY, SettingId::ImmersiveScaleY, Kind::Slider,
+     "stereo/lens_scale.cpp (PSXR_GET_LENS_SCALE; VR/immersive_scale_y)", kGate},
     // PSXR n-immersive
     {Id::CameraPullback, SettingId::CameraPullback, Kind::Slider,
      "stereo_screen.cpp <prefix>_camera_pullback (VR/camera_pullback)", kGate},
@@ -280,14 +285,14 @@ const std::vector<LeftOut> kLeftOut = {
     {{Id::MatchBottom, Id::MatchBottomNormal}, "Settings, Graphics and Immersive: Match Bottom "
      "Screen Brightness", kOneScreen},
     // Settings, Immersive
-    {{Id::FillView, Id::ScaleMode, Id::ScaleX, Id::ScaleY, Id::MarginX, Id::MarginY,
-      Id::FollowScreen},
-     "Settings, Immersive: Fill View, Scale Mode, Horizontal and Vertical Scale, Render Margin, "
-     "Follow Screen Size",
-     "they size and stretch Azahar's Full modes' screen; PSXR's Immersive picture is drawn for "
-     "the eyes at the headset's own field of view, with no screen to size"},
+    {{Id::FillView, Id::ScaleMode, Id::MarginX, Id::MarginY, Id::FollowScreen},
+     "Settings, Immersive: Fill View, Scale Mode, Render Margin, Follow Screen Size",
+     "PS1 and PSP games are drawn for the headset's whole view, with no screen to size; a PS2 "
+     "game's window is always sized as Scale Mode's Field of View (more of the world), and the "
+     "world keeps its scale. Fill View isn't made yet"},
     {{Id::GameFov, Id::MatchCamera}, "Settings, Immersive: Immersive Game FOV, Detect Game FOV",
-     "PSXR's Immersive draws the game at the headset's field of view; no game FOV to set or detect"},
+     "PS1 and PSP are drawn at the headset's field of view, a PS2 game's own is in its profile; no "
+     "game FOV to set or detect"},
     {{Id::ScreenAsPanel}, "Settings, Immersive: Primary Screen as Panel",
      "PSXR's Immersive picture is always the projection layer it was drawn for"},
     // Mods tab
@@ -502,6 +507,8 @@ std::string HostExplain(Id id, const Menu::CoreCaps&) {
         return FrameXr::Input::PcControlsInUse(0) ? "How big the game world feels." : std::string{};
     case Id::CameraPullback: // PSXR n-immersive, drafts: Azahar's name its Full modes
         return UI::GetSettingRow(SettingId::CameraPullback).tooltip;
+    case Id::ScaleX: // Azahar's goes on about Stretch, which PSXR hasn't: its first sentence
+        return UI::GetSettingRow(SettingId::ImmersiveScaleX).tooltip;
     case Id::HudSpacingX:
         return UI::GetSettingRow(SettingId::HudSpacingX).tooltip;
     case Id::HudSpacingY:
