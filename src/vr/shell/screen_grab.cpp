@@ -27,7 +27,11 @@ constexpr const char* kScreenPlacementFile = "screen-placement.txt"; // Azahar V
 constexpr float kGripPress = 0.60f;
 constexpr float kGripRelease = 0.40f;
 constexpr float kDepthThreshold = 0.5f;
-constexpr float kDepthSpeedMps = 3.0f;
+// Azahar's 3 m/s crossed from the nearest to twice the default distance in a second (the owner's Frame
+// test, 2026-12-24): here a full stick doubles or halves the distance in about 0.7 s, near or far.
+constexpr float kDepthRate = 1.0f; // of its distance, a second
+// Azahar's nearest is 1 m, for its second screen below it. PSXR has one screen.
+constexpr float kNearestZ = -0.6f;
 
 Fx::Posef ToInput(const XrPosef& p) {
     return {{p.orientation.x, p.orientation.y, p.orientation.z, p.orientation.w},
@@ -114,7 +118,8 @@ void ScreenGrab::Reset() {
     }
 }
 
-void ScreenGrab::Update(const FrameInput& in, bool holding_allowed, FrameOverlay* out,
+void ScreenGrab::Update(const FrameInput& in, bool holding_allowed, const std::array<bool, 2>& busy,
+                        FrameOverlay* out,
                         const std::function<void(const std::string&, FrameXr::ToastTime)>& toast,
                         const std::function<std::string(int)>& curve) {
     // WatchPlacement: a new game starts where it was left, else at the settings' place.
@@ -199,7 +204,7 @@ void ScreenGrab::Update(const FrameInput& in, bool holding_allowed, FrameOverlay
         for (int h = 0; h < 2; h++) {
             if (grip_down[h] && !grip_was_down[h]) {
                 VR_LOG_INFO("xr: the %s grip took nothing: %s", h == 0 ? "left" : "right",
-                            !holding_allowed ? "not the screen's now (the menu, Immersive or no game)"
+                            !holding_allowed ? "not the screen's now (Immersive, the window or no game)"
                                              : "no screen on view");
             }
         }
@@ -212,6 +217,9 @@ void ScreenGrab::Update(const FrameInput& in, bool holding_allowed, FrameOverlay
                                 h == 0 ? "left" : "right");
                 }
                 continue;
+            }
+            if (busy[static_cast<size_t>(h)]) {
+                continue; // the menu's
             }
             const Fx::QuadHit hit = Fx::IntersectQuad(ray_of(h), screen);
             if (!(hit.on_plane && hit.in_bounds)) {
@@ -254,7 +262,7 @@ void ScreenGrab::Update(const FrameInput& in, bool holding_allowed, FrameOverlay
         Fx::Vec3f target = hit.point_world - grab_offset;
         target.x = rel.position.x; // horizontal_lock: not sideways (the D-pad turns it)
         Fx::DragLimits limits;
-        limits.max_z = Rig::kNearestTopZ;
+        limits.max_z = kNearestZ;
         if (auto m = Fx::SolveSphereDrag(rel, target, {0, 0, 0}, nullptr, limits)) {
             rel = *m;
         }
@@ -267,8 +275,8 @@ void ScreenGrab::Update(const FrameInput& in, bool holding_allowed, FrameOverlay
         cursor_shown = false;
     }
     if (std::abs(hand.stick.y) > kDepthThreshold) {
-        rel.position.z = Fx::ApplyDepth(rel.position.z, -hand.stick.y * kDepthSpeedMps * dt,
-                                        Rig::kNearestTopZ, -30.0f);
+        rel.position.z = Fx::ApplyDepth(rel.position.z, -hand.stick.y * kDepthRate * std::abs(rel.position.z) * dt,
+                                        kNearestZ, -30.0f);
     }
     if (std::abs(hand.stick.x) > kDepthThreshold) {
         scale = Rig::ScaleWithStick(scale, hand.stick.x, dt, 0.0f);

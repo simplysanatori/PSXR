@@ -36,10 +36,11 @@ public:
     /// The game running now (its per-game key; empty: none). A new game starts at its saved
     /// place, else at the settings' (FrameOverlay::screen_move).
     void SetGame(const std::string& key);
-    /// Each frame (the XR thread): `holding_allowed` false (the menu or the window is up, no game)
-    /// lets go. `toast` shows Azahar's answers; `curve` steps Screen Curve (-1, +1) and returns
+    /// Each frame (the XR thread): `holding_allowed` false (the window is up, Immersive, no game)
+    /// lets go. `busy`: that hand's beam is on the menu, which its grip moves. `toast` shows Azahar's answers; `curve` steps Screen Curve (-1, +1) and returns
     /// its toast ("" none).
-    void Update(const FrameInput& in, bool holding_allowed, FrameOverlay* out,
+    void Update(const FrameInput& in, bool holding_allowed, const std::array<bool, 2>& busy,
+                FrameOverlay* out,
                 const std::function<void(const std::string&, FrameXr::ToastTime)>& toast,
                 const std::function<std::string(int)>& curve);
     /// Reset Position: back to the settings' place; the game's line goes.

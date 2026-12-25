@@ -2134,15 +2134,30 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     }
     st.last_frame = in.frame;
 
-    // PSXR display: Azahar VR's grip on the game's screen (the Frame's grips; the menu shut),
+    // PSXR display: Azahar VR's grip on the game's screen (the Frame's grips),
     // before the pad: the hand that holds it keeps its stick and the D-pad from the game.
     // PSXR next-scale: in Immersive the grip is World Scale's (Azahar's Full modes), not the
     // screen's; outside it the screen's grab as before.
     const int world_hand = st.WorldScaleFrame(in, input, head_valid, head);
     const bool world_on = world_hand >= 0 || st.ImmersiveNow(in.now_ns);
     st.screen_grab.SetGame(st.core ? st.game.key : std::string());
+    // With the menu open too, where a beam shows what it is on (Azahar VR: the menu shut only). In
+    // the owner's Frame test of 2026-12-24 five of nine grips were tried there and took nothing. A
+    // beam on the menu moves the menu.
+    const bool menu_up = st.IsOpen() && !st.in_window && !st.swkbd_shown;
+    std::array<bool, 2> on_menu{};
+    if (menu_up) {
+        for (size_t h = 0; h < 2; h++) {
+            const Fx::QuadHit hit =
+                Fx::IntersectQuad(Fx::RayFromPose(input.hand[h].aim),
+                                  {st.menu.Pose(), st.menu.Width(), st.menu.Height(), true, 0.0f});
+            on_menu[h] = hit.on_plane && hit.in_bounds;
+        }
+    }
     st.screen_grab.Update(
-        in_taken, st.core && !st.IsOpen() && st.profile == UI::Profile::Frame && !world_on, out,
+        in_taken,
+        st.core && (menu_up || !st.IsOpen()) && st.profile == UI::Profile::Frame && !world_on, on_menu,
+        out,
         [&st](const std::string& t, FrameXr::ToastTime time) { st.owner->ShowToast(t, time); },
         [&st](int dir) { return st.StepScreenCurve(dir); });
     st.filter.SetScreenHeld(world_hand >= 0 ? world_hand : st.screen_grab.HoldingHand());
@@ -2271,7 +2286,12 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
             static_cast<uint32_t>(FrameXr::Vis::kBeamTexHeight)};
     }
     if (st.IsOpen()) {
-        st.MenuFrame(in, input, out);
+        Fx::InputFrame menu_input = input;
+        if (const int h = st.screen_grab.HoldingHand(); h >= 0) { // it moves the screen, not the menu's rows
+            menu_input.hand[static_cast<size_t>(h)].stick = {};
+            menu_input.dpad_up = menu_input.dpad_down = menu_input.dpad_left = menu_input.dpad_right = false;
+        }
+        st.MenuFrame(in, menu_input, out);
     }
     if (!st.IsOpen()) {
         out->quads = {}; // a click that closed it: no beams either
