@@ -723,11 +723,18 @@ bool Runtime::WantsFrames() const {
 
 // The core's thread. Never two swapchains changed at once: the old one waits for its held image,
 // and goes only once the new one has a picture on view (Azahar's flash3 rule).
-bool Runtime::EnsureSwapchain(uint32_t width, uint32_t height, uint32_t layers) {
-    // PSXR picture-fix: a stereo picture an eye a layer (Immersive's eyes at up to the largest
-    // image the runtime makes, not half of it); a change of layers makes a new swapchain.
-    const bool same_layers = chain.layers == layers;
-    if (chain.handle && same_layers && chain.width >= width && chain.height >= height) {
+bool Runtime::EnsureSwapchain(uint32_t width, uint32_t height, EyesIn eyes) {
+    // PSXR picture-fix: Immersive's picture an eye a layer (at up to the largest image the runtime
+    // makes, not half of it), in a projection layer. The screen's two eyes one over the other in one
+    // layer, as Azahar VR has them: DQ8's Geometry 3D looked flat on the Frame with an eye a layer
+    // in its quads (2026-12-24), though the two pictures differ; not proven to be why. A change makes
+    // a new swapchain.
+    const bool same_eyes = chain.eyes == eyes;
+    const uint32_t layers = eyes == EyesIn::Layers ? 2u : 1u;
+    if (eyes == EyesIn::Stacked) {
+        height *= 2;
+    }
+    if (chain.handle && same_eyes && chain.width >= width && chain.height >= height) {
         return true;
     }
     // Frame lesson: no swapchain changes unless the session is FOCUSED (SteamVR on the Frame
@@ -737,8 +744,8 @@ bool Runtime::EnsureSwapchain(uint32_t width, uint32_t height, uint32_t layers) 
         return true; // the picture is scaled into the one there is
     }
     // Grow only, rounded: PS2 games change their resolution often.
-    width = std::min(RoundUp(std::max(width, same_layers ? chain.width : 0u), 64), max_width);
-    height = std::min(RoundUp(std::max(height, same_layers ? chain.height : 0u), 64), max_height);
+    width = std::min(RoundUp(std::max(width, same_eyes ? chain.width : 0u), 64), max_width);
+    height = std::min(RoundUp(std::max(height, same_eyes ? chain.height : 0u), 64), max_height);
     auto& xr = Xr();
     XrSwapchain made = XR_NULL_HANDLE;
     XrSwapchainCreateInfo ci{XR_TYPE_SWAPCHAIN_CREATE_INFO};
@@ -766,6 +773,7 @@ bool Runtime::EnsureSwapchain(uint32_t width, uint32_t height, uint32_t layers) 
     fresh.width = width;
     fresh.height = height;
     fresh.layers = layers;
+    fresh.eyes = eyes;
     for (const auto& image : images) {
         fresh.images.push_back(image.image);
     }
@@ -786,7 +794,10 @@ bool Runtime::EnsureSwapchain(uint32_t width, uint32_t height, uint32_t layers) 
         chain = std::move(fresh);
     }
     VR_LOG_INFO("xr: screen swapchain %ux%u%s, %u images%s", width, height,
-                layers == 2 ? " an eye, 2 layers" : "", count,
+                eyes == EyesIn::Layers    ? " an eye, 2 layers"
+                : eyes == EyesIn::Stacked ? ", an eye over the other"
+                                          : "",
+                count,
                 old_chain.handle ? " (the one before stays on view until it has a picture)" : "");
     return true;
 }
@@ -889,7 +900,21 @@ bool Runtime::PresentFrame(const CoreFrame& frame) {
     const bool stereo = frame.stereo && !right.Empty();
     const uint32_t eye_w = std::max(left.width, stereo ? right.width : 0u);
     const uint32_t eye_h = std::max(left.height, stereo ? right.height : 0u);
-    if (!EnsureSwapchain(eye_w, eye_h, stereo ? 2u : 1u)) {
+    // A picture without the head's place now and then (Immersive starting or stopping, a menu) keeps
+    // the swapchain there is: a new one only after half a second of them.
+    const bool eyes_apart = frame.tracked && frame.view_valid;
+    const auto now = std::chrono::steady_clock::now();
+    if (eyes_apart || !stereo) {
+        stacked_since = {};
+    } else if (stacked_since == std::chrono::steady_clock::time_point{}) {
+        stacked_since = now;
+    }
+    const bool keep = chain.handle && chain.eyes == EyesIn::Layers &&
+                      now - stacked_since < std::chrono::milliseconds(500);
+    const EyesIn eyes_in = !stereo                 ? EyesIn::One
+                           : (eyes_apart || keep) ? EyesIn::Layers
+                                                  : EyesIn::Stacked;
+    if (!EnsureSwapchain(eye_w, eye_h, eyes_in)) {
         s_dropped++;
         return false;
     }
@@ -921,8 +946,8 @@ bool Runtime::PresentFrame(const CoreFrame& frame) {
     chain.acquired = false;
     chain.waited = true;
 
-    // Mono: the whole image (layer 0). Stereo: an eye a layer, or in a swapchain of one layer (made
-    // before, kept while the session isn't FOCUSED) the left eye on top, the right eye below.
+    // Mono: the whole image (layer 0). Stereo: in one layer the left eye on top, the right eye below;
+    // in two an eye a layer.
     ScreenPresenter::Region regions[2];
     if (stereo && chain.layers == 1) {
         regions[0] = {0.0f, 0.0f, 1.0f, 0.5f};

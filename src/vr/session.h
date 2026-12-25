@@ -181,11 +181,15 @@ public:
 
 private:
     std::atomic<double> display_hz{-1.0}; ///< PSXR next-rows: frames last second (Stats' Display)
+    /// Where a swapchain's picture has the eyes: one picture for both, one over the other (left on
+    /// top), or a layer each.
+    enum class EyesIn { One, Stacked, Layers };
     struct Chain {
         XrSwapchain handle = XR_NULL_HANDLE;
         std::vector<VkImage> images;
         uint32_t width = 0, height = 0; ///< of a layer
         uint32_t layers = 1;    ///< 2: a stereo picture, an eye a layer (else stacked, left on top)
+        EyesIn eyes = EyesIn::One; ///< what it was made for
         uint32_t index = 0;     ///< the image acquired and waited
         bool acquired = false;  ///< acquired, not waited yet (a wait timed out)
         bool waited = false;    ///< waited, not released yet
@@ -198,6 +202,8 @@ private:
         float aspect = 4.0f / 3.0f;
         uint64_t serial = 0; ///< the release that put it there
     };
+    std::chrono::steady_clock::time_point stacked_since{}; ///< PresentFrame: the first of a row of
+                                                           ///< stereo pictures for the screen; the core's thread
     struct Pending {
         bool set = false;
         bool stereo = false;
@@ -225,9 +231,9 @@ private:
     RefreshRate::AutoSelector auto_refresh;
     /// PSXR display: the runtime's eye image (xrEnumerateViewConfigurationViews), 0 before.
     std::atomic<uint32_t> rec_eye_w{0}, rec_eye_h{0}, max_eye_w{0}, max_eye_h{0};
-    /// `layers` 2: an eye a layer, each up to the runtime's largest image (stacked eyes got half of
-    /// its height each: 1728 on the Frame). The core's thread.
-    bool EnsureSwapchain(uint32_t width, uint32_t height, uint32_t layers);
+    /// `width` x `height`: an eye's. Layers: each up to the runtime's largest image (stacked eyes get
+    /// half of its height each: 1728 on the Frame). The core's thread.
+    bool EnsureSwapchain(uint32_t width, uint32_t height, EyesIn eyes);
     void DestroyChain(Chain& chain);                       ///< under screens_mutex
     void WaitReleased();                                   ///< the core's thread
     void LogSummary(double seconds);
