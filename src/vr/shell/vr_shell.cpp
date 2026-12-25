@@ -601,6 +601,8 @@ struct VrShell::State {
             } else if (size_reset_ns > 0 && in.now_ns - size_reset_ns >= 1'000'000'000) {
                 size_reset_ns = -1;
                 world_place.size = 1.0f;
+                ShowToastText(Names::ScreenSizeToast(1.0f, false, false)); // also when it began at 100 %
+                VR_LOG_INFO("shell: Screen Size starts over");
             }
         } else {
             size_reset_ns = 0;

@@ -1387,6 +1387,29 @@ int main() {
         }
         ids();
         CHECK(m.camera_pullback == 300 && m.hud_spacing_x == 0 && m.hud_spacing_y == 150);
+        // Horizontal and Vertical Scale: where the core's picture is a window of the game's own.
+        {
+            const Id scales[] = {Id::ScaleX, Id::ScaleY};
+            const char* scale_keys[] = {Keys::kImmersiveScaleX, Keys::kImmersiveScaleY};
+            const int put[] = {-35, 100};
+            for (int i = 0; i < 2; i++) {
+                now = ids();
+                CHECK(std::count(now.begin(), now.end(), scales[i]) == 1);
+                CHECK(m.locked[static_cast<std::size_t>(scales[i])] == Menu::Lock::None);
+                const std::string own = UI::PerGameKey(scale_keys[i], host.game);
+                const auto wrote = Written(store, [&] { SM::SetSetting(store, host, 1, scales[i], put[i], &ev); });
+                CHECK(wrote == std::vector<std::string>{own});
+            }
+            ids();
+            CHECK(m.scale_x == -35 && m.scale_y == 100);
+            host.three_d.immersive_window_sizes = false; // a PS2 game whose profile can't
+            ids();
+            CHECK(m.locked[static_cast<std::size_t>(Id::ScaleX)] ==
+                  static_cast<Menu::Lock>(Menu::kHostLock + static_cast<uint8_t>(UI::Lock::NoWindowSize)));
+            host.three_d.immersive_window = false; // PS1, PSP
+            now = ids();
+            CHECK(std::count(now.begin(), now.end(), Id::ScaleX) == 0 && std::count(now.begin(), now.end(), Id::ScaleY) == 0);
+        }
         host.three_d.camera_pullback = host.three_d.hud_spacing = false; // a core without them
         now = ids();
         for (const Id id : rows) {
