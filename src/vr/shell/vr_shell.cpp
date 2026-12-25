@@ -543,6 +543,14 @@ struct VrShell::State {
             world_toasted = -1;
             world_toast.Reset();
         }
+        // A window the grip can size: the stick forward or back brings it farther or nearer, as a grip
+        // on any screen (the owner's headset test, 2026-12-24: it only changed World Scale, and the
+        // picture stayed a small window). Nearer is larger to the eye, so it is the size here; World
+        // Scale is the menu's then. A picture that fills the view keeps World Scale on the stick.
+        if (r.active && window && world_ratio != 1.0f) {
+            world_place.size = std::clamp(world_place.size / world_ratio, L::kMinSize, L::kMaxSize);
+            world_ratio = 1.0f;
+        }
         if (r.active && world_ratio != 1.0f) {
             world_live = Names::WorldScaleAfterGrip(world_live, world_ratio); // exact, not a stop
             world_toasted = Names::WorldScaleWhole(world_live);
