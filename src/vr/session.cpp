@@ -1811,10 +1811,23 @@ void Runtime::SetGame(const std::string& key) {
     DynamicRes::SetGame(key); // PSXR next-rows: its remembered levels
 }
 
-void Runtime::CoreStopped() {
-    core_stopped = true;
+void Runtime::CoreStopped(uint64_t core) {
+    {
+        std::scoped_lock lock{core_mutex};
+        if (core == core_started) {
+            core_stopped = true;
+        } else {
+            // The game was changed: PCSX2's device went after the next core had started. Taken as that
+            // one's stop, it kept a PS1 game black for as long as it ran (the Frame, 2026-12-24).
+            VR_LOG_INFO("xr: the core before this one is gone: this one's frames go on");
+        }
+    }
+    // No frame is made meanwhile (the next core's, from its own thread); the one under way finishes.
+    std::scoped_lock produce{produce_mutex};
     WaitReleased();
-    screen_live = false; // the last picture of this game goes with it
+    if (core_stopped) {
+        screen_live = false; // the last picture of this game goes with it
+    }
     presenter.Idle();    // lets go of the views of the core's images
     passes.CoreStopped(); // Z-Buffer 3D eases in again, the screen passes let go of its images
     gaze_probe.Reset();
@@ -1840,15 +1853,23 @@ bool Runtime::SubmitLayers(const CoreLayers& layers) {
         std::scoped_lock lock{game_mutex};
         game = game_key;
     }
+    std::scoped_lock produce{produce_mutex}; // not while the core before lets go (CoreStopped)
     return diorama->SubmitLayers(layers, game);
 }
 
-void Runtime::CoreStarting() {
-    WaitReleased();
-    screen_live = false;
-    core_stopped = false;
+uint64_t Runtime::CoreStarting() {
+    uint64_t core = 0;
+    {
+        std::scoped_lock produce{produce_mutex};
+        WaitReleased();
+        std::scoped_lock lock{core_mutex};
+        screen_live = false;
+        core_stopped = false;
+        core = ++core_started;
+    }
     pose_lead_reset = true;
     VR_LOG_INFO("xr: a core starts: its frames are shown from its first picture");
+    return core;
 }
 
 bool Runtime::FrameInFlight() {

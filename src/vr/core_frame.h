@@ -160,8 +160,9 @@ public:
         return false;
     }
     /// The core stops (unload): the sink lets go of everything it holds of the core's images
-    /// (waits for the GPU) before this returns.
-    virtual void CoreStopped() = 0;
+    /// (waits for the GPU) before this returns. `core`: what CoreStarting gave it. Another core may
+    /// have started since (PCSX2's device goes a moment after its game): that one's frames go on.
+    virtual void CoreStopped(uint64_t core) = 0;
 };
 
 } // namespace PSXR::VR

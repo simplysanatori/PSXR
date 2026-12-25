@@ -149,8 +149,8 @@ public:
     }
     /// A core starts (any thread, before its first frame): frames are wanted again after a
     /// CoreStopped. The screen stays off until the new core's first picture is released, so the
-    /// game before never shows again.
-    void CoreStarting();
+    /// game before never shows again. Its number, for its CoreStopped.
+    [[nodiscard]] uint64_t CoreStarting();
     /// Reset Position: the screen goes in front of the head as it is at the next frame (its yaw
     /// and place; Distance, Height and Size stay). Any thread.
     void RecentreScreen();
@@ -177,7 +177,7 @@ public:
     bool WantsFrames() const override;
     void SubmitFrame(const CoreFrame& frame) override;
     bool SubmitLayers(const CoreLayers& layers) override; ///< PSXR diorama
-    void CoreStopped() override;
+    void CoreStopped(uint64_t core) override;
 
 private:
     std::atomic<double> display_hz{-1.0}; ///< PSXR next-rows: frames last second (Stats' Display)
@@ -366,6 +366,8 @@ private:
     std::atomic<bool> lost{false};
     std::atomic<bool> quit{false};          ///< the threads end
     std::atomic<bool> core_stopped{false};
+    std::mutex core_mutex;     ///< core_stopped and screen_live, against the last core's number
+    uint64_t core_started = 0; ///< CoreStarting's count
     /// The chain holds a picture of the running core (false from CoreStopped to its next
     /// release): the screen's layers are left out while false.
     std::atomic<bool> screen_live{false};

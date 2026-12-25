@@ -657,6 +657,7 @@ PcsxCore s_core;
 
 std::atomic<u64> s_picture{0};
 bool s_stopped = true; // GS thread
+u64 s_xr_core = 0; // GS thread: what CoreStarting gave this game
 
 void OnGsFrame(const VKLibretro::Frame& f, void*)
 {
@@ -671,7 +672,7 @@ void OnGsFrame(const VKLibretro::Frame& f, void*)
 		if (!s_stopped)
 		{
 			if (xr)
-				xr->CoreStopped();
+				xr->CoreStopped(s_xr_core);
 			if (flat)
 				flat->CoreStopped();
 			s_stopped = true;
@@ -682,7 +683,7 @@ void OnGsFrame(const VKLibretro::Frame& f, void*)
 	if (s_stopped)
 	{
 		if (xr)
-			xr->CoreStarting();
+			s_xr_core = xr->CoreStarting();
 		s_stopped = false;
 	}
 	// What the PS2 tells a frontend about the frame (its views, Immersive's poses, its depth), then

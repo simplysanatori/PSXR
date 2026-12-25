@@ -1438,8 +1438,7 @@ bool LibretroCore::Run()
   Log("before load: %zu threads, core %s mapped", threads_before, was_mapped ? "already" : "not");
 
   // Frames are wanted again (a core before this one stopped), from this core's first picture.
-  if (s_xr)
-    s_xr->CoreStarting();
+  const uint64_t xr_core = s_xr ? s_xr->CoreStarting() : 0;
 
   Core& c = session.core;
   if (!LoadCore(c, spec.core))
@@ -1647,7 +1646,7 @@ bool LibretroCore::Run()
     }
     // The screen lets go of the core's images.
     if (s_xr)
-      s_xr->CoreStopped();
+      s_xr->CoreStopped(xr_core);
     if (hooks.stopped)
       hooks.stopped(*this);
     Log("frames run %u, presented %u, duped %u, audio frames %zu", session.frame, session.frames_presented,
