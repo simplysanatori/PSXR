@@ -49,7 +49,7 @@ In Immersive Mode, while a grip holds the picture:
 | D-Pad left or right | Immersive Offset | |
 | D-Pad up or down | 3D Depth | 3D Depth |
 | Both grips and the D-Pad | Horizontal and Vertical Scale | |
-| Hold **R3** for 1 second | Puts the picture back | Re-centers the view |
+| Hold **R3** for 1 second | Puts the picture back | Re-centres the view |
 
 PS1 and PSP games fill the whole view in Immersive Mode, so there is no edge to move.
 
