@@ -1892,6 +1892,13 @@ static XrResult XRAPI_CALL mEndFrame(XrSession s, const XrFrameEndInfo* ei) {
                     snprintf(t, sizeof(t), " fov=%.3f,%.3f,%.3f,%.3f", tan(-pv->fov.angleLeft), tan(pv->fov.angleRight), tan(pv->fov.angleUp),
                              tan(-pv->fov.angleDown));
                     strcat(buf, t);
+                    // =5: its pose too, for a check of what the headset shows where.
+                    if (getenv("MOCK_XR_TRACE_POSE")[0] == '5') {
+                        const XrPosef* o = &pv->pose;
+                        snprintf(t, sizeof(t), " pos=%.5f,%.5f,%.5f q=%.6f,%.6f,%.6f,%.6f", o->position.x, o->position.y, o->position.z,
+                                 o->orientation.x, o->orientation.y, o->orientation.z, o->orientation.w);
+                        strcat(buf, t);
+                    }
                 }
             }
             strcat(buf, "]");
