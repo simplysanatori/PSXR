@@ -36,7 +36,8 @@ The rules I keep to:
 | **View**, then **L3** | Immersive Mode on or off |
 | **View**, then **R3** | Reset the screen or view |
 | Both bumpers, then **View** and **Menu** | VR or Flat |
-| Grip | Move the screen |
+| Hold a grip | Move the screen |
+| Hold a grip and push its stick | Bring the screen closer, or resize it |
 
 ## Meta Quest and Vive XR Elite
 
@@ -64,7 +65,7 @@ Both have the same layout: **A** and **B** on the right, **X**, **Y** and **Menu
 | **Menu**, then **B** | Immersive Mode on or off |
 | **Menu**, then **R3** | Reset the screen or view |
 | **Menu**, then **L3** | Left stick as stick or D-Pad |
-| VR menu | Stop the game, Move Screens |
+| VR menu | Stop the game |
 
 **Left Stick** on the **Controls** tab, per game: **Auto** makes the left stick the D-pad while the game's controller is digital (a PS1 game with Analog off, or a PSP game that never uses the stick), and the stick otherwise. **Stick** and **D-Pad** keep it one way.
 

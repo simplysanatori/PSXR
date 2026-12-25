@@ -1,33 +1,41 @@
 # PSXR
 
-PS1, PS2 and PSP games in VR, running on the Valve Steam Frame. PC VR, Meta Quest and Vive XR Elite builds are coming.
+PS1, PS2 and PSP games in VR, on the Valve Steam Frame, PC VR, Meta Quest and Vive XR Elite.
 
-It's my own project, built on [ARMSX2](https://github.com/ARMSX2/ARMSX2) (the PCSX2 fork with ARM64 recompilers) for PS2, DuckStation's GPL-3.0 code from September 2024 for PS1, and [PPSSPP](https://github.com/hrydgard/ppsspp) for PSP. I also make [Azahar VR](https://github.com/simplysanatori/AzaharVR) for 3DS, DS and GBA games and [Boto VR](https://github.com/simplysanatori/BotoVR) for GameCube and Wii.
+It's my own project, built on [ARMSX2](https://github.com/ARMSX2/ARMSX2) (the PCSX2 fork with ARM64 recompilers) for PS2, DuckStation's GPL-3.0 code from September 2024 for PS1, and [PPSSPP](https://github.com/hrydgard/ppsspp) for PSP. I also make [Azahar VR](https://github.com/simplysanatori/AzaharVR) for 3DS, DS, GBA and GBC games and [Boto VR](https://github.com/simplysanatori/BotoVR) for GameCube, Wii and N64.
 
 ![PSXR](docs/images/cover.png)
 
-Not released yet.
+**[Download PSXR](https://github.com/simplysanatori/PSXR/releases)**
+
+0.1.0 is a pre-release for testing and feature suggestions. I've only done major tests on the Steam Frame so far. PC VR, Quest and XR Elite still need in-headset tests. The Linux version passes headless tests.
+
+[Bug reports and feature requests](https://github.com/simplysanatori/PSXR/issues) would be greatly appreciated.
 
 ## Features
 
-- Stereoscopic 3D with Geometry 3D for PS2 games
-- VR menu with global and per-game settings
-- Start another game without leaving VR
-- Quick Save and Quick Load
-- **Edit Controls**, with **Share Buttons**
-- Controls drawn for Steam Frame, Quest and XR Elite controllers, with L3 and R3 always the game's
+- Stereoscopic 3D on all three consoles, with **Geometry 3D** or **Z-Buffer 3D**
+- **Diorama** and **Layer Separation** for 2D games
+- **Immersive Mode**, where the game's camera follows your head: 3D PS1 and PSP games, and a few PS2 games such as Dragon Quest VIII
+- VR menu with global and per-game settings, covers, save states and **Edit Controls**
+- Start another game, or switch between VR and Flat, without closing PSXR
+- Mods, cheats and texture packs from [PlayStation Game Fixes](https://github.com/simplysanatori/ps-game-fixes), downloaded in the app
+- **Super Resolution**, **Frame Generation** (with your own copy of Lossless Scaling), **Dynamic Resolution** and shaders
+- **RetroAchievements**, and games from your own RomM server
 
 ## How it works
 
-- The game runs on the Frame itself and draws both eyes. Nothing is streamed from a PC.
+- The game runs on the headset itself, or on your PC for PC VR.
 - One app holds all three emulators.
 - You supply your own games and the BIOS from your own consoles.
 
 ## Requirements
 
-- A Steam Frame
+- A Steam Frame, Meta Quest 2, 3, 3S or Pro, Vive XR Elite, or a PC with an OpenXR headset
 - Your own PS1, PS2 and PSP games
-- The BIOS from your own PS1 and PS2
+- The BIOS from your own PS1 and PS2 (PSP games don't need one)
+
+On a PC, it needs Windows (64-bit) or Linux as new as Ubuntu 24.04.
 
 ## Controls
 
@@ -48,15 +56,10 @@ L3 and R3 always go to the game. Shortcuts sit behind **View** on the Frame and 
 | **View**, then **R3** | **Menu**, then **R3** | Reset the screen or view |
 | D-Pad | Left stick on **Auto** or **D-Pad** | D-Pad |
 | Hold **View** for 1.5 seconds | VR menu | Stop the game |
-| Grip | VR menu, **Move Screens** | Move the screen |
+| Hold a grip | | Move the screen |
+| Hold a grip and push its stick | VR menu, **Position** | Bring the screen closer (Frame only), or resize it |
 
 These are the defaults. The full list is in [docs/CONTROLS.md](docs/CONTROLS.md).
-
-## Roadmap (planned)
-
-- Geometry 3D and Z-Buffer 3D for PS1 and PSP, and Immersive for all three consoles
-- A **Mods** tab with the patches, cheats and texture packs from [PlayStation Game Fixes](https://github.com/simplysanatori/ps-game-fixes)
-- PC VR, then Meta Quest and Vive XR Elite
 
 ## More
 
