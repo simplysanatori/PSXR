@@ -40,7 +40,8 @@ struct RowEntry {
 };
 
 /// The setting a row writes for the running console (Internal Resolution has one per console).
-UI::SettingId SettingOf(const RowEntry& row, UI::Console console);
+/// `immersive`: Immersive runs with a picture for each eye: 3D Depth is Immersive's own (Azahar's Full modes).
+UI::SettingId SettingOf(const RowEntry& row, UI::Console console, bool immersive = false);
 
 /// Every row PSXR shows, in no order (the menu has Azahar's).
 const std::vector<RowEntry>& Rows();

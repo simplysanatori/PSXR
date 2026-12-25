@@ -1402,6 +1402,35 @@ int main() {
             }
             ids();
             CHECK(m.scale_x == -35 && m.scale_y == 100);
+            // Fill View, and the Position tab's Immersive Offset.
+            const auto position = [&] {
+                SM::BuildModel(store, host, 1, &m);
+                return Menu::RowIds(Menu::Tab::Position, m, Menu::SettingsSection::Immersive);
+            };
+            CHECK(std::count(now.begin(), now.end(), Id::FillView) == 1);
+            CHECK(m.locked[static_cast<std::size_t>(Id::FillView)] == Menu::Lock::None);
+            now = position();
+            CHECK(std::count(now.begin(), now.end(), Id::ImmersiveOffset) == 1);
+            CHECK(m.immersive_offset == "None" && !m.immersive_offset_set);
+            store.Set(Keys::kImmersiveOffsetX, -2.5);
+            position();
+            CHECK(m.immersive_offset == "Left 2.5\u00b0" && m.immersive_offset_set);
+            // 3D Depth: Immersive's own while it is on, the screen's own while it isn't.
+            {
+                const auto depth = [&](int v) {
+                    return Written(store, [&] { SM::SetSetting(store, host, 1, Id::Depth3d, v, &ev); });
+                };
+                CHECK(depth(70) == std::vector<std::string>{UI::PerGameKey(Keys::kImmersiveDepth, host.game)});
+                ids();
+                CHECK(m.depth_3d == 70);
+                SM::SetSetting(store, host, 1, Id::ImmersiveMode, 0, &ev);
+                CHECK(depth(30) == std::vector<std::string>{UI::PerGameKey(Keys::kThreeDDepth, host.game)});
+                ids();
+                CHECK(m.depth_3d == 30);
+                CHECK(m.locked[static_cast<std::size_t>(Id::FillView)] ==
+                      static_cast<Menu::Lock>(Menu::kHostLock + static_cast<uint8_t>(UI::Lock::ImmersiveOff)));
+                SM::SetSetting(store, host, 1, Id::ImmersiveMode, 1, &ev);
+            }
             host.three_d.immersive_window_sizes = false; // a PS2 game whose profile can't
             ids();
             CHECK(m.locked[static_cast<std::size_t>(Id::ScaleX)] ==
@@ -1409,6 +1438,9 @@ int main() {
             host.three_d.immersive_window = false; // PS1, PSP
             now = ids();
             CHECK(std::count(now.begin(), now.end(), Id::ScaleX) == 0 && std::count(now.begin(), now.end(), Id::ScaleY) == 0);
+            CHECK(std::count(now.begin(), now.end(), Id::FillView) == 0);
+            now = position();
+            CHECK(std::count(now.begin(), now.end(), Id::ImmersiveOffset) == 0);
         }
         host.three_d.camera_pullback = host.three_d.hud_spacing = false; // a core without them
         now = ids();

@@ -25,6 +25,7 @@
 #include "vr/shared_menu/menu_keyboard.h"
 #include "vr/shared_menu/menu_rows.h"
 #include "vr/shared_menu/menu_mods.h"
+#include "vr/stereo/immersive_window.h"
 
 namespace PSXR::VR::SharedMenu {
 
@@ -401,6 +402,15 @@ void Panel::Click(Target t, const HostState& host, std::vector<Event>* events) {
         break;
     case Id::ResetPosition: // Azahar's host.reset_position
         ask(Action::ResetPosition);
+        break;
+    case Id::FillView: // Azahar's host.fill_view
+        if (model.locked[static_cast<std::size_t>(Id::FillView)] == Menu::Lock::None) {
+            ask(Action::FillView);
+        }
+        break;
+    case Id::ImmersiveOffsetReset: // Azahar's MenuSetting::ImmersiveOffsetReset
+        ImmersiveWindow::WriteOffset(store, {});
+        VR_LOG_INFO("menu: Immersive Offset = 0");
         break;
     case Id::HostConsoleButton: // Settings, Console: PS2's Analog (locked: only its tooltip)
         if (model.locked[static_cast<std::size_t>(Id::HostConsoleButton)] == Menu::Lock::None) {

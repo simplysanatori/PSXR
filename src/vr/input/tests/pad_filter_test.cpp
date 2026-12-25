@@ -589,7 +589,7 @@ TEST(frame_grip_moves_the_screen)
   held.Hand(R).grip = 1.0f;
   held.Hand(R).stick_x = 1.0f;
   held.Hand(R).stick_y = 1.0f;
-  held.Hand(R).buttons |= Bit(kDpadUp) | Bit(kStick);  // R3 too: the size's reset
+  held.Hand(R).buttons |= Bit(kDpadUp) | Bit(kStick);  // R3 too: the place's reset
   held.Step(30);
   CHECK(held.last.events.move_screen[R] && !held.last.events.move_screen[L]);
   CHECK(held.last.joypad == 0);
@@ -610,8 +610,12 @@ TEST(frame_grip_moves_the_screen)
   d.filter.SetScreenHeld(L);
   d.Hand(L).grip = 1.0f;
   d.Down(L, kDpadLeft);
+  d.Down(R, kStick);  // the right stick's click puts the place back, whichever grip holds
   d.Step(30);
   CHECK(d.last.joypad == 0);
+  d.Step(1200);
+  CHECK(d.last.joypad == 0 && !d.last.events.reset_view);
+  d.Up(R, kStick);
   d.Hand(L).grip = 0.0f;
   d.filter.SetScreenHeld(-1);
   d.Step(30);

@@ -128,6 +128,8 @@ enum class SettingId : int {
     // Azahar VR's Horizontal and Vertical Scale (Settings, Immersive; per game)
     ImmersiveScaleX,
     ImmersiveScaleY,
+    /// Azahar VR's Immersive 3D Depth: on the VR menu it is the 3D Depth row while Immersive runs
+    ImmersiveDepth,
     Count,
 };
 

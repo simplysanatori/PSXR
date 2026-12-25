@@ -10,6 +10,7 @@
 #include <string>
 
 #include "frame_xr/input/input_frame.h"
+#include "vr/stereo/immersive_window.h"
 #include "vr/xr_includes.h"
 
 namespace PSXR::VR {
@@ -104,6 +105,7 @@ struct FrameOverlay {
     ScreenMove screen_move;
     ControllerFrame controllers; ///< PSXR next-visuals
     bool menu_open = false; ///< the menu or PSXR's Window is up: the eyes aren't on the game
+    ImmersiveWindow::EyesChange immersive; ///< Immersive's window and 3D Depth: for the core's eyes
 };
 
 /// PSXR display: the game's screen as the session showed it on the frame before (LOCAL), for the
@@ -144,6 +146,8 @@ struct FrameInput {
     /// VR's hud.cpp InView: a toast goes in the screen's corner only when both eyes see it).
     bool eyes_valid = false;
     XrView eyes[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+    /// Half the width (tangent) of Immersive's picture on the frame before; 0: none was shown.
+    float immersive_tan = 0.0f;
 };
 
 class FrameHooks {

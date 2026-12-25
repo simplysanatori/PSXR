@@ -81,7 +81,7 @@ namespace PSXRImmersive
 		bool s_3d_reported = false;
 		bool s_window_reported = false;
 		float s_half_ipd = 0.032f; // metres, from the frontend's eyes
-		constexpr float kHudMetres = 1.5f; // where the game's HUD stands
+		constexpr float kHudMetres = 1.5f; // where the game's HUD stands up to 100 % World Scale
 		// PSXR next-scale: World Scale, percent: the frontend's eased value each frame, else armsx2_world_scale.
 		float s_world_option = 100.0f;
 		float s_world = 100.0f;
@@ -171,7 +171,10 @@ namespace PSXRImmersive
 					// PSXR next-scale: World Scale: a bigger world is fewer game units a metre (Azahar VR's
 					// solve), for the eyes and the HUD's place alike.
 					const float units = t.units_per_metre * 100.0f / s_world;
-					GSPsxrEyes::s_hud_q.store(1.0f / (kHudMetres * units), std::memory_order_relaxed);
+					// Over 100 % the HUD goes back with the world, as Azahar VR's Full modes' screen (the grip's
+					// stick forward). Never nearer: the window's sides would cut it.
+					const float hud = kHudMetres * std::max(s_world / 100.0f, 1.0f);
+					GSPsxrEyes::s_hud_q.store(1.0f / (hud * units), std::memory_order_relaxed);
 					shift = s_half_ipd * units / t.fov_tan_h;
 				}
 			}
@@ -301,8 +304,9 @@ namespace PSXRImmersive
 				float d2 = 0.0f;
 				for (int i = 0; i < 3; i++)
 					d2 += (fs.eyes[1].position[i] - fs.eyes[0].position[i]) * (fs.eyes[1].position[i] - fs.eyes[0].position[i]);
-				if (const float half = 0.5f * std::sqrt(d2); half > 0.02f && half < 0.05f)
-					s_half_ipd = half;
+				// 3D Depth brings them closer, down to none: still a picture for each eye, the same one.
+				if (const float half = 0.5f * std::sqrt(d2); half < 0.05f)
+					s_half_ipd = std::max(half, 1e-5f);
 			}
 			else
 			{

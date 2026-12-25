@@ -52,6 +52,10 @@ target_include_directories(psxr_vr_log PUBLIC "${PSXR_ROOT}/src")
 
 # The module: OpenXR session, the screen pass, pacing, the settings store. Platform split in
 # platform.h (Linux x86_64 and aarch64; Windows meant to compile).
+# Where Immersive's window stands: the session's, the shell's and the menu's.
+add_library(psxr_vr_immersive_window STATIC stereo/immersive_window.cpp)
+target_link_libraries(psxr_vr_immersive_window PUBLIC psxr_vr_headers psxr_vr_settings vr_shared_menu)
+
 add_library(psxr_vr STATIC
 	overlay_images.cpp
 	pacing.cpp
@@ -82,7 +86,7 @@ add_library(psxr_vr STATIC
 	stereo/lens_scale.cpp)
 target_link_libraries(psxr_vr PUBLIC psxr_vr_headers psxr_vr_settings psxr_vr_log Threads::Threads ${CMAKE_DL_LIBS})
 # PSXR next-rows: Dynamic Resolution's controller is Azahar's (vr_shared, in the shared menu's library).
-target_link_libraries(psxr_vr PUBLIC vr_shared_menu)
+target_link_libraries(psxr_vr PUBLIC vr_shared_menu psxr_vr_immersive_window)
 target_link_libraries(psxr_vr PUBLIC psxr_vr_foveation) # PSXR foveation
 if(NOT MSVC)
 	target_compile_options(psxr_vr PRIVATE -Wall -Wextra -Wno-missing-field-initializers)

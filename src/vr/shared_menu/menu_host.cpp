@@ -18,6 +18,7 @@
 #include "vr/settings_keys.h"
 #include "vr/shared_menu/menu_rows.h"
 #include "vr/shell/autosave.h"
+#include "vr/stereo/immersive_window.h"
 
 namespace PSXR::VR::SharedMenu {
 
@@ -77,6 +78,12 @@ Menu::Lock MenuLock(UI::Lock lock) {
     }
 }
 
+/// Immersive runs in this scope, each eye with a picture of its own (SettingOf).
+bool ImmersiveDepthNow(const UI::SettingState& s) {
+    return s.three_d.known && s.three_d.immersive_ok && s.three_d.immersive_eyes &&
+           s.IsOn(SettingId::ImmersiveMode);
+}
+
 /// A row as PSXR's rules have it now: shown, its lock, its stored value (the scope's).
 struct RowNow {
     bool shown = false;
@@ -87,7 +94,7 @@ struct RowNow {
 
 RowNow Evaluate(const RowEntry& r, const UI::SettingState& s, const HostState& host) {
     RowNow now;
-    const SettingId id = SettingOf(r, host.console);
+    const SettingId id = SettingOf(r, host.console, ImmersiveDepthNow(s));
     const UI::SettingRow& row = UI::GetSettingRow(id);
     const UI::SettingState in = ScopeFor(s, row);
     now.shown = UI::IsShown(row, in);
@@ -439,6 +446,17 @@ void BuildModel(const SettingsStore& store, const HostState& host, int scope,
         if (r.id == Id::HostConsoleButton) { // the DualShock's Analog
             shown = playing && host.console != UI::Console::PSP;
             m.locked[i] = host.pad_mode_locked ? MenuLock(UI::Lock::PadModeLocked) : Menu::Lock::None;
+        } else if (r.id == Id::FillView || r.id == Id::ImmersiveOffset) {
+            // As the scales: where the picture is a window. The offset, every game's, never locks.
+            const RowNow now = Evaluate(*FindRow(Id::ScaleX), s, host);
+            shown = now.shown;
+            if (r.id == Id::FillView) {
+                m.locked[i] = now.lock;
+            } else {
+                const auto offset = ImmersiveWindow::OffsetSetting(store);
+                m.immersive_offset = ImmersiveWindow::OffsetText(offset);
+                m.immersive_offset_set = ImmersiveWindow::OffsetSet(offset);
+            }
         } else if (r.setting == SettingId::None) {
             // PSXR next-picture: About with or without a game, as Azahar's (its window shows at
             // home), where PSXR's Window has a Qt window (the desktop).
@@ -527,7 +545,8 @@ void SetSetting(SettingsStore& store, const HostState& host, int scope, Menu::Id
         VR_LOG_WARNING("menu: %s has no setting in PSXR", Menu::LabelFor(id).c_str());
         return;
     }
-    const SettingId setting = SettingOf(*entry, host.console);
+    const SettingId setting =
+        SettingOf(*entry, host.console, ImmersiveDepthNow(StateFor(store, host, scope)));
     const UI::SettingRow& row = UI::GetSettingRow(setting);
     double stored = 0.0;
     if (!ToStored(id, value, host, row, &stored)) {
@@ -568,7 +587,8 @@ void UseGlobal(SettingsStore& store, const HostState& host, Menu::Id id,
     if (!entry || entry->setting == SettingId::None || host.game.empty()) {
         return;
     }
-    const SettingId setting = SettingOf(*entry, host.console);
+    const SettingId setting =
+        SettingOf(*entry, host.console, ImmersiveDepthNow(StateFor(store, host, 1)));
     const UI::SettingRow& row = UI::GetSettingRow(setting);
     store.Erase(PerGameKey(row.key, host.game));
     VR_LOG_INFO("menu: %s follows the global value again", row.key.c_str());

@@ -52,6 +52,7 @@ enum class Action {
     UndoLoad,
     // PSXR next-files: Azahar's AddGameFolder (Qt's folder dialog in PSXR's Window)
     AddGameFolder,
+    FillView, ///< Settings, Immersive: the immersive screen's size and Horizontal Scale, once
     Optimize, ///< Settings, Graphics: measures the game, then sets both resolution rows
 };
 

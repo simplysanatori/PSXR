@@ -389,6 +389,7 @@ private:
     float moved_height = 1.0f;
     /// PSXR display: the screen as shown last frame, for the hooks (FrameInput::screen).
     ScreenShown screen_shown;
+    float immersive_tan = 0.0f; ///< FrameInput's, for the next frame
     bool eyes_shown_ok = false;                                  ///< PSXR display: FrameInput::eyes
     XrView eyes_shown[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
 

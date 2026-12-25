@@ -39,6 +39,20 @@ The rules I keep to:
 | Hold a grip | Move the screen |
 | Hold a grip and push its stick | Bring the screen closer, or resize it |
 
+In Immersive Mode, while a grip holds the picture:
+
+| Steam Frame | PS2 | PS1, PSP |
+|---|---|---|
+| Move the hand up or down | Moves the picture up or down | |
+| Stick forward or back | World Scale | World Scale |
+| Stick left or right | Screen Size | |
+| D-Pad left or right | Immersive Offset | |
+| D-Pad up or down | 3D Depth | 3D Depth |
+| Both grips and the D-Pad | Horizontal and Vertical Scale | |
+| Hold **R3** for 1 second | Puts the picture back | Re-centers the view |
+
+PS1 and PSP games fill the whole view in Immersive Mode, so there is no edge to move.
+
 ## Meta Quest and Vive XR Elite
 
 ![What each Quest and XR Elite button does](images/controls-quest.png)

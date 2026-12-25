@@ -580,6 +580,22 @@ std::vector<SettingRow> MakeRows() {
         rows.push_back(std::move(world));
     }
 
+    // Azahar VR's 3D Depth of its Full modes, on the Qt page as in Azahar's window (its tooltip names
+    // those modes: a draft); on the VR menu it is the 3D Depth row (menu_rows.cpp SettingOf).
+    {
+        namespace Names = FrameXr::Immersive::Names;
+        SettingRow depth = Slider(ImmersiveDepth, Keys::kImmersiveDepth, MenuSection::Immersive,
+                                  Names::kImmersiveDepth,
+                                  "How deep the 3D looks in Immersive. At 100%, the farthest scenery is "
+                                  "at infinity.",
+                                  Keys::kImmersiveDepthDefault, Scope::PerGame, 0, 100, 5, "%", 0);
+        depth.zero_label = "Off";
+        depth.shown_if = [](const SettingState& state) {
+            return !state.three_d.known || state.three_d.immersive_eyes;
+        };
+        rows.push_back(std::move(depth));
+    }
+
     // Azahar VR's Horizontal and Vertical Scale: only where the picture is a window of the game's own.
     {
         namespace L = FrameXr::Immersive::Layout;
@@ -986,7 +1002,8 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
     // PSXR n-immersive: Camera Pullback (centimetres need the scale too) and HUD Spacing the same way.
     const bool spacing = row.id == SettingId::HudSpacingX || row.id == SettingId::HudSpacingY;
     const bool window = row.id == SettingId::ImmersiveScaleX || row.id == SettingId::ImmersiveScaleY;
-    if (row.id == SettingId::WorldScale || row.id == SettingId::CameraPullback || spacing || window) {
+    const bool depth = row.id == SettingId::ImmersiveDepth;
+    if (row.id == SettingId::WorldScale || row.id == SettingId::CameraPullback || spacing || window || depth) {
         if (state.three_d.known) {
             if (state.has_game && !state.three_d.immersive_ok) {
                 return Lock::NoImmersive;
@@ -995,6 +1012,8 @@ Lock GetLock(const SettingRow& row, const SettingState& state) {
                 if (!state.three_d.immersive_window_sizes) {
                     return Lock::NoWindowSize;
                 }
+            } else if (depth) {
+                // each eye has its own picture, or the row isn't there
             } else if (spacing ? !state.three_d.immersive_eyes : !state.three_d.world_scale) {
                 return spacing ? Lock::NoHudSpacing : Lock::NoWorldScale;
             }

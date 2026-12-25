@@ -18,6 +18,7 @@
 #include "vr/vis/controller_pass.h" // PSXR next-visuals
 #include "vr/foveation/foveation_xr.h" // PSXR foveation
 #include "vr/layer_plan.h"
+#include "vr/stereo/immersive_window.h"
 #include "vr/stereo/window_parallax.h"
 #include "vr/log.h"
 #include "vr/platform.h"
@@ -1133,6 +1134,7 @@ void Runtime::FrameLoop() {
             in.eyes_valid = eyes_shown_ok; // PSXR display: the toast's corner (hud.cpp InView)
             in.eyes[0] = eyes_shown[0];
             in.eyes[1] = eyes_shown[1];
+            in.immersive_tan = immersive_tan;
             const auto hooks_start = Clock::now();
             options.hooks->OnFrame(in, &overlay);
             overlays.Poll(); // copies that finished are released, queued ones start
@@ -1218,6 +1220,9 @@ void Runtime::FrameLoop() {
                     hv.eye[e].fov_tan[2] = std::tan(f.angleUp);
                     hv.eye[e].fov_tan[3] = std::tan(-f.angleDown);
                 }
+                // Immersive's window (Azahar's placement and offset) and 3D Depth: before the core and
+                // the pose lead have them, so each picture is shown for the eyes it was drawn for.
+                ImmersiveWindow::Apply(overlay.immersive, hv.eye);
                 hv.recentres = recentres.load();
                 views.Publish(hv);
                 pose_lead.NoteHanded(fs.predictedDisplayTime,
@@ -1263,6 +1268,7 @@ void Runtime::FrameLoop() {
             return p;
         };
         screen_shown = {};
+        immersive_tan = 0.0f;
 
         // PSXR diorama: while it shows, its projection layer is the screen (in the layers' own
         // shape), drawn at the screen's place and size; outside screens_mutex (the core's thread
@@ -1358,6 +1364,10 @@ void Runtime::FrameLoop() {
                     fp.tracked = c->tracked;
                     fp.one_picture = c->one_picture;
                     fp.menu_open = overlay.menu_open;
+                    fp.turn = overlay.immersive.turn;
+                    if (c->tracked) {
+                        immersive_tan = 0.5f * (c->view[0].fov_tan[0] + c->view[0].fov_tan[1]);
+                    }
                     for (int e = 0; e < 2; e++) {
                         for (int i = 0; i < 4; i++) {
                             fp.fov_tan[e][i] = c->view[e].fov_tan[i];

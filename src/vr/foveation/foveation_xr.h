@@ -34,6 +34,7 @@ struct FramePicture {
     bool tracked = false;  ///< a projection layer drawn for `fov_tan` (each eye's)
     bool one_picture = false; ///< tracked, both eyes one picture (their mean field of view)
     float fov_tan[2][4] = {};
+    XrQuaternionf turn{0, 0, 0, 1}; ///< tracked: the picture's turn from the head (immersive_window.h)
     bool menu_open = false; ///< the menu is up: Eye-Tracked Convergence rests
 };
 

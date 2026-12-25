@@ -219,7 +219,8 @@ void XrFrame(XrSession session, XrSpace local_space, XrTime time, bool focused,
                 }
                 fov = mean;
             }
-            ok[e] = ProjectionPoint(Rotate(Conjugate(eye_rot), look), fov, a.u[e], a.v[e]);
+            ok[e] = ProjectionPoint(Rotate(Conjugate(ToQuat(picture.turn)), Rotate(Conjugate(eye_rot), look)),
+                                    fov, a.u[e], a.v[e]);
         } else if (picture.screen) {
             // A curved screen is taken as its flat chord (the quad of the same pose and size).
             ok[e] = QuadPoint(eye_pos, look, ToVec(picture.pose.position),

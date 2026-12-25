@@ -52,6 +52,7 @@
 #include "vr/shared_menu/stats_source.h"
 #include "vr/stereo/eye_convergence.h"
 #include "vr/stereo/immersive_resolution.h"
+#include "vr/stereo/immersive_window.h"
 #include "vr/stereo/lens_scale.h"
 #include "vr/stereo/world_scale.h" // PSXR next-scale
 #include "vr/dynamic_res.h" // PSXR next-scale: the GPU timer while Show Stats is on, the GPU stat
@@ -277,9 +278,10 @@ struct VrShell::State {
     /// PSXR display: Azahar VR's grip on the game's screen and its place per game.
     ScreenGrab screen_grab;
     /// PSXR next-scale: Azahar VR's grip in its Full modes (immersive.cpp OnGameInput): in
-    /// Immersive a grip and that hand's stick forward or back change World Scale (the Adjuster's
-    /// world_ratio; its pitch and size have no screen to move here), the game's own value written
-    /// when it is let go. The value while it holds is `world_live` (eased to the core each frame).
+    /// Immersive a grip moves the window up and down with the hand (`world_place.pitch_deg`), and that
+    /// hand's stick forward or back changes World Scale (the Adjuster's world_ratio), the game's own
+    /// values written when it is let go. World Scale while it holds is `world_live` (eased to the core
+    /// each frame).
     FrameXr::Immersive::Layout::Adjuster world_grip;
     FrameXr::Immersive::Layout::Placement world_place;
     FrameXr::Immersive::Names::WorldScaleToastGate world_toast;
@@ -293,7 +295,13 @@ struct VrShell::State {
     Fx::ScreenRig::DpadNudger scale_nudger;
     FrameXr::Immersive::Names::WorldScaleToastGate size_toast;
     float grab_size = 1.0f;     ///< Screen Size as the grip took it
-    int64_t size_reset_ns = 0;  ///< the right stick's click held with a grip: since when (-1: done)
+    float grab_pitch = 0.0f;    ///< and the window's height
+    int64_t place_reset_ns = 0; ///< the right stick's click held with a grip: since when (-1: done)
+    int place_hand = -1;        ///< the hand holding the window, or that put it back and still grips
+    bool immersive_on = false;  ///< ImmersiveNow's answer this frame
+    FrameXr::Immersive::Layout::ViewSettle view_settle; ///< the view the window stands in the middle of
+    float game_lens = 0.0f, lens_last = 0.0f; ///< the game's own lens, half its width (WindowFrame)
+    int lens_held = 0;
     int64_t world_last_ns = 0;
     ThreeDCaps world_caps;      ///< the core's Immersive, asked once a second
     int64_t world_caps_ns = 0;
@@ -506,52 +514,52 @@ struct VrShell::State {
             world_caps_ns = now_ns;
         }
         const bool on = ImmersiveModeOn(*opt.settings, game.key);
-        return on && world_caps.immersive_ok && world_caps.world_scale;
+        return on && world_caps.immersive_ok &&
+               (world_caps.world_scale || world_caps.immersive_window);
     }
 
-    /// PSXR next-scale: Azahar VR's World Scale grip and its toast (immersive.cpp OnGameInput, the
-    /// Full modes), then this frame's eased value for the core (vr/stereo/world_scale.h). Returns
-    /// the hand that holds it (-1: none): its grip, stick and the D-pad stay from the game.
-    int WorldScaleFrame(const FrameInput& in, const Fx::InputFrame& input, bool head_valid,
-                        const Fx::Posef& head) {
+    /// Azahar VR's grips on the immersive screen (immersive.cpp OnGameInput, the Full modes): the hand
+    /// up and down moves the window, the stick is World Scale (forward, back: the screen's distance is
+    /// it) and Screen Size (sideways), the D-pad the rest (ImmersivePad); then this frame's window and
+    /// eased values for the core (vr/stereo/immersive_window.h, world_scale.h, lens_scale.h). A PS1 or
+    /// PSP picture is drawn for the headset's whole view: World Scale and 3D Depth only. Returns the hand
+    /// that holds it (-1: none): its grip, stick and the D-pad stay from the game.
+    int ImmersiveFrame(const FrameInput& in, const Fx::InputFrame& input, bool head_valid,
+                       const Fx::Posef& head, FrameOverlay* out) {
         namespace L = FrameXr::Immersive::Layout;
         namespace Names = FrameXr::Immersive::Names;
         const float dt = world_last_ns && in.now_ns > world_last_ns
                              ? static_cast<float>(in.now_ns - world_last_ns) * 1e-9f
                              : 0.0f;
         world_last_ns = in.now_ns;
+        immersive_on = ImmersiveNow(in.now_ns);
         const bool enabled = in.have_input && head_valid && !IsOpen() &&
-                             profile == UI::Profile::Frame && ImmersiveNow(in.now_ns);
-        const float setting = opt.settings && core ? WorldScale::Setting(*opt.settings, game.key)
-                                                   : Names::kWorldScaleAuto;
-        float world_ratio = 1.0f;
-        // Its pitch isn't shown: the picture is where the game's camera looks. Its size is, for a
-        // game whose picture is a window of its own.
-        const bool window = enabled && world_caps.immersive_window && world_caps.immersive_window_sizes;
-        LensScale::Size lens = opt.settings && core ? LensScale::Setting(*opt.settings, game.key)
-                                                    : LensScale::Size{};
+                             profile == UI::Profile::Frame && immersive_on;
+        const bool game_on = opt.settings && core;
+        const float setting = game_on ? WorldScale::Setting(*opt.settings, game.key)
+                                      : Names::kWorldScaleAuto;
+        // A game whose picture is a window of its own can place it; most of those can size it too.
+        const bool placed = immersive_on && world_caps.immersive_window;
+        const bool window = placed && world_caps.immersive_window_sizes;
+        LensScale::Size lens = game_on ? LensScale::Setting(*opt.settings, game.key) : LensScale::Size{};
         if (!world_grabbed) {
             world_place = L::Placement{};
             world_place.size = lens.size;
+            world_place.pitch_deg =
+                game_on ? ImmersiveWindow::PitchSetting(*opt.settings, game.key) : L::kDefaultPitchDeg;
         }
+        float world_ratio = 1.0f;
         const L::Adjuster::Result r =
             world_grip.Update(input, head, dt, enabled, world_place, &world_ratio);
         if (r.active && !world_grabbed) {
             grab_size = world_place.size;
+            grab_pitch = world_place.pitch_deg;
             size_toast.Reset();
             world_live = setting; // the grab starts from the game's value
             world_toasted = -1;
             world_toast.Reset();
         }
-        // A window the grip can size: the stick forward or back brings it farther or nearer, as a grip
-        // on any screen (the owner's headset test, 2026-12-24: it only changed World Scale, and the
-        // picture stayed a small window). Nearer is larger to the eye, so it is the size here; World
-        // Scale is the menu's then. A picture that fills the view keeps World Scale on the stick.
-        if (r.active && window && world_ratio != 1.0f) {
-            world_place.size = std::clamp(world_place.size / world_ratio, L::kMinSize, L::kMaxSize);
-            world_ratio = 1.0f;
-        }
-        if (r.active && world_ratio != 1.0f) {
+        if (r.active && world_ratio != 1.0f && world_caps.world_scale) {
             world_live = Names::WorldScaleAfterGrip(world_live, world_ratio); // exact, not a stop
             world_toasted = Names::WorldScaleWhole(world_live);
         }
@@ -561,84 +569,172 @@ struct VrShell::State {
             ShowToastText(Names::WorldScaleToast(world_live));
         }
         if (window) {
-            SizeFrame(in, input, r.active, &lens);
-        } else {
-            scale_chord = {};
-            scale_nudger.Reset();
+            SizeFrame(in, r.active, &lens);
         }
         if (!r.active && world_grabbed) {
             // Let go (or the menu opened, Immersive stopped): the final value, to the game's own.
-            if (world_toasted >= 0 && opt.settings && core) {
+            if (world_toasted >= 0 && game_on) {
                 if (world_toast.Due(Names::WorldScaleWhole(world_live), in.now_ns, true)) {
                     ShowToastText(Names::WorldScaleToast(world_live));
                 }
-                UI::WriteSetting(*opt.settings, UI::SettingId::WorldScale, world_live,
-                                 game.key.empty() ? UI::Scope::Global : UI::Scope::PerGame, game.key);
+                UI::WriteSetting(*opt.settings, UI::SettingId::WorldScale, world_live, OwnScope(), game.key);
                 VR_LOG_INFO("shell: World Scale %.1f %% by the grip (%s)", world_live,
                             game.key.empty() ? "global" : "this game");
+            }
+            if (placed && game_on && std::abs(world_place.pitch_deg - grab_pitch) > 0.01f) {
+                opt.settings->Set(OwnKey(Keys::kImmersivePitch), static_cast<double>(world_place.pitch_deg));
+                VR_LOG_INFO("shell: the immersive screen %+.1f degrees up by the grip", world_place.pitch_deg);
             }
             world_live = -1.0f;
             world_toasted = -1;
         }
         world_grabbed = r.active;
+        if (enabled && game_on) {
+            ImmersivePad(in, input, r.active, window, placed, &lens);
+        } else {
+            scale_chord = {};
+            scale_nudger.Reset();
+            place_reset_ns = 0;
+        }
         if (core) {
             WorldScale::Ease(world_live > 0.0f ? world_live : setting, in.now_ns);
             LensScale::Ease(lens, in.now_ns);
         }
-        // Latched, the D-pad stays from the game with either grip still down.
-        return r.active                               ? r.hand
-               : window && scale_chord.latched ? (scale_chord.down[1] ? 1 : 0)
-                                                      : -1;
+        WindowFrame(in, placed, out);
+        if (r.active) {
+            place_hand = r.hand;
+        } else if (place_hand >= 0 && (!enabled || place_reset_ns >= 0 ||
+                                       input.hand[static_cast<size_t>(place_hand)].grip <= L::kGripRelease)) {
+            place_hand = -1;
+        }
+        // The hand that put it back keeps its grip and the stick's click from the game until it lets
+        // go. Latched, the D-pad stays from the game with either grip still down.
+        return place_hand >= 0        ? place_hand
+               : scale_chord.latched ? (scale_chord.down[1] ? 1 : 0)
+                                     : -1;
     }
 
-    /// Azahar VR's Screen Size grip (immersive.cpp OnGameInput) and its scales (controls.cpp's chord,
-    /// immersive.cpp StepScale). `held`: a grip holds the picture now. `lens`: this frame's values.
-    void SizeFrame(const FrameInput& in, const Fx::InputFrame& input, bool held, LensScale::Size* lens) {
-        namespace L = FrameXr::Immersive::Layout;
-        namespace Names = FrameXr::Immersive::Names;
-        const UI::Scope scope = game.key.empty() ? UI::Scope::Global : UI::Scope::PerGame;
-        const auto write_size = [&](float size) {
-            opt.settings->Set(scope == UI::Scope::Global ? std::string(Keys::kImmersiveSize)
-                                                         : UI::PerGameKey(Keys::kImmersiveSize, game.key),
-                              static_cast<double>(size));
-        };
-        // The right stick's click held a second while a grip holds it: the size starts over.
-        if (held && input.hand[1].stick_click) {
-            if (size_reset_ns == 0) {
-                size_reset_ns = in.now_ns;
-            } else if (size_reset_ns > 0 && in.now_ns - size_reset_ns >= 1'000'000'000) {
-                size_reset_ns = -1;
-                world_place.size = 1.0f;
-                ShowToastText(Names::ScreenSizeToast(1.0f, false, false)); // also when it began at 100 %
-                VR_LOG_INFO("shell: Screen Size starts over");
+    /// Where a grip's change goes: the game's own value.
+    UI::Scope OwnScope() const {
+        return game.key.empty() ? UI::Scope::Global : UI::Scope::PerGame;
+    }
+    std::string OwnKey(const char* key) const {
+        return game.key.empty() ? std::string(key) : UI::PerGameKey(key, game.key);
+    }
+
+    /// Azahar VR's fit (immersive.cpp OnFrame): the window's turn for the core's eyes, and 3D Depth's.
+    void WindowFrame(const FrameInput& in, bool placed, FrameOverlay* out) {
+        if (in.eyes_valid) {
+            float half = 0.0f;
+            const FrameXr::Immersive::Layout::ViewFov view = ImmersiveWindow::ViewOf(in.eyes, &half);
+            if (view_settle.Add(view, half)) {
+                VR_LOG_INFO("shell: Immersive: the middle of the view is %.1f degrees up",
+                            FrameXr::Immersive::Layout::ViewMiddlePitch(view_settle.View()) *
+                                FrameXr::Immersive::Layout::kRadToDeg);
             }
-        } else {
-            size_reset_ns = 0;
         }
+        if (!immersive_on || !opt.settings || !core) {
+            return;
+        }
+        if (placed && view_settle.Has()) {
+            out->immersive.turn = ImmersiveWindow::Turn(view_settle.View(), world_place.pitch_deg,
+                                                        ImmersiveWindow::OffsetSetting(*opt.settings));
+            // The game's own lens, for Fill View: the picture's over what it was asked to be, once
+            // both hold still and the lens isn't at its widest. Not under the menu, whose rows change
+            // the one while the game waits.
+            float now[2];
+            const float lens = !IsOpen() && in.immersive_tan > 0.0f && in.immersive_tan < 1.55f && LensScale::Now(now)
+                                   ? in.immersive_tan / now[0]
+                                   : 0.0f;
+            lens_held = lens > 0.0f && std::abs(lens - lens_last) < 1e-4f ? lens_held + 1 : 0;
+            lens_last = lens;
+            if (lens_held >= 30) {
+                game_lens = lens;
+            }
+        }
+        out->immersive.depth =
+            static_cast<float>(ImmersiveWindow::DepthSetting(*opt.settings, game.key)) * 0.01f;
+    }
+
+    /// Azahar VR's Screen Size by the grip (immersive.cpp OnGameInput). `lens`: this frame's values.
+    void SizeFrame(const FrameInput& in, bool held, LensScale::Size* lens) {
+        namespace Names = FrameXr::Immersive::Names;
         const bool resized = std::abs(world_place.size / grab_size - 1.0f) > 0.005f;
+        const auto toast = [&](bool last) {
+            if (world_toasted < 0 &&
+                size_toast.Due(Names::ScreenSizeWhole(world_place.size), in.now_ns, last)) {
+                ShowToastText(Names::ScreenSizeToast(world_place.size, false, false));
+            }
+        };
         if (held) {
             lens->size = world_place.size;
-            if (resized && world_toasted < 0 &&
-                size_toast.Due(Names::ScreenSizeWhole(world_place.size), in.now_ns)) {
-                ShowToastText(Names::ScreenSizeToast(world_place.size, false, false));
+            if (resized) {
+                toast(false);
             }
         } else if (world_grabbed && resized) { // let go: to the game's own
             lens->size = world_place.size;
-            write_size(world_place.size);
-            if (world_toasted < 0 &&
-                size_toast.Due(Names::ScreenSizeWhole(world_place.size), in.now_ns, true)) {
-                ShowToastText(Names::ScreenSizeToast(world_place.size, false, false));
-            }
+            opt.settings->Set(OwnKey(Keys::kImmersiveSize), static_cast<double>(world_place.size));
+            toast(true);
             VR_LOG_INFO("shell: Screen Size %.0f %% by the grip", world_place.size * 100.0f);
         }
-        const bool was = scale_chord.latched;
-        const bool both = scale_chord.Update(input.hand[0].grip, input.hand[1].grip, held);
-        if (both != was) {
-            VR_LOG_INFO("shell: both grips %s", both ? "down" : "up (both released)");
+    }
+
+    /// Azahar VR's D-pad and right stick's click while a grip holds the immersive screen (controls.cpp,
+    /// immersive.cpp StepScale, NudgeOffset, StepDepth3d, OnResetPanels). Both grips: the scales. One:
+    /// left and right the Immersive Offset, up and down 3D Depth (Azahar's with Scale Mode's Field of
+    /// View, which is how a window grows here).
+    void ImmersivePad(const FrameInput& in, const Fx::InputFrame& input, bool held, bool window,
+                      bool placed, LensScale::Size* lens) {
+        namespace L = FrameXr::Immersive::Layout;
+        namespace Names = FrameXr::Immersive::Names;
+        if (held && input.hand[1].stick_click) {
+            if (place_reset_ns == 0) {
+                place_reset_ns = in.now_ns;
+            } else if (place_reset_ns > 0 && in.now_ns - place_reset_ns >= 1'000'000'000) {
+                place_reset_ns = -1;
+                ResetWindow(true);
+                lens->size = world_place.size;
+                recentre = true;
+                ShowToastText("Position Reset");
+                return;
+            }
+        } else if (place_reset_ns >= 0 || (!held && place_hand < 0)) {
+            place_reset_ns = 0;
+        }
+        bool both = false;
+        if (window) {
+            const bool was = scale_chord.latched;
+            both = scale_chord.Update(input.hand[0].grip, input.hand[1].grip, held);
+            if (both != was) {
+                VR_LOG_INFO("shell: both grips %s", both ? "down" : "up (both released)");
+            }
+        } else {
+            scale_chord = {};
         }
         Fx::InputFrame pad = input; // the game's D-pad is PadFilter's to hold back
         const Fx::ScreenRig::DpadNudger::Steps step = scale_nudger.Filter(pad, both || held);
-        if (!both || !step.Any()) {
+        if (!step.Any()) {
+            return;
+        }
+        if (!both) {
+            if (placed && step.right != 0) {
+                const L::LensOffset before = ImmersiveWindow::OffsetSetting(*opt.settings);
+                const L::LensOffset after = L::NudgedOffset(before, step.right, 0);
+                ShowToastText(L::OffsetToast(after, true)); // also at the limit
+                if (!(after == before)) {
+                    ImmersiveWindow::WriteOffset(*opt.settings, after);
+                }
+                VR_LOG_INFO("shell: %s by the D-pad", L::OffsetToast(after, true).c_str());
+            }
+            if (world_caps.immersive_eyes && step.up != 0) {
+                const int before = ImmersiveWindow::DepthSetting(*opt.settings, game.key);
+                const int after = L::SteppedDepth(before, step.up);
+                ShowToastText(Names::DepthToast(static_cast<unsigned>(after))); // also at the ends
+                if (after != before) {
+                    UI::WriteSetting(*opt.settings, UI::SettingId::ImmersiveDepth, after, OwnScope(), game.key);
+                }
+                VR_LOG_INFO("shell: %s by the D-pad", Names::DepthToast(static_cast<unsigned>(after)).c_str());
+            }
             return;
         }
         if (!held) {
@@ -655,12 +751,65 @@ struct VrShell::State {
             const int after = L::SteppedScale(*now[i], steps[i]);
             if (after != *now[i]) {
                 *now[i] = after;
-                UI::WriteSetting(*opt.settings, ids[i], after, scope, game.key);
+                UI::WriteSetting(*opt.settings, ids[i], after, OwnScope(), game.key);
             }
             VR_LOG_INFO("shell: %s by the D-pad", L::ScaleToast(after, i == 1).c_str());
         }
         ShowToastText(steps[0] && steps[1] ? L::ScaleToasts(lens->across, lens->up)
                                            : L::ScaleToast(steps[1] ? lens->up : lens->across, steps[1] != 0));
+    }
+
+    /// Azahar VR's OnResetPanels: the window's height and size to their defaults, the game's saved ones
+    /// gone. `grip`: the right stick's hold, which keeps the Immersive Offset; Reset Position puts that
+    /// back too. The scales, 3D Depth and World Scale stay.
+    void ResetWindow(bool grip) {
+        namespace L = FrameXr::Immersive::Layout;
+        if (!opt.settings) {
+            return;
+        }
+        if (!grip && !(ImmersiveWindow::OffsetSetting(*opt.settings) == L::LensOffset{})) {
+            ImmersiveWindow::WriteOffset(*opt.settings, {});
+            VR_LOG_INFO("shell: the Immersive Offset starts over");
+        }
+        if (!core || !immersive_on || !world_caps.immersive_window) {
+            return;
+        }
+        if (world_grabbed && world_toasted >= 0) { // the stick's World Scale stays
+            UI::WriteSetting(*opt.settings, UI::SettingId::WorldScale, world_live, OwnScope(), game.key);
+        }
+        world_grip.Cancel();
+        world_grabbed = false;
+        world_live = -1.0f;
+        world_toasted = -1;
+        world_place = L::Placement{};
+        for (const char* key : {Keys::kImmersivePitch, Keys::kImmersiveSize}) {
+            if (game.key.empty()) {
+                opt.settings->Set(key, key == Keys::kImmersiveSize ? Keys::kImmersiveSizeDefault
+                                                                   : Keys::kImmersivePitchDefault);
+            } else {
+                opt.settings->Erase(OwnKey(key));
+            }
+        }
+        VR_LOG_INFO("shell: the immersive screen starts over");
+    }
+
+    /// Azahar VR's Fill View (immersive.cpp FillView): once, the values stay the game's own.
+    void FillView() {
+        namespace L = FrameXr::Immersive::Layout;
+        if (!opt.settings || !core || !immersive_on || !(game_lens > 0.0f) || !view_settle.Has()) {
+            ShowToastText("Fill View: Close the Menu First"); // draft: no picture of Immersive's was shown yet
+            return;
+        }
+        const L::Filled f =
+            ImmersiveWindow::Fill(game_lens, view_settle.View(),
+                                  ImmersiveWindow::PitchSetting(*opt.settings, game.key),
+                                  LensScale::Setting(*opt.settings, game.key).up);
+        opt.settings->Set(OwnKey(Keys::kImmersiveSize), static_cast<double>(f.size));
+        UI::WriteSetting(*opt.settings, UI::SettingId::ImmersiveScaleX, f.scale_x, OwnScope(), game.key);
+        const std::string toast = L::FillToast(f, false);
+        VR_LOG_INFO("shell: %s, Screen Size %.0f %%, the game's lens %.3f", toast.c_str(), f.size * 100.0f,
+                    game_lens);
+        ShowToastText(toast);
     }
 
     /// Azahar VR's StepScreenCurve: grip + D-pad up or down while a grip holds the screen. The
@@ -1523,6 +1672,10 @@ struct VrShell::State {
             case Action::ResetPosition: // Azahar's Reset Position: as View + Right Stick Click
                 VR_LOG_INFO("shell: Reset Position");
                 recentre = true;
+                ResetWindow(false);
+                break;
+            case Action::FillView:
+                FillView();
                 break;
             case Action::Window: // PSXR display: Azahar's window in the in-game menu
                 VR_LOG_INFO("shell: PSXR's Window");
@@ -2015,6 +2168,10 @@ void VrShell::SetCore(CoreControl* core, const ShellGame& game) {
         st.world_grabbed = false;
         st.world_live = -1.0f;
         st.world_caps_ns = 0;
+        st.place_hand = -1;
+        st.place_reset_ns = 0;
+        st.game_lens = 0.0f;
+        st.lens_held = 0;
     }
     const bool had_core = st.core != nullptr;
     st.core = core;
@@ -2250,8 +2407,8 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     // before the pad: the hand that holds it keeps its stick and the D-pad from the game.
     // PSXR next-scale: in Immersive the grip is World Scale's (Azahar's Full modes), not the
     // screen's; outside it the screen's grab as before.
-    const int world_hand = st.WorldScaleFrame(in, input, head_valid, head);
-    const bool world_on = world_hand >= 0 || st.ImmersiveNow(in.now_ns);
+    const int world_hand = st.ImmersiveFrame(in, input, head_valid, head, out);
+    const bool world_on = world_hand >= 0 || st.immersive_on;
     st.screen_grab.SetGame(st.core ? st.game.key : std::string());
     // With the menu open too, where a beam shows what it is on (Azahar VR: the menu shut only). In
     // the owner's Frame test of 2026-12-24 five of nine grips were tried there and took nothing. A
@@ -2335,6 +2492,7 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
         } else if (!st.IsOpen() && o.events.reset_view) {
             VR_LOG_INFO("shell: reset the screen (pad)");
             st.recentre = true;
+            st.ResetWindow(false);
             st.ShowToastText("Position Reset"); // Azahar VR's reset_placement
         } else if (!st.IsOpen() && o.events.stereo_or_immersive) {
             st.StereoToggle();

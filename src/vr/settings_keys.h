@@ -169,6 +169,16 @@ inline constexpr double kImmersiveSizeDefault = 1.0;
 inline constexpr const char* kImmersiveScaleX = "VR/immersive_scale_x";
 inline constexpr const char* kImmersiveScaleY = "VR/immersive_scale_y";
 inline constexpr double kImmersiveScaleDefault = 0.0;
+/// And where that window stands in the view (vr/stereo/immersive_window.h): its height, degrees up from
+/// the middle of the view (a grip and the hand, per game; no row, as Azahar), and Azahar's Immersive
+/// Offset, degrees right and up in every game (a grip and the D-pad; the Position tab resets it).
+inline constexpr const char* kImmersivePitch = "VR/immersive_pitch";
+inline constexpr double kImmersivePitchDefault = 0.0;
+inline constexpr const char* kImmersiveOffsetX = "VR/immersive_offset_x";
+inline constexpr const char* kImmersiveOffsetY = "VR/immersive_offset_y";
+/// Azahar VR's 3D Depth of its Full modes, per game, 0..100 %: 100 is the eyes' own distance.
+inline constexpr const char* kImmersiveDepth = "VR/immersive_depth";
+inline constexpr int kImmersiveDepthDefault = 100;
 /// PSXR n-immersive: Azahar VR's Camera Pullback (its row says Camera Distance), per game: how far back
 /// Immersive's camera sits from the game's own along its axis, centimetres at the game's World Scale
 /// (-100 forward .. 300 back). Sent as <prefix>_camera_pullback; the core eases it.

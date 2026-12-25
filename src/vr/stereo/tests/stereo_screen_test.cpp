@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <string>
 #include <vector>
@@ -21,6 +22,7 @@
 #include "vr/stereo/immersive_resolution.h"
 #include "vr/stereo/stereo_screen.h"
 #include "vr/stereo/texture_filter.h"
+#include "vr/stereo/immersive_window.h"
 #include "vr/stereo/lens_scale.h"
 #include "vr/stereo/world_scale.h"
 
@@ -996,6 +998,102 @@ void WindowSize() {
     }
 }
 
+// Immersive's window (immersive_window.h): where it stands, that the world keeps its place when it
+// moves, 3D Depth, and Fill View.
+void ImmersiveWindowPlace() {
+    g_name = "Immersive's window";
+    namespace W = ImmersiveWindow;
+    namespace L = FrameXr::Immersive::Layout;
+    namespace Fx = FrameXr::Input;
+    MemorySettingsStore store;
+    UI::SetDefaults(store);
+    CHECK(W::PitchSetting(store, kDq8) == 0.0f);
+    store.Set(UI::PerGameKey(Keys::kImmersivePitch, kDq8), -7.5);
+    CHECK(W::PitchSetting(store, kDq8) == -7.5f && W::PitchSetting(store, kCrash) == 0.0f);
+    store.Set(UI::PerGameKey(Keys::kImmersivePitch, kDq8), 90.0);
+    CHECK(W::PitchSetting(store, kDq8) == L::kMaxPitchDeg);
+
+    // The Immersive Offset is every game's.
+    CHECK(W::OffsetText(W::OffsetSetting(store)) == "None" && !W::OffsetSet(W::OffsetSetting(store)));
+    W::WriteOffset(store, {1.5f, -0.5f});
+    CHECK(W::OffsetText(W::OffsetSetting(store)) == "Right 1.5\u00b0, Down 0.5\u00b0");
+    CHECK(W::OffsetSet(W::OffsetSetting(store)));
+    W::WriteOffset(store, {-40.0f, 0.0f});
+    CHECK(W::OffsetText(W::OffsetSetting(store)) == "Left 10.0\u00b0");
+
+    // 3D Depth: its own value, and Off where the game's 3D is Off until it has one.
+    CHECK(W::DepthSetting(store, kDq8) == 100);
+    UI::WriteSetting(store, UI::SettingId::ThreeDDepth, 0, UI::Scope::PerGame, kDq8);
+    CHECK(W::DepthSetting(store, kDq8) == 0 && W::DepthSetting(store, kCrash) == 100);
+    UI::WriteSetting(store, UI::SettingId::ImmersiveDepth, 65, UI::Scope::PerGame, kDq8);
+    CHECK(W::DepthSetting(store, kDq8) == 65);
+
+    // Two eyes that see farther down than up, the head turned.
+    const Fx::Quatf head = Fx::Normalized(Fx::Quatf{0.1f, 0.35f, 0.05f, 0.92f});
+    XrView eyes[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+    CoreFrame::EyeView from[2];
+    for (int e = 0; e < 2; e++) {
+        const Fx::Vec3f p = Fx::Rotate(head, Fx::Vec3f{e ? 0.032f : -0.032f, 0.0f, 0.0f});
+        eyes[e].pose = {{head.x, head.y, head.z, head.w}, {p.x + 0.2f, p.y + 1.6f, p.z - 0.1f}};
+        eyes[e].fov = {-0.9f, 0.9f, 0.7f, -0.9f};
+        const XrPosef& at = eyes[e].pose;
+        from[e].position[0] = at.position.x, from[e].position[1] = at.position.y, from[e].position[2] = at.position.z;
+        from[e].orientation[0] = head.x, from[e].orientation[1] = head.y;
+        from[e].orientation[2] = head.z, from[e].orientation[3] = head.w;
+    }
+    float half = 0.0f;
+    const L::ViewFov view = W::ViewOf(eyes, &half);
+    CHECK(std::abs(half - 0.032f) < 1e-5f && std::abs(L::ViewMiddlePitch(view) + 0.1f) < 1e-4f);
+
+    const auto near = [](float a, float b) { return std::abs(a - b) < 2e-5f; };
+    W::EyesChange change;
+    CoreFrame::EyeView out[2] = {from[0], from[1]};
+    W::Apply(change, out); // nothing to do: the very same numbers (PoseLead goes by them)
+    CHECK(std::memcmp(out, from, sizeof out) == 0);
+    // Down 5.7 degrees (the middle of the view) and 8 up, 3 to the right.
+    change.turn = W::Turn(view, 8.0f, {3.0f, 0.0f});
+    change.depth = 0.5f;
+    W::Apply(change, out);
+    const Fx::Quatf turned{out[0].orientation[0], out[0].orientation[1], out[0].orientation[2], out[0].orientation[3]};
+    CHECK(std::memcmp(out[0].orientation, out[1].orientation, sizeof out[0].orientation) == 0);
+    const Fx::Vec3f look = Fx::Rotate(Fx::Conjugate(head), Fx::Rotate(turned, Fx::Vec3f{0.0f, 0.0f, -1.0f}));
+    CHECK(near(std::atan2(look.x, -look.z), 3.0f * L::kDegToRad)); // right
+    CHECK(near(std::asin(look.y), 8.0f * L::kDegToRad - 0.1f));    // up
+    // No roll in the head's frame, the eyes level across the window, half as far apart, the same middle.
+    const Fx::Vec3f right = Fx::Rotate(turned, Fx::Vec3f{1.0f, 0.0f, 0.0f});
+    CHECK(near(Fx::Rotate(Fx::Conjugate(head), right).y, 0.0f));
+    const float axis[3] = {right.x, right.y, right.z};
+    for (int i = 0; i < 3; i++) {
+        CHECK(near(out[1].position[i] - out[0].position[i], axis[i] * 0.032f));
+        CHECK(near(out[1].position[i] + out[0].position[i], from[1].position[i] + from[0].position[i]));
+    }
+    change.depth = 0.0f; // Off: both eyes in one place
+    out[0] = from[0], out[1] = from[1];
+    W::Apply(change, out);
+    CHECK(near(out[0].position[0], out[1].position[0]) && near(out[0].position[2], out[1].position[2]));
+
+    // Fill View: three quarters of the view across, Vertical Scale kept.
+    const float across = L::DefaultCover(view, L::ViewMiddlePitch(view), 0.0f).tan_x * L::kFillAcrossShare;
+    const L::Filled f = W::Fill(0.5f, view, 0.0f, -20);
+    CHECK(f.covers && f.scale_x == 50 && f.scale_y == -20);
+    CHECK(std::abs(0.5f * f.size * L::ScaleFactor(f.scale_x) - across) < 1e-3f);
+    const L::Filled wide = W::Fill(across * 0.9f, view, 0.0f, 0); // little room: a smaller step
+    CHECK(wide.covers && wide.scale_x <= 10 && wide.size >= 1.0f);
+    CHECK(!W::Fill(0.0f, view, 0.0f, 0).covers);
+
+    // The Qt page's row, there where each eye has a picture.
+    UI::SettingState st;
+    st.has_game = true;
+    st.scope = UI::Scope::PerGame;
+    st.three_d.known = st.three_d.immersive = st.three_d.immersive_ok = true;
+    const UI::SettingRow& row = UI::GetSettingRow(UI::SettingId::ImmersiveDepth);
+    CHECK(UI::IsShown(row, st) && UI::GetLock(row, st) == UI::Lock::ImmersiveOff);
+    st.Set(UI::SettingId::ImmersiveMode, 1);
+    CHECK(UI::GetLock(row, st) == UI::Lock::None);
+    st.three_d.immersive_eyes = false;
+    CHECK(!UI::IsShown(row, st));
+}
+
 /// Texture Filter: each console's own choices, each a value its core takes, the game's own over
 /// the global one.
 void TextureFilter() {
@@ -1220,6 +1318,7 @@ int main() {
     WorldScaleRow();
     PullbackAndSpacing();
     WindowSize();
+    ImmersiveWindowPlace();
     TextureFilter();
     BlackFrameInsertionLock();
     std::printf("%s\n", g_failed ? "FAILED" : "all passed");

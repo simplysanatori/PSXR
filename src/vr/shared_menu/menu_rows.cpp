@@ -146,7 +146,8 @@ const std::vector<RowEntry> kRows = {
      "autosave.cpp Prune after each autosave (VR/autosave_keep)",
      "cgates.py autosave-<console>: the write, then the card's list as long as Keep"},
     // Settings, Graphics: the 3D rows the running core has
-    {Id::Depth3d, SettingId::ThreeDDepth, Kind::Slider, "stereo_screen.cpp (VR/3d_depth)", kGate},
+    {Id::Depth3d, SettingId::ThreeDDepth, Kind::Slider,
+     "stereo_screen.cpp (VR/3d_depth); in Immersive immersive_window.cpp Apply (VR/immersive_depth)", kGate},
     {Id::Synthetic3d, SettingId::ThreeDConversion, Kind::Choice,
      "stereo_screen.cpp (VR/3d_conversion)", kGate},
     {Id::HudDepth, SettingId::HudDepth, Kind::Slider, "stereo_screen.cpp (VR/hud_depth)", kGate},
@@ -211,6 +212,10 @@ const std::vector<RowEntry> kRows = {
      "stereo/world_scale.cpp (PSXR_GET_WORLD_SCALE), stereo_screen.cpp <prefix>_world_scale "
      "(VR/world_scale)", kGate},
     // Azahar VR's, for a picture that is a window of the game's own (the PS2)
+    {Id::FillView, SettingId::None, Kind::Action,
+     "vr_shell.cpp FillView: immersive_window.cpp Fill, once (VR/immersive_size, VR/immersive_scale_x)", kGate},
+    {Id::ImmersiveOffset, SettingId::None, Kind::Action,
+     "stereo/immersive_window.cpp Turn (VR/immersive_offset_x, _y): the value, and its Reset", kGate},
     {Id::ScaleX, SettingId::ImmersiveScaleX, Kind::Slider,
      "stereo/lens_scale.cpp (PSXR_GET_LENS_SCALE; VR/immersive_scale_x)", kGate},
     {Id::ScaleY, SettingId::ImmersiveScaleY, Kind::Slider,
@@ -237,9 +242,6 @@ const std::vector<LeftOut> kLeftOut = {
      "Position tab: Swap Screens, Screen Layout, Secondary Screen Size, Detach Screens, Move "
      "Screens, Screen Gap, the gaze-dimmed secondary screen, the wrist screen",
      kOneScreen},
-    {{Id::ImmersiveOffset, Id::ImmersiveOffsetReset}, "Position tab: Immersive Offset and its Reset",
-     "it moves Azahar's immersive screen; PSXR's Immersive picture is a projection layer drawn "
-     "for the eyes, with no screen to move"},
     {{Id::MoveScreensMode}, "Position tab: Move Screens (the PC schemes' button)",
      "Azahar's PC builds only (Quest, Index and Vive controllers, whose grips are L and R); PSXR "
      "builds for the Frame and the Android host"},
@@ -285,11 +287,11 @@ const std::vector<LeftOut> kLeftOut = {
     {{Id::MatchBottom, Id::MatchBottomNormal}, "Settings, Graphics and Immersive: Match Bottom "
      "Screen Brightness", kOneScreen},
     // Settings, Immersive
-    {{Id::FillView, Id::ScaleMode, Id::MarginX, Id::MarginY, Id::FollowScreen},
-     "Settings, Immersive: Fill View, Scale Mode, Render Margin, Follow Screen Size",
+    {{Id::ScaleMode, Id::MarginX, Id::MarginY, Id::FollowScreen},
+     "Settings, Immersive: Scale Mode, Render Margin, Follow Screen Size",
      "PS1 and PSP games are drawn for the headset's whole view, with no screen to size; a PS2 "
-     "game's window is always sized as Scale Mode's Field of View (more of the world), and the "
-     "world keeps its scale. Fill View isn't made yet"},
+     "game's window is always sized as Scale Mode's Field of View (more of the world; Render Margin "
+     "is Stretch's), and the world keeps its scale at every size"},
     {{Id::GameFov, Id::MatchCamera}, "Settings, Immersive: Immersive Game FOV, Detect Game FOV",
      "PS1 and PSP are drawn at the headset's field of view, a PS2 game's own is in its profile; no "
      "game FOV to set or detect"},
@@ -315,6 +317,7 @@ const std::vector<OtherPlace> kOtherPlaces = {
     {Id::AutosaveEntry, "menu_panel.cpp Click: the card's list"},
     {Id::AutosaveSettings, "menu_panel.cpp Click: Autosave: Off's Settings"},
     {Id::UndoLoad, "menu_panel.cpp Click: the snackbar's Undo Load"},
+    {Id::ImmersiveOffsetReset, "menu_panel.cpp Click: Immersive Offset's Reset"},
     {Id::Scope, "menu_panel.cpp Click: Global / Per-Game"},
     {Id::ScopeMore, "menu_panel.cpp Click: Use Global Values for All"},
     {Id::SettingsSection, "menu_panel.cpp Click: the Settings sections"},
@@ -640,7 +643,10 @@ const RowEntry* FindRow(Menu::Id id) {
     return it == kRows.end() ? nullptr : &*it;
 }
 
-UI::SettingId SettingOf(const RowEntry& row, UI::Console console) {
+UI::SettingId SettingOf(const RowEntry& row, UI::Console console, bool immersive) {
+    if (row.id == Id::Depth3d && immersive) {
+        return SettingId::ImmersiveDepth;
+    }
     if (row.id == Id::InternalResolution) {
         const SettingId own = UI::InternalResolutionRow(console);
         return own == SettingId::None ? SettingId::InternalResolutionPs2 : own;
