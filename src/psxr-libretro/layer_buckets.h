@@ -21,7 +21,9 @@
 //     planes: groups in tiles or big pieces covering a good part of the screen (a run of such groups whose draws
 //       interleave is one plane), and anything else that isn't a sprite; far to near by draw order (or by depth
 //       when the console gives one, or by scroll speed when every plane has one: slower is farther), in three
-//       tiers;
+//       tiers. A wall with a window in it is a plane too, and a floor's strip of tiles goes with the wall on it. Two
+//       planes with a character between them (the wall he passes, the ground in front of his feet) never share a tier
+//       while another one is free, and a new small plane gives way to the big ones that were there;
 //     sprites: textured pieces that aren't tiled across the screen, and a picture in tiles that covers less than
 //       a plane (a portrait in 16x16 tiles); they stand on the last plane drawn before them and get its depth
 //       plus kSpriteLift; a piece inside a sprite drawn before it is part of it;
@@ -45,7 +47,8 @@
 // - A HUD box, its frame and its text are one thing: what is drawn in or right around a box gets groups of its own
 //   for that box (the same font or frame texture is used all over the screen) and always its layer.
 // - 3D pieces in a 2D game (a castle turning behind the tiles, a gear) are one group per run, whatever their
-//   textures: big ones are a plane, small ones stand on the plane before them. Never the HUD.
+//   textures: big ones are a plane, small ones stand on the plane before them. Never the HUD. See-through ones before
+//   the first opaque piece are apart (clouds behind the castle's tower), and part of the backdrop when they cover it.
 // - Decisions are made in integers (pixels, permille), so x86_64 and aarch64 give the same buckets.
 //
 // Layer ids are fixed by role, back to front, and are what the host's router indexes by:

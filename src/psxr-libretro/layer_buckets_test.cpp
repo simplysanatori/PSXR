@@ -926,6 +926,124 @@ void TestScrollingText()
   }
 }
 
+/// Castlevania's first scene: a picture that begins some lines into its buffer, clouds and a tower in 3D, a wall with
+/// a window, somebody in front of it, the ground over his feet, the HUD.
+void TestCastleAfterMenus()
+{
+  std::printf("menus, then a castle\n");
+  constexpr int top = 4, end = 211; // the clear leaves the last lines alone
+  constexpr uint64_t kWall = 0x700, kGround = 0x800, kCloud = 0x900, kTower = 0xA00;
+  Buckets b;
+  const auto menu = [&](int x) {
+    Frame f;
+    f.Tiles(kPortrait, {0, 0, W, 208});
+    f.Add(Kind::Polygon, 0, {0, 208, W, 240});
+    for (int i = 0; i < 10; i++) // see-through windows down to the last line
+      f.Add(Kind::Polygon, 0, {0, i * 24, 200, i * 24 + 24}, true);
+    f.RunInto(b, x, 0);
+  };
+  for (int t = 0; t < 60; t++)
+    menu(t % 2 ? 512 : 0);
+
+  uint8_t settled[6] = {};
+  for (int t = 0; t < 400; t++)
+  {
+    Frame f;
+    size_t at[6];
+    at[0] = f.draws.size();
+    f.Add(Kind::Fill, 0, {0, top, W, end});
+    at[1] = f.draws.size();
+    for (int i = 0; i < 4; i++)
+    {
+      Draw& cloud = f.Add(Kind::Polygon, kCloud, {i * 80, top, i * 80 + 80, end}, true);
+      cloud.projection = Projection::Perspective;
+      cloud.solid = false;
+    }
+    for (int i = 0; i < 4; i++)
+      f.Add(Kind::Polygon, kTower + i, {100 + i * 40, 30, 140 + i * 40, 150}).projection = Projection::Perspective;
+    at[2] = f.draws.size() - 1;
+    at[3] = f.draws.size();
+    f.Tiles(kWall, {0, 80, 96, 160}); // a palette each, and the window between them
+    f.Tiles(kWall + 1, {224, 80, W, 160});
+    f.Tiles(kWall + 2, {0, 160, W, 176});
+    const size_t hero = f.draws.size();
+    const int x = 24 + (t < 200 ? t : 400 - t); // walks there and back
+    f.Add(Kind::Sprite, kHero, {x, 136, x + 24, 184});
+    at[4] = f.draws.size();
+    f.Tiles(kGround, {0, 176, W, 208});
+    at[5] = f.draws.size();
+    for (int i = 0; i < 6; i++) // the HUD
+      f.Add(Kind::Sprite, kFont, {8 + i * 8, 8, 16 + i * 8, 16});
+    const std::vector<uint8_t> g = f.RunInto(b, t % 2 ? 512 : 0, 0);
+    if (t < 100)
+      continue;
+    const auto layer = [&](size_t i) { return b.GroupLayer(g[i]); };
+    CHECK_EQ(b.GetStats().kept_groups, 0); // nothing of the menus counts any more
+    CHECK_EQ(layer(at[0]), kBackdrop);
+    CHECK_EQ(layer(at[1]), kBackdrop);
+    CHECK(layer(at[2]) > kBackdrop);
+    CHECK(layer(at[3]) > layer(at[2]));
+    CHECK(layer(hero) > layer(at[3]));
+    CHECK(layer(at[4]) > layer(hero));
+    CHECK_EQ(layer(at[5]), kHud);
+    for (int i = 0; i < 6; i++)
+    {
+      if (t == 100)
+        settled[i] = layer(at[i]);
+      CHECK_EQ(layer(at[i]), settled[i]); // and none of them moves
+    }
+  }
+}
+
+/// Castlevania's hall: the floor's tiles, then the wall's, which sit on it, over a sky that shows beside them.
+void TestFloorUnderWall()
+{
+  std::printf("a floor and its wall\n");
+  Buckets b;
+  for (int t = 0; t < 120; t++)
+  {
+    Frame f;
+    const int x = t < 60 ? 240 : 0; // it comes into the picture
+    f.Add(Kind::Fill, 0, {0, 0, W, H});
+    f.Add(Kind::Sprite, kSky, {0, 0, W, H});
+    const size_t floor = f.draws.size();
+    f.Tiles(kTileset, {x, 192, W, 224});
+    const size_t wall = f.draws.size();
+    f.Tiles(kHills + (t < 60 ? 0 : 1), {x, 32, W, 192}); // the next part of the wall: another palette
+    const size_t hero = f.draws.size();
+    f.Add(Kind::Sprite, kHero, {280 - t, 144, 304 - t, 192});
+    const std::vector<uint8_t> g = f.Run(b);
+    if (t < 90)
+      continue;
+    CHECK(b.GroupLayer(g[wall]) % 2 == 1);
+    CHECK_EQ(b.GroupLayer(g[floor]), b.GroupLayer(g[wall]));
+    CHECK(b.GroupLayer(g[hero]) > b.GroupLayer(g[wall]));
+  }
+}
+
+/// Tokimeki Memorial's memory card menu: a picture in two rows of big tiles, each row with one more beyond the edge.
+void TestPictureBeyondTheEdge()
+{
+  std::printf("a picture with tiles out of sight\n");
+  Buckets b;
+  for (int t = 0; t < 80; t++)
+  {
+    Frame f;
+    f.Add(Kind::Fill, 0, {0, 0, W, H});
+    for (int picture = 0; picture < 2; picture++) // the paper, then the windows on it
+      for (int y = 0; y < 2; y++)
+        for (int x = 0; x < 4; x++)
+          f.Add(Kind::Sprite, 0x1000 + picture * 16 + y * 4 + x, {x * 128, y * 120, x * 128 + 128, y * 120 + 120});
+    f.Add(Kind::Sprite, kHero, {100 + t, 100, 116 + t, 116}); // the pointer
+    const std::vector<uint8_t> g = f.Run(b);
+    if (t < 30)
+      continue;
+    for (int picture = 0; picture < 2; picture++)
+      for (const int i : {1, 2, 4, 5, 6})
+        CHECK_EQ(b.GroupLayer(g[1 + picture * 8 + i]), b.GroupLayer(g[1 + picture * 8]));
+  }
+}
+
 void TestDeterministic()
 {
   std::printf("same input, same table\n");
@@ -974,6 +1092,9 @@ int main()
   TestBoxAfterHud();
   TestOverlappingPages();
   TestScrollingText();
+  TestCastleAfterMenus();
+  TestFloorUnderWall();
+  TestPictureBeyondTheEdge();
   TestDeterministic();
   std::printf("%d checks, %d failed\n", s_checks, s_failures);
   return s_failures == 0 ? 0 : 1;

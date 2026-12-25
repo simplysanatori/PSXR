@@ -6,6 +6,7 @@
 #include "layer_buckets.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -18,6 +19,7 @@ namespace {
 
 // Thresholds, permille of the screen unless said otherwise.
 constexpr int64_t kBackdropCover = 850;   // a backdrop covers this much
+constexpr int64_t kCloudsStay = 500;      // see-through 3D that was the backdrop's stays there over this much
 constexpr int64_t kNoClaimCover = 600;    // a semi-transparent draw this big makes no claim
 constexpr int64_t kEdgeBand = 150;        // HUD: sits within this share of an edge...
 constexpr int64_t kEdgeThick = 450;       // ...and reaches at most this far in from it...
@@ -30,6 +32,7 @@ constexpr int kHudAge = 20;               // frames a HUD piece has been around 
 constexpr int kMotionStep = 128;          // motion score: + this a frame it moves, times 7/8 every frame
 constexpr int kHudMotion = 160;           // a HUD piece's motion score is below this
 constexpr int kMovedMotion = 600;         // this much (moving a good few frames running): it walks about
+constexpr int kApartMotion = 200;         // motion scores this far apart: one of the two moves past the other
 constexpr int kBoxStill = 3;              // frames a text box holds still
 constexpr int64_t kBoxInside = 900;       // a piece is in a box when this much of it is
 constexpr int kTiledDraws = 12;           // a tiled plane: this many draws...
@@ -40,6 +43,14 @@ constexpr int64_t kSurelyPlane = 700;     // a run of tiles over this much is on
 constexpr int64_t kSpriteMaxDraw = 450;   // a sprite's biggest single draw
 constexpr int64_t kBigTile = 60;          // a draw this big is a piece of a picture (a plane cut in big tiles)
 constexpr int64_t kBackdropOverlap = 1150; // tiles of a backdrop may add up to this much (they overlap a little)
+constexpr int64_t kWallSpan = 500;        // a picture in tiles all over this much of the screen, with holes in it...
+constexpr int64_t kWallCover = 180;       // ...that fills this much of it, is a plane (a wall with a window)
+constexpr int64_t kApartCover = 100;      // a plane this big can be in front of a character, or behind him
+constexpr int64_t kActorCover = 150;      // a character is at most this big
+constexpr int64_t kSettledWeight = 8;     // moving a settled plane costs this much more than a new one elsewhere
+constexpr int64_t kTogetherCost = 1 << 20; // two planes with a character between them at one depth: only if they must
+constexpr uint32_t kSwirlPieces = 128;    // see-through pieces without a texture in one frame: a swirl, not windows
+constexpr uint32_t kNew3D = 30;           // frames without 3D pieces after which the next ones are another thing
 constexpr int kAnchorSlack = 2;
 constexpr int32_t kFrameSlack = 10;
 constexpr int64_t kPictureCover = 40;     // tiles of one picture adding up to this much: a sprite in pieces       // a box's frame may stick out this far around it           // pixels a still piece may wobble
@@ -185,6 +196,8 @@ struct Buckets::Group
   int64_t anchor_cx = 0, anchor_cy = 0; // area-weighted centre then, 1/16 pixel
   int still_frames = 0;             // frames in a row it held still
   int motion = 0;                   // motion score
+  bool glow = false;                // has been many see-through pieces without a texture: an effect, not a window
+  bool floor = false;               // a strip of tiles that went with the wall on it: it stays with it
   bool overlay = false;
   bool moved = false;               // it has walked about at some point: a character, never a HUD piece             // last frame: semi-transparent over most of the screen: no claim from now on
 };
@@ -225,6 +238,9 @@ struct Buckets::Impl
   };
   std::unordered_map<uint64_t, Run> runs; // base key -> its runs this frame
   uint32_t separators = 0;                // draws so far this frame that end other kinds' runs
+  uint32_t glass = 0;                     // see-through 2D pieces without a texture so far this frame
+  bool swirl = false;                     // the last frame had so many of them that they are an effect, no windows
+  bool opaque_3d = false;                 // an opaque 3D piece was drawn this frame
   uint32_t frame_no = 1;
   uint32_t draws = 0, no_claim = 0;
   uint32_t max_index = 0;
@@ -389,10 +405,14 @@ uint8_t Buckets::AddDraw(const Draw& d)
                         (d.kind == Kind::Upload)                                      ? 4 :
                         (d.projection == Projection::Perspective)                     ? 5 :
                                                                                         0;
-  // A 3D object is one thing whatever its textures and blending.
+  // A 3D object is one thing whatever its textures and blending. See-through 3D before the frame's first opaque piece
+  // is on its own: the clouds a game draws on its sky, before the tower that turns in front of them (Castlevania).
+  const bool veil = solid_3d && d.semi_transparent && !s.opaque_3d;
+  s.opaque_3d |= solid_3d && !d.semi_transparent;
+  s.glass += (d.texture_key == 0 && d.semi_transparent && !solid_3d) ? 1u : 0u;
   const auto base_in = [&](uint8_t box) {
     return solid_3d ?
-             Mix(uint64_t{5} << 1) :
+             Mix((uint64_t{5} << 1) | (veil ? 1u : 0u)) :
              Mix(d.texture_key ^ Mix((uint64_t{shape} << 1) | (d.semi_transparent ? 1u : 0u) | (uint64_t{box} << 8)));
   };
   const auto key_of = [](uint64_t base, uint8_t ordinal) {
@@ -501,6 +521,16 @@ uint8_t Buckets::AddDraw(const Draw& d)
 
   Group& grp = s.groups[g];
   FrameGroup& f = s.frame[g];
+  // 3D pieces share a key whatever they are: after a while without any, these are something else (a castle's tower, not
+  // the logo before it), and settle anew.
+  if (solid_3d && grp.last_seen != 0 && s.frame_no - grp.last_seen > kNew3D)
+  {
+    grp = Group{};
+    grp.in_use = true;
+    grp.key = key;
+    grp.panel = panel;
+    s.last[g] = FrameGroup{};
+  }
   if (!f.touched)
   {
     f = FrameGroup{};
@@ -560,9 +590,9 @@ uint8_t Buckets::AddDraw(const Draw& d)
       s.panels.erase(at); // the last one drawn is on top
       s.panels.push_back(p);
     }
-    else if (d.texture_key == 0 && !solid_3d && d.kind != Kind::Line && d.kind != Kind::Upload &&
-             (unknown || grp.layer == kHud) && r.x1 - r.x0 >= kPanelSide && r.y1 - r.y0 >= kPanelSide &&
-             area * 1000 <= kHudBoxCover * screen_area && AtEdge(r, s.w, s.h, true))
+    else if (d.texture_key == 0 && !solid_3d && !(d.semi_transparent && s.swirl) && d.kind != Kind::Line &&
+             d.kind != Kind::Upload && (unknown || grp.layer == kHud) && r.x1 - r.x0 >= kPanelSide &&
+             r.y1 - r.y0 >= kPanelSide && area * 1000 <= kHudBoxCover * screen_area && AtEdge(r, s.w, s.h, true))
     {
       s.panels.push_back({g, r, true, true});
     }
@@ -657,7 +687,7 @@ bool Buckets::AddKept(const Rect& buffer_)
 
   // What earlier frames left in the buffer, and where. A frame that draws the whole screen has all there is to see.
   Rect where[256] = {};
-  int filled = 0, cells = 0;
+  int64_t filled = 0, pixels = 0;
   for (int y = buffer.y0 / kCell; y <= (buffer.y1 - 1) / kCell; y++)
     for (int x = buffer.x0 / kCell; x <= (buffer.x1 - 1) / kCell; x++)
     {
@@ -665,8 +695,11 @@ bool Buckets::AddKept(const Rect& buffer_)
       GroupSet set = c.before;
       if (c.frame != s.frame_no)
         set |= c.now;
-      cells++;
-      filled += (c.frame == s.frame_no && c.filled >= kCell * kCell) ? 1 : 0;
+      // By pixels: a cell at the buffer's edge is never all drawn (Castlevania's picture begins at line 4), and a row
+      // of those kept the menus before the game in the picture for as long as it ran.
+      const int64_t seen = Area(Intersect(buffer, {x * kCell, y * kCell, x * kCell + kCell, y * kCell + kCell}));
+      pixels += seen;
+      filled += (c.frame == s.frame_no) ? std::min<int64_t>(c.filled, seen) : 0;
       const Rect r{x * kCell - buffer_.x0, y * kCell - buffer_.y0, (x + 1) * kCell - buffer_.x0,
                    (y + 1) * kCell - buffer_.y0};
       for (int i = 0; i < 4; i++)
@@ -677,7 +710,7 @@ bool Buckets::AddKept(const Rect& buffer_)
         }
     }
 
-  if (int64_t{filled} * 1000 >= kBackdropCover * cells)
+  if (filled * 1000 >= kBackdropCover * pixels)
     return false;
 
   const size_t drawn_groups = s.touched.size();
@@ -814,6 +847,8 @@ void Buckets::EndFrame(const Rect* buffer)
     s.no_claim = 0;
     s.runs.clear();
     s.separators = 0;
+    s.opaque_3d = false;
+    s.glass = 0;
     return;
   }
 
@@ -926,6 +961,15 @@ void Buckets::EndFrame(const Rect* buffer)
       if (s.groups[order[i]].panel != 0)
         continue;
       const bool behind_all = f.perspective > 0 && covered[i] >= kBackdropCover; // a 3D sky
+      // Clouds in 3D, see-through, all over the sky that is there already: a part of it, and it stays one while
+      // they are over half of the screen.
+      const Group& grp = s.groups[order[i]];
+      if (sum >= kBackdropCover && f.perspective == f.draws && f.semi_draws == f.draws &&
+          cover[i] >= ((grp.has_layer && grp.layer == kBackdrop && grp.age > 0) ? kCloudsStay : kBackdropCover))
+      {
+        lead = i + 1;
+        continue;
+      }
       if (!(cover[i] == 0 && !f.semi && f.perspective == 0) && !plane_piece(i) && !behind_all)
         break;
       if (sum >= kBackdropCover)
@@ -949,7 +993,7 @@ void Buckets::EndFrame(const Rect* buffer)
       }
       else
       {
-        tiles |= covered[i] < kBackdropCover;
+        tiles |= covered[i] > 0 && covered[i] < kBackdropCover;
       }
       sum += covered[i];
       if (sum >= kBackdropCover)
@@ -1006,8 +1050,8 @@ void Buckets::EndFrame(const Rect* buffer)
     const auto strip = [&](const Rect& r, int64_t area) {
       return int64_t{r.x1 - r.x0} * 1000 >= kWide * W && area * 100 >= Area(r) * 95;
     };
-    const auto fits = [&](size_t k, const Rect& all, int64_t area, uint64_t last) {
-      return !big(k) && !big(k - 1) && s.frame[order[k]].first == last + 1 &&
+    const auto fits = [&](size_t k, size_t before, const Rect& all, int64_t area, uint64_t last) {
+      return !big(k) && !big(before) && s.frame[order[k]].first == last + 1 &&
              Area(Intersect(s.frame[order[k]].rect, Grow(all, 1))) > 0 &&
              !(strip(all, area) && strip(s.frame[order[k]].rect, s.frame[order[k]].area_sum)) &&
              (area + s.frame[order[k]].area_sum) * 100 <= Area(Union(all, s.frame[order[k]].rect)) * 105;
@@ -1016,23 +1060,36 @@ void Buckets::EndFrame(const Rect* buffer)
     int64_t sum = 0, area = 0;
     uint64_t last = 0;
     Rect all{};
-    // Textured only: an untextured block after a picture is a box, not a piece of it.
-    while (j < order.size() && plane_piece(j) && s.frame[order[j]].textured && together(i, j) &&
-           (j == i || s.frame[order[j]].first < last || (big(j) && big(j - 1) && beside(j)) || fits(j, all, area, last)))
+    // Textured only: an untextured block after a picture is a box, not a piece of it. A piece beyond the screen's edge
+    // doesn't end the picture (Tokimeki Memorial's menus: two rows of big tiles, each with one more out of sight).
+    size_t before = i;
+    for (size_t k = i; k < order.size(); k++)
     {
-      last = std::max(last, s.frame[order[j]].last);
-      all = Union(all, s.frame[order[j]].rect);
-      area += s.frame[order[j]].area_sum;
-      sum += covered[j++];
+      const FrameGroup& f = s.frame[order[k]];
+      if (k > i && f.textured && Area(f.rect) == 0 && f.perspective == 0)
+      {
+        last = std::max(last, f.last);
+        continue;
+      }
+      if (!plane_piece(k) || !f.textured || !together(i, k) ||
+          !(k == i || f.first < last || (big(k) && big(before) && beside(k)) || fits(k, before, all, area, last)))
+        break;
+      last = std::max(last, f.last);
+      all = Union(all, f.rect);
+      area += f.area_sum;
+      sum += covered[k];
+      before = k;
+      j = k + 1;
     }
     // Enough of the screen: a plane. Less, but a solid picture in pieces (a portrait in 16x16 tiles, one group
     // per palette): a sprite, all of it.
-    if (j - i >= 2 && (sum >= kPlaneCover || sum >= kPictureCover))
+    const bool plane = sum >= kPlaneCover || (sum >= kWallCover && Area(all) * 1000 >= kWallSpan * A);
+    if (j - i >= 2 && (plane || sum >= kPictureCover))
     {
       for (size_t k = i; k < j; k++)
       {
         in_run[k] = true;
-        run_role[k] = (sum >= kPlaneCover) ? kRolePlane : kRoleSprite;
+        run_role[k] = plane ? kRolePlane : kRoleSprite;
         unit[k] = i;
       }
     }
@@ -1101,7 +1158,7 @@ void Buckets::EndFrame(const Rect* buffer)
 
     // HUD boxes: untextured (a textured window is found through the text it holds, below), at an edge, holding
     // still. A textured picture drawn semi-transparent at an edge is scenery, not a box.
-    if (edge(i, true) && cover[i] <= kHudBoxCover && !f.textured &&
+    if (edge(i, true) && cover[i] <= kHudBoxCover && !f.textured && !(s.swirl && f.semi_draws == f.draws) &&
         f.perspective == 0 && (grp.still_frames >= kBoxStill || grp.age < static_cast<uint32_t>(kBoxStill)))
     {
       role[i] = kRoleHud;
@@ -1233,7 +1290,7 @@ void Buckets::EndFrame(const Rect* buffer)
       i++;
       continue;
     }
-    const bool is_plane = plane > sprite || (sum >= kPlaneCover && (plane * 3 >= sprite || sum >= kSurelyPlane));
+    const bool is_plane = plane > sprite || (run_role[i] == kRolePlane && (plane * 3 >= sprite || sum >= kSurelyPlane));
     for (; i < j; i++)
       if (role[i] == kRolePlane || role[i] == kRoleSprite)
         role[i] = is_plane ? kRolePlane : kRoleSprite;
@@ -1245,6 +1302,95 @@ void Buckets::EndFrame(const Rect* buffer)
   for (size_t i = 0; i < order.size(); i++)
     if (role[i] == kRolePlane && role[unit[i]] != kRolePlane)
       unit[i] = i; // its run's first group isn't a plane any more: a plane of its own
+
+  // A long strip of tiles (a floor), too low for a plane of its own, with the picture in tiles drawn right
+  // after it sitting on it edge to edge: one picture. On its own it stood on the plane behind that wall.
+  for (size_t u = 0; u < order.size(); u++)
+  {
+    const auto tiles = [&](size_t i) {
+      const FrameGroup& f = s.frame[order[i]];
+      return plane_piece(i) && f.textured && !f.kept && f.tile_draws == f.draws;
+    };
+    const auto low = [&](size_t i) {
+      return role[i] == kRoleSprite || (role[i] == kRolePlane && s.groups[order[i]].floor);
+    };
+    if (!low(u) || unit[u] != u || !tiles(u))
+      continue;
+    Rect strip = s.frame[order[u]].rect;
+    size_t next = u + 1;
+    for (; next < order.size() && low(next) && tiles(next); next++)
+      strip = Union(strip, s.frame[order[next]].rect);
+    if (next == order.size() || role[next] != kRolePlane || !tiles(next) ||
+        Area(strip) * 1000 < kPictureCover * A || strip.x1 - strip.x0 < 2 * (strip.y1 - strip.y0))
+      continue;
+    Rect wall{};
+    const size_t v = unit[next];
+    for (size_t i = next; i < order.size(); i++)
+      if (unit[i] == v)
+        wall = Area(wall) ? Union(wall, s.frame[order[i]].rect) : s.frame[order[i]].rect;
+    if (Area(Intersect(strip, wall)) * 50 > Area(strip) || Area(Intersect(Grow(strip, 1), wall)) == 0)
+      continue;
+    for (size_t i = u; i < next; i++)
+    {
+      role[i] = kRolePlane;
+      s.groups[order[i]].floor = true;
+    }
+    for (size_t i = u; i < order.size(); i++)
+      if (i < next || unit[i] == v)
+        unit[i] = u;
+  }
+
+  // Two planes in tiles that a character stood between stay two when he is gone or drawn after both for a while: far to
+  // near in draw order, their settled pieces have two tiers. (Mixed ones are one picture: the tier most of it has.)
+  for (size_t u = 0; u < order.size(); u++)
+  {
+    if (role[u] != kRolePlane || unit[u] != u)
+      continue;
+    const auto settled_tier = [&](size_t i) {
+      const Group& grp = s.groups[order[i]];
+      return (grp.has_layer && grp.age > static_cast<uint32_t>(kSettleFrames) && grp.layer % 2 && grp.layer != kHud) ?
+               (grp.layer - 1) / 2 :
+               -1;
+    };
+    int last_tier = -1;
+    bool rising = true;
+    size_t end = u;
+    for (size_t i = u; i < order.size() && unit[i] == u; i++)
+    {
+      const int t = settled_tier(i);
+      rising &= t < 0 || t >= last_tier;
+      last_tier = std::max(last_tier, t);
+      end = i + 1;
+    }
+    if (!rising)
+      continue;
+    last_tier = -1;
+    for (size_t i = u, head = u; i < end; i++)
+    {
+      const int t = settled_tier(i);
+      if (t > last_tier && last_tier >= 0)
+        head = i;
+      last_tier = std::max(last_tier, t);
+      unit[i] = head;
+    }
+  }
+
+  // A glow over a plane (lightning, an aura: many see-through pieces without a texture) is on it like a sprite, no
+  // plane of its own that moves what is drawn after it.
+  {
+    const auto glow = [&](size_t i) {
+      const FrameGroup& f = s.frame[order[i]];
+      Group& grp = s.groups[order[i]];
+      grp.glow |= f.draws > kWindowDraws;
+      return grp.glow && !f.textured && f.perspective == 0 && f.semi_draws == f.draws;
+    };
+    bool others = false;
+    for (size_t i = 0; i < order.size() && !others; i++)
+      others = role[i] == kRolePlane && !glow(i);
+    for (size_t i = 0; i < order.size() && others; i++)
+      if (role[i] == kRolePlane && glow(i))
+        role[i] = kRoleSprite;
+  }
 
   // Plane tiers: far to near, a plane in tiles as one. By depth if any plane has one, else by scroll speed if
   // every plane has one and they differ, else by draw order (the order list already is).
@@ -1294,9 +1440,8 @@ void Buckets::EndFrame(const Rect* buffer)
       std::stable_sort(sorted.begin(), sorted.end(),
                        [&](size_t a, size_t b) { return unit_speed(a) < unit_speed(b); });
   }
-  // A plane keeps the tier it has (planes coming and going while the camera pans would otherwise move every
-  // other one): far to near, a plane takes its old tier if that is no nearer than the planes before it allow
-  // and no farther than the one before it, else the tier its place among this frame's planes gives.
+  // A plane keeps the tier it has if it can (planes coming and going while the camera pans would otherwise move every
+  // other one); a new one gets the tier its place among this frame's planes gives.
   const auto committed_tier = [&](size_t i, bool sprite) {
     const Group& grp = s.groups[order[i]];
     if (!grp.has_layer || grp.layer == kBackdrop || grp.layer == kHud)
@@ -1304,32 +1449,106 @@ void Buckets::EndFrame(const Rect* buffer)
     const bool is_sprite = (grp.layer % 2) == 0;
     return is_sprite == sprite ? (grp.layer - 1) / 2 : -1;
   };
+  const size_t n = order.size();
+  const std::vector<uint16_t> under = buffer ? s.Overlaps(*buffer) : std::vector<uint16_t>(); // n x n, in cells
+  // Something that walks about, over plane `p` and under plane `u`.
+  const auto drawn_over_actor = [&](size_t p, size_t u) {
+    if (under.empty())
+      return false;
+    for (size_t a = p + 1; a < u; a++)
+    {
+      const FrameGroup& f = s.frame[order[a]];
+      // It has walked about, or the scene scrolls past it.
+      const Group& grp = s.groups[order[a]];
+      const bool walks = grp.moved || Abs(grp.motion - s.groups[order[u]].motion) >= kApartMotion;
+      if (role[a] != kRoleSprite || in_run[a] || !walks || f.kept || f.perspective > 0 ||
+          f.semi_draws == f.draws || covered[a] > kActorCover)
+        continue;
+      bool on = false, below = false;
+      for (size_t i = p; i < a && !on; i++)
+        on = unit[i] == p && under[a * n + i] > 0;
+      for (size_t i = u; i < n && !below; i++)
+        below = unit[i] == u && under[i * n + a] > 0;
+      if (on && below)
+        return true;
+    }
+    return false;
+  };
   std::vector<int> tier(order.size(), 0);
-  const int64_t P = static_cast<int64_t>(sorted.size());
-  int prev = 0;
-  for (int64_t k = 0; k < P; k++)
+  // A curtain (a wipe or fade in flat black over all of it) takes no plane's place: it is in front, and soon gone.
+  int64_t P = static_cast<int64_t>(sorted.size());
+  while (P > 1 && !s.frame[order[sorted[static_cast<size_t>(P - 1)]]].textured &&
+         s.frame[order[sorted[static_cast<size_t>(P - 1)]]].perspective == 0 &&
+         cover[sorted[static_cast<size_t>(P - 1)]] >= kBackdropCover)
   {
-    const size_t u = sorted[static_cast<size_t>(k)];
-    const int want = (P == 1) ? 1 : static_cast<int>((k * 2 + (P - 1) / 2) / (P - 1));
-    int64_t weight[3] = {};
-    for (size_t i = u; i < order.size(); i++)
-      if (const int c = (unit[i] == u) ? committed_tier(i, false) : -1; c >= 0 && c < 3)
-        weight[c] += covered[i] + 1;
-    int old = -1;
-    for (int c = 0; c < 3; c++)
-      if (weight[c] > 0 && (old < 0 || weight[c] > weight[old]))
-        old = c;
-    const int t = (old >= prev) ? old : std::max(prev, want);
-    tier[u] = t;
-    prev = t;
+    P--;
+  }
+  // Never nearer than the next one, and as little moved as can be: a small plane that comes into the picture gives way
+  // to the big ones that were there. One still settling in goes where it belongs among this frame's: in a scene's first
+  // frames wall and ground were one plane, for good, until the character stood between them.
+  const size_t count = sorted.size();
+  std::vector<std::array<int64_t, 3>> cost(count);
+  std::vector<std::array<uint8_t, 3>> from(count);
+  size_t big = n; // the last big plane before this one
+  for (size_t k = 0; k < count; k++)
+  {
+    const size_t u = sorted[k];
+    const int64_t at = static_cast<int64_t>(k);
+    const bool curtain = at >= P;
+    const int64_t want = curtain ? 2 : (P == 1) ? 1 : (at * 2 + (P - 1) / 2) / (P - 1);
+    int64_t settled[3] = {}, area = 1;
+    for (size_t i = 0; i < n; i++)
+    {
+      if (unit[i] != u)
+        continue;
+      area += covered[i];
+      const int c = committed_tier(i, false);
+      if (c >= 0 && s.groups[order[i]].age > static_cast<uint32_t>(kSettleFrames))
+        settled[c] += curtain ? 1 : covered[i] + 1;
+    }
+    if (curtain)
+      area = 1;
+    const bool any = settled[0] + settled[1] + settled[2] > 0;
+    // A character walks between the two (the wall he passes, the ground in front of his feet): not at one depth.
+    // Pictures only: a window closing over him isn't a place in the scene.
+    const bool scene = area > kApartCover && s.frame[order[u]].textured;
+    const bool apart = big < n && scene && drawn_over_actor(big, u);
+    if (scene)
+      big = u;
+    for (int t = 0; t < 3; t++)
+    {
+      int64_t own = any ? 0 : area * Abs(t - static_cast<int>(want));
+      for (int c = 0; c < 3; c++)
+        own += settled[c] * kSettledWeight * Abs(t - c);
+      int64_t best = 0;
+      uint8_t best_from = 0;
+      for (int b = 0; k > 0 && b <= t; b++)
+      {
+        const int64_t with = cost[k - 1][static_cast<size_t>(b)] + ((apart && b == t) ? kTogetherCost : 0);
+        if (b == 0 || with <= best)
+        {
+          best = with;
+          best_from = static_cast<uint8_t>(b);
+        }
+      }
+      cost[k][static_cast<size_t>(t)] = best + own;
+      from[k][static_cast<size_t>(t)] = best_from;
+    }
+  }
+  if (count > 0)
+  {
+    size_t t = 0;
+    for (size_t c = 1; c < 3; c++)
+      if (cost[count - 1][c] < cost[count - 1][t])
+        t = c;
+    for (size_t k = count; k-- > 0; t = from[k][t])
+      tier[sorted[k]] = static_cast<int>(t);
   }
   for (size_t i = 0; i < order.size(); i++)
     tier[i] = tier[unit[i]];
 
   // Each group's layer. A sprite stands on the last plane drawn before it, or keeps the plane it stood on if one
   // of that tier was drawn before it this frame too.
-  const size_t n = order.size();
-  const std::vector<uint16_t> under = buffer ? s.Overlaps(*buffer) : std::vector<uint16_t>(); // n x n, in cells
   std::vector<uint8_t> least(n, 0);
   // The layer that what `u`'s run (a picture in pieces, or one group) is drawn on asks for: at least as near as what
   // is under a good part of it, and it stays there while some of that is.
@@ -1450,6 +1669,9 @@ void Buckets::EndFrame(const Rect* buffer)
   order.clear();
   s.runs.clear();
   s.separators = 0;
+  s.opaque_3d = false;
+  s.swirl = s.glass >= kSwirlPieces;
+  s.glass = 0;
   s.draws = 0;
   s.no_claim = 0;
   s.order_base += uint64_t{s.max_index} + 1;
