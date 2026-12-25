@@ -13820,8 +13820,13 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 		m_world_fbp = m_cached_ctx.FRAME.Block();
 	}
 	const GSVector4i world_view = psxr_eyes ? GetWorldView() : GSVector4i::zero();
+	// A model of the HUD's (DQ8's compass, its ring and needle): a mesh put over the world with no depth test, once
+	// the world is there (m_world_view is this picture's). What a game draws so before it is its sky.
+	const bool hud_model = psxr_eyes && m_vt.m_primclass == GS_TRIANGLE_CLASS && !m_vt.m_eq.z && PRIM->TME && !PRIM->FST &&
+	                       !m_cached_ctx.DepthRead() && !m_channel_shuffle && !m_texture_shuffle && !(tex && tex->m_from_target) &&
+	                       !m_world_view.rempty() && m_cached_ctx.FRAME.Block() == m_world_fbp && !CoversView(m_world_view);
 	const bool hud_moves = psxr_eyes && (m_hud_scale.x != 1.0f || m_hud_scale.y != 1.0f) && !world_view.rempty() &&
-	                       m_vt.m_eq.z && !CoversView(world_view);
+	                       (m_vt.m_eq.z || hud_model) && !CoversView(world_view);
 	if (m_hud_log == 1) [[unlikely]]
 		Console.WriteLnFmt("(VR) HUD draw {}: prim {} x{} box {},{},{},{} scissor {},{},{},{} fbp {:X} tbp {:X}{} fst {} abe {} tme {} eq z{} q{} z {:.0f}..{:.0f} ztst {} covers {} moves {}",
 			s_n, static_cast<int>(m_vt.m_primclass), m_index->tail, m_r.x, m_r.y, m_r.z, m_r.w, m_context->scissor.in.x, m_context->scissor.in.y,
@@ -14219,11 +14224,17 @@ __ri void GSRendererHW::DrawPrims(GSTextureCache::Target* rt, GSTextureCache::Ta
 				}
 				if (psxr_eyes)
 				{
-					const bool hud = m_conf.cb_vs.stereo_depth.w > 0.5f || (flat && !ui_detect);
+					const bool hud = m_conf.cb_vs.stereo_depth.w > 0.5f || (flat && !ui_detect) || hud_model;
 					if (hud && hud_moves)
 						ScaleHudDraw(world_view, rtscale);
 					if (m_hud_log == 1) [[unlikely]]
-						Console.WriteLnFmt("(VR)   {} hud {} ui {} remap {} flat {} whole {}", s_n, hud, ui_detect, sbs_remap_fix, flat, whole);
+					{
+						const auto own = m_stereo_projection.Current(GetStereoProjectionKey(), true);
+						const auto world = m_stereo_projection.Current(GetStereoProjectionKey(), false);
+						Console.WriteLnFmt("(VR)   {} hud {} model {} ui {} remap {} flat {} whole {}, Z {:.4g} Q + {:.4g} (the world's {:.4g} Q + {:.4g}), Q {:.4g}..{:.4g}",
+							s_n, hud, hud_model, ui_detect, sbs_remap_fix, flat, whole, own ? own->scale : 0.0, own ? own->bias : 0.0,
+							world ? world->scale : 0.0, world ? world->bias : 0.0, m_vt.m_min.t.z, m_vt.m_max.t.z);
+					}
 					m_conf.cb_vs.stereo_depth = hud ? GSPsxrEyes::Hud() :
 					                            ui_detect ? GSPsxrEyes::World(std::nullopt) : stereo_projection_depth;
 					if (separation > 0.000001f)

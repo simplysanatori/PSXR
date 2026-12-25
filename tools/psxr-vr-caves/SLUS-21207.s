@@ -14,6 +14,11 @@
 # Assemble: llvm-mc -triple=mips64el -mcpu=mips3 -filetype=obj (see vr_cave.py).
   .set noreorder
   .set noat
+  # A camera on the stack is one the game makes for a frame to draw a model of the display with: the compass's
+  # (0x0021C5A4). It stays where the game puts it in the view, whichever way the head looks, and isn't counted.
+  subu  $8, $19, $29
+  sltiu $8, $8, 0x1000
+  bnez  $8, done
   lui   $8, 0x000F
   ori   $8, $8, 0x2200
   # run counter at 0x000F2240: the driver calls a frame tracked only while this keeps moving
@@ -112,6 +117,7 @@
   swc1  $f5, 0x58($9)
   swc1  $f6, 0x5C($9)
   sw    $19, 0x50($9)
+done:
   # back to the game: the instruction the hook replaced, then the one after the delay slot
   ld    $31, 80($29)
   j     0x00167C7C
