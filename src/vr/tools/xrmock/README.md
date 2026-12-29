@@ -1,7 +1,9 @@
 # xrmock
 
 PSXR: copied from Azahar VR `tools/xrmock` (fix/super-res-stabilise b10dbbfca). Build it with
-`src/vr/tools/xrmock/build.sh OUT` (no locks of its own: run it through af-bench `build.sh`);
+`src/vr/tools/xrmock/build.sh OUT` (no locks of its own: run it through af-bench `build.sh`),
+as a Windows DLL with `build-windows.sh OUT` (mingw-w64; the OpenXR loader takes the runtime from
+`HKLM\SOFTWARE\Khronos\OpenXR\1`, `ActiveRuntime`, and under Wine only from there);
 Azahar's `mockrun.sh`, `hold.py`, `proj_sharp.py` and `test/` are not copied. The Build section
 below is Azahar's.
 
@@ -65,6 +67,8 @@ exists, `lasrecomp` runs (or, for `mockrun.sh`, a Steam game does), then take
 | `MOCK_XR_IPD_JITTER=<m>` | the eyes this much further apart and closer, alternating each display frame |
 | `MOCK_XR_EYE_WOBBLE=<deg>` | the right eye's view pitched up and down by this much relative to the head, the sign alternating each display frame (eye views that change from frame to frame, as the Frame's did in the Mario Kart 7 report) |
 | `MOCK_XR_EYE=WxH[,WxH]` | PSXR display: each eye's recommended image size (default 1680x1760), and optionally its largest (default 4096x4096) |
+| `MOCK_XR_FORMATS=<VkFormat>,...` | PSXR: the swapchain formats offered, in this order, in place of SteamVR's on the Frame (`50,44`: BGRA sRGB and UNORM only; `37`: RGBA UNORM only) |
+| `MOCK_XR_GPU=<n>` | PSXR: the headset is on the `n`th GPU Vulkan lists (default 0), as on a PC with two |
 | `MOCK_XR_SKIP=1` | a frame begun late loses refreshes |
 | `MOCK_XR_EXTENSIONS=a,b` | replace the list of extensions offered |
 | `MOCK_XR_END_GPU=1` | `xrEndFrame` waits for the app's queue to go idle before it returns, as SteamVR's did on the Frame while a GPU-heavy game ran (13 to 23 ms calls). The app holds its queue lock around the call, so this also holds back the app's own submits and swapchain releases |

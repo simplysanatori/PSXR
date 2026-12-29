@@ -77,11 +77,14 @@ static XrResult XRAPI_CALL vkCreateInstanceXr(XrInstance i, const XrVulkanInstan
 static XrResult XRAPI_CALL vkGetDevice(XrInstance i, const XrVulkanGraphicsDeviceGetInfoKHR* gi, VkPhysicalDevice* out) {
     (void)i;
     PFN_vkEnumeratePhysicalDevices en = (PFN_vkEnumeratePhysicalDevices)gGipa(gi->vulkanInstance, "vkEnumeratePhysicalDevices");
-    uint32_t n = 1;
-    VkPhysicalDevice d = VK_NULL_HANDLE;
-    VkResult r = en(gi->vulkanInstance, &n, &d);
-    if ((r != VK_SUCCESS && r != VK_INCOMPLETE) || !d) return XR_ERROR_RUNTIME_FAILURE;
-    gPhys = *out = d;
+    // PSXR: MOCK_XR_GPU=<n>, the headset on another GPU than the first (a PC with two).
+    VkPhysicalDevice d[8] = {VK_NULL_HANDLE};
+    uint32_t n = 8;
+    VkResult r = en(gi->vulkanInstance, &n, d);
+    if ((r != VK_SUCCESS && r != VK_INCOMPLETE) || n == 0) return XR_ERROR_RUNTIME_FAILURE;
+    const char* gpu = getenv("MOCK_XR_GPU");
+    const uint32_t want = gpu ? (uint32_t)atoi(gpu) : 0;
+    gPhys = *out = d[want < n ? want : 0];
     return XR_SUCCESS;
 }
 
@@ -107,6 +110,22 @@ static const int64_t kFormats[] = {VK_FORMAT_R8G8B8A8_SRGB,   VK_FORMAT_B8G8R8A8
                                    VK_FORMAT_D32_SFLOAT,      VK_FORMAT_D16_UNORM,        VK_FORMAT_D24_UNORM_S8_UINT,   VK_FORMAT_D32_SFLOAT_S8_UINT};
 
 static int formats(const int64_t** list) {
+    // PSXR: MOCK_XR_FORMATS=<VkFormat>,...: another runtime's list, in its order (50,44: BGRA only).
+    static int64_t given[16];
+    static int count = -1;
+    if (count < 0) {
+        count = 0;
+        const char* env = getenv("MOCK_XR_FORMATS");
+        while (env && *env && count < 16) {
+            given[count++] = atoi(env);
+            env = strchr(env, ',');
+            if (env) env++;
+        }
+    }
+    if (count > 0) {
+        *list = given;
+        return count;
+    }
     *list = kFormats;
     return (int)(sizeof(kFormats) / sizeof(kFormats[0]));
 }
