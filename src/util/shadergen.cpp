@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iomanip>
+#include <locale>
 
 #ifdef ENABLE_OPENGL
 #include "opengl_loader.h"
@@ -151,6 +152,10 @@ TinyString ShaderGen::GetGLSLVersionString(RenderAPI render_api, u32 version)
 
 void ShaderGen::WriteHeader(std::stringstream& ss, bool enable_rov /* = false */)
 {
+  // PSXR: the numbers in a shader are written the same in every locale. The program's own can group digits (1024 as
+  // "1,024"), and no shader compiles then.
+  ss.imbue(std::locale::classic());
+
   if (m_shader_language == GPUShaderLanguage::GLSL || m_shader_language == GPUShaderLanguage::GLSLES)
     ss << m_glsl_version_string << "\n\n";
   else if (m_spirv)
