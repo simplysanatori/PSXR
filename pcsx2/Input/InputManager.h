@@ -298,7 +298,13 @@ namespace InputManager
 	/// (a stick's direction 0..1), on the thread that polls the pads. pcsx2-qt's pad navigation of
 	/// its Qt windows reads them. Null: none. PSXR next-visuals: true for a button press keeps it from
 	/// the pad's bindings (Flat's Menu held, Azahar VR's mapper).
-	void SetGenericPadCallback(std::function<bool(GenericInputBinding binding, float value)> callback);
+	void SetGenericPadCallback(std::function<bool(GenericInputBinding binding, float value, InputLayout layout)> callback);
+
+	/// PSXR: gamepads play without a setup, as in Azahar VR: while no connected device is bound to
+	/// controller 1 (the keyboard doesn't count), every connected gamepad without bindings of its own is
+	/// controller 1, on its Automatic Mapping. The settings stay as they are, and a binding made by hand
+	/// wins. `allowed` (a gamepad's USB vendor and product, at each press) can keep one out. Null: off.
+	void SetAutoPads(std::function<bool(u16 vendor, u16 product)> allowed);
 
 	/// Sets a hook which can be used to intercept events before they're processed by the normal bindings.
 	/// This is typically used when binding new controls to detect what gets pressed.
