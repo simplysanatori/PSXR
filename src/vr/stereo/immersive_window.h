@@ -32,6 +32,9 @@ int DepthSetting(const SettingsStore& settings, const std::string& game);
 /// What the eyes see, in the head's frame (Azahar's BothEyes), and half the distance between them.
 FrameXr::Immersive::Layout::ViewFov ViewOf(const XrView eyes[2], float* half_ipd);
 
+/// Where the head looks: between the eyes (canted displays turn each its own way).
+XrQuaternionf HeadTurn(const XrView eyes[2]);
+
 /// What the session does to the eyes it hands to the core.
 struct EyesChange {
     XrQuaternionf turn{0, 0, 0, 1}; ///< the window's, in the head's frame
@@ -42,6 +45,10 @@ struct EyesChange {
 };
 XrQuaternionf Turn(const FrameXr::Immersive::Layout::ViewFov& view, float pitch_deg,
                    const FrameXr::Immersive::Layout::LensOffset& offset);
+/// Eyes of displays that are turned apart (canted), as eyes that both look where the head does, with a field of view
+/// around all their display shows. The cores draw both eyes with one camera direction, and the runtime turns the
+/// picture into the display. Eyes that look the same way already stay as they are, bit for bit.
+void MakeParallel(CoreFrame::EyeView eyes[2]);
 /// Both eyes turned about the point between them, and closer together.
 void Apply(const EyesChange& change, CoreFrame::EyeView eyes[2]);
 
