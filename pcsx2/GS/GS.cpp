@@ -26,6 +26,7 @@
 #include "GS/Renderers/Common/GSBackThreadPolicy.h"
 #include "GS/Renderers/Common/GSCopyRoadBlendingPolicy.h"
 #include "GS/Renderers/Common/GSHeadlessPresent.h"
+#include "GS/Renderers/Common/GSSharedDevicePolicy.h" // PSXR
 #include "GS/Renderers/Null/GSDeviceNone.h"
 #include "GS/Renderers/Null/GSRendererNull.h"
 #include "GS/Renderers/HW/GSRendererHW.h"
@@ -116,8 +117,21 @@ std::string GetDefaultAdapter()
 	return "(Default)";
 }
 
+// PSXR: the GS draws for the headset or the Flat presenter, on their Vulkan device (GSSharedDevicePolicy.h).
+static bool OnSharedDevice()
+{
+#ifdef ENABLE_VULKAN
+	return VKLibretro::Active;
+#else
+	return false;
+#endif
+}
+
 static RenderAPI GetAPIForRenderer(GSRendererType renderer)
 {
+	if (GSNeedsSharedDevice(renderer, OnSharedDevice()))
+		return RenderAPI::Vulkan;
+
 	switch (renderer)
 	{
 		// Null renderer pairs with the deviceless None host device — headless runs
@@ -603,6 +617,7 @@ bool GSreopen(bool recreate_device, bool recreate_renderer, GSRendererType new_r
 
 	if (recreate_renderer)
 	{
+		new_renderer = GSRendererOnSharedDevice(new_renderer, OnSharedDevice()); // PSXR: after s_between_devices
 		DisplayXR_SetSelected(GSConfig.StereoMode == GSStereoMode::DisplayXR);
 		GSConfig.StereoDisplayXRReady = new_renderer != GSRendererType::SW && new_renderer != GSRendererType::Null && DisplayXR_Available();
 		if (!OpenGSRenderer(new_renderer, basemem))
@@ -667,6 +682,7 @@ bool GSopen(const Pcsx2Config::GSOptions& config, GSRendererType renderer, u8* b
 	s_requested_vsync_mode = vsync_mode;
 	s_requested_present_throttle = allow_present_throttle;
 
+	renderer = GSRendererOnSharedDevice(renderer, OnSharedDevice()); // PSXR
 	if (renderer == GSRendererType::Auto)
 		renderer = GSUtil::GetPreferredRenderer();
 
@@ -685,7 +701,7 @@ bool GSopen(const Pcsx2Config::GSOptions& config, GSRendererType renderer, u8* b
 		std::string message =
 			fmt::format(TRANSLATE_FS("GS", "Failed to create render device. This may be due to your GPU not supporting the "
 			                               "chosen renderer ({}), or because your graphics drivers need to be updated."),
-			            Pcsx2Config::GSOptions::GetRendererName(GSConfig.Renderer));
+			            Pcsx2Config::GSOptions::GetRendererName(OnSharedDevice() ? renderer : GSConfig.Renderer)); // PSXR
 		if (!create_error.empty())
 		{
 			message += "\n\n";
