@@ -54,7 +54,7 @@ L3 and R3 always go to the game. Shortcuts sit behind **View** on the Frame and 
 | **View**, then right trigger | **Menu**, then right trigger | Fast Forward on or off |
 | **View**, then **L3** | **Menu**, then **B** | Immersive Mode on or off |
 | **View**, then **R3** | **Menu**, then **R3** | Reset the screen or view |
-| D-Pad | Left stick on **Auto** or **D-Pad** | D-Pad |
+| D-Pad | Left stick after **Menu**, then **L3**. On PSP the right stick | D-Pad |
 | Hold **View** for 1.5 seconds | VR menu | Stop the game |
 | Hold a grip | | Move the screen |
 | Hold a grip and push its stick | VR menu, **Position** | Bring the screen closer (Frame only), or resize it |

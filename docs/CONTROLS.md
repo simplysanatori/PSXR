@@ -65,7 +65,7 @@ Both have the same layout: **A** and **B** on the right, **X**, **Y** and **Menu
 | Left and right trigger | L1, R1 | L, R |
 | Left and right grip | L2, R2 | |
 | Left stick, click | Left stick or D-Pad, L3 | Analog stick or D-Pad |
-| Right stick, click | Right stick, R3 | Select |
+| Right stick, click | Right stick, R3 | D-Pad or analog stick, Select |
 | **Menu** | Start | Start |
 | **Menu**, then **A** | Select | Select |
 | VR menu | Analog (PS1, PS2), PS button (PS3) | Home |
@@ -81,9 +81,17 @@ Both have the same layout: **A** and **B** on the right, **X**, **Y** and **Menu
 | **Menu**, then **L3** | Left stick as stick or D-Pad |
 | VR menu | Stop the game |
 
-**Left Stick** on the **Controls** tab, per game: **Auto** makes the left stick the D-pad while the game's controller is digital (a PS1 game with Analog off, or a PSP game that never uses the stick), and the stick otherwise. **Stick** and **D-Pad** keep it one way.
+**Left Stick** on the **Controls** tab of the settings window's **VR** page, per game: **Auto** makes the left stick the D-pad while the game's controller is digital (a PS1 or PS2 game with Analog off), and the stick otherwise. **Stick** and **D-Pad** keep it one way. **Menu**, then **L3** switches it from the headset, for the game you're in.
 
-**Shoulders** on the **Controls** tab, per game: triggers as L1 and R1, or as L2 and R2 for games that fire on R2.
+On PSP the right stick is the D-pad while the left one is the analog stick, and the other way round, so both work at once.
+
+**Shoulders** on the same tab, per game: triggers as L1 and R1, or as L2 and R2 for games that fire on R2.
+
+## Gamepads
+
+A gamepad plays as controller 1 without any setup, in VR and Flat. Its buttons go by place, so on a Switch controller **B** is Cross and **A** is Circle. In the app's windows **A** still accepts and **B** goes back. The VR menu only takes the headset's controllers.
+
+A gamepad you've mapped yourself under **Settings**, **Controllers** uses your mapping, and the others leave controller 1 alone while it's connected.
 
 ## PS1, PS2 and PS3 drawings
 
