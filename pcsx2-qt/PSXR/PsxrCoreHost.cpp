@@ -682,6 +682,7 @@ namespace PsxrCoreHost
 			std::string title = s_game ? s_game->Game().title : std::string();
 			s_hooks.state(true, title.empty() ? Path::GetFileTitle(path).data() : title);
 		}
+		OnQtThread([] { FollowFlat(); }); // Flat or VR changed while it started
 		return true;
 	}
 
@@ -897,7 +898,8 @@ namespace PsxrCoreHost
 	void FollowFlat()
 	{
 		const bool want_vr = !PsxrDesktop::IsFlat();
-		if (!s_running || s_switching || want_vr == s_vr)
+		// No game yet: Launch runs the events while it opens the window, and Start comes back here after it.
+		if (!s_running || !s_game || s_switching || want_vr == s_vr)
 			return;
 		s_switching = true;
 		// The game's state goes over: saved by this core, loaded by the next one on the other device.
