@@ -362,6 +362,7 @@ constexpr u32 kPadFromRetro[16] = {
 std::atomic<u64> s_frames{0};
 std::atomic<unsigned> s_analog_frames{0};
 std::atomic<bool> s_pad_mode_locked{false}; // PSXR next-rows: the game locked pad 1's mode (each vsync)
+std::atomic<bool> s_pad_digital{false}; // pad 1 is a DualShock 2 in digital mode (each vsync)
 std::atomic<bool> s_fast_forward{false};
 u32 s_sent_buttons = 0;
 float s_sent_axes[8] = {};
@@ -392,7 +393,11 @@ void VSync()
 	if (s_analog_frames > 0 && --s_analog_frames == 0)
 		Pad::SetControllerState(0, PadDualshock2::PAD_ANALOG, 0.0f);
 	if (const PadBase* const pad = Pad::GetPad(0))
+	{
 		s_pad_mode_locked.store(pad->IsAnalogLocked(), std::memory_order_relaxed);
+		s_pad_digital.store(pad->GetType() == Pad::ControllerType::DualShock2 && !pad->IsAnalogLightEnabled(),
+			std::memory_order_relaxed);
+	}
 	if (!s_shell || !s_vr)
 		return;
 	if (const auto stereo = Stereo())
@@ -635,6 +640,7 @@ public:
 	// from one vblank to the next); Slow Frames are the game's pictures later than 125% of its own
 	// picture time (OnGsFrame).
 	bool PadModeLocked() const override { return s_pad_mode_locked.load(std::memory_order_relaxed); }
+	bool PadDigital() const override { return s_pad_digital.load(std::memory_order_relaxed); }
 
 	VR::GameSecond LastSecond() const override
 	{

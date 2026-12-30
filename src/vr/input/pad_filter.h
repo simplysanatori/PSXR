@@ -57,6 +57,22 @@ enum class LeftStickMode
   DPad,
 };
 
+// Whether the left stick is the D-pad now.
+constexpr bool LeftStickIsDPad(LeftStickMode mode, bool game_pad_digital)
+{
+  return mode == LeftStickMode::DPad || (mode == LeftStickMode::Auto && game_pad_digital);
+}
+
+// Menu then L3: what to keep for the game so the left stick becomes the other one. Auto if that
+// gives it already.
+constexpr LeftStickMode OtherLeftStick(LeftStickMode mode, bool game_pad_digital)
+{
+  const bool dpad = !LeftStickIsDPad(mode, game_pad_digital);
+  if (dpad == game_pad_digital)
+    return LeftStickMode::Auto;
+  return dpad ? LeftStickMode::DPad : LeftStickMode::Stick;
+}
+
 // One button of a hand. The bits are the order of `Control`.
 enum Control : int
 {
@@ -142,8 +158,8 @@ struct PadConfig
   FaceButtons face_buttons = FaceButtons::ByPosition;
   Shoulders shoulders = Shoulders::TriggersAsL1R1;
   LeftStickMode left_stick = LeftStickMode::Auto;
-  // For Auto: the game's own controller is digital (a PS1 game with Analog off, a PSP game that
-  // never uses the stick).
+  // For Auto: the game's own controller is digital (a PS1 or PS2 game with Analog off, a PSP game
+  // that never uses the stick).
   bool game_pad_digital = false;
   // What presses each of the game's controls (bindings.h); none: DefaultBindings(profile, the
   // console's pad), docs/CONTROLS.md.

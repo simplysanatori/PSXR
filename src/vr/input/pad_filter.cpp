@@ -264,36 +264,50 @@ PadOutput PadFilter::Update(const ControllerState& in, int64_t now_ns, bool bloc
     set(GetJoypadId(target), on);
   }
 
-  // The left stick: the stick, or the D-Pad.
-  const HandState& left = in.left;
-  const HandState& right = in.right;
-  const float lx = m_stick_swallowed[LEFT] ? 0.0f : left.stick_x;
-  const float ly = m_stick_swallowed[LEFT] ? 0.0f : left.stick_y;
-  const bool as_dpad = m_config.left_stick == LeftStickMode::DPad ||
-                       (m_config.left_stick == LeftStickMode::Auto && m_config.game_pad_digital);
-  if (as_dpad)
-  {
+  // The sticks. The left one is the stick or the D-Pad. The PSP has one stick, so on Quest and XR
+  // Elite, which have no D-Pad, the right one is whichever of the two the left one isn't (PPSSPP's
+  // own VR build has both too).
+  const auto stick_of = [&](int hand) {
+    const HandState& state = *hands[hand];
+    return m_stick_swallowed[hand] ? std::array<float, 2>{} :
+                                     std::array<float, 2>{state.stick_x, state.stick_y};
+  };
+  const auto as_dpad = [&](int hand, const std::array<float, 2>& stick, bool may_press) {
     // up, down, left, right
-    const float values[4] = {ly, -ly, -lx, lx};
+    const float values[4] = {stick[1], -stick[1], -stick[0], stick[0]};
     const unsigned ids[4] = {RETRO_DEVICE_ID_JOYPAD_UP, RETRO_DEVICE_ID_JOYPAD_DOWN,
                              RETRO_DEVICE_ID_JOYPAD_LEFT, RETRO_DEVICE_ID_JOYPAD_RIGHT};
     for (int i = 0; i < 4; ++i)
     {
-      bool& on = m_stick_dir[LEFT][i];
-      on = values[i] > (on ? STICK_AS_DPAD_OFF : STICK_AS_DPAD_ON);
+      bool& on = m_stick_dir[hand][i];
+      on = values[i] > (on ? STICK_AS_DPAD_OFF : STICK_AS_DPAD_ON) && (on || may_press);
       set(ids[i], on);
     }
-  }
+  };
+  const auto as_left_stick = [&](int hand, const std::array<float, 2>& stick) {
+    m_stick_dir[hand] = {};
+    out.left_x = Axis(stick[0]);
+    out.left_y = Axis(-stick[1]);
+  };
+  const std::array<float, 2> left_stick = stick_of(LEFT);
+  const std::array<float, 2> right_stick = stick_of(RIGHT);
+  const bool left_is_dpad = LeftStickIsDPad(m_config.left_stick, m_config.game_pad_digital);
+  if (left_is_dpad)
+    as_dpad(LEFT, left_stick, true);
   else
+    as_left_stick(LEFT, left_stick);
+  if (!psp)
   {
-    m_stick_dir[LEFT] = {};
-    out.left_x = Axis(lx);
-    out.left_y = Axis(-ly);
+    out.right_x = Axis(right_stick[0]);
+    out.right_y = Axis(-right_stick[1]);
   }
-  if (!psp && !m_stick_swallowed[RIGHT])
+  else if (quest)
   {
-    out.right_x = Axis(right.stick_x);
-    out.right_y = Axis(-right.stick_y);
+    // Its click is Select: a push that comes with it is no direction.
+    if (left_is_dpad)
+      as_left_stick(RIGHT, right_stick);
+    else
+      as_dpad(RIGHT, right_stick, !down[RIGHT][kStick]);
   }
 
   out.joypad = joypad;

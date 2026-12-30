@@ -123,6 +123,7 @@ TEST(defaults_are_controls_md)
   CHECK(q(Up) == "Left Stick (D-Pad mode)");
 
   const Bindings qpsp = DefaultBindings(Profile::Quest, PadFamily::Psp);
+  CHECK(Describe(Profile::Quest, PadFamily::Psp, qpsp, Up) == "Right Stick");
   CHECK(Describe(Profile::Quest, PadFamily::Psp, qpsp, L1) == "Left Trigger");
   CHECK(Describe(Profile::Quest, PadFamily::Psp, qpsp, Select) ==
         "Right Stick click or Menu then A");

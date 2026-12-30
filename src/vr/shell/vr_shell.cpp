@@ -346,6 +346,7 @@ struct VrShell::State {
     ScreenShown screen_seen;
     std::string console;
     bool had_input = false;
+    bool pad_digital = false; ///< CoreControl::PadDigital as the pad's config has it
     int analog_from = -1; ///< the pad's mode when Analog was pressed, until it changes
 
     bool paused_by_menu = false;
@@ -1122,6 +1123,25 @@ struct VrShell::State {
         return core ? UI::ConsoleFromName(core->Console()) : UI::Console::None;
     }
 
+    /// Menu then L3 (Quest, XR Elite): the left stick is the D-Pad or the stick, kept for the game
+    /// (Azahar VR's D-pad mode, controls.cpp SaveDpadMode).
+    void ToggleLeftStick() {
+        if (!core || !opt.settings) {
+            return;
+        }
+        const In::PadConfig c = PadConfigFor();
+        const In::LeftStickMode mode = In::OtherLeftStick(c.left_stick, c.game_pad_digital);
+        UI::WriteSetting(*opt.settings, UI::SettingId::LeftStick,
+                         mode == In::LeftStickMode::Stick  ? Keys::kLeftStickStick
+                         : mode == In::LeftStickMode::DPad ? Keys::kLeftStickDPad
+                                                           : Keys::kLeftStickAuto,
+                         OwnScope(), game.key);
+        filter.SetConfig(PadConfigFor());
+        const bool dpad = In::LeftStickIsDPad(mode, c.game_pad_digital);
+        VR_LOG_INFO("shell: Left Stick: %s (pad)", dpad ? "D-Pad" : "Stick");
+        ShowToastText(dpad ? "Left Stick: D-Pad" : "Left Stick: Stick");
+    }
+
     In::PadConfig PadConfigFor() const {
         const UI::SettingValues v = UI::ReadSettings(*opt.settings, game.key);
         const auto value = [&](UI::SettingId id) {
@@ -1143,6 +1163,8 @@ struct VrShell::State {
         c.left_stick = stick == Keys::kLeftStickStick  ? In::LeftStickMode::Stick
                        : stick == Keys::kLeftStickDPad ? In::LeftStickMode::DPad
                                                        : In::LeftStickMode::Auto;
+        // The Frame has a D-Pad: its left stick stays the stick.
+        c.game_pad_digital = pad_digital && profile != UI::Profile::Frame;
         c.bindings = Controls::CurrentBindings(*opt.settings, profile, console, game.key);
         return c;
     }
@@ -2368,6 +2390,12 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
         st.filter.SetConfig(st.PadConfigFor());
         st.FillHost(st.IsOpen());
     }
+    // The game (or the Analog button) switched its controller between analog and digital: Left
+    // Stick's Auto follows.
+    if (const bool digital = st.core && st.core->PadDigital(); digital != st.pad_digital) {
+        st.pad_digital = digital;
+        st.filter.SetConfig(st.PadConfigFor());
+    }
     // The Analog button was pressed: a toast once the pad's mode has changed (a paused game takes it later).
     if (!st.core) {
         st.analog_from = -1;
@@ -2496,6 +2524,8 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
             st.ShowToastText("Position Reset"); // Azahar VR's reset_placement
         } else if (!st.IsOpen() && o.events.stereo_or_immersive) {
             st.StereoToggle();
+        } else if (!st.IsOpen() && o.events.left_stick_mode_toggle) {
+            st.ToggleLeftStick();
         } else if (!st.IsOpen() && o.events.vr_or_flat && st.opt.switch_to_flat) {
             VR_LOG_INFO("shell: VR or Flat (pad): Flat");
             st.opt.switch_to_flat(); // PSXR desktop

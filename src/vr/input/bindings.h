@@ -50,8 +50,8 @@ std::optional<Source> FindSource(Profile profile, const std::string& name);
 // Menu on Quest), which keep their own jobs.
 const std::vector<Source>& GetListenable(Profile profile);
 
-// docs/CONTROLS.md. Quest's Select is Menu then A (a shortcut, not in the table) and its D-Pad the
-// left stick in D-Pad mode: none of theirs is a button.
+// docs/CONTROLS.md. Quest's Select is Menu then A (a shortcut, not in the table) and its D-Pad a
+// stick (the left one in D-Pad mode; on the PSP the right one): none of theirs is a button.
 Bindings DefaultBindings(Profile profile, PadFamily family);
 
 // "B or A", with what the shortcuts add (Quest: Select is also Menu then A); "None".
