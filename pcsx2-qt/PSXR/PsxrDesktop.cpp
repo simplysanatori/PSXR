@@ -204,8 +204,8 @@ bool QtWindowHasPad()
 	// A game runs: only a window without the game's picture in it (settings, a dialog).
 	for (QWindow* w : QGuiApplication::allWindows())
 	{
-		if (w->surfaceType() == QSurface::VulkanSurface && w->isExposed() && active &&
-			active->windowHandle() && (w == active->windowHandle() || w->parent() == active->windowHandle()))
+		if (w->inherits("DisplaySurface") && w->isExposed() && active && active->windowHandle() &&
+			active->windowHandle()->isAncestorOf(w))
 			return false;
 	}
 	return true;
