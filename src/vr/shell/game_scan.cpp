@@ -4,6 +4,7 @@
 #include "vr/shell/game_scan.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstring>
 #include <filesystem>
@@ -61,6 +62,22 @@ std::optional<GameSystem> FolderHint(const fs::path& file) {
         if (word("psx") || word("ps1") || word("psone") || word("playstation")) {
             return GameSystem::PS1;
         }
+    }
+    return std::nullopt;
+}
+
+std::atomic<ChdReader> s_chd_reader{nullptr};
+
+std::optional<GameSystem> SystemOfDisc(DiscSystem system) {
+    switch (system) {
+    case DiscSystem::PS1:
+        return GameSystem::PS1;
+    case DiscSystem::PS2:
+        return GameSystem::PS2;
+    case DiscSystem::PSP:
+        return GameSystem::PSP;
+    case DiscSystem::Unknown:
+        break;
     }
     return std::nullopt;
 }
@@ -151,18 +168,26 @@ std::vector<std::string> SplitFolders(const std::string& value) {
     return out;
 }
 
+void SetChdReader(ChdReader reader) {
+    s_chd_reader = reader;
+}
+
 std::optional<GameSystem> SystemOf(const std::string& path, const DiscId& disc) {
-    switch (disc.system) {
-    case DiscSystem::PS1:
-        return GameSystem::PS1;
-    case DiscSystem::PS2:
-        return GameSystem::PS2;
-    case DiscSystem::PSP:
-        return GameSystem::PSP;
-    case DiscSystem::Unknown:
-        break;
+    if (const auto system = SystemOfDisc(disc.system)) {
+        return system;
     }
-    if (const auto hint = FolderHint(fs::path(path))) {
+    const auto hint = FolderHint(fs::path(path));
+    if (disc.chd_known && (!hint || disc.chd_cd != (*hint == GameSystem::PS1))) {
+        // Only the console: the serial isn't this game's key (its settings and states go by the file's name).
+        std::string why;
+        const ChdReader open = s_chd_reader;
+        const std::unique_ptr<DiscSectors> sectors = open ? open(DiscFileOf(path), &why) : nullptr;
+        if (const auto system =
+                sectors ? SystemOfDisc(ReadDiscIdFrom(*sectors).system) : std::nullopt) {
+            return system;
+        }
+    }
+    if (hint) {
         return hint;
     }
     const std::string ext = ExtensionOf(fs::path(path));

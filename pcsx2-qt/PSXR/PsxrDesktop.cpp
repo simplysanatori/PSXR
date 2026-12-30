@@ -30,9 +30,11 @@
 #include "vr/menu/menu_settings.h"
 #include "common/cpu_affinity.h" // PSXR next-picture: Use All CPU Cores (vr_shared)
 #include "vr/pcsx2/ini_settings_store.h"
+#include "vr/mods/chd_disc.h"
 #include "vr/qt/pad_nav.h"
 #include "vr/qt/pad_sweep.h"
 #include "vr/qt/menu_sweep.h"
+#include "vr/shell/game_scan.h"
 #include "vr/shell/vr_shell.h"
 #include "vr/qt/store_bridge.h"
 #include "vr/qt/vr_page.h"
@@ -42,10 +44,14 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QMetaObject>
 #include <QtCore/QFile>
+#include <QtCore/QMimeData>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
+#include <QtCore/QUrl>
 #include <QtGui/QGuiApplication>
+#include <QtGui/QDragEnterEvent>
+#include <QtGui/QDropEvent>
 #include <QtGui/QImage>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QScreen>
@@ -837,6 +843,25 @@ void RunScript(const QString& path)
 						QMetaObject::invokeMethod(w, "onGameListEntryActivated", Qt::DirectConnection);
 				}
 			}
+			else if (action == QLatin1String("drop"))
+			{
+				// A game file dropped on PSXR's window.
+				for (QWidget* w : QApplication::topLevelWidgets())
+				{
+					if (!w->inherits("MainWindow"))
+						continue;
+					QMimeData mime;
+					mime.setUrls({QUrl::fromLocalFile(arg)});
+					QDragEnterEvent enter(QPoint(5, 5), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+					enter.ignore();
+					QCoreApplication::sendEvent(w, &enter);
+					Console.WriteLn("PSXR script: drop %s: %s", arg.toUtf8().constData(), enter.isAccepted() ? "taken" : "REFUSED");
+					if (!enter.isAccepted())
+						continue;
+					QDropEvent drop(QPointF(5, 5), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+					QCoreApplication::sendEvent(w, &drop);
+				}
+			}
 			else if (action == QLatin1String("stop"))
 			{
 				for (QWidget* w : QApplication::topLevelWidgets())
@@ -952,6 +977,7 @@ namespace PsxrDesktop
 		});
 		PsxrOnline::Start(*s_store); // before the shell and the pages: they show it
 		PsxrAchievements::Start(*s_store);
+		PSXR::VR::Games::SetChdReader(PSXR::VR::Mods::OpenChdSectors); // before the first scan
 		PsxrVrHost::Initialize(*s_store);
 		PsxrMemWarn::Start(); // PSXR next-memory
 #ifdef PSXR_DESKTOP_TEST_DRIVER

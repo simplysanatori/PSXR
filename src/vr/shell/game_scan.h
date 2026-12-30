@@ -4,7 +4,7 @@
 // PSXR shell: the Games tab's list from the game folders in the settings store (PCSX2's keys,
 // GameList/Paths and GameList/RecursivePaths). Each file the cores take (.iso .bin .img .cue .chd
 // .cso .zso .pbp .elf .m3u) becomes a GameEntry with its console. The console comes from the disc
-// (SYSTEM.CNF, PARAM.SFO: disc_id.h), else from the folder's name (psx/ps1, ps2, psp), else from
+// (SYSTEM.CNF, PARAM.SFO: disc_id.h, SetChdReader), else from the folder's name (psx/ps1, ps2, psp), else from
 // the file type (a CD is PS1, a DVD or an .elf PS2, .cso PSP). Hidden folders are skipped, and so
 // are a .bin that a .cue in its folder names and a .bin, .img or .iso with no disc in it (BIOS
 // files).
@@ -13,6 +13,7 @@
 
 #include <condition_variable>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -36,6 +37,12 @@ struct Found : FrameXr::Menu::GameEntry {
 /// The console of a file: from its disc, else its folders' names, else its type. None: not a
 /// PS1, PS2 or PSP game.
 std::optional<Common::GameSystem> SystemOf(const std::string& path, const DiscId& disc);
+
+/// Who reads a .chd's sectors (vr/mods/chd_disc.h OpenChdSectors: libchdr isn't linked here). With
+/// it SystemOf asks the disc when its folder says nothing, or not what a CD or DVD of that kind is:
+/// a PS2 game can be a CD, and a PS1 one can sit in "PS2 games". Before the first scan; null: none.
+using ChdReader = std::unique_ptr<DiscSectors> (*)(const std::string& path, std::string* why);
+void SetChdReader(ChdReader reader);
 
 /// The console a folder's name says, or a folder's above it ("psx", "PS2 games"): its games' then.
 std::optional<Common::GameSystem> ConsoleOfFolder(const std::string& folder);

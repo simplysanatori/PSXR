@@ -50,6 +50,7 @@
 #include "vr/online/key_files.h"
 #include "vr/online/online_http.h"
 #include "vr/online/romm_session.h"
+#include "vr/mods/chd_disc.h"
 #include "vr/mods/mods_service.h" // PSXR mods
 #include "vr/audio/audio_output.h" // PSXR audio
 #include "vr/framegen/dll_files.h" // PSXR frame gen
@@ -505,6 +506,7 @@ int RunHost(int argc, char* argv[])
     covers = std::make_unique<PSXR::VR::Covers::CoverFeed>(
       s_vr_settings, (std::filesystem::path(s_opt.save_dir) / "covers" / "vr").string() + "/",
       [](FrameXr::Menu::GamesList list) { s_shell->SetGames(std::move(list)); });
+    PSXR::VR::Games::SetChdReader(PSXR::VR::Mods::OpenChdSectors);
     library = std::make_unique<PSXR::VR::Games::GameLibrary>(
       s_vr_settings, [&covers](FrameXr::Menu::GamesList list) { covers->Listed(std::move(list)); });
     library->Start();

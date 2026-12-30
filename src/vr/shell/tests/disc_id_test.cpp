@@ -42,6 +42,7 @@ int g_checks = 0, g_failed = 0;
     } while (0)
 
 constexpr size_t kSector = 2048;
+fs::path s_chd_disc; ///< what the test's CHD reader finds in every .chd
 
 void Put32Both(uint8_t* p, uint32_t v) { // ISO9660 both-endian
     for (int i = 0; i < 4; i++) {
@@ -402,6 +403,28 @@ void TestScan(const fs::path& dir) {
     CHECK(is("Game Five", GameSystem::PSP)); // a DVD CHD in a folder named psp
     CHECK(is("Game Six", GameSystem::PSP));
     CHECK(is("Game Seven", GameSystem::PS1)); // a CD CHD, no folder name to go by
+
+    // With a reader the disc decides where the folder says nothing or not what the medium is; the key stays the file's.
+    {
+        s_chd_disc = dir / "lib/other/disc.iso";
+        const auto system_of = [&](const char* path) {
+            const std::string p = (dir / path).string();
+            return SystemOf(p, ReadDiscId(p));
+        };
+        SetChdReader([](const std::string&, std::string* why) { return OpenDiscSectors(s_chd_disc.string(), why); });
+        Write(s_chd_disc, ps2);
+        CHECK(system_of("lib/other/Game Seven.chd") == GameSystem::PS2);   // a PS2 game on a CD
+        CHECK(system_of("lib/psx/Game Two (USA).m3u") == GameSystem::PS1); // folder and medium agree: not asked
+        Write(s_chd_disc, ps1);
+        CHECK(system_of("lib/other/Game Seven.chd") == GameSystem::PS1);
+        Write(dir / "lib/ps2/Game Eight.chd", MakeChd("CHT2"));
+        CHECK(system_of("lib/ps2/Game Eight.chd") == GameSystem::PS1); // a PS1 game among the PS2 ones
+        CHECK(ReadDiscId((dir / "lib/ps2/Game Eight.chd").string()).serial.empty());
+        fs::remove(s_chd_disc); // unreadable: the folder's name again
+        CHECK(system_of("lib/ps2/Game Eight.chd") == GameSystem::PS2);
+        SetChdReader(nullptr);
+        fs::remove(dir / "lib/ps2/Game Eight.chd");
+    }
 
     CHECK(SplitFolders("/a\n/b;/c\r\n\n") == (std::vector<std::string>{"/a", "/b", "/c"}));
 
