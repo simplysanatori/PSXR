@@ -14,6 +14,7 @@
 #include "Recording/InputRecording.h"
 #include "SPU2/spu2.h"
 #include "VMManager.h"
+#include "VR/PsxrHooks.h"
 #include "SIO/Memcard/MemoryCardFile.h"
 
 #include "common/Assertions.h"
@@ -163,9 +164,10 @@ DEFINE_HOTKEY("ToggleFullscreen", TRANSLATE_NOOP("Hotkeys", "Navigation"), TRANS
 			Host::SetFullscreen(!Host::IsFullscreen());
 	})
 // PSXR: no hotkeys for the upstream stereo overlay or convergence cycling (PSXR's own 3D setting only).
-DEFINE_HOTKEY("OpenPauseMenu", TRANSLATE_NOOP("Hotkeys", "Navigation"), TRANSLATE_NOOP("Hotkeys", "Open Pause Menu"),
+DEFINE_HOTKEY("OpenPauseMenu", TRANSLATE_NOOP("Hotkeys", "Navigation"), TRANSLATE_NOOP("Hotkeys", "Open Menu"),
 	[](s32 pressed) {
-		if (!pressed && VMManager::HasValidVM() && CanPause())
+		// PSXR: its own menu, also with a PS1 or PSP game (no VM). Nothing pauses here: the VR menu does that.
+		if (!pressed && (PsxrHooks::OpenMenu || (VMManager::HasValidVM() && CanPause())))
 			FullscreenUI::OpenPauseMenu();
 	})
 DEFINE_HOTKEY("QuitApplication", TRANSLATE_NOOP("Hotkeys", "Navigation"), TRANSLATE_NOOP("Hotkeys", "Quit Application"),
@@ -175,12 +177,12 @@ DEFINE_HOTKEY("QuitApplication", TRANSLATE_NOOP("Hotkeys", "Navigation"), TRANSL
 	})
 DEFINE_HOTKEY("OpenAchievementsList", TRANSLATE_NOOP("Hotkeys", "Navigation"),
 	TRANSLATE_NOOP("Hotkeys", "Open Achievements List"), [](s32 pressed) {
-		if (!pressed && CanPause())
+		if (!pressed && (PsxrHooks::OpenMenu || CanPause()))
 			FullscreenUI::OpenAchievementsWindow();
 	})
 DEFINE_HOTKEY("OpenLeaderboardsList", TRANSLATE_NOOP("Hotkeys", "Navigation"),
 	TRANSLATE_NOOP("Hotkeys", "Open Leaderboards List"), [](s32 pressed) {
-		if (!pressed && CanPause())
+		if (!pressed && (PsxrHooks::OpenMenu || CanPause()))
 			FullscreenUI::OpenLeaderboardsWindow();
 	})
 DEFINE_HOTKEY(

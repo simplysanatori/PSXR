@@ -225,6 +225,9 @@ void MainWindow::setupAdditionalUi()
 {
 #ifdef PSXR_DESKTOP
 	PsxrDesktop::AddMenuActions(m_ui.menuView); // PSXR: VR or Flat
+	// PSXR: no Big Picture, the VR menu is the one for a controller.
+	m_ui.actionStartFullscreenUI->setVisible(false);
+	m_ui.actionToolbarStartFullscreenUI->setVisible(false);
 	// PSXR qt-cores: a PS1 or PSP game of the list (its libretro core) in this window.
 	PsxrCoreHost::SetWindowHooks({
 		[this](bool fullscreen) -> DisplaySurface* {
@@ -2113,7 +2116,9 @@ static std::vector<ToolbarActionInfo> getToolbarActionRegistry(const Ui::MainWin
 		{"start_file", ui.actionToolbarStartFile},
 		{"start_disc", ui.actionToolbarStartDisc},
 		{"start_bios", ui.actionToolbarStartBios},
+#ifndef PSXR_DESKTOP // PSXR: no Big Picture
 		{"fullscreen_ui", ui.actionToolbarStartFullscreenUI},
+#endif
 		{"power_off", ui.actionToolbarPowerOff},
 		{"reset", ui.actionToolbarReset},
 		{"pause", ui.actionToolbarPause},

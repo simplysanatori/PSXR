@@ -38,6 +38,7 @@
 #include "SIO/Memcard/MemoryCardFile.h"
 #include "SIO/Pad/Pad.h"
 #include "SIO/Sio.h"
+#include "VR/PsxrHooks.h"
 
 #include "IconsFontAwesome.h"
 #include "IconsPromptFont.h"
@@ -379,7 +380,8 @@ bool FullscreenUI::Initialize()
 	}
 	else
 	{
-		const bool open_main_window = s_current_main_window == MainWindowType::None;
+		// PSXR: started for its messages only (PsxrHooks::OpenMenu), no page of its own.
+		const bool open_main_window = s_current_main_window == MainWindowType::None && !PsxrHooks::OpenMenu;
 		if (open_main_window)
 		{
 			if (ShouldShowSetupWizard())
@@ -539,14 +541,21 @@ void FullscreenUI::PauseForMenuOpen(bool set_pause_menu_open)
 
 void FullscreenUI::OpenPauseMenu()
 {
-	if (!VMManager::HasValidVM())
-		return;
-
-	if (SaveStateSelectorUI::IsOpen())
+	// PSXR: before its own menu too, the same key shuts the state picker (its legend says so).
+	if (VMManager::HasValidVM() && SaveStateSelectorUI::IsOpen())
 	{
 		SaveStateSelectorUI::Close();
 		return;
 	}
+
+	if (PsxrHooks::OpenMenu)
+	{
+		PsxrHooks::OpenMenu();
+		return;
+	}
+
+	if (!VMManager::HasValidVM())
+		return;
 
 	MTGS::RunOnGSThread([]() {
 		if (!ImGuiManager::InitializeFullscreenUI() || s_current_main_window != MainWindowType::None)
@@ -806,7 +815,8 @@ void FullscreenUI::ReturnToMainWindow()
 {
 	ClosePauseMenu();
 
-	if (VMManager::HasValidVM())
+	// PSXR: the game list and the VR menu are the main window (PsxrHooks::OpenMenu).
+	if (VMManager::HasValidVM() || PsxrHooks::OpenMenu)
 	{
 		s_current_main_window = MainWindowType::None;
 		return;
@@ -4207,6 +4217,12 @@ void FullscreenUI::DrawCoverDownloaderWindow()
 
 bool FullscreenUI::OpenAchievementsWindow()
 {
+	if (PsxrHooks::OpenMenu)
+	{
+		PsxrHooks::OpenMenu();
+		return true;
+	}
+
 	if (!VMManager::HasValidVM() || !Achievements::IsActive())
 		return false;
 
@@ -4251,6 +4267,12 @@ void FullscreenUI::SwitchToAchievementsWindow()
 
 bool FullscreenUI::OpenLeaderboardsWindow()
 {
+	if (PsxrHooks::OpenMenu)
+	{
+		PsxrHooks::OpenMenu();
+		return true;
+	}
+
 	if (!VMManager::HasValidVM() || !Achievements::IsActive())
 		return false;
 

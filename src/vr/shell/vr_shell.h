@@ -106,6 +106,9 @@ public:
     /// The game stopped on its own (it could not start, or its core asked to shut down): back to
     /// the Games tab, with `reason` as a toast when there is one. Any thread; after SetCore(null).
     void GameEnded(const std::string& reason);
+    /// PSXR desktop: the menu opens at the next frame, on Main with a game and on Games without one
+    /// (the menu hotkey). Shut again when it is open. Any thread.
+    void ToggleMenu();
     /// PSXR desktop: the menu closes at the next frame (the game went to Flat). Any thread.
     void CloseMenu();
     /// PSXR next-memory: the memory watch's Warn (Azahar's toast, not over the menu) or Pause (its

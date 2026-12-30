@@ -21,4 +21,8 @@ namespace PsxrHooks
 	/// PSXR qt-cores: a hotkey (its name, as Hotkeys.cpp lists it) while no VM runs: pcsx2-qt's
 	/// PS1/PSP slot takes it when a game of its own plays. True: taken, PCSX2's handler not run.
 	extern bool (*Hotkey)(const char* name, int pressed);
+	/// PSXR's own menu in place of PCSX2's Big Picture: the hotkeys that open its pause menu, achievements
+	/// and leaderboards call this, any thread (the VR menu in VR; Flat leaves full screen). While it is set,
+	/// FullscreenUI shows its messages and progress but never a window of its own.
+	extern void (*OpenMenu)();
 } // namespace PsxrHooks
