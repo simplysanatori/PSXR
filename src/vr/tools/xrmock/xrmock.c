@@ -35,6 +35,7 @@
 //                             trace's endFrame lines (MOCK_XR_TRACE_POSE=5) add roll=
 //   MOCK_XR_NECK=<m>          the head turns about a neck this far behind the eyes (0: about
 //                             the eyes), so a turn moves the eyes as a real head does
+//   MOCK_XR_CANT=<deg>        each display turned outwards by this much (default 0)
 //   MOCK_XR_IPD=<m>[,<m>@<s>] the distance between the eyes (0.064), and optionally the one it
 //                             changes to at <s> seconds after the session began (a dial turn)
 //   MOCK_XR_EYES_UNTRACKED=<s> no valid eye positions (only orientations) for the first <s>
@@ -169,6 +170,7 @@ static XrQuaternionf qyawpitch(float yawDeg, float pitchDeg) {
 }
 
 static int gSway = 1;
+static float gCantRad = 0.0f;      // MOCK_XR_CANT, in radians
 static float gEyeWobbleRad = 0.0f; // MOCK_XR_EYE_WOBBLE, in radians
 // AzaharFrame turns: MOCK_XR_TURN (speed in degrees a second, how far either way) and MOCK_XR_NECK.
 static double gTurnRate = 0.0, gTurnAmp = 40.0, gNeck = 0.0;
@@ -2121,6 +2123,10 @@ static XrResult XRAPI_CALL mLocateViews(XrSession s, const XrViewLocateInfo* li,
         double ipd = stepped ? gIpd2 : gIpd;
         if (gIpdJitter != 0.0) ipd += ((li->displayTime / gPeriod) & 1) ? gIpdJitter : -gIpdJitter;
         const float half = (float)(ipd / 2.0);
+        if (gCantRad != 0.0f) {
+            const float a = e ? -gCantRad : gCantRad;
+            tilt = qmul((XrQuaternionf){0, sinf(a / 2), 0, cosf(a / 2)}, tilt);
+        }
         XrPosef eye = pmul(head, (XrPosef){tilt, {e ? half : -half, 0, 0}});
         v[e].pose = pmul(inv, eye);
         // AzaharFrame kiufov: MOCK_XR_FOV (the left eye's; the right eye's is its mirror).
@@ -2277,6 +2283,8 @@ static void init(void) {
     if (hz) gPeriod = (int64_t)(1e9 / atof(hz));
     const char* sway = getenv("MOCK_XR_SWAY");
     if (sway && atoi(sway) == 0) gSway = 0;
+    const char* cant = getenv("MOCK_XR_CANT");
+    if (cant && *cant) gCantRad = (float)(atof(cant) * 3.14159265 / 180.0);
     const char* wobble = getenv("MOCK_XR_EYE_WOBBLE");
     if (wobble) gEyeWobbleRad = (float)(atof(wobble) * 3.14159265358979 / 180.0);
     const char* turn = getenv("MOCK_XR_TURN");
