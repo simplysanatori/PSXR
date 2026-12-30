@@ -418,6 +418,8 @@ bool Launch(bool vr, const std::string& state, bool same_game = false)
 
 	CoreGameOptions o;
 	o.run.core = CorePath(s_console);
+	if (s_console == "PS1") // its BIOS can be in the folder the player chose, beside the PS2 one
+		o.run.options["psxr_ps1_bios_dir"] = EmuFolders::Bios;
 	o.run.game = s_path;
 	o.run.pace = true;
 	o.run.idle_us = 500;
@@ -517,13 +519,14 @@ void Finish()
 		return;
 	// A game that could not start (no disc, no BIOS) or whose core asked to stop: its reason.
 	std::string reason;
-	bool ended_itself = false;
+	bool ended_itself = false, never_started = false;
 	if (s_game && s_game->Core().ThreadEnded() && (s_game->Core().LoadFailed() || s_game->Core().ShutdownAsked()))
 	{
 		ended_itself = true;
 		reason = s_game->Core().EndMessage();
+		never_started = s_game->Core().LoadFailed() || s_game->Core().Frames() == 0;
 		// A core that asks to stop before its first frame did not start either (no BIOS).
-		if (reason.empty() && (s_game->Core().LoadFailed() || s_game->Core().Frames() == 0))
+		if (reason.empty() && never_started)
 			reason = "The game could not start."; // draft (psxr-vrhost's)
 	}
 	const bool was_vr = s_vr;
@@ -535,6 +538,8 @@ void Finish()
 		VR::VrShell* shell = PsxrVrHost::Shell();
 		if (was_vr && shell)
 			shell->GameEnded(reason); // the Games tab, the reason as a toast
+		else if (never_started && s_hooks.failed)
+			s_hooks.failed(reason);
 		else if (!reason.empty() && s_hooks.notice)
 			s_hooks.notice(reason); // no game window left for an OSD message
 	}

@@ -1335,8 +1335,8 @@ namespace PsxrVrHost
 	void FillFrontendOptions(PSXR::Libretro::FrontendOptions* fo)
 	{
 		// psxr-vrhost's layout (steam-frame/psxr.sh: system/, saves/) in PCSX2's data folder: the
-		// PS1 and PSP cores' BIOS and resources apart from PCSX2's bios/ (DuckStation takes a PS2
-		// BIOS for a PS1 one when it finds it), their memory cards and saves in saves/.
+		// PS1 and PSP cores' BIOS and resources apart from PCSX2's bios/ (the PS1 core looks there
+		// too: PsxrCoreHost's psxr_ps1_bios_dir), their memory cards and saves in saves/.
 		PsxrMods::Init(); // PSXR mods: before a PS1 or PSP game's first start
 		fo->system_dir = Path::Combine(EmuFolders::DataRoot, "system");
 		fo->save_dir = Path::Combine(EmuFolders::DataRoot, "saves");

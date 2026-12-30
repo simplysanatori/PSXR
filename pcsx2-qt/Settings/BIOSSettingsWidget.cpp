@@ -11,6 +11,9 @@
 #include "pcsx2/ps2/BiosTools.h"
 
 #include "common/FileSystem.h"
+#include "common/Path.h"
+
+#include "vr/pcsx2/ps1_bios.h"
 
 #include <QtGui/QIcon>
 #include <QtWidgets/QFileDialog>
@@ -34,7 +37,7 @@ BIOSSettingsWidget::BIOSSettingsWidget(SettingsWindow* settings_dialog, QWidget*
 		tr("Removes emulation speed throttle until the game starts to reduce startup time."));
 
 	dialog()->registerWidgetHelp(m_ui.searchDirectory, tr("BIOS Directory"), tr("Default"),
-		tr("The directory searched by PCSX2 to detect valid PlayStation 2 BIOS ROM images."));
+		tr("The directory searched by ARMSX2 for the PS1 and PS2 BIOS."));
 
 	refreshList();
 
@@ -52,6 +55,23 @@ void BIOSSettingsWidget::refreshList()
 {
 	const std::string search_dir = m_ui.searchDirectory->text().toStdString();
 	populateList(m_ui.fileList, search_dir);
+	m_ui.ps1Bios->setText(ps1BiosText(search_dir));
+}
+
+QString BIOSSettingsWidget::ps1BiosText(const std::string& directory)
+{
+	QStringList names;
+	// The PS1 core's own folder first, as it looks for one (PsxrVrHost::FillFrontendOptions).
+	for (const std::string& folder : {Path::Combine(EmuFolders::DataRoot, "system"), directory})
+	{
+		for (const std::string& name : PSXR::Ps1Bios::InFolder(folder))
+		{
+			if (const QString text = QString::fromStdString(name); !names.contains(text))
+				names.append(text);
+		}
+	}
+	return names.isEmpty() ? tr("PS1 BIOS: none in this folder. PS1 games need one.") :
+							 tr("PS1 BIOS: %1").arg(names.join(QStringLiteral(", ")));
 }
 
 void BIOSSettingsWidget::populateList(QTreeWidget* list, const std::string& directory)

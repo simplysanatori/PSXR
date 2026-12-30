@@ -238,6 +238,11 @@ void MainWindow::setupAdditionalUi()
 		},
 		[this](bool running, const std::string& title) { onPsxrCoreState(running, title); },
 		[this](const std::string& text) { statusBar()->showMessage(QString::fromStdString(text), 10000); },
+		[this](const std::string& text) {
+			// After the slot is done with the game: the message box runs its own event loop.
+			QMetaObject::invokeMethod(this, "reportError", Qt::QueuedConnection,
+				Q_ARG(const QString&, tr("Startup Error")), Q_ARG(const QString&, QString::fromStdString(text)));
+		},
 		[this](const std::string& path, const std::string& console) { playFromVrMenu(path, console); },
 	});
 #endif

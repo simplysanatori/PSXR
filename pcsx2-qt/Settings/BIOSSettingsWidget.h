@@ -17,6 +17,9 @@ public:
 
 	static void populateList(QTreeWidget* list, const std::string& directory);
 
+	/// PSXR: the line under the list: the PS1 BIOS files PSXR finds, or that there is none.
+	static QString ps1BiosText(const std::string& directory);
+
 private Q_SLOTS:
 	void refreshList();
 

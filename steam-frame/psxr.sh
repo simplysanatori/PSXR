@@ -11,10 +11,10 @@
 # pcsx2-qt's controller UI instead of its window, GAMES_DIR= a folder for the game list, read on the first start
 # only, DIRECT_DRAWING=0 below). Without a game: the VR menu's Games tab in the headset (Flat: pcsx2-qt's game list).
 # First start (no ARMSX2/inis/PCSX2.ini yet): pcsx2-qt writes its default settings (-testconfig), without its setup
-# wizard, which would wait in the window behind the headset's view. The PS2 BIOS goes in ARMSX2/bios.
+# wizard, which would wait in the window behind the headset's view. The PS1 and PS2 BIOS go in ARMSX2/bios.
 # PSXR_HOME: the data folder (default ~/.local/share/PSXR). pcsx2-qt keeps everything in ARMSX2/ there
-# (-datapath): bios/, inis/, memcards/, sstates/, system/ (the PS1 and PSP cores' BIOS and resources), saves/
-# (theirs, shaders/ for Custom Shader, lsfg/ for Frame Generation). This wrapper's log: logs/launch.log.
+# (-datapath): bios/, inis/, memcards/, sstates/, system/ (the PS1 and PSP cores' resources; a PS1 BIOS works
+# there too), saves/ (theirs, shaders/ for Custom Shader, lsfg/ for Frame Generation). This wrapper's log: logs/launch.log.
 # Memory: pcsx2-qt runs in a user scope with a memory limit (PSXR_MEMORY_*, below); this wrapper waits for it and
 # passes on its exit status.
 set -u
