@@ -27,6 +27,7 @@
 #include "vr/achievements/achievement_words.h"
 #include "core_game.h"        // vr/host: psxr-vrhost's game wiring
 #include "vr/flat/flat_presenter.h"
+#include "flat_window.h"
 #include "vr/input/bindings.h"
 #include "vr/platform.h"
 #include "vr/session.h"
@@ -100,22 +101,6 @@ std::string CorePath(const std::string& console)
 			return path;
 	}
 	return {};
-}
-
-VR::Flat::Window FlatWindowOf(const WindowInfo& wi)
-{
-	VR::Flat::Window w;
-	if (wi.type == WindowInfo::Type::X11)
-		w.type = VR::Flat::Window::Type::Xlib;
-	else if (wi.type == WindowInfo::Type::Wayland)
-		w.type = VR::Flat::Window::Type::Wayland;
-	else if (wi.type == WindowInfo::Type::Win32)
-		w.type = VR::Flat::Window::Type::Win32;
-	w.display = wi.display_connection;
-	w.window = wi.window_handle;
-	w.width = wi.surface_width;
-	w.height = wi.surface_height;
-	return w;
 }
 
 // ---- The pad: PCSX2's controller 1 as its bindings have it (the core's thread) ----
