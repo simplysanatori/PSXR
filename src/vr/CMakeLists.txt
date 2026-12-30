@@ -117,6 +117,12 @@ add_executable(settings_ini_test tests/settings_ini_test.cpp)
 target_link_libraries(settings_ini_test PRIVATE psxr_vr_settings)
 add_test(NAME settings_ini COMMAND settings_ini_test)
 
+# PSXR: numbers in every locale (program_locale.h)
+add_executable(program_locale_test tests/program_locale_test.cpp)
+target_include_directories(program_locale_test PRIVATE "${PSXR_ROOT}/src")
+target_compile_features(program_locale_test PRIVATE cxx_std_20)
+add_test(NAME program_locale COMMAND program_locale_test)
+
 # PSXR foveation: the rings, the gaze in each eye's picture, the cores' answer (no XR or Vulkan).
 add_subdirectory(foveation)
 

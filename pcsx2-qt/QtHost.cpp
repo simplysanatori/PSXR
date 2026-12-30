@@ -71,6 +71,7 @@
 #include "PSXR/PsxrGameList.h"
 #include "PSXR/PsxrVrHost.h"
 #include "common/cpu_affinity.h" // PSXR next-picture: Azahar's, in src/vr_shared
+#include "vr/program_locale.h"
 #endif
 
 static constexpr u32 SETTINGS_SAVE_DELAY = 1000;
@@ -2512,13 +2513,23 @@ int main(int argc, char* argv[])
 // Timestamps in some locales showed up wrong on Windows.
 // Qt already applies the user locale on Unix-like systems.
 #ifdef _WIN32
+#ifdef PSXR_DESKTOP
+	PSXR::SetProgramLocale(); // PSXR: without its numbers, which the cores' shaders are written with
+#else
 	std::locale::global(std::locale(""));
+#endif
 #endif
 
 	QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
 	QtHost::RegisterTypes();
 
 	PCSX2MainApplication app(argc, argv);
+
+#ifdef PSXR_DESKTOP
+	// PSXR: on Linux Qt has just set the C library's whole locale to the user's. Numbers stay C's there too: the PSP
+	// core prints its shaders' numbers, and PSXR reads shader and controller files with strtof.
+	std::setlocale(LC_NUMERIC, "C");
+#endif
 
 	QtHost::InitializeClipboard();
 
