@@ -113,9 +113,14 @@ void MemMap::UnmapSharedMemory(void* baseaddr, size_t size)
 
 const void* MemMap::GetBaseAddress()
 {
-  const HMODULE mod = GetModuleHandleW(nullptr);
-  if (!mod)
+  // PSXR: the module this code is in, as dladdr() gives it on Linux. GetModuleHandleW(nullptr) is the program's
+  // EXE: Windows loads the libretro DLL far from it, and generated code next to the EXE can't reach the core's data.
+  HMODULE mod;
+  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          reinterpret_cast<LPCWSTR>(&MemMap::GetBaseAddress), &mod))
+  {
     return nullptr;
+  }
 
   MODULEINFO mi;
   if (!GetModuleInformation(GetCurrentProcess(), mod, &mi, sizeof(mi)))
