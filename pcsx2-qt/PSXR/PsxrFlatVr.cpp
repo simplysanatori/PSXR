@@ -68,14 +68,12 @@ int64_t NowNs()
 }
 
 // The game's Start on controller 1, as PCSX2's bindings set it (PsxrVrHost::TestPress): the PS1
-// or PSP slot reads it there too. The Qt thread.
+// or PSP slot reads it there too. The Qt thread; set on the thread that polls the pads, after the
+// button's own release, which would end the pulse as it starts.
 void SetStart(bool down)
 {
-	const float value = down ? 1.0f : 0.0f;
-	if (PsxrCoreHost::Running())
-		Pad::SetControllerState(0, PadDualshock2::PAD_START, value);
-	else if (VMManager::HasValidVM())
-		Host::RunOnCPUThread([value] { Pad::SetControllerState(0, PadDualshock2::PAD_START, value); });
+	if (PsxrCoreHost::Running() || VMManager::HasValidVM())
+		Host::RunOnCPUThread([value = down ? 1.0f : 0.0f] { Pad::SetControllerState(0, PadDualshock2::PAD_START, value); });
 }
 
 void StartPulse()
