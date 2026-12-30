@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: (GPL-3.0 OR CC-BY-NC-ND-4.0)
 
 #include "bios.h"
+#include "psxr_bios_choice.h"
 #include "cpu_disasm.h"
 #include "host.h"
 #include "mips_encoder.h"
@@ -342,7 +343,8 @@ std::optional<BIOS::Image> BIOS::GetBIOSImage(ConsoleRegion region, Error* error
   if (bios_name.empty())
   {
     // auto-detect
-    image = FindBIOSImageInDirectory(region, EmuFolders::Bios.c_str(), error);
+    const std::string player_directory = Host::GetStringSettingValue("BIOS", "PlayerDirectory", "");
+    image = FindBIOSImage(region, {EmuFolders::Bios.c_str(), player_directory.c_str()}, error);
   }
   else
   {
@@ -363,62 +365,90 @@ std::optional<BIOS::Image> BIOS::GetBIOSImage(ConsoleRegion region, Error* error
 
 std::optional<BIOS::Image> BIOS::FindBIOSImageInDirectory(ConsoleRegion region, const char* directory, Error* error)
 {
-  INFO_LOG("Searching for a {} BIOS in '{}'...", Settings::GetConsoleRegionName(region), directory);
+  return FindBIOSImage(region, {directory, nullptr}, error);
+}
 
-  FileSystem::FindResultsArray results;
-  FileSystem::FindFiles(
-    directory, "*", FILESYSTEM_FIND_FILES | FILESYSTEM_FIND_HIDDEN_FILES | FILESYSTEM_FIND_RELATIVE_PATHS, &results);
-
+// PSXR: over the frontend's system folder and the player's BIOS folder, by what a file is (psxr_bios_choice.h) and not
+// by its name.
+std::optional<BIOS::Image> BIOS::FindBIOSImage(ConsoleRegion region, const std::array<const char*, 2>& directories,
+                                               Error* error)
+{
   std::optional<Image> image;
   std::string image_path;
-  bool image_region_match = false;
+  PSXRBios::File image_file;
 
-  for (const FILESYSTEM_FIND_DATA& fd : results)
+  for (size_t folder = 0; folder < directories.size(); folder++)
   {
-    if (fd.Size != BIOS_SIZE && fd.Size != BIOS_SIZE_PS2 && fd.Size != BIOS_SIZE_PS3)
+    const char* const directory = directories[folder];
+    if (!directory || !directory[0])
+      continue;
+
+    INFO_LOG("Searching for a {} BIOS in '{}'...", Settings::GetConsoleRegionName(region), directory);
+
+    FileSystem::FindResultsArray results;
+    FileSystem::FindFiles(
+      directory, "*", FILESYSTEM_FIND_FILES | FILESYSTEM_FIND_HIDDEN_FILES | FILESYSTEM_FIND_RELATIVE_PATHS, &results);
+
+    for (const FILESYSTEM_FIND_DATA& fd : results)
     {
-      WARNING_LOG("Skipping '{}': incorrect size", fd.FileName.c_str());
-      continue;
+      if (fd.Size != BIOS_SIZE && fd.Size != BIOS_SIZE_PS2 && fd.Size != BIOS_SIZE_PS3)
+      {
+        WARNING_LOG("Skipping '{}': incorrect size", fd.FileName.c_str());
+        continue;
+      }
+
+      std::string full_path(Path::Combine(directory, fd.FileName));
+      std::optional<Image> found_image = LoadImageFromFile(full_path.c_str(), nullptr);
+      if (!found_image.has_value())
+        continue;
+
+      PSXRBios::File file;
+      file.known = (found_image->info != nullptr);
+      file.ps2 = (fd.Size != BIOS_SIZE);
+      file.stamp = PSXRBios::HasStamp(found_image->data.data(), found_image->data.size());
+      if (file.ps2)
+      {
+        const char game = (region == ConsoleRegion::PAL) ? 'E' : (region == ConsoleRegion::NTSC_J) ? 'J' : 'A';
+        // A PS3's has no such version and no region.
+        file.region = (fd.Size == BIOS_SIZE_PS3) ?
+                        PSXRBios::Region::Any :
+                        PSXRBios::Ps2Fits(PSXRBios::Ps2Letter(found_image->data.data(), found_image->data.size()), game);
+      }
+      else if (found_image->info)
+      {
+        const ConsoleRegion bios_region = found_image->info->region;
+        file.region = (region == ConsoleRegion::Auto || bios_region == region) ? PSXRBios::Region::Same :
+                      (bios_region == ConsoleRegion::Auto)                     ? PSXRBios::Region::Any :
+                                                                                 PSXRBios::Region::Other;
+      }
+      if (found_image->info)
+        file.priority = found_image->info->priority;
+      file.folder = static_cast<int>(folder);
+
+      if (!PSXRBios::Usable(file))
+      {
+        INFO_LOG("Skipping '{}': {}", fd.FileName, file.ps2 ? "a PS2 BIOS of another region" : "not a PS1 BIOS");
+        continue;
+      }
+      if (image.has_value() && !PSXRBios::Better(file, image_file))
+        continue;
+
+      image = std::move(found_image);
+      image_path = std::move(full_path);
+      image_file = file;
     }
-
-    std::string full_path(Path::Combine(directory, fd.FileName));
-    std::optional<Image> found_image = LoadImageFromFile(full_path.c_str(), nullptr);
-    if (!found_image.has_value())
-      continue;
-
-    // don't let an unknown bios take precedence over a known one
-    const bool region_match = (found_image->info && IsValidBIOSForRegion(region, found_image->info->region));
-    if (image.has_value() &&
-        ((image->info && !found_image->info) || (image_region_match && !region_match) ||
-         (image->info && found_image->info && image->info->priority < found_image->info->priority)))
-    {
-      continue;
-    }
-
-    image = std::move(found_image);
-    image_path = std::move(full_path);
-    image_region_match = region_match;
   }
 
   if (!image.has_value())
   {
-#ifndef __ANDROID__
-    Error::SetStringFmt(
-      error,
-      TRANSLATE_FS("System", "No BIOS image found for {} region.\n\nDuckStation requires a PS1 or PS2 BIOS in order to "
-                             "run.\n\nFor legal reasons, you *must* obtain a BIOS from an actual PS1 unit that you own "
-                             "(borrowing doesn't count).\n\nOnce dumped, this BIOS image should be placed in the bios "
-                             "folder within the data directory (Tools Menu -> Open Data Directory)."),
-      Settings::GetConsoleRegionName(region));
-#else
-    Error::SetStringFmt(error, TRANSLATE_FS("System", "No BIOS image found for {} region."),
-                        Settings::GetConsoleRegionName(region));
-#endif
+    Error::SetStringView(error, MISSING_BIOS_MESSAGE);
     return image;
   }
 
   if (!image->info)
     WARNING_LOG("Using unknown BIOS '{}'. This may crash.", Path::GetFileName(image_path));
+  else
+    INFO_LOG("BIOS file: '{}'", image_path);
 
   return image;
 }

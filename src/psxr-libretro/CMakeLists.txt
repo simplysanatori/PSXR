@@ -23,6 +23,12 @@ target_include_directories(psxr_ktx_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..
 set_target_properties(psxr_ktx_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 add_test(NAME psxr_ktx_test COMMAND psxr_ktx_test)
 
+# Which file is the PS1 BIOS (core/psxr_bios_choice.h).
+add_executable(psxr_bios_choice_test bios_choice_test.cpp)
+target_include_directories(psxr_bios_choice_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/..")
+set_target_properties(psxr_bios_choice_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+add_test(NAME psxr_bios_choice_test COMMAND psxr_bios_choice_test)
+
 add_library(psxr-libretro SHARED
   host_backends.cpp
   libretro_core.cpp

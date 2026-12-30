@@ -93,6 +93,13 @@ std::optional<Image> GetBIOSImage(ConsoleRegion region, Error* error);
 /// BIOS image within 512KB and 4MB will be used.
 std::optional<Image> FindBIOSImageInDirectory(ConsoleRegion region, const char* directory, Error* error);
 
+/// PSXR: the best one in the directories (either can be null or empty), the first directory's before the second's.
+std::optional<Image> FindBIOSImage(ConsoleRegion region, const std::array<const char*, 2>& directories, Error* error);
+
+/// PSXR: what the player is told when there is none.
+inline constexpr const char MISSING_BIOS_MESSAGE[] =
+  "PS1 games need a PS1 BIOS. Put one in your BIOS folder and start the game again.";
+
 /// Returns a list of filenames and descriptions for BIOS images in a directory.
 std::vector<std::pair<std::string, const BIOS::ImageInfo*>> FindBIOSImagesInDirectory(const char* directory);
 

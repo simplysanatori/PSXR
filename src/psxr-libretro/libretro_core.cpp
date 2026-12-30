@@ -13,6 +13,7 @@
 #include "core/analog_controller.h"
 #include "psxr_libretro_world_scale.h" // PSXR_GET_HEAD_OFFSET
 
+#include "core/bios.h"
 #include "core/bus.h"
 #include "core/cheats.h"
 #include "core/controller.h"
@@ -193,6 +194,8 @@ static const retro_variable s_core_variables[] = {
   // PSXR settings entries (the mods lane's catalogue): free text from the frontend, "Section/Key=value" pairs
   // separated by ';' (e.g. "GPU/WidescreenHack=true;Display/AspectRatio=16:9"), set on DuckStation's settings.
   {"psxr_ps1_ini", "Extra Settings (set by the frontend); "},
+  // The player's BIOS folder, searched after the system directory (free text from the frontend).
+  {"psxr_ps1_bios_dir", "BIOS Folder (set by the frontend); "},
   {nullptr, nullptr},
 };
 
@@ -456,6 +459,9 @@ static bool InitializeConfig()
   // BIOS images live in the frontend's system directory, as with every other PS1 core.
   if (!s_core.system_directory.empty())
     si.SetStringValue("BIOS", "SearchDirectory", s_core.system_directory.c_str());
+  // And in the folder the player keeps them in, when the frontend has another one.
+  const char* bios_dir = GetCoreVariable("psxr_ps1_bios_dir");
+  si.SetStringValue("BIOS", "PlayerDirectory", bios_dir ? bios_dir : "");
 
   // The frontend owns every input device.
   for (u32 i = 0; i < static_cast<u32>(InputSourceType::Count); i++)
@@ -568,6 +574,11 @@ static bool BootSystem()
   if (!System::BootSystem(std::move(params), &error))
   {
     ERROR_LOG("Failed to boot '{}': {}", s_core.game_path, error.GetDescription());
+    if (error.GetDescription().find(BIOS::MISSING_BIOS_MESSAGE) != std::string::npos)
+    {
+      retro_message message = {BIOS::MISSING_BIOS_MESSAGE, 600};
+      s_core.environment(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+    }
     // Past retro_load_game: ask the frontend to stop rather than run on with no picture.
     s_core.environment(RETRO_ENVIRONMENT_SHUTDOWN, nullptr);
     return false;
