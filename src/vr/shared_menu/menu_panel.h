@@ -123,6 +123,7 @@ private:
     void GamesTitleScroll(float dt);
     void Tooltip(Menu::Target hover, float dt);
     void LogPlaces();
+    void LogPadFocus();
     /// The scroll of the list shown: its tab's, or the Graphics page's own (vr_shared 0180; the file
     /// browser over a page scrolls as its tab does).
     float& ListScroll();
@@ -198,6 +199,7 @@ private:
     std::optional<Menu::Target> posted_ring;
     std::vector<uint32_t> front;
     std::string places_logged; ///< PSXR_MENU_PLACES: the page whose places were logged last
+    Menu::Target pad_logged;   ///< PSXR_MENU_PLACES: the gamepad's focus, as logged last
     std::string rows_logged;   ///< PSXR_MENU_PLACES: the rows shown, as logged last
     bool table_logged = false; ///< PSXR_MENU_PLACES: the table's rows, logged once
     void LogTooltip(Menu::Id id, int index) const;

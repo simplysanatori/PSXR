@@ -27,12 +27,14 @@
 #include "vr/settings_keys.h"
 #include "vr/settings_store.h"
 #include "vr/controls/controls_page.h"
+#include "vr/input/gamepad_store.h"
 #include "vr/mods/mods_bus.h"
 #include "vr/achievements/achievements.h"
 #include "vr/online/key_files.h"
 #include "vr/online/romm_session.h"
 #include "vr/shared_menu/menu_host.h"
 #include "vr/shared_menu/menu_online.h"
+#include "vr/shared_menu/menu_pad.h"
 #include "vr/shared_menu/menu_panel.h"
 #include "vr/shared_menu/menu_rows.h"
 
@@ -150,6 +152,44 @@ struct Seen {
     int tooltips = 0;
 };
 
+/// A gamepad's focus (menu_pad.h) comes from where it starts to everything a beam can click, and
+/// back. The Games tab's grid has Azahar's own.
+void PadReaches(const Menu::MenuLayout& layout, const Menu::MenuModel& m, const Menu::MenuView& v) {
+    if (v.tab == Menu::Tab::Games && m.notice.kind == Menu::ModsDialogKind::None) {
+        return;
+    }
+    using Menu::Focus::Dir;
+    const auto hits = SM::PadTargets(layout, m, v);
+    if (hits.empty()) {
+        return;
+    }
+    const auto from = [&hits, &v](int start) {
+        std::set<int> seen{start};
+        std::vector<int> next{start};
+        while (!next.empty()) {
+            const int at = next.back();
+            next.pop_back();
+            for (const Dir dir : {Dir::Up, Dir::Down, Dir::Left, Dir::Right}) {
+                const int to = SM::PadStep(hits, hits[static_cast<std::size_t>(at)], dir, static_cast<int>(v.tab));
+                if (to >= 0 && seen.insert(to).second) {
+                    next.push_back(to);
+                }
+            }
+        }
+        return seen;
+    };
+    const int start = SM::PadNearest(hits, Menu::kPanelW * 0.4f, Menu::kPanelH * 0.25f);
+    const auto all = from(start);
+    CHECK(all.size() == hits.size());
+    for (int i = 0; i < static_cast<int>(hits.size()); i++) {
+        const Menu::Target t = hits[static_cast<std::size_t>(i)].t;
+        if (!all.count(i)) {
+            std::printf("  a gamepad does not reach %d,%d \"%s\" (tab %d, page %d)\n", static_cast<int>(t.id),
+                        t.index, Menu::LabelFor(t.id).c_str(), static_cast<int>(v.tab), static_cast<int>(v.page));
+        }
+    }
+}
+
 void Look(const Menu::MenuModel& m, Menu::MenuView v, Seen* seen,
           const Controls::PadPicture* pad = nullptr) {
     Menu::Kit kit(1.0f);
@@ -173,6 +213,7 @@ void Look(const Menu::MenuModel& m, Menu::MenuView v, Seen* seen,
             seen->texts.insert(d.text);
         }
         const std::vector<Menu::MenuLayout::Hit> hits = menu.Layout().hits;
+        PadReaches(menu.Layout(), m, v);
         for (const Menu::MenuLayout::Hit& h : hits) {
             seen->ids.insert(h.t.id);
             seen->texts.insert(Menu::LabelFor(h.t.id));
@@ -1116,6 +1157,132 @@ int main() {
         host.three_d.has_3d = false;
         frame(1);
         CHECK(panel.View().page == Menu::Page::Tabs);
+    }
+
+    // ---- A DualSense alone: to Edit Controls, its page, Cross given Circle, Open Menu the PS
+    // button, Use This Device off, and out ----
+    {
+        namespace In = PSXR::VR::Input;
+        using In::PadTarget;
+        MemorySettingsStore store;
+        UI::SetDefaults(store);
+        SM::HostState host = HostFor(UI::Console::PS2, true);
+        In::GamepadState ds5;
+        ds5.device = "SDL-0";
+        ds5.name = "DualSense Wireless Controller";
+        ds5.vendor = 0x054c;
+        ds5.product = 0x0ce6;
+        ds5.type = 6;
+        host.gamepads = {ds5};
+        SM::Panel panel(store, 1.0f);
+        panel.Open({{0, 0, 0, 1}, {0, 0, -1}}, 1.0f, Menu::Tab::Main);
+        const SM::Fx::InputFrame in{};
+        In::MenuPad pad;
+        int64_t now = 1;
+        const auto frame = [&](int n) {
+            for (int i = 0; i < n; i++) {
+                SM::Panel::Output out;
+                now += 11'000'000;
+                panel.Frame(host, in, true, now, &out, pad);
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+        };
+        const auto tap = [&](bool In::MenuPad::*button) {
+            pad.*button = true;
+            frame(3);
+            pad.*button = false;
+            frame(25); // and what it changed is drawn
+        };
+        const auto focus = [&] { return panel.View().hover; };
+        // The shortest way there by the D-pad, as a player sees it.
+        const auto go = [&](Menu::Target to) {
+            using Menu::Focus::Dir;
+            for (int step = 0; step < 30 && focus() != to; step++) {
+                const auto hits = SM::PadTargets(panel.Layout(), panel.Model(), panel.View());
+                const int at = SM::PadFind(hits, focus()), end = SM::PadFind(hits, to);
+                if (at < 0 || end < 0) {
+                    return false;
+                }
+                std::vector<std::pair<int, Dir>> came(hits.size(), {-1, Dir::None});
+                std::vector<int> next{at};
+                for (std::size_t i = 0; i < next.size() && came[static_cast<std::size_t>(end)].first < 0; i++) {
+                    for (const Dir dir : {Dir::Up, Dir::Down, Dir::Left, Dir::Right}) {
+                        const int n = SM::PadStep(hits, hits[static_cast<std::size_t>(next[i])], dir,
+                                                  static_cast<int>(panel.View().tab));
+                        if (n >= 0 && n != at && came[static_cast<std::size_t>(n)].first < 0) {
+                            came[static_cast<std::size_t>(n)] = {next[i], dir};
+                            next.push_back(n);
+                        }
+                    }
+                }
+                int i = end;
+                while (i >= 0 && came[static_cast<std::size_t>(i)].first != at) {
+                    i = came[static_cast<std::size_t>(i)].first;
+                }
+                if (i < 0) {
+                    return false;
+                }
+                const Dir dir = came[static_cast<std::size_t>(i)].second;
+                tap(dir == Dir::Up     ? &In::MenuPad::up
+                    : dir == Dir::Down ? &In::MenuPad::down
+                    : dir == Dir::Left ? &In::MenuPad::left
+                                       : &In::MenuPad::right);
+                if (std::getenv("PSXR_TEST_FOCUS")) {
+                    std::printf("%s to %d,%d\n", dir == Dir::Up ? "up" : dir == Dir::Down ? "down" : dir == Dir::Left ? "left" : "right",
+                                static_cast<int>(focus().id), focus().index);
+                }
+            }
+            return focus() == to;
+        };
+        const auto pick = [&](Id id, int index = -1) {
+            const bool there = go({id, index});
+            tap(&In::MenuPad::accept);
+            return there;
+        };
+        const auto press = [&](int hand, In::Control control) { // the pad's button, for a chip
+            frame(3);
+            (hand ? host.gamepads[0].held.right : host.gamepads[0].held.left).buttons = In::Bit(control);
+            pad.back = control == In::kB; // as the shell gives it to the menu too
+            frame(3);
+            host.gamepads[0].held = {};
+            pad.back = false;
+            frame(25);
+        };
+        const auto name = [&](PadTarget t) {
+            return In::DescribeGamepadBinding(
+                ds5, In::ReadGamepadBindings(store, "054c0ce6", In::PadFamily::DualShock, host.game).bindings[t]);
+        };
+        frame(40);
+        for (int i = 0; i < 12 && panel.View().tab != Menu::Tab::Controls; i++) {
+            tap(&In::MenuPad::next_tab);
+        }
+        CHECK(panel.View().tab == Menu::Tab::Controls);
+        CHECK(pick(Id::EditControls));
+        CHECK(panel.View().remap.editing);
+        CHECK(panel.Model().devices.list.size() == 2 && panel.Model().devices.selected == 0);
+        CHECK(pick(Id::EditDevice, 1));
+        CHECK(panel.Model().devices.selected == 1);
+        CHECK(panel.Model().edit_pad.text[static_cast<std::size_t>(PadTarget::Cross)] == "Cross");
+        CHECK(panel.Model().edit_pad.text[static_cast<std::size_t>(PadTarget::OpenMenu)] == "Open Menu: None");
+        CHECK(pick(Id::RemapChip, static_cast<int>(PadTarget::Cross)));
+        CHECK(panel.Listening());
+        press(1, In::kB);
+        CHECK(!panel.Listening() && panel.View().remap.editing); // B was the answer, not Back
+        CHECK(name(PadTarget::Cross) == "Circle" && name(PadTarget::Circle) == "Cross");
+        CHECK(pick(Id::RemapChip, static_cast<int>(PadTarget::OpenMenu)));
+        press(1, In::kGuide);
+        CHECK(name(PadTarget::OpenMenu) == "PS");
+        CHECK(pick(Id::UseDevice));
+        CHECK(!In::GetUseGamepad(store, "054c0ce6") && !panel.Model().devices.list[1].enabled);
+        CHECK(pick(Id::UseDevice) && In::GetUseGamepad(store, "054c0ce6"));
+        CHECK(In::ReadBindings(store, In::Profile::Frame, In::PadFamily::DualShock, host.game).bindings ==
+              In::DefaultBindings(In::Profile::Frame, In::PadFamily::DualShock));
+        host.gamepads.clear(); // unplugged: the headset's page
+        frame(25);
+        CHECK(panel.View().remap.editing && panel.Model().devices.list.size() == 1 &&
+              panel.Model().devices.selected == 0);
+        tap(&In::MenuPad::back);
+        CHECK(!panel.View().remap.editing && panel.View().tab == Menu::Tab::Controls);
     }
 
     // ---- PSXR's 3D locks read the scope's values: the game's 3D Conversion in Per-Game ----

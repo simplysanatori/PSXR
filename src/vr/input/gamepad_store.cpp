@@ -134,6 +134,36 @@ std::string GamepadKey(const GamepadState& pad)
   return key.empty() ? "gamepad" : key;
 }
 
+// Azahar VR's names (frame_xr/input/gamepads.cpp PadTypeName).
+std::string GetGamepadName(const GamepadState& pad)
+{
+  if (IsValveGamepad(pad.vendor, pad.product))
+    return pad.name.empty() ? "Steam Controller" : pad.name;  // or a Steam Deck
+  switch (pad.type)
+  {
+  case 2:
+    return "Xbox 360";
+  case 3:
+    return "Xbox One";
+  case 4:
+    return "DualShock 3";
+  case 5:
+    return "DualShock 4";
+  case 6:
+    return "DualSense";
+  case 7:
+    return "Switch Pro";
+  case 8:
+    return "Joy-Con (L)";
+  case 9:
+    return "Joy-Con (R)";
+  case 10:
+    return "Joy-Con";
+  default:
+    return pad.name.empty() ? "Gamepad" : pad.name;
+  }
+}
+
 std::vector<PadTarget> GetGamepadTargets(PadFamily family)
 {
   std::vector<PadTarget> out = GetTargets(family);

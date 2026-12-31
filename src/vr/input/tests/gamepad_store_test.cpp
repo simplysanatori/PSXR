@@ -68,6 +68,9 @@ int main()
   // Names
   CHECK(GamepadKey(ds5) == "054c0ce6");
   CHECK(GamepadKey(Pad(0, 0, 0, "My Pad 2")) == "my-pad-2");
+  CHECK(GetGamepadName(ds5) == "DualSense");
+  CHECK(GetGamepadName(Pad(0x2dc8, 0x6006, 1, "8BitDo Pro 2")) == "8BitDo Pro 2");
+  CHECK(GetGamepadName(Pad(1, 1, 0)) == "Gamepad");
   CHECK(GetGamepadSourceName(ds5, {1, kA}) == "Cross");
   CHECK(GetGamepadSourceName(ds5, {0, kBumper}) == "L1");
   CHECK(GetGamepadSourceName(ds5, {0, kView}) == "Create");

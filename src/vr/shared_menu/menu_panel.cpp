@@ -986,6 +986,7 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
         }
     }
     PadFrame(gamepad, pad_free && !PadOnGames(), pad_a, host, now_ns, &events);
+    LogPadFocus();
 
     // ---- The Games tab's focus ----
     if (GamesInput(games_in, have_input && press_hand < 0, p >= 0 && hit[p].in_bounds, x, y,
@@ -1235,6 +1236,15 @@ void Panel::LogTooltip(Id id, int index) const {
                                  : Menu::ExplainFor(id, model.core);
     VR_LOG_INFO("menu: tooltip %s (%d, lock %d): %s", Menu::LabelFor(id).c_str(), index,
                 static_cast<int>(lock), text.c_str());
+}
+
+// PSXR_MENU_PLACES=1 (test aid): where a gamepad's focus went, by LogPlaces' numbers.
+void Panel::LogPadFocus() {
+    static const bool wanted = std::getenv("PSXR_MENU_PLACES") != nullptr;
+    if (wanted && pad_shown && !(pad_at.t == pad_logged)) {
+        pad_logged = pad_at.t;
+        VR_LOG_INFO("menu: gamepad focus %d,%d", static_cast<int>(pad_logged.id), pad_logged.index);
+    }
 }
 
 // PSXR_MENU_PLACES=1 (test aid): every target's place on the panel (dp from its top left) as

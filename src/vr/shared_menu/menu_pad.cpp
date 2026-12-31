@@ -98,11 +98,15 @@ int PadStep(const std::vector<Hit>& hits, const Hit& from, Dir dir, int tab) {
             }
             along = Gap(f.x0, f.x1, r.x0, r.x1);
             across = Gap(f.y0, f.y1, r.y0, r.y1);
-            // Beside it, or the tabs (from them, the page): never slantwise to another row
+            // Beside it, or the tabs (from them, the page): slantwise only to the row next to it,
+            // when nothing is beside it (a button at that row's end)
             if (across > 0.0f && !IsTab(hits[i]) && !IsTab(from)) {
-                continue;
+                if (dir == Dir::Left || across > 40.0f) {
+                    continue;
+                }
+                off = 1e6f;
             }
-            off = std::fabs(r.Cy() - f.Cy());
+            off += std::fabs(r.Cy() - f.Cy());
         }
         const float c = along + 2.0f * across + 0.1f * off;
         if (c < cost) {

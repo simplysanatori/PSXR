@@ -21,6 +21,9 @@ namespace PSXR::VR::Input
 // "054c0ce6"; one without numbers goes by its name.
 std::string GamepadKey(const GamepadState& pad);
 
+// Its chip on Edit Controls: "DualSense", "Switch Pro"; another one's own name.
+std::string GetGamepadName(const GamepadState& pad);
+
 // The targets a gamepad's page has: the console's, and Open Menu.
 std::vector<PadTarget> GetGamepadTargets(PadFamily family);
 // A button's name on this gamepad: "Cross", "L1", "Create", "ZR".

@@ -498,7 +498,7 @@ void EditControls::Fill(const SettingsStore& store, const HostState& host, Menu:
         for (const In::GamepadState& kind : kinds) {
             Menu::EditDevice g;
             g.key = In::GamepadKey(kind);
-            g.name = kind.name.empty() ? "Gamepad" : kind.name;
+            g.name = In::GetGamepadName(kind);
             g.kind = Menu::DeviceKind::Gamepad;
             g.enabled = In::GetUseGamepad(store, g.key);
             if (g.key == device) {
