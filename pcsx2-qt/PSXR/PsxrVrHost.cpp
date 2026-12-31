@@ -49,6 +49,7 @@
 #include "vr/direct_drawing.h"
 #include "vr/dynamic_res.h" // PSXR next-rows: Dynamic Resolution
 #include "vr/flat/flat_presenter.h"
+#include "flat_window.h" // after VKLoader.h (VKLibretro.h): its Vulkan header has the window systems
 #include "vr/framegen/dll_files.h"
 #include "vr/log.h"
 #include "vr/post/post_shaders.h"
@@ -744,18 +745,8 @@ void OnHostWindow(const WindowInfo& wi)
 	VR::Flat::FlatPresenter* flat = s_flat_frames.load();
 	if (!flat)
 		flat = s_flat.get();
-	if (!flat)
-		return;
-	VR::Flat::Window w;
-	if (wi.type == WindowInfo::Type::X11)
-		w.type = VR::Flat::Window::Type::Xlib;
-	else if (wi.type == WindowInfo::Type::Wayland)
-		w.type = VR::Flat::Window::Type::Wayland;
-	w.display = wi.display_connection;
-	w.window = wi.window_handle;
-	w.width = wi.surface_width;
-	w.height = wi.surface_height;
-	flat->SetWindow(w);
+	if (flat)
+		flat->SetWindow(FlatWindowOf(wi));
 }
 
 // ---- The XR session and the shared device ----

@@ -92,6 +92,25 @@
 
 #include "xrmock_gfx.h"
 
+#ifdef _WIN32 // PSXR: the Windows runtime DLL (build-windows.sh, mingw-w64)
+#include <direct.h>
+#include <windows.h>
+#define mkdir(path, mode) _mkdir(path)
+#define PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP PTHREAD_RECURSIVE_MUTEX_INITIALIZER
+// Loaders may unload the runtime with the last XrInstance; the mock's state must outlive that
+// (what -z nodelete is for the .so).
+BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID reserved) {
+    (void)reserved;
+    HMODULE self;
+    if (reason == DLL_PROCESS_ATTACH)
+        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCSTR)module, &self);
+    return TRUE;
+}
+#define MOCK_EXPORT __declspec(dllexport)
+#else
+#define MOCK_EXPORT __attribute__((visibility("default")))
+#endif
+
 // ---- trace, lock, clock ----------------------------------------------------
 
 static pthread_mutex_t gMu = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
@@ -2398,7 +2417,7 @@ static XRAPI_ATTR XrResult XRAPI_CALL mockGetInstanceProcAddr(XrInstance instanc
     return XR_ERROR_FUNCTION_UNSUPPORTED;
 }
 
-__attribute__((visibility("default"))) XrResult XRAPI_CALL xrNegotiateLoaderRuntimeInterface(const XrNegotiateLoaderInfo* li,
+MOCK_EXPORT XrResult XRAPI_CALL xrNegotiateLoaderRuntimeInterface(const XrNegotiateLoaderInfo* li,
                                                                                             XrNegotiateRuntimeRequest* rr) {
     (void)li;
     init();

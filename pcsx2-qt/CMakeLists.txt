@@ -441,6 +441,7 @@ if(PSXR_VR)
 		PSXR/frame_flat_dialog.cpp
 		PSXR/frame_flat_dialog.h
 		PSXR/flat_fit.h
+		PSXR/flat_window.h
 		PSXR/frame_log.h
 	)
 	set_source_files_properties(PSXR/PsxrAchievements.cpp PSXR/PsxrCoreHost.cpp PSXR/PsxrDesktop.cpp PSXR/PsxrFlatVr.cpp PSXR/PsxrGameList.cpp PSXR/PsxrMemWarn.cpp PSXR/PsxrVrHost.cpp
