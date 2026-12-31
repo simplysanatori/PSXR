@@ -1072,6 +1072,46 @@ void ImmersiveWindowPlace() {
     W::Apply(change, out);
     CHECK(near(out[0].position[0], out[1].position[0]) && near(out[0].position[2], out[1].position[2]));
 
+    // Displays that look the same way: the very same numbers.
+    out[0] = from[0], out[1] = from[1];
+    W::MakeParallel(out);
+    CHECK(std::memcmp(out, from, sizeof out) == 0);
+    // A hair apart (0.05 degrees), as a runtime's rounding or a jitter leaves them: the same.
+    CoreFrame::EyeView hair[2] = {from[0], from[1]};
+    const Fx::Quatf bit = Fx::Multiply(head, Fx::Quatf{std::sin(0.025f * L::kDegToRad), 0.0f, 0.0f, std::cos(0.025f * L::kDegToRad)});
+    hair[1].orientation[0] = bit.x, hair[1].orientation[1] = bit.y;
+    hair[1].orientation[2] = bit.z, hair[1].orientation[3] = bit.w;
+    out[0] = hair[0], out[1] = hair[1];
+    W::MakeParallel(out);
+    CHECK(std::memcmp(out, hair, sizeof out) == 0);
+    // Canted 5 degrees outwards: both eyes look where the head does, where they were, and what each display shows
+    // is in its picture.
+    XrView canted[2] = {eyes[0], eyes[1]};
+    const float tan_of[4] = {1.2f, 1.0f, 0.9f, 1.1f}; // left, right, up, down of the left eye, mirrored in the right
+    for (int e = 0; e < 2; e++) {
+        const float half_turn = (e ? -2.5f : 2.5f) * L::kDegToRad;
+        const Fx::Quatf q = Fx::Multiply(head, Fx::Quatf{0.0f, std::sin(half_turn), 0.0f, std::cos(half_turn)});
+        canted[e].pose.orientation = {q.x, q.y, q.z, q.w};
+        out[e] = from[e];
+        out[e].orientation[0] = q.x, out[e].orientation[1] = q.y;
+        out[e].orientation[2] = q.z, out[e].orientation[3] = q.w;
+        out[e].fov_tan[0] = tan_of[e ? 1 : 0], out[e].fov_tan[1] = tan_of[e ? 0 : 1];
+        out[e].fov_tan[2] = tan_of[2], out[e].fov_tan[3] = tan_of[3];
+    }
+    const XrQuaternionf middle = W::HeadTurn(canted);
+    W::MakeParallel(out);
+    for (int e = 0; e < 2; e++) {
+        CHECK(near(out[e].orientation[0], head.x) && near(out[e].orientation[1], head.y));
+        CHECK(near(out[e].orientation[2], head.z) && near(out[e].orientation[3], head.w));
+        CHECK(near(out[e].orientation[1], middle.y) && near(out[e].orientation[3], middle.w));
+        CHECK(std::memcmp(out[e].position, from[e].position, sizeof out[e].position) == 0);
+        // The outer edge (50.2 degrees) is 5 further out, the inner one (45) 5 further in.
+        CHECK(near(out[e].fov_tan[e ? 1 : 0], std::tan(std::atan(1.2f) + 5.0f * L::kDegToRad)));
+        CHECK(near(out[e].fov_tan[e ? 0 : 1], std::tan(std::atan(1.0f) - 5.0f * L::kDegToRad)));
+        // The outer corners look taller from the head's middle.
+        CHECK(out[e].fov_tan[2] > 0.9f && out[e].fov_tan[2] < 1.05f && out[e].fov_tan[3] > 1.1f && out[e].fov_tan[3] < 1.28f);
+    }
+
     // Fill View: three quarters of the view across, Vertical Scale kept.
     const float across = L::DefaultCover(view, L::ViewMiddlePitch(view), 0.0f).tan_x * L::kFillAcrossShare;
     const L::Filled f = W::Fill(0.5f, view, 0.0f, -20);

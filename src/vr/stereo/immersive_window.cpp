@@ -18,6 +18,10 @@ namespace L = FrameXr::Immersive::Layout;
 
 /// The widest half width the PS2 draws (CameraDriver.cpp kWidestTan).
 constexpr float kWidestTan = 1.6f;
+/// Eyes less than 0.16 degrees apart look the same way (the cosine of half of that): a runtime's rounding.
+constexpr float kSameWay = 0.999999f;
+/// The most an eye's picture opens to one side (tangent, 76 degrees).
+constexpr float kWidestSide = 4.0f;
 
 float Number(const SettingsStore& settings, const std::string& game, const char* key, double fallback) {
     const double v = DoubleFor(settings, game, key, fallback);
@@ -104,12 +108,56 @@ L::ViewFov ViewOf(const XrView eyes[2], float* half_ipd) {
     return L::BothEyes(eye(eyes[0]), eye(eyes[1]));
 }
 
+XrQuaternionf HeadTurn(const XrView eyes[2]) {
+    const Fx::Quatf q = Between(ToFx(eyes[0].pose.orientation), ToFx(eyes[1].pose.orientation));
+    return {q.x, q.y, q.z, q.w};
+}
+
 XrQuaternionf Turn(const L::ViewFov& view, float pitch_deg, const L::LensOffset& offset) {
     L::HeadLocked h;
     h.pitch_rad = L::ViewMiddlePitch(view) + (pitch_deg + offset.up_deg) * L::kDegToRad;
     h.yaw_rad = -offset.right_deg * L::kDegToRad;
     const Fx::Quatf q = L::QuadRotation(h);
     return {q.x, q.y, q.z, q.w};
+}
+
+void MakeParallel(CoreFrame::EyeView eyes[2]) {
+    float dot = 0.0f;
+    for (int i = 0; i < 4; i++) {
+        dot += eyes[0].orientation[i] * eyes[1].orientation[i];
+    }
+    if (std::abs(dot) > kSameWay) {
+        return;
+    }
+    const auto turn_of = [&](int e) {
+        const float* o = eyes[e].orientation;
+        return Fx::Quatf{o[0], o[1], o[2], o[3]};
+    };
+    const Fx::Quatf head = Between(turn_of(0), turn_of(1));
+    const Fx::Quatf to_head = Fx::Conjugate(head);
+    for (int e = 0; e < 2; e++) {
+        CoreFrame::EyeView& eye = eyes[e];
+        const Fx::Quatf by = Fx::Multiply(to_head, turn_of(e));
+        const float* t = eye.fov_tan; // left, right, up, down
+        float widest[4] = {-kWidestSide, -kWidestSide, -kWidestSide, -kWidestSide};
+        for (const float x : {-t[0], t[1]}) {
+            for (const float y : {-t[3], t[2]}) {
+                const Fx::Vec3f d = Fx::Rotate(by, Fx::Vec3f{x, y, -1.0f});
+                const float ahead = std::max(-d.z, 1e-3f);
+                const float side[4] = {-d.x / ahead, d.x / ahead, d.y / ahead, -d.y / ahead};
+                for (int i = 0; i < 4; i++) {
+                    widest[i] = std::max(widest[i], side[i]);
+                }
+            }
+        }
+        for (int i = 0; i < 4; i++) {
+            eye.fov_tan[i] = std::min(widest[i], kWidestSide);
+        }
+        eye.orientation[0] = head.x;
+        eye.orientation[1] = head.y;
+        eye.orientation[2] = head.z;
+        eye.orientation[3] = head.w;
+    }
 }
 
 void Apply(const EyesChange& change, CoreFrame::EyeView eyes[2]) {

@@ -1221,8 +1221,9 @@ void Runtime::FrameLoop() {
                     hv.eye[e].fov_tan[2] = std::tan(f.angleUp);
                     hv.eye[e].fov_tan[3] = std::tan(-f.angleDown);
                 }
-                // Immersive's window (Azahar's placement and offset) and 3D Depth: before the core and
-                // the pose lead have them, so each picture is shown for the eyes it was drawn for.
+                // Canted displays, Immersive's window (Azahar's placement and offset) and 3D Depth: before the
+                // core and the pose lead have them, so each picture is shown for the eyes it was drawn for.
+                ImmersiveWindow::MakeParallel(hv.eye);
                 ImmersiveWindow::Apply(overlay.immersive, hv.eye);
                 hv.recentres = recentres.load();
                 views.Publish(hv);
@@ -1374,9 +1375,14 @@ void Runtime::FrameLoop() {
                             fp.fov_tan[e][i] = c->view[e].fov_tan[i];
                         }
                     }
+                    // A tracked picture is drawn looking where the head does (MakeParallel).
+                    XrView looking[2] = {located[0], located[1]};
+                    if (c->tracked && located_ok) {
+                        looking[0].pose.orientation = looking[1].pose.orientation = ImmersiveWindow::HeadTurn(located);
+                    }
                     Foveation::XrFrame(session, local_space, fs.predictedDisplayTime,
                                        actions_ok && state.load() == XR_SESSION_STATE_FOCUSED,
-                                       located, located_ok, fp, settings, game.c_str());
+                                       looking, located_ok, fp, settings, game.c_str());
                 }
                 // The one projection layer replaces the screen's quad: a tracked frame's (Immersive) or
                 // the Diorama's (a 2D game's layers). Never both: the Diorama is offered only
