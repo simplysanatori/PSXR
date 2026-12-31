@@ -1254,6 +1254,7 @@ set(pcsx2InputHeaders
 	Input/AndroidNativeRumble.h
 	Input/InputManager.h
 	Input/InputSource.h
+	Input/PadStates.h
 	Input/SDLInputSource.h
 )
 

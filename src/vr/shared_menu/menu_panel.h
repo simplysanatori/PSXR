@@ -25,6 +25,7 @@
 #include "frame_xr/menu/list_scroll.h"
 #include "frame_xr/menu/tab_menu.h"
 #include "vr/controls/controls_page.h"
+#include "vr/input/gamepads.h"
 #include "vr/shared_menu/menu_edit.h"
 #include "vr/shared_menu/menu_host.h"
 #include "vr/shared_menu/menu_online.h"
@@ -77,9 +78,10 @@ public:
         std::array<std::optional<Fx::Vec3f>, 2> ends; ///< where each hand's beam meets the menu
         int active_hand = 1;
     };
-    /// MenuPanel::Frame: input, a redraw when anything changed, the newest drawing.
+    /// MenuPanel::Frame: input, a redraw when anything changed, the newest drawing. `gamepad`: what
+    /// the gamepads hold (menu_pad.h).
     std::vector<Event> Frame(const HostState& host, const Fx::InputFrame& in, bool have_input,
-                             int64_t now_ns, Output* out);
+                             int64_t now_ns, Output* out, const Input::MenuPad& gamepad = {});
 
     const Menu::MenuModel& Model() const {
         return model;
@@ -109,6 +111,12 @@ private:
     bool GamesInput(const Fx::InputFrame& in, bool enabled, bool on_panel, float x, float y,
                     bool a_edge, const HostState& host, std::vector<Event>* events);
     void LoadAutosave(int i, std::vector<Event>* events); ///< the Autosave card's entry
+    /// The gamepads' focus anywhere but on the Games tab's grid: `accept`, A was pressed.
+    void PadFrame(const Input::MenuPad& gamepad, bool enabled, bool accept, const HostState& host,
+                  int64_t now_ns, std::vector<Event>* events);
+    void PadMove(Menu::Focus::Dir dir, const HostState& host, std::vector<Event>* events);
+    void PadTab(int step, const HostState& host, std::vector<Event>* events);
+    bool PadOnGames() const; ///< the Games tab's own focus has the gamepads
     bool GamesClick(Menu::Target t, const HostState& host, std::vector<Event>* events);
     void GamesAction(int item, std::vector<Event>* events);
     void GamesDownload(std::vector<Event>* events);
@@ -153,6 +161,19 @@ private:
     float games_x = 0.0f, games_y = 0.0f;
     Menu::GamesTabModel games_seen;
     Menu::GamesView games_view_seen;
+    // The gamepads (menu_pad.h)
+    Input::MenuPad pad_was; ///< held last frame: a press is a rise
+    Menu::Focus::DirRepeat pad_dir;
+    int pad_repeats = 0;
+    bool pad_shown = false; ///< the focus shows (a beam's press or move hides it)
+    Menu::MenuLayout::Hit pad_at;
+    Menu::Target pad_before_menu; ///< where it was as a drop-down menu opened
+    Menu::Id pad_menu = Menu::Id::None;
+    Menu::Focus::Dir pad_again = Menu::Focus::Dir::None; ///< a step waiting for the scrolled list
+    int pad_tries = 0;
+    uint64_t pad_posted = 0;
+    float pad_beam_x = 0.0f, pad_beam_y = 0.0f; ///< the beam as a gamepad was last used
+    int64_t pad_used_ns = 0;
     float press_s = 0.0f;
     Menu::Tab scroll_tab = Menu::Tab::Main;
     Menu::Page scroll_page = Menu::Page::Tabs;
@@ -174,6 +195,7 @@ private:
     bool posted_any = false;
     Menu::MenuModel posted_model;
     Menu::MenuView posted_view;
+    std::optional<Menu::Target> posted_ring;
     std::vector<uint32_t> front;
     std::string places_logged; ///< PSXR_MENU_PLACES: the page whose places were logged last
     std::string rows_logged;   ///< PSXR_MENU_PLACES: the rows shown, as logged last

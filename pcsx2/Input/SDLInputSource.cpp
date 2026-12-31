@@ -1604,6 +1604,8 @@ bool SDLInputSource::HandleGamepadButtonEvent(const SDL_GamepadButtonEvent* ev)
 	const GenericInputBinding generic_key = (ev->button < std::size(s_sdl_generic_binding_button_mapping)) ?
 	                                            s_sdl_generic_binding_button_mapping[ev->button] :
 	                                            GenericInputBinding::Unknown;
+	if (ev->down && ev->button < SDL_GAMEPAD_BUTTON_COUNT)
+		it->pressed |= 1u << ev->button;
 	InputManager::InvokeEvents(key, static_cast<float>(ev->down), generic_key);
 	return true;
 }
@@ -1793,6 +1795,31 @@ std::pair<u16, u16> SDLInputSource::GetControllerIds(u32 index)
 		return {};
 
 	return {SDL_GetJoystickVendor(it->joystick), SDL_GetJoystickProduct(it->joystick)};
+}
+
+void SDLInputSource::GetPadStates(std::vector<InputManager::PadState>* states)
+{
+	for (ControllerData& cd : m_controllers)
+	{
+		if (!cd.gamepad)
+			continue;
+		InputManager::PadState& state = states->emplace_back();
+		state.device = fmt::format("SDL-{}", cd.player_id);
+		state.instance = cd.joystick_id;
+		if (const char* const name = SDL_GetGamepadName(cd.gamepad))
+			state.name = name;
+		state.vendor = SDL_GetJoystickVendor(cd.joystick);
+		state.product = SDL_GetJoystickProduct(cd.joystick);
+		state.type = SDL_GetGamepadType(cd.gamepad);
+		state.nintendo = GetControllerLayout(cd.player_id) == InputLayout::Nintendo;
+		state.steam_virtual = SDL_GetGamepadSteamHandle(cd.gamepad) != 0 || (state.vendor == 0x28de && state.product == 0x11ff);
+		for (int b = 0; b < SDL_GAMEPAD_BUTTON_COUNT; b++)
+			state.buttons |= SDL_GetGamepadButton(cd.gamepad, static_cast<SDL_GamepadButton>(b)) ? (1u << b) : 0u;
+		state.pressed = std::exchange(cd.pressed, 0u);
+		static_assert(SDL_GAMEPAD_AXIS_COUNT == std::extent_v<decltype(InputManager::PadState::axes)>);
+		for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; a++)
+			state.axes[a] = NormalizeS16(SDL_GetGamepadAxis(cd.gamepad, static_cast<SDL_GamepadAxis>(a)));
+	}
 }
 
 void SDLInputSource::UpdateMotorState(InputBindingKey key, float intensity)

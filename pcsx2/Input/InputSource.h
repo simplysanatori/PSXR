@@ -11,6 +11,7 @@
 #include "common/Pcsx2Defs.h"
 #include "common/SmallString.h"
 #include "Input/InputManager.h"
+#include "Input/PadStates.h"
 
 class SettingsInterface;
 
@@ -48,6 +49,9 @@ public:
 
 	/// PSXR: the USB vendor and product of the controller connected at index, 0 if not known.
 	virtual std::pair<u16, u16> GetControllerIds(u32 index) { return {}; }
+
+	/// PSXR: adds what every gamepad holds (Input/PadStates.h; `plays` is InputManager's).
+	virtual void GetPadStates(std::vector<InputManager::PadState>* states) {}
 
 	/// Informs the source of a new vibration motor state. Changes may not take effect until the next PollEvents() call.
 	virtual void UpdateMotorState(InputBindingKey key, float intensity) = 0;

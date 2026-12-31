@@ -26,7 +26,9 @@
 
 #include "frame_xr/input/geometry.h"
 #include "frame_xr/input/input_frame.h"
+#include "frame_xr/menu/grid_focus.h"
 #include "frame_xr/menu/swkbd_model.h"
+#include "vr/input/gamepads.h"
 
 namespace FrameXr::Input {
 class PhysicalKeyboards;
@@ -88,8 +90,10 @@ public:
         std::array<std::optional<Fx::Vec3f>, 2> ends; ///< where the pointing beam meets it
         int active_hand = 1;
     };
-    /// XR thread, each frame the keyboard shows: input, a redraw when anything changed.
-    void Frame(const Fx::InputFrame& in, bool have_input, int64_t now_ns, Output* out);
+    /// XR thread, each frame the keyboard shows: input, a redraw when anything changed. `gamepad`:
+    /// what the gamepads hold: the D-pad and the left stick go over the keys, A presses, B deletes.
+    void Frame(const Fx::InputFrame& in, bool have_input, int64_t now_ns, Output* out,
+               const Input::MenuPad& gamepad = {});
 
     Fx::Posef Pose() const {
         return pose;
@@ -121,6 +125,10 @@ private:
     bool a_down = false, b_down = false;
     int active_hand = 1;
     float repeat_s = 0.0f; ///< Backspace held
+    int pad_key = -1;      ///< the gamepads' key, -1 while a beam points
+    bool pad_a = true, pad_b = true;
+    FrameXr::Menu::Focus::DirRepeat pad_dir;
+    float pad_beam_x = 0.0f, pad_beam_y = 0.0f;
     int64_t last_ns = 0;
     bool posted_any = false;
     uint64_t posted_rev = 0;

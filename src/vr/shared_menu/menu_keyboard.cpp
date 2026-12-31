@@ -7,10 +7,12 @@
 // while the keyboard shows), the swapchain (the shell uploads to the menu's image).
 
 #include "vr/shared_menu/menu_keyboard.h"
+#include "vr/shared_menu/menu_pad.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
@@ -346,11 +348,14 @@ void SwkbdPanel::Finish(const Swkbd::Result& result) {
 void SwkbdPanel::Place(const Fx::Posef& at, float width) {
     pose = at;
     width_m = width;
+    pad_key = -1;
+    pad_a = pad_b = true; // held from the menu
     posted_any = false;
     place_seq = posted + 1;
 }
 
-void SwkbdPanel::Frame(const Fx::InputFrame& in, bool have_input, int64_t now_ns, Output* out) {
+void SwkbdPanel::Frame(const Fx::InputFrame& in, bool have_input, int64_t now_ns, Output* out,
+                       const Input::MenuPad& gamepad) {
     if (!model) {
         return;
     }
@@ -392,11 +397,55 @@ void SwkbdPanel::Frame(const Fx::InputFrame& in, bool have_input, int64_t now_ns
     const bool a_edge = a && !a_down;
     a_down = a;
     const bool b = have_input && in.b;
-    const bool b_edge = b && !b_down;
+    bool b_edge = b && !b_down;
     b_down = b;
 
-    // ---- Keys type on the press, the buttons answer on the release ----
+    // ---- The gamepads: a key of theirs instead of the beam's (menu_pad.h) ----
     std::optional<Swkbd::Result> result;
+    {
+        using FrameXr::Menu::Focus::Dir;
+        const Dir held = gamepad.up      ? Dir::Up
+                         : gamepad.down  ? Dir::Down
+                         : gamepad.left  ? Dir::Left
+                         : gamepad.right ? Dir::Right
+                                         : Dir::None;
+        const Dir dir = pad_dir.Update(have_input && press_hand < 0, held, gamepad.stick[0][0],
+                                       gamepad.stick[0][1], now_ns);
+        const bool press = have_input && gamepad.accept && !pad_a;
+        pad_a = gamepad.accept;
+        b_edge = b_edge || (have_input && gamepad.back && !pad_b);
+        pad_b = gamepad.back;
+        const float x = p >= 0 ? hit[p].u : 0.0f, y = p >= 0 ? hit[p].v : 0.0f;
+        std::vector<FrameXr::Menu::MenuLayout::Hit> keys;
+        for (const auto& key : model->GetLayout().keys) {
+            keys.push_back({{key.r.x0, key.r.y0, key.r.x1, key.r.y1},
+                            {FrameXr::Menu::Id::HostItem, static_cast<int>(keys.size())}});
+        }
+        if (dir != Dir::None || press) {
+            pad_beam_x = x;
+            pad_beam_y = y;
+        }
+        if (edge[0] || edge[1] || a_edge ||
+            std::hypot(x - pad_beam_x, y - pad_beam_y) > 0.04f) { // the beam points again
+            pad_key = -1;
+        } else if (pad_key < 0 || pad_key >= static_cast<int>(keys.size())) {
+            if (dir != Dir::None || press) { // the first press shows it
+                pad_key = PadNearest(keys, Swkbd::kPanelW * 0.5f, Swkbd::kPanelH * 0.55f);
+            }
+        } else if (dir != Dir::None) {
+            if (const int next = PadStep(keys, keys[static_cast<std::size_t>(pad_key)], dir, -1); next >= 0) {
+                pad_key = next;
+            }
+        } else if (press) {
+            result = model->Press(pad_key);
+            pad_key = std::min(pad_key, static_cast<int>(model->GetLayout().keys.size()) - 1);
+        }
+        if (pad_key >= 0) {
+            hover = pad_key;
+        }
+    }
+
+    // ---- Keys type on the press, the buttons answer on the release ----
     const auto kind_of = [&](int i) {
         return model->GetLayout().keys[static_cast<std::size_t>(i)].kind;
     };

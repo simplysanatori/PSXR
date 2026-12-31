@@ -495,12 +495,17 @@ void EmuThread::startBackgroundControllerPollTimer()
 	if (m_background_controller_polling_timer->isActive())
 		return;
 
+	m_background_controller_polling_timer->start(backgroundControllerPollInterval());
+}
+
+int EmuThread::backgroundControllerPollInterval()
+{
 	bool fast = FullscreenUI::IsInitialized();
 #ifdef PSXR_DESKTOP
 	fast |= PsxrCoreHost::Running(); // PSXR qt-cores: a PS1 or PSP game reads the pad every frame
+	fast |= PsxrVrHost::Active(); // the gamepads work the VR menu, over a paused game too
 #endif
-	m_background_controller_polling_timer->start(
-		fast ? FULLSCREEN_UI_CONTROLLER_POLLING_INTERVAL : BACKGROUND_CONTROLLER_POLLING_INTERVAL);
+	return fast ? FULLSCREEN_UI_CONTROLLER_POLLING_INTERVAL : BACKGROUND_CONTROLLER_POLLING_INTERVAL;
 }
 
 void EmuThread::stopBackgroundControllerPollTimer()
@@ -513,6 +518,11 @@ void EmuThread::stopBackgroundControllerPollTimer()
 
 void EmuThread::doBackgroundControllerPoll()
 {
+#ifdef PSXR_DESKTOP
+	// VR came or went since it started
+	if (const int interval = backgroundControllerPollInterval(); interval != m_background_controller_polling_timer->interval())
+		m_background_controller_polling_timer->setInterval(interval);
+#endif
 	VMManager::IdlePollUpdate();
 }
 

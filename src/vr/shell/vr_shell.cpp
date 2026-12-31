@@ -31,6 +31,7 @@
 #include "vr/diorama/core_layers_state.h"
 #include "vr/foveation/foveation_state.h"
 #include "vr/framegen/dll_files.h"
+#include "vr/input/gamepads.h"
 #include "vr/input/pad_filter.h"
 #include "vr/log.h"
 #include "vr/menu/menu_settings.h"
@@ -348,6 +349,10 @@ struct VrShell::State {
     std::string console;
     bool had_input = false;
     bool pad_digital = false; ///< CoreControl::PadDigital as the pad's config has it
+    /// The gamepads the host polls (vr/input/gamepads.h), beside the headset's controllers.
+    In::Gamepads gamepads;
+    std::vector<In::GamepadState> gamepad_states;
+    In::MenuPad menu_pad; ///< what they hold for the menu this frame
     int analog_from = -1; ///< the pad's mode when Analog was pressed, until it changes
 
     bool paused_by_menu = false;
@@ -1137,10 +1142,29 @@ struct VrShell::State {
                          : mode == In::LeftStickMode::DPad ? Keys::kLeftStickDPad
                                                            : Keys::kLeftStickAuto,
                          OwnScope(), game.key);
-        filter.SetConfig(PadConfigFor());
+        ConfigPads();
         const bool dpad = In::LeftStickIsDPad(mode, c.game_pad_digital);
         VR_LOG_INFO("shell: Left Stick: %s (pad)", dpad ? "D-Pad" : "Stick");
         ShowToastText(dpad ? "Left Stick: D-Pad" : "Left Stick: Stick");
+    }
+
+    /// The filters' configs again: the headset's now, the gamepads' at the next frame.
+    void ConfigPads() {
+        filter.SetConfig(PadConfigFor());
+        gamepads.Refresh();
+    }
+
+    /// A gamepad has the Frame's buttons whatever headset is worn (docs/CONTROLS.md).
+    In::GamepadSettings GamepadSettingsFor(const In::GamepadState&) const {
+        In::GamepadSettings g;
+        g.pad = PadConfigFor();
+        if (g.pad.profile != In::Profile::Frame) {
+            g.pad.profile = In::Profile::Frame;
+            g.pad.left_stick = In::LeftStickMode::Auto; // Quest's row: a gamepad has a D-Pad
+        }
+        g.pad.game_pad_digital = false;
+        g.pad.bindings.reset();
+        return g;
     }
 
     In::PadConfig PadConfigFor() const {
@@ -1819,18 +1843,21 @@ struct VrShell::State {
     /// Azahar VR's MenuFrame (controls.cpp) for the holds, then the panel (MenuPanel::Frame).
     void MenuFrame(const FrameInput& fin, const Fx::InputFrame& in, FrameOverlay* out) {
         if (fin.have_input) {
-            if (in.menu && (in.hand[0].bumper || in.hand[1].bumper || in.view || menu.Listening())) {
+            const bool menu_down = in.menu || menu_pad.menu;
+            const bool view_down = in.view || menu_pad.view;
+            if (menu_down && (in.hand[0].bumper || in.hand[1].bumper || menu_pad.prev_tab ||
+                              menu_pad.next_tab || view_down || menu.Listening())) {
                 // A chord being formed (VR / flat), or Menu given to an Edit Controls chip: no
                 // close; a new Menu press starts a new hold.
                 menu_hold.armed = false;
                 menu_hold.down = false;
             }
-            if (menu_hold.Update(in.menu, fin.now_ns, kMenuHoldNs)) {
+            if (menu_hold.Update(menu_down, fin.now_ns, kMenuHoldNs)) {
                 VR_LOG_INFO("shell: Menu held, closing the in-game menu");
                 Close();
                 return;
             }
-            if (view_hold.Update(in.view, fin.now_ns, kStopHoldNs)) {
+            if (view_hold.Update(view_down, fin.now_ns, kStopHoldNs)) {
                 VR_LOG_INFO("shell: View held, stopping the game");
                 Stop();
             }
@@ -1881,7 +1908,7 @@ struct VrShell::State {
         }
         if (swkbd_shown) {
             SharedMenu::SwkbdPanel::Output kb;
-            swkbd.Frame(in, fin.have_input, fin.now_ns, &kb);
+            swkbd.Frame(in, fin.have_input, fin.now_ns, &kb, menu_pad);
             if (kb.pixels) {
                 out->upload[static_cast<int>(OverlayImage::Panel)] = {
                     kb.pixels, static_cast<uint32_t>(swkbd.TextureWidth()),
@@ -1903,7 +1930,7 @@ struct VrShell::State {
             return;
         }
         SharedMenu::Panel::Output shown;
-        Handle(menu.Frame(host, in, fin.have_input, fin.now_ns, &shown));
+        Handle(menu.Frame(host, in, fin.have_input, fin.now_ns, &shown, menu_pad));
         if (!IsOpen()) {
             return;
         }
@@ -2216,7 +2243,7 @@ void VrShell::SetCore(CoreControl* core, const ShellGame& game) {
         if (!had_core) {
             st.close_menu = true; // started from PSXR's Window over the menu: the game, not the menu
         }
-        st.filter.SetConfig(st.PadConfigFor());
+        st.ConfigPads();
         st.display_check = true;
         VR_LOG_INFO("shell: %s \"%s\", states in %s", core->Console(), game.key.c_str(),
                     game.states_dir.c_str());
@@ -2372,7 +2399,7 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     // store every frame).
     const bool store_changed = st.store_changed.exchange(false);
     if (store_changed) {
-        st.filter.SetConfig(st.PadConfigFor());
+        st.ConfigPads();
     }
     if (st.IsOpen() && (store_changed || SteadyMs() - st.game_3d_ms >= 500)) {
         st.FillGame3D();
@@ -2388,14 +2415,14 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
         FrameXr::Input::g_profile_seen.store(!in.profile.empty(), std::memory_order_relaxed);
         FrameXr::Input::g_pc_scheme_active.store(st.profile != UI::Profile::Frame,
                                                  std::memory_order_relaxed);
-        st.filter.SetConfig(st.PadConfigFor());
+        st.ConfigPads();
         st.FillHost(st.IsOpen());
     }
     // The game (or the Analog button) switched its controller between analog and digital: Left
     // Stick's Auto follows.
     if (const bool digital = st.core && st.core->PadDigital(); digital != st.pad_digital) {
         st.pad_digital = digital;
-        st.filter.SetConfig(st.PadConfigFor());
+        st.ConfigPads();
     }
     // The Analog button was pressed: a toast once the pad's mode has changed (a paused game takes it later).
     if (!st.core) {
@@ -2421,6 +2448,7 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     const Fx::InputFrame& input = taken;
     if (!in.have_input && st.had_input) {
         st.filter.Reset(); // not FOCUSED: nothing held counts
+        st.gamepads.Reset();
     }
     st.had_input = in.have_input;
     // PSXR display: a new session (a new shell, or the runtime began again): the window's and
@@ -2461,9 +2489,17 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
     st.filter.SetScreenHeld(world_hand >= 0 ? world_hand : st.screen_grab.HoldingHand());
 
     ShellPad game_pad;
+    st.menu_pad = {};
     if (in.have_input) {
-        const In::PadOutput o =
-            st.filter.Update(Controllers(input, st.profile), in.now_ns, st.IsOpen());
+        const In::ControllerState headset = Controllers(input, st.profile);
+        In::PadOutput o = st.filter.Update(headset, in.now_ns, st.IsOpen());
+        In::TheGamepads().Take(&st.gamepad_states);
+        const In::Gamepads::Output pads = st.gamepads.Update(
+            st.gamepad_states, headset, st.profile == UI::Profile::Frame,
+            [&st](const In::GamepadState& g) { return st.GamepadSettingsFor(g); }, in.now_ns,
+            st.IsOpen());
+        In::MergeInto(pads.game, &o);
+        st.menu_pad = pads.menu;
         game_pad.joypad = o.joypad;
         // PSXR_PAD_LOG=1: every change of the game's buttons and every shortcut, for scripted
         // mock runs.
@@ -2505,6 +2541,11 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
         if (toggle_menu && st.IsOpen()) {
             VR_LOG_INFO("shell: the menu hotkey: shut");
             st.Close();
+        } else if (o.events.open_menu && st.IsOpen()) { // a gamepad's Open Menu button
+            if (!st.menu.Listening()) {
+                VR_LOG_INFO("shell: a gamepad's Open Menu: shut");
+                st.Close();
+            }
         } else if ((o.events.open_menu || toggle_menu) && !st.IsOpen()) {
             // PSXR qt-cores: no game (pcsx2-qt idle in VR): the Games tab, a game's buttons
             // would do nothing.
@@ -2623,6 +2664,10 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
             st.Beams(input, {}, h, out);
         }
     }
+    // Who has the gamepads, for the host (PsxrDesktop.cpp): the menu, the game, or PSXR's window.
+    In::TheGamepads().menu_open.store(st.IsOpen(), std::memory_order_relaxed);
+    In::TheGamepads().taken.store((st.IsOpen() || st.core) && !(st.IsOpen() && st.in_window),
+                                  std::memory_order_relaxed);
     st.StatsFrame(in, input, head_valid, head, out);
     st.ControllersFrame(in, input, out); // PSXR next-visuals
     st.Toast(in, out);

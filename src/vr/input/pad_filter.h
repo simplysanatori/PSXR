@@ -90,6 +90,14 @@ enum Control : int
   kDpadRight,
   kView,
   kMenu,
+  // A gamepad's other buttons (gamepads.h). They have a job only where Edit Controls gives them one.
+  kGuide,
+  kMisc,
+  kTouchpad,
+  kPaddle1,
+  kPaddle2,
+  kPaddle3,
+  kPaddle4,
   kNumControls,
 };
 
@@ -98,7 +106,7 @@ constexpr uint32_t Bit(Control control)
   return 1u << control;
 }
 
-// A, B, X, Y, View, Menu and the D-Pad: the headset has one of each (the bumpers, triggers, grips
+// A, B, X, Y, View, Menu and the D-Pad (and a gamepad's others): there is one of each (the bumpers, triggers, grips
 // and sticks are a pair). Which hand the shell reads it on does not matter.
 constexpr bool IsOneOf(Control control)
 {

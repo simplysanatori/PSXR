@@ -377,6 +377,31 @@ void SendAxis(int i, u32 bind, float value)
 	}
 }
 
+// The shell's pad to controller 1 (the CPU thread).
+void SendPad(const VR::ShellPad& pad)
+{
+	// Only what changed, so a desktop pad bound in PCSX2 still works beside the controllers.
+	const u32 changed = (pad.joypad ^ s_sent_buttons) & 0xFFFFu;
+	for (u32 b = 0; b < 16; b++)
+	{
+		if (changed & (1u << b))
+			Pad::SetControllerState(0, kPadFromRetro[b], (pad.joypad & (1u << b)) ? 1.0f : 0.0f);
+	}
+	s_sent_buttons = pad.joypad & 0xFFFFu;
+	const auto axis = [](int16_t v, bool positive) {
+		const float f = static_cast<float>(v) / 32767.0f;
+		return std::clamp(positive ? f : -f, 0.0f, 1.0f);
+	};
+	SendAxis(0, PadDualshock2::PAD_L_RIGHT, axis(pad.analog[0][0], true));
+	SendAxis(1, PadDualshock2::PAD_L_LEFT, axis(pad.analog[0][0], false));
+	SendAxis(2, PadDualshock2::PAD_L_DOWN, axis(pad.analog[0][1], true));
+	SendAxis(3, PadDualshock2::PAD_L_UP, axis(pad.analog[0][1], false));
+	SendAxis(4, PadDualshock2::PAD_R_RIGHT, axis(pad.analog[1][0], true));
+	SendAxis(5, PadDualshock2::PAD_R_LEFT, axis(pad.analog[1][0], false));
+	SendAxis(6, PadDualshock2::PAD_R_DOWN, axis(pad.analog[1][1], true));
+	SendAxis(7, PadDualshock2::PAD_R_UP, axis(pad.analog[1][1], false));
+}
+
 void VSync()
 {
 	s_frames++;
@@ -400,30 +425,13 @@ void VSync()
 			std::memory_order_relaxed);
 	}
 	if (!s_shell || !s_vr)
+	{
+		SendPad({}); // Flat now: nothing stays held from VR
 		return;
+	}
 	if (const auto stereo = Stereo())
 		stereo->Poll();
-	// Only what changed, so a desktop pad bound in PCSX2 still works beside the controllers.
-	const VR::ShellPad pad = s_shell->Pad();
-	const u32 changed = (pad.joypad ^ s_sent_buttons) & 0xFFFFu;
-	for (u32 b = 0; b < 16; b++)
-	{
-		if (changed & (1u << b))
-			Pad::SetControllerState(0, kPadFromRetro[b], (pad.joypad & (1u << b)) ? 1.0f : 0.0f);
-	}
-	s_sent_buttons = pad.joypad & 0xFFFFu;
-	const auto axis = [](int16_t v, bool positive) {
-		const float f = static_cast<float>(v) / 32767.0f;
-		return std::clamp(positive ? f : -f, 0.0f, 1.0f);
-	};
-	SendAxis(0, PadDualshock2::PAD_L_RIGHT, axis(pad.analog[0][0], true));
-	SendAxis(1, PadDualshock2::PAD_L_LEFT, axis(pad.analog[0][0], false));
-	SendAxis(2, PadDualshock2::PAD_L_DOWN, axis(pad.analog[0][1], true));
-	SendAxis(3, PadDualshock2::PAD_L_UP, axis(pad.analog[0][1], false));
-	SendAxis(4, PadDualshock2::PAD_R_RIGHT, axis(pad.analog[1][0], true));
-	SendAxis(5, PadDualshock2::PAD_R_LEFT, axis(pad.analog[1][0], false));
-	SendAxis(6, PadDualshock2::PAD_R_DOWN, axis(pad.analog[1][1], true));
-	SendAxis(7, PadDualshock2::PAD_R_UP, axis(pad.analog[1][1], false));
+	SendPad(s_shell->Pad());
 }
 
 // ---- What the VR menu asks of PCSX2 (vr/core_control.h) ----

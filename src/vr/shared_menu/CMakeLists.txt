@@ -33,7 +33,8 @@ endif()
 # Azahar's MenuPanel input and drawing thread (menu_panel).
 add_library(psxr_vr_shared_menu STATIC menu_rows.cpp menu_rows.h menu_host.cpp menu_host.h
 	menu_panel.cpp menu_panel.h menu_mods.cpp menu_mods.h menu_edit.cpp menu_edit.h stats_source.cpp
-	stats_source.h menu_keyboard.cpp menu_keyboard.h menu_online.cpp menu_online.h)
+	stats_source.h menu_keyboard.cpp menu_keyboard.h menu_online.cpp menu_online.h
+	menu_pad.cpp menu_pad.h)
 # PSXR next-files: the game keyboard over the menu (menu_keyboard) reads the physical keyboards as
 # the headset keyboard does (psxr_vr_window's keyboard/phys_keyboard).
 target_link_libraries(psxr_vr_shared_menu PUBLIC vr_shared_menu psxr_vr_menu psxr_vr_settings psxr_vr_log

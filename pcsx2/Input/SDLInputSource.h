@@ -34,6 +34,7 @@ public:
 	bool GetGenericBindingMapping(const std::string_view device, InputManager::GenericInputBindingMapping* mapping) override;
 	InputLayout GetControllerLayout(u32 index) override;
 	std::pair<u16, u16> GetControllerIds(u32 index) override;
+	void GetPadStates(std::vector<InputManager::PadState>* states) override;
 	void UpdateMotorState(InputBindingKey key, float intensity) override;
 	void UpdateMotorState(InputBindingKey large_key, InputBindingKey small_key, float large_intensity, float small_intensity) override;
 
@@ -67,6 +68,9 @@ private:
 
 		// Track last hat state so we can send "unpressed" events.
 		std::vector<u8> last_hat_state;
+
+		// PSXR: 1 << SDL_GamepadButton, pressed since the last GetPadStates.
+		u32 pressed;
 	};
 
 	using ControllerDataVector = std::vector<ControllerData>;

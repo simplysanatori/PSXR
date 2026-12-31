@@ -219,6 +219,9 @@ static std::function<bool(GenericInputBinding, float, InputLayout)> s_generic_pa
 static std::function<bool(u16, u16)> s_auto_pad_allowed;
 static std::unordered_map<u32, std::map<std::string, float>> s_auto_pad_values;
 static std::atomic_bool s_auto_pads_changed{false};
+static std::set<std::string, std::less<>> s_auto_pads_playing; // the devices that are controller 1 without bindings
+static std::function<void(std::vector<InputManager::PadState>)> s_pad_states_callback; // Input/PadStates.h
+static std::function<bool()> s_pads_taken;
 static bool s_bindings_loaded = false;
 static std::vector<std::pair<u32, PointerMoveCallback>> s_pointer_move_callbacks;
 
@@ -1078,6 +1081,7 @@ void InputManager::AddAutoPadBindings(SettingsInterface& si)
 			Pad::SetControllerState(0, it->first, most);
 			it = it->second.empty() ? s_auto_pad_values.erase(it) : std::next(it);
 		}
+		s_auto_pads_playing = std::move(playing);
 	});
 
 	const Pad::ControllerInfo* const cinfo = Pad::GetControllerInfo(EmuConfig.Pad.Ports[0].Type);
@@ -1340,6 +1344,13 @@ bool InputManager::InvokeEvents(InputBindingKey key, float value, GenericInputBi
 	}
 	// If imgui ate the event, don't fire our handlers.
 	const bool skip_button_handlers = PreprocessEvent(key, value, generic_key, axis_neg_key, axis_pos_key);
+	// PSXR: SetPadsTaken
+	if (value != 0.0f && s_pads_taken &&
+		(key.source_subtype == InputSubclass::ControllerButton || key.source_subtype == InputSubclass::ControllerAxis) &&
+		s_pads_taken())
+	{
+		value = 0.0f;
+	}
 	return ProcessEvent(key, value, skip_button_handlers);
 }
 
@@ -1944,6 +1955,16 @@ void InputManager::SetAutoPads(std::function<bool(u16, u16)> allowed)
 	s_auto_pads_changed = true;
 }
 
+void InputManager::SetPadStatesCallback(std::function<void(std::vector<PadState>)> callback)
+{
+	s_pad_states_callback = std::move(callback);
+}
+
+void InputManager::SetPadsTaken(std::function<bool()> taken)
+{
+	s_pads_taken = std::move(taken);
+}
+
 void InputManager::SetHook(InputInterceptHook::Callback callback)
 {
 	// Binding capture consumes the overlay's exit controls too. (AI-assisted)
@@ -2119,6 +2140,19 @@ void InputManager::PollSources()
 	// PSXR: a gamepad came or went. (Here: a source tells it in the middle of its own work.)
 	if (s_auto_pads_changed.exchange(false) && s_bindings_loaded)
 		VMManager::ReloadInputBindings(true);
+
+	if (s_pad_states_callback)
+	{
+		std::vector<PadState> states;
+		for (u32 i = FIRST_EXTERNAL_INPUT_SOURCE; i < LAST_EXTERNAL_INPUT_SOURCE; i++)
+		{
+			if (s_input_sources[i]->IsInitialized())
+				s_input_sources[i]->GetPadStates(&states);
+		}
+		for (PadState& state : states)
+			state.plays = s_auto_pads_playing.contains(state.device);
+		s_pad_states_callback(std::move(states));
+	}
 
 	StereoscopyOverlay::Update();
 	GenerateRelativeMouseEvents();

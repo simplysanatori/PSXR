@@ -16,6 +16,7 @@
 #include "pcsx2/Config.h"
 #include "pcsx2/GameList.h"
 #include "pcsx2/Input/InputManager.h"
+#include "pcsx2/Input/PadStates.h"
 #include "pcsx2/Host.h"
 #include "pcsx2/ImGui/FullscreenUI.h"
 #include "pcsx2/ImGui/ImGuiManager.h"
@@ -36,6 +37,7 @@
 #include "frame_xr/input/controls_in_use.h"
 #include "vr/pcsx2/ini_settings_store.h"
 #include "vr/mods/chd_disc.h"
+#include "vr/input/gamepads.h"
 #include "vr/qt/pad_nav.h"
 #include "vr/qt/pad_sweep.h"
 #include "vr/qt/menu_sweep.h"
@@ -75,9 +77,11 @@
 #include <QtWidgets/QTableView>
 #include <QtWidgets/QToolButton>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <optional>
 #include <cstdlib>
 #include <map>
@@ -221,6 +225,8 @@ bool QtWindowHasPad()
 	return true;
 }
 
+bool VrTakesPad();
+
 // A direction held: Azahar's repeat (0.4 s, then every 0.11 s), the Qt thread.
 void PadRepeat(PSXR::VR::QtUi::NavAction action, bool held)
 {
@@ -231,7 +237,7 @@ void PadRepeat(PSXR::VR::QtUi::NavAction action, bool held)
 		s_timer = new QTimer(qApp);
 		QObject::connect(s_timer, &QTimer::timeout, [] {
 			s_timer->setInterval(110);
-			if (s_pad_nav && QtWindowHasPad())
+			if (s_pad_nav && QtWindowHasPad() && !VrTakesPad())
 				s_pad_nav->Apply(s_action);
 		});
 	}
@@ -263,33 +269,78 @@ GenericInputBinding ByLabel(GenericInputBinding binding, InputLayout layout)
 	}
 }
 
-// SetAutoPads: every gamepad may play, but in VR with the Frame's controllers their own pad on
-// Steam's side stays out: they reach the game through OpenXR (Azahar VR's IsFrameOwnPad). So does
-// Steam's virtual pad with no word of what is behind it (28de:11ff): Azahar watches its presses to
-// tell (EchoGuard), here it plays once it is bound by hand.
-bool AutoPadAllowed(u16 vendor, u16 product)
+// SetAutoPads: every gamepad may play. In VR the shell has them (OnPadStates), not InputManager.
+bool AutoPadAllowed(u16, u16)
 {
-	constexpr u16 valve = 0x28de;
-	if (vendor != valve || !PsxrVrHost::Active() || FrameXr::Input::g_pc_scheme_active.load(std::memory_order_relaxed))
-		return true;
-	switch (product)
+	return !PsxrVrHost::Active();
+}
+
+// Input/PadStates.h, the thread that polls the pads: in VR the gamepads go to the shell beside the
+// headset's controllers (vr/input/gamepads.h). In Flat there are none for it.
+void OnPadStates(std::vector<InputManager::PadState> states)
+{
+	namespace In = PSXR::VR::Input;
+	static bool s_posted = false;
+	if (!PsxrVrHost::Active())
 	{
-		case 0x1101: // Steam Controller
-		case 0x1102:
-		case 0x1105:
-		case 0x1106:
-		case 0x1142:
-		case 0x1201:
-		case 0x1202:
-		case 0x1205: // Steam Deck
-		case 0x1302: // Steam Controller (2026)
-		case 0x1303:
-		case 0x1304:
-		case 0x1305:
-			return true;
-		default:
-			return false;
+		if (std::exchange(s_posted, false))
+			In::TheGamepads().Post({});
+		return;
 	}
+	s_posted = true;
+	struct Place
+	{
+		int hand;
+		In::Control control;
+	};
+	// SDL_GamepadButton's order, on the Frame's hands (vr_shell.cpp Controllers).
+	static constexpr Place places[] = {{1, In::kA}, {1, In::kB}, {1, In::kX}, {1, In::kY}, {0, In::kView},
+		{1, In::kGuide}, {1, In::kMenu}, {0, In::kStick}, {1, In::kStick}, {0, In::kBumper}, {1, In::kBumper},
+		{0, In::kDpadUp}, {0, In::kDpadDown}, {0, In::kDpadLeft}, {0, In::kDpadRight}, {1, In::kMisc},
+		{1, In::kPaddle1}, {1, In::kPaddle2}, {1, In::kPaddle3}, {1, In::kPaddle4}, {1, In::kTouchpad}};
+	std::vector<In::GamepadState> pads;
+	for (InputManager::PadState& state : states)
+	{
+		In::GamepadState& pad = pads.emplace_back();
+		pad.device = std::move(state.device);
+		pad.instance = state.instance;
+		pad.name = std::move(state.name);
+		pad.vendor = state.vendor;
+		pad.product = state.product;
+		pad.type = state.type;
+		pad.nintendo = state.nintendo;
+		pad.steam_virtual = state.steam_virtual;
+		pad.plays = state.plays;
+		for (size_t b = 0; b < std::size(places); b++)
+		{
+			In::HandState& hand = places[b].hand == 0 ? pad.held.left : pad.held.right;
+			if (state.buttons & (1u << b))
+				hand.buttons |= In::Bit(places[b].control);
+			if (state.pressed & (1u << b))
+				pad.pressed[places[b].hand] |= In::Bit(places[b].control);
+		}
+		// Azahar VR's dead zone (frame_xr/input/gamepads.cpp).
+		const auto stick = [&state](int axis, In::HandState& hand) {
+			constexpr float dead = 0.15f;
+			const float x = state.axes[axis], y = -state.axes[axis + 1];
+			const float length = std::hypot(x, y);
+			const float scale = length > dead ? std::min(1.0f, (length - dead) / (1.0f - dead)) / length : 0.0f;
+			hand.stick_x = x * scale;
+			hand.stick_y = y * scale;
+		};
+		stick(0, pad.held.left);
+		stick(2, pad.held.right);
+		pad.held.left.trigger = std::max(0.0f, state.axes[4]);
+		pad.held.right.trigger = std::max(0.0f, state.axes[5]);
+	}
+	In::TheGamepads().Post(std::move(pads));
+}
+
+// In VR a gamepad works the Qt windows only while PSXR's window is what the headset shows, or
+// nothing else wants it there (no game, the VR menu shut).
+bool VrTakesPad()
+{
+	return PsxrVrHost::Active() && PSXR::VR::Input::TheGamepads().taken.load(std::memory_order_relaxed);
 }
 
 bool OnPad(GenericInputBinding shown, float value, InputLayout layout)
@@ -404,7 +455,7 @@ bool OnPad(GenericInputBinding shown, float value, InputLayout layout)
 			return taken;
 	}
 	QMetaObject::invokeMethod(qApp, [a = *action, list_takes]() {
-		if (s_pad_nav && QtWindowHasPad() && !list_takes(a))
+		if (s_pad_nav && QtWindowHasPad() && !VrTakesPad() && !list_takes(a))
 			s_pad_nav->Apply(a);
 	}, Qt::QueuedConnection);
 	return taken;
@@ -1080,6 +1131,8 @@ namespace PsxrDesktop
 		PsxrCoreHost::Shutdown(); // PSXR qt-cores: a PS1 or PSP game stops before the headset goes
 		InputManager::SetGenericPadCallback({});
 		InputManager::SetAutoPads({});
+		InputManager::SetPadStatesCallback({});
+		InputManager::SetPadsTaken({});
 		PsxrWindow::Stop(); // PSXR display
 		PsxrFlatVr::Stop(); // PSXR next-visuals
 		delete s_pad_nav;
@@ -1138,6 +1191,10 @@ namespace PsxrDesktop
 			s_pad_nav = new PSXR::VR::QtUi::PadNav(view_menu->parentWidget() ? view_menu->parentWidget()->window() : nullptr, qApp);
 			InputManager::SetGenericPadCallback(OnPad);
 			InputManager::SetAutoPads(AutoPadAllowed);
+			InputManager::SetPadStatesCallback(OnPadStates);
+			InputManager::SetPadsTaken([] {
+				return PsxrVrHost::Active() && PSXR::VR::Input::TheGamepads().menu_open.load(std::memory_order_relaxed);
+			});
 			// PSXR display: the main window in the headset (Azahar's FrameMirror).
 			PsxrWindow::Start(view_menu->parentWidget() ? view_menu->parentWidget()->window() : nullptr);
 			// PSXR next-visuals: Menu held 3 s in Flat asks "Switch to VR?".

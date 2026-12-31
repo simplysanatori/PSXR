@@ -25,6 +25,7 @@
 #include "vr/shared_menu/menu_keyboard.h"
 #include "vr/shared_menu/menu_rows.h"
 #include "vr/shared_menu/menu_mods.h"
+#include "vr/shared_menu/menu_pad.h"
 #include "vr/stereo/immersive_window.h"
 
 namespace PSXR::VR::SharedMenu {
@@ -52,6 +53,9 @@ void SetGamesSearch(const std::string& text) {
     g_search = text;
     VR_LOG_INFO("menu: Games search: \"%s\"", text.c_str());
 }
+
+/// Every button held: nothing is a press until it was let go.
+constexpr Input::MenuPad kAllHeld{true, true, true, true, true, true, true, true, true, true, true, {}};
 
 std::string GamesSearchText() {
     std::scoped_lock lock{g_search_mutex};
@@ -127,6 +131,7 @@ struct Panel::Shared {
     Menu::MenuModel job_model;
     Menu::MenuView job_view;
     Controls::PadPicture job_pad;
+    std::optional<Menu::Target> job_ring; ///< the gamepads' focus
     uint64_t done_seq = 0;
     std::vector<uint32_t> pixels;
     Menu::MenuLayout layout;
@@ -166,6 +171,8 @@ void Panel::Open(const Fx::Posef& at, float width, Menu::Tab tab) {
     view.hover = view.pressed = {};
     view.open_menu = view.tooltip = view.dragging = Id::None;
     view.tooltip_index = -1;
+    pad_shown = false;
+    pad_at = {};
     // Resume
     press_hand = -1;
     rest_id = Id::None;
@@ -175,6 +182,7 @@ void Panel::Open(const Fx::Posef& at, float width, Menu::Tab tab) {
     stick_scroll.Reset();
     // Buttons held from opening (Menu, a trigger, B) click nothing until let go.
     a_down = b_down = true;
+    pad_was = kAllHeld;
     trigger_down = {true, true};
     posted_any = false;
     open_seq = posted + 1;
@@ -193,10 +201,164 @@ void Panel::Resume() {
     list_drag.Cancel();
     stick_scroll.Reset();
     a_down = b_down = true;
+    pad_was = kAllHeld;
     trigger_down = {true, true};
     posted_any = false;
     open_seq = posted + 1;
     places_logged.clear();
+}
+
+// ---- The gamepads (menu_pad.h) ----
+
+namespace {
+
+/// The focus as Azahar draws the Games tab's (games_tab.cpp FocusRing).
+void DrawPadRing(Menu::Kit& kit, const Menu::MenuLayout& layout, const std::optional<Target>& ring) {
+    if (!ring) {
+        return;
+    }
+    for (auto h = layout.hits.rbegin(); h != layout.hits.rend(); ++h) {
+        if (h->t == *ring) {
+            const Menu::Rect r{h->r.x0 - 1.0f, h->r.y0 - 1.0f, h->r.x1 + 1.0f, h->r.y1 + 1.0f};
+            kit.Stroke(r, std::min(12.0f, r.H() * 0.5f), 3.0f, Menu::Tok::kPrimary);
+            return;
+        }
+    }
+}
+
+} // namespace
+
+bool Panel::PadOnGames() const {
+    return view.tab == Menu::Tab::Games && model.notice.kind == Menu::ModsDialogKind::None;
+}
+
+void Panel::PadTab(int step, const HostState& host, std::vector<Event>* events) {
+    const auto tabs = Menu::RailTabs(model);
+    const auto now = std::find(tabs.begin(), tabs.end(), view.tab);
+    const int i = static_cast<int>(now - tabs.begin()) + step;
+    if (now != tabs.end() && i >= 0 && i < static_cast<int>(tabs.size())) {
+        Click({Id::TabButton, static_cast<int>(tabs[static_cast<std::size_t>(i)])}, host, events);
+    }
+}
+
+void Panel::PadMove(Menu::Focus::Dir dir, const HostState& host, std::vector<Event>* events) {
+    using Menu::Focus::Dir;
+    const auto hits = PadTargets(layout, model, view);
+    if (hits.empty()) {
+        return;
+    }
+    if (PadFind(hits, pad_at.t) < 0) { // it went (another page): the nearest
+        pad_at = hits[static_cast<std::size_t>(PadNearest(hits, pad_at.r.Cx(), pad_at.r.Cy()))];
+        return;
+    }
+    // A slider: left and right change it, faster when held
+    const RowEntry* row = pad_at.t.id != Id::TabButton ? FindRow(pad_at.t.id) : nullptr;
+    if (row && row->kind == Kind::Slider && (dir == Dir::Left || dir == Dir::Right)) {
+        const Menu::SliderRange r = Menu::SliderFor(pad_at.t.id);
+        const float step = r.step * (pad_repeats >= 8 ? 5.0f : 1.0f) * (dir == Dir::Left ? -1.0f : 1.0f);
+        const int was = CurrentValue(store, host, scope, pad_at.t.id);
+        const int value = static_cast<int>(std::lround(std::clamp(static_cast<float>(was) + step, r.min, r.max)));
+        if (value != was) {
+            SetSetting(store, host, scope, pad_at.t.id, value, events);
+        }
+        return;
+    }
+    const int next = PadStep(hits, pad_at, dir, static_cast<int>(view.tab));
+    // Up and down in a list longer than it shows: it scrolls along
+    const Menu::Rect& list = layout.bar.list;
+    const auto listed = [&list](const Menu::Rect& r) { return list.Contains(r.Cx(), r.Cy()); };
+    const float turn = dir == Dir::Down ? 1.0f : dir == Dir::Up ? -1.0f : 0.0f;
+    if (turn != 0.0f && layout.bar.Valid() && !layout.scroll_locked && view.open_menu == Id::None &&
+        pad_at.t.id != Id::TabButton) {
+        float& s = ListScroll();
+        const float to = std::clamp(s + turn * layout.scroll_step, 0.0f, layout.max_scroll);
+        const Menu::Rect* at = next >= 0 ? &hits[static_cast<std::size_t>(next)].r : nullptr;
+        const bool from_list = listed(pad_at.r);
+        if (from_list && (!at || !listed(*at)) && std::fabs(to - s) > 0.5f) {
+            s = to;
+            if (pad_tries < 12) { // rows without anything to click come between
+                pad_again = dir;
+                pad_posted = posted;
+            }
+            return;
+        }
+        if (at && listed(*at) &&
+            (dir == Dir::Down ? at->y1 > list.y1 - 4.0f : at->y0 < list.y0 + 4.0f)) {
+            s = to; // cut at the list's edge: the rest of it too
+        }
+    }
+    if (next >= 0) {
+        pad_at = hits[static_cast<std::size_t>(next)];
+    }
+}
+
+void Panel::PadFrame(const Input::MenuPad& gamepad, bool enabled, bool accept, const HostState& host,
+                     int64_t now_ns, std::vector<Event>* events) {
+    using Menu::Focus::Dir;
+    const Dir held = gamepad.up      ? Dir::Up
+                     : gamepad.down  ? Dir::Down
+                     : gamepad.left  ? Dir::Left
+                     : gamepad.right ? Dir::Right
+                                     : Dir::None;
+    const Dir dir = pad_dir.Update(enabled, held, gamepad.stick[0][0], gamepad.stick[0][1], now_ns);
+    const bool any = held != Dir::None || std::hypot(gamepad.stick[0][0], gamepad.stick[0][1]) >
+                                              Menu::Focus::DirRepeat::kStickOff;
+    if (!any) {
+        pad_repeats = 0;
+    }
+    if (!enabled) {
+        pad_again = Dir::None;
+        return;
+    }
+    const bool drawn = uploaded == posted && layout_page == view.page;
+    // A drop-down menu: its value as it opens, the row again as it closes
+    if (view.open_menu != pad_menu && drawn) {
+        const auto hits = PadTargets(layout, model, view);
+        Target t = pad_before_menu;
+        if (view.open_menu != Id::None) {
+            if (pad_menu == Id::None) {
+                pad_before_menu = pad_at.t;
+            }
+            t = {view.open_menu, FindRow(view.open_menu) ? CurrentValue(store, host, scope, view.open_menu) : 0};
+        }
+        pad_menu = view.open_menu;
+        if (const int i = PadFind(hits, t); i >= 0) {
+            pad_at = hits[static_cast<std::size_t>(i)];
+        }
+    }
+    if (drawn && pad_shown) { // where it is now (the list scrolled), or the nearest to where it was
+        const auto hits = PadTargets(layout, model, view);
+        int i = PadFind(hits, pad_at.t);
+        if (i < 0) {
+            i = PadNearest(hits, pad_at.r.Cx(), pad_at.r.Cy());
+        }
+        if (i >= 0) {
+            pad_at = hits[static_cast<std::size_t>(i)];
+        }
+    }
+    if ((dir != Dir::None || accept) && !pad_shown) { // the first press shows it
+        pad_shown = true;
+        pad_again = Dir::None;
+        const auto hits = PadTargets(layout, model, view);
+        if (PadFind(hits, pad_at.t) < 0) {
+            if (const int i = PadNearest(hits, Menu::kPanelW * 0.4f, Menu::kPanelH * 0.25f); i >= 0) {
+                pad_at = hits[static_cast<std::size_t>(i)];
+            }
+        }
+        return;
+    }
+    if (dir != Dir::None) {
+        pad_again = Dir::None;
+        pad_tries = 0;
+        PadMove(dir, host, events);
+        pad_repeats++;
+    } else if (pad_again != Dir::None && uploaded == posted && uploaded > pad_posted) {
+        pad_tries++;
+        PadMove(std::exchange(pad_again, Dir::None), host, events);
+    }
+    if (accept && pad_shown && drawn && PadFind(PadTargets(layout, model, view), pad_at.t) >= 0) {
+        Click(pad_at.t, host, events);
+    }
 }
 
 // MenuPanel::Close.
@@ -700,7 +862,7 @@ float& Panel::ListScroll() {
 
 // MenuPanel::Frame.
 std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in, bool have_input,
-                                int64_t now_ns, Output* out) {
+                                int64_t now_ns, Output* out, const Input::MenuPad& gamepad) {
     std::vector<Event> events;
     if (!open) {
         return events;
@@ -784,13 +946,69 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
         edit_controls.Frame(store, host, in, have_input, dt, hover == Target{Id::RemapCancel});
         a_edge = b_edge = false;
         edge = {};
+        pad_was = kAllHeld; // the gamepads' are not the menu's either
     }
 
+    // ---- The gamepads ----
+    const auto rose = [&](bool Input::MenuPad::*button) {
+        return have_input && gamepad.*button && !(pad_was.*button);
+    };
+    const bool pad_a = rose(&Input::MenuPad::accept);
+    b_edge = b_edge || rose(&Input::MenuPad::back);
+    const int pad_tab = rose(&Input::MenuPad::next_tab) ? 1 : rose(&Input::MenuPad::prev_tab) ? -1 : 0;
+    const bool pad_used = pad_a || pad_tab != 0 || gamepad.up || gamepad.down || gamepad.left ||
+                          gamepad.right || std::fabs(gamepad.stick[0][0]) > 0.4f ||
+                          std::fabs(gamepad.stick[0][1]) > 0.4f;
+    pad_was = gamepad;
+    if (edge[0] || edge[1] || a_edge) {
+        pad_shown = false; // the beam's again
+    }
+    if (pad_used) {
+        pad_used_ns = now_ns;
+        pad_beam_x = x;
+        pad_beam_y = y;
+    } else if (pad_shown && hit[active_hand].in_bounds && now_ns - pad_used_ns > 1'000'000'000 &&
+               std::hypot(x - pad_beam_x, y - pad_beam_y) > 32.0f) {
+        pad_shown = false;
+    }
+    const Menu::Tab tab_was = view.tab;
+    const bool pad_free = have_input && press_hand < 0 && !edit_controls.Listening();
+    Fx::InputFrame games_in = in;
+    if (PadOnGames()) { // the Games tab's focus has them, as the D-pad and the left stick
+        games_in.dpad_up |= gamepad.up;
+        games_in.dpad_down |= gamepad.down || (pad_a && !view.games.focus.shown);
+        games_in.dpad_left |= gamepad.left;
+        games_in.dpad_right |= gamepad.right;
+        games_in.x |= gamepad.options;
+        if (std::hypot(gamepad.stick[0][0], gamepad.stick[0][1]) >
+            std::hypot(in.hand[0].stick.x, in.hand[0].stick.y)) {
+            games_in.hand[0].stick = {gamepad.stick[0][0], gamepad.stick[0][1]};
+        }
+    }
+    PadFrame(gamepad, pad_free && !PadOnGames(), pad_a, host, now_ns, &events);
+
     // ---- The Games tab's focus ----
-    if (GamesInput(in, have_input && press_hand < 0, p >= 0 && hit[p].in_bounds, x, y, a_edge,
-                   host, &events)) {
+    if (GamesInput(games_in, have_input && press_hand < 0, p >= 0 && hit[p].in_bounds, x, y,
+                   a_edge || (pad_a && tab_was == Menu::Tab::Games), host, &events)) {
         a_edge = false;
     }
+    if (pad_free && pad_tab != 0 && view.open_menu == Id::None && !edit_controls.Editing() &&
+        model.notice.kind == Menu::ModsDialogKind::None) {
+        PadTab(pad_tab, host, &events);
+    }
+    if (pad_used && view.tab != tab_was) { // the focus stays on the tab
+        const auto tabs = Menu::RailTabs(model);
+        pad_shown = true;
+        pad_again = Menu::Focus::Dir::None;
+        pad_at.t = {Id::TabButton, static_cast<int>(view.tab)};
+        if (view.tab == Menu::Tab::Games) {
+            view.games.focus.shown = true;
+            view.games.focus.area = Menu::Focus::Area::Rail;
+            view.games.focus.rail =
+                static_cast<int>(std::find(tabs.begin(), tabs.end(), view.tab) - tabs.begin());
+        }
+    }
+    const bool pad_focus = pad_shown && !PadOnGames() && pad_at.t.id != Id::None;
     if (view.games.focus.shown && view.tab == Menu::Tab::Games) {
         hover = {}; // one or the other
     }
@@ -877,6 +1095,9 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
     } else if (list_drag.Dragging()) {
         hover = {}; // no row lights up under a dragging beam
     }
+    if (pad_focus) {
+        hover = pad_at.t;
+    }
     view.hover = hover;
 
     // ---- B: back ----
@@ -912,6 +1133,9 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
             if (std::fabs(hand.stick.y) > std::fabs(sy)) {
                 sy = hand.stick.y;
             }
+        }
+        if (std::fabs(gamepad.stick[1][1]) > std::fabs(sy)) {
+            sy = gamepad.stick[1][1];
         }
     }
     {
@@ -955,12 +1179,14 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
     GamesTitleScroll(dt);
 
     // ---- A redraw when anything changed; the newest drawing ----
+    const std::optional<Target> ring = pad_focus ? std::optional<Target>{pad_at.t} : std::nullopt;
     if (!posted_any || !(model == posted_model) || !(view == posted_view) ||
-        !(pad == posted_pad)) {
+        !(pad == posted_pad) || ring != posted_ring) {
         posted_any = true;
         posted_model = model;
         posted_view = view;
         posted_pad = pad;
+        posted_ring = ring;
         {
             std::scoped_lock lock{shared->mutex};
             shared->job = true;
@@ -968,6 +1194,7 @@ std::vector<Event> Panel::Frame(const HostState& host, const Fx::InputFrame& in,
             shared->job_model = model;
             shared->job_view = view;
             shared->job_pad = pad;
+            shared->job_ring = ring;
         }
         shared->cv.notify_one();
     }
@@ -1158,6 +1385,7 @@ std::vector<uint32_t> Panel::DrawNow(Menu::MenuLayout* layout_out) const {
     canvas.Init(tex_w, tex_h);
     kit.Begin(canvas);
     menu.Draw(kit, model, view);
+    DrawPadRing(kit, menu.Layout(), posted_ring);
     if (layout_out) {
         *layout_out = menu.Layout();
     }
@@ -1176,6 +1404,7 @@ void Panel::Worker() {
     while (true) {
         Menu::MenuModel m;
         Menu::MenuView v;
+        std::optional<Target> ring;
         uint64_t seq;
         {
             std::unique_lock lock{shared->mutex};
@@ -1188,11 +1417,13 @@ void Panel::Worker() {
             m = shared->job_model;
             v = shared->job_view;
             p = shared->job_pad;
+            ring = shared->job_ring;
         }
         const auto t0 = std::chrono::steady_clock::now();
         canvas.Init(tex_w, tex_h);
         kit.Begin(canvas);
         menu.Draw(kit, m, v);
+        DrawPadRing(kit, menu.Layout(), ring);
         const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                             std::chrono::steady_clock::now() - t0)
                             .count();
