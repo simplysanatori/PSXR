@@ -696,6 +696,8 @@ bool ReadNumber(const SettingsStore& store, const std::string& key, double* out)
         *out = static_cast<double>(*i);
     } else if (const double* d = std::get_if<double>(&v)) {
         *out = *d;
+    } else if (const auto comma = CommaNumber(std::get<std::string>(v))) {
+        *out = *comma;
     } else {
         return false;
     }

@@ -85,6 +85,16 @@ int main(int, char** argv) {
         CHECK(store.GetInt("VR/before_open", -1) == -1);
         CHECK(!std::filesystem::exists(file + ".new"));
     }
+    {
+        // 0.1.0 wrote numbers with the system's decimal comma; as text they stay what they are.
+        MemorySettingsStore s;
+        s.Set("VR/x", std::string{"-1,25"});
+        s.Set("VR/list", std::string{"1,2,3"});
+        s.Set("VR/word", std::string{"a,b"});
+        CHECK(s.GetDouble("VR/x", 9.0) == -1.25 && s.GetString("VR/x", "") == "-1,25");
+        CHECK(s.GetDouble("VR/list", 9.0) == 9.0 && s.GetDouble("VR/word", 9.0) == 9.0);
+        CHECK(CommaNumber("1,5e-05") == 1.5e-05 && !CommaNumber("5") && !CommaNumber(""));
+    }
     std::filesystem::remove_all(dir);
     std::printf("settings_ini: %d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
