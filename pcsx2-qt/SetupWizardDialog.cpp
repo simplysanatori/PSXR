@@ -64,8 +64,8 @@ bool SetupWizardDialog::canShowNextPage()
 			if (!m_ui.biosList->currentItem())
 			{
 				if (QMessageBox::question(this, tr("Warning"),
-						tr("A BIOS image has not been selected. ARMSX2 <strong>will not</strong> be able to run games "
-						   "without a BIOS image.<br><br>Are you sure you wish to continue without selecting a BIOS "
+						tr("A PS2 BIOS image has not been selected. PS2 games <strong>will not</strong> run "
+						   "without one.<br><br>Are you sure you wish to continue without selecting a BIOS "
 						   "image?")) != QMessageBox::Yes)
 				{
 					return false;
@@ -294,7 +294,9 @@ void SetupWizardDialog::setupBIOSPage()
 
 void SetupWizardDialog::refreshBiosList()
 {
-	BIOSSettingsWidget::populateList(m_ui.biosList, m_ui.biosSearchDirectory->text().toStdString());
+	const std::string directory = m_ui.biosSearchDirectory->text().toStdString();
+	BIOSSettingsWidget::populateList(m_ui.biosList, directory);
+	m_ui.ps1Bios->setText(BIOSSettingsWidget::ps1BiosText(directory));
 }
 
 void SetupWizardDialog::biosListItemChanged(const QTreeWidgetItem* current, const QTreeWidgetItem* previous)

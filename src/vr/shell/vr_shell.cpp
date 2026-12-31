@@ -275,6 +275,7 @@ struct VrShell::State {
     // PSXR display: Azahar VR's toast (ShowToast), drawn on this thread when it changes.
     UI::HudToast hud;
     std::atomic<bool> close_menu{false}; ///< CloseMenu
+    std::atomic<bool> toggle_menu{false}; ///< ToggleMenu
     /// PSXR display: Azahar VR's grip on the game's screen and its place per game.
     ScreenGrab screen_grab;
     /// PSXR next-scale: Azahar VR's grip in its Full modes (immersive.cpp OnGameInput): in
@@ -2500,7 +2501,11 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
                 st.stopping_shown = false;
             }
         }
-        if (o.events.open_menu && !st.IsOpen()) {
+        const bool toggle_menu = st.toggle_menu.exchange(false); // PSXR desktop: the hotkey
+        if (toggle_menu && st.IsOpen()) {
+            VR_LOG_INFO("shell: the menu hotkey: shut");
+            st.Close();
+        } else if ((o.events.open_menu || toggle_menu) && !st.IsOpen()) {
             // PSXR qt-cores: no game (pcsx2-qt idle in VR): the Games tab, a game's buttons
             // would do nothing.
             st.Open(input, true, st.core ? Menu::Tab::Main : Menu::Tab::Games);
@@ -2633,6 +2638,10 @@ void VrShell::GameEnded(const std::string& reason) {
     if (!reason.empty()) {
         ShowToast(reason, FrameXr::ToastTime::Long); // Azahar VR's one-shot messages: Long
     }
+}
+
+void VrShell::ToggleMenu() {
+    s->toggle_menu = true;
 }
 
 void VrShell::CloseMenu() {

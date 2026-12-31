@@ -17,11 +17,15 @@
 #include "pcsx2/GameList.h"
 #include "pcsx2/Input/InputManager.h"
 #include "pcsx2/Host.h"
+#include "pcsx2/ImGui/FullscreenUI.h"
+#include "pcsx2/ImGui/ImGuiManager.h"
+#include "pcsx2/MTGS.h"
 #include "pcsx2/PerformanceMetrics.h"
 #include "pcsx2/INISettingsInterface.h"
 #include "pcsx2/VMManager.h"
 #include "pcsx2/SIO/Pad/Pad.h"
 #include "pcsx2/SIO/Pad/PadDualshock2.h"
+#include "pcsx2/VR/PsxrHooks.h"
 
 #include "common/Console.h"
 #include "common/FileSystem.h"
@@ -31,9 +35,11 @@
 #include "common/cpu_affinity.h" // PSXR next-picture: Use All CPU Cores (vr_shared)
 #include "frame_xr/input/controls_in_use.h"
 #include "vr/pcsx2/ini_settings_store.h"
+#include "vr/mods/chd_disc.h"
 #include "vr/qt/pad_nav.h"
 #include "vr/qt/pad_sweep.h"
 #include "vr/qt/menu_sweep.h"
+#include "vr/shell/game_scan.h"
 #include "vr/shell/vr_shell.h"
 #include "vr/qt/store_bridge.h"
 #include "vr/qt/vr_page.h"
@@ -43,10 +49,14 @@
 #include <QtCore/QCoreApplication>
 #include <QtCore/QMetaObject>
 #include <QtCore/QFile>
+#include <QtCore/QMimeData>
 #include <QtCore/QSignalBlocker>
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
+#include <QtCore/QUrl>
 #include <QtGui/QGuiApplication>
+#include <QtGui/QDragEnterEvent>
+#include <QtGui/QDropEvent>
 #include <QtGui/QImage>
 #include <QtGui/QKeyEvent>
 #include <QtGui/QScreen>
@@ -736,7 +746,7 @@ void RunScript(const QString& path)
 					{QStringLiteral("Left"), Qt::Key_Left}, {QStringLiteral("Right"), Qt::Key_Right},
 					{QStringLiteral("F1"), Qt::Key_F1}, {QStringLiteral("F2"), Qt::Key_F2}, {QStringLiteral("F3"), Qt::Key_F3},
 					{QStringLiteral("F4"), Qt::Key_F4}, {QStringLiteral("F8"), Qt::Key_F8}, {QStringLiteral("Space"), Qt::Key_Space},
-					{QStringLiteral("Tab"), Qt::Key_Tab}, {QStringLiteral("F7"), Qt::Key_F7}};
+					{QStringLiteral("Tab"), Qt::Key_Tab}, {QStringLiteral("Escape"), Qt::Key_Escape}, {QStringLiteral("F7"), Qt::Key_F7}};
 				const auto it = keys.find(arg);
 				QWindow* target = nullptr;
 				for (QWindow* w : QGuiApplication::allWindows())
@@ -891,6 +901,25 @@ void RunScript(const QString& path)
 						QMetaObject::invokeMethod(w, "onGameListEntryActivated", Qt::DirectConnection);
 				}
 			}
+			else if (action == QLatin1String("drop"))
+			{
+				// A game file dropped on PSXR's window.
+				for (QWidget* w : QApplication::topLevelWidgets())
+				{
+					if (!w->inherits("MainWindow"))
+						continue;
+					QMimeData mime;
+					mime.setUrls({QUrl::fromLocalFile(arg)});
+					QDragEnterEvent enter(QPoint(5, 5), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+					enter.ignore();
+					QCoreApplication::sendEvent(w, &enter);
+					Console.WriteLn("PSXR script: drop %s: %s", arg.toUtf8().constData(), enter.isAccepted() ? "taken" : "REFUSED");
+					if (!enter.isAccepted())
+						continue;
+					QDropEvent drop(QPointF(5, 5), Qt::CopyAction, &mime, Qt::LeftButton, Qt::NoModifier);
+					QCoreApplication::sendEvent(w, &drop);
+				}
+			}
 			else if (action == QLatin1String("stop"))
 			{
 				for (QWidget* w : QApplication::topLevelWidgets())
@@ -932,6 +961,19 @@ void RunScript(const QString& path)
 						shown.toUtf8().constData(), rows, systems.toUtf8().constData());
 				}
 			}
+			else if (action == QLatin1String("bigpicture"))
+			{
+				// PSXR has no Big Picture: a page of it on the picture, now or after its own start, is a bug.
+				if (arg == QLatin1String("start"))
+					g_emu_thread->startFullscreenUI(false);
+				if (arg == QLatin1String("init"))
+					MTGS::RunOnGSThread([] { ImGuiManager::InitializeFullscreenUI(); }); // as an achievement's message does
+				QTimer::singleShot(1500, qApp, [] {
+					const bool shown = g_emu_thread->isRunningFullscreenUI() || FullscreenUI::HasActiveWindow();
+					Console.WriteLn("PSXR script: Big Picture %s (its UI %s)", shown ? "SHOWS: FAILED" : "is not there: ok",
+						FullscreenUI::IsInitialized() ? "ready for messages" : "not started");
+				});
+			}
 			else if (action == QLatin1String("quit"))
 			{
 				for (QWidget* w : QApplication::topLevelWidgets())
@@ -945,6 +987,22 @@ void RunScript(const QString& path)
 }
 
 #endif
+
+// PSXR's menu for PCSX2's menu hotkeys (Escape), on any thread: the VR menu, open or shut. Flat has no menu over
+// the picture: full screen ends, as Azahar VR's Escape does, and the window's menu bar is back.
+void OpenMenu()
+{
+	QMetaObject::invokeMethod(qApp, [] {
+		PSXR::VR::VrShell* shell = PsxrDesktop::IsFlat() ? nullptr : PsxrVrHost::Shell();
+		Console.WriteLn("PSXR: the menu hotkey: %s", shell ? "the VR menu" : "out of full screen");
+		if (shell)
+			shell->ToggleMenu();
+		else if (PsxrCoreHost::Running())
+			PsxrCoreHost::SetFullscreen(false);
+		else if (QtHost::IsVMValid())
+			g_emu_thread->setFullscreen(false, true);
+	}, Qt::QueuedConnection);
+}
 
 std::unique_ptr<QtIniBackend> s_backend;
 // Flat as the store has it, for readers that may hold PCSX2's settings lock (VMManager's settings
@@ -1006,7 +1064,9 @@ namespace PsxrDesktop
 		});
 		PsxrOnline::Start(*s_store); // before the shell and the pages: they show it
 		PsxrAchievements::Start(*s_store);
+		PSXR::VR::Games::SetChdReader(PSXR::VR::Mods::OpenChdSectors); // before the first scan
 		PsxrVrHost::Initialize(*s_store);
+		PsxrHooks::OpenMenu = OpenMenu; // no Big Picture from here on
 		PsxrMemWarn::Start(); // PSXR next-memory
 #ifdef PSXR_DESKTOP_TEST_DRIVER
 		if (const char* script = std::getenv("PSXR_DESKTOP_SCRIPT"); script && *script)

@@ -40,3 +40,7 @@ target_link_libraries(psxr_vr_shell PRIVATE psxr_vr_autosave)
 if(NOT MSVC)
 	target_compile_options(psxr_vr_shell PRIVATE -Wall -Wextra -Wno-missing-field-initializers)
 endif()
+
+add_executable(placement_test tests/placement_test.cpp)
+target_link_libraries(placement_test PRIVATE psxr_vr_shell)
+add_test(NAME placement COMMAND placement_test)

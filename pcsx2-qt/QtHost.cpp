@@ -71,6 +71,7 @@
 #include "PSXR/PsxrGameList.h"
 #include "PSXR/PsxrVrHost.h"
 #include "common/cpu_affinity.h" // PSXR next-picture: Azahar's, in src/vr_shared
+#include "vr/program_locale.h"
 #endif
 
 static constexpr u32 SETTINGS_SAVE_DELAY = 1000;
@@ -169,6 +170,10 @@ void EmuThread::startFullscreenUI(bool fullscreen)
 		return;
 	}
 
+#ifdef PSXR_DESKTOP
+	// PSXR: no Big Picture (PsxrHooks::OpenMenu): the VR menu in VR, this window in Flat.
+	Console.Warning("PSXR has no Big Picture mode, not started");
+#else
 	if (VMManager::HasValidVM() || MTGS::IsOpen())
 		return;
 
@@ -189,6 +194,7 @@ void EmuThread::startFullscreenUI(bool fullscreen)
 	// poll more frequently so we don't lose events
 	stopBackgroundControllerPollTimer();
 	startBackgroundControllerPollTimer();
+#endif
 }
 
 void EmuThread::stopFullscreenUI()
@@ -2175,7 +2181,9 @@ void QtHost::PrintCommandLineHelp(const std::string_view progname)
 	std::fprintf(stderr, "  -statefile <filename>: Loads state from the specified filename.\n");
 	std::fprintf(stderr, "  -fullscreen: Enters fullscreen mode immediately after starting.\n");
 	std::fprintf(stderr, "  -nofullscreen: Prevents fullscreen mode from triggering if enabled.\n");
+#ifndef PSXR_DESKTOP
 	std::fprintf(stderr, "  -bigpicture: Forces PCSX2 to use the Big Picture mode (useful for controller-only and couch play).\n");
+#endif
 	std::fprintf(stderr, "  -earlyconsolelog: Forces logging of early console messages to console.\n");
 	std::fprintf(stderr, "  -testconfig: Initializes configuration and checks version, then exits.\n");
 	std::fprintf(stderr, "  -setupwizard: Forces initial setup wizard to run.\n");
@@ -2317,7 +2325,9 @@ bool QtHost::ParseCommandLineOptions(const QStringList& args, std::shared_ptr<VM
 			}
 			else if (CHECK_ARG(QStringLiteral("-bigpicture")))
 			{
+#ifndef PSXR_DESKTOP // PSXR: taken from an older shortcut, but there is no Big Picture
 				s_start_big_picture_mode = true;
+#endif
 				continue;
 			}
 			else if (CHECK_ARG(QStringLiteral("-testconfig")))
@@ -2512,13 +2522,23 @@ int main(int argc, char* argv[])
 // Timestamps in some locales showed up wrong on Windows.
 // Qt already applies the user locale on Unix-like systems.
 #ifdef _WIN32
+#ifdef PSXR_DESKTOP
+	PSXR::SetProgramLocale(); // PSXR: without its numbers, which the cores' shaders are written with
+#else
 	std::locale::global(std::locale(""));
+#endif
 #endif
 
 	QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
 	QtHost::RegisterTypes();
 
 	PCSX2MainApplication app(argc, argv);
+
+#ifdef PSXR_DESKTOP
+	// PSXR: on Linux Qt has just set the C library's whole locale to the user's. Numbers stay C's there too: the PSP
+	// core prints its shaders' numbers, and PSXR reads shader and controller files with strtof.
+	std::setlocale(LC_NUMERIC, "C");
+#endif
 
 	QtHost::InitializeClipboard();
 
@@ -2564,7 +2584,12 @@ int main(int argc, char* argv[])
 	// / couch play), skip the mouse-and-keyboard Qt wizard and let the controller-navigable
 	// setup flow in FullscreenUI handle first-time configuration instead. The "SetupWizardIncomplete"
 	// flag is left set so FullscreenUI picks it up on startup.
+#ifdef PSXR_DESKTOP
+	// PSXR: neither -bigpicture nor PCSX2's setting starts it, and the setup wizard still comes up.
+	const bool start_big_picture_mode = false;
+#else
 	const bool start_big_picture_mode = s_start_big_picture_mode || Host::GetBaseBoolSettingValue("UI", "StartBigPictureMode", false);
+#endif
 
 	bool restart_for_driver = false;
 	int result;

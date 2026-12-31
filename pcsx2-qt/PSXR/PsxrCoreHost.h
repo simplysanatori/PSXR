@@ -35,6 +35,8 @@ namespace PsxrCoreHost
 		std::function<void(bool running, const std::string& title)> state;
 		/// A line for the player in the window (a game that could not start, and why).
 		std::function<void(const std::string& text)> notice;
+		/// A game that did not start in Flat, and why: a message box, as for a PS2 game.
+		std::function<void(const std::string& text)> failed;
 		/// Play on the VR menu's Games tab: any console's game, as from the list.
 		std::function<void(const std::string& path, const std::string& console)> play;
 	};

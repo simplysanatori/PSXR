@@ -52,7 +52,25 @@ double SettingsStore::GetDouble(const std::string& key, double fallback) const {
     if (const int64_t* i = std::get_if<int64_t>(&v)) {
         return static_cast<double>(*i);
     }
+    if (const std::string* text = std::get_if<std::string>(&v)) {
+        return CommaNumber(*text).value_or(fallback);
+    }
     return fallback;
+}
+
+std::optional<double> CommaNumber(const std::string& text) {
+    const size_t comma = text.find(',');
+    if (comma == std::string::npos || text.find_first_not_of("0123456789,+-e") != std::string::npos) {
+        return std::nullopt;
+    }
+    std::string dotted = text;
+    dotted[comma] = '.';
+    char* end = nullptr;
+    const double d = std::strtod(dotted.c_str(), &end);
+    if (end != dotted.c_str() + dotted.size()) {
+        return std::nullopt;
+    }
+    return d;
 }
 
 std::string SettingsStore::GetString(const std::string& key, const std::string& fallback) const {

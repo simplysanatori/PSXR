@@ -484,6 +484,8 @@ void PlacementFile::Parse(const std::string& text) {
         if (const auto hash = line.find('#'); hash != std::string::npos) {
             line.resize(hash);
         }
+        // PSXR: 0.1.0 wrote the system's decimal comma (see program_locale.h)
+        std::replace(line.begin(), line.end(), ',', '.');
         std::istringstream words(line);
         std::string id, kind;
         Slot slot;

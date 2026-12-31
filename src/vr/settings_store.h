@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <optional>
 #include <mutex>
 #include <string>
 #include <variant>
@@ -120,6 +121,9 @@ private:
 
 /// The value as text (logs, the INI backend later).
 std::string ToText(const SettingValue& value);
+/// A number as 0.1.0 wrote it where the system uses a decimal comma ("1,5"), else nothing. GetDouble
+/// reads it too, so those settings survive the update.
+std::optional<double> CommaNumber(const std::string& text);
 
 /// The key of a game's own value: "Game/<game>/<key>" ("Game/SLUS-20946/VR/aspect_ratio").
 /// `game` is the disc's serial, or the file's name where the disc has none (vr/shell/disc_id.h).

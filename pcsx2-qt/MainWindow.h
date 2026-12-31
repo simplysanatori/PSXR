@@ -132,6 +132,8 @@ public Q_SLOTS:
 	/// PSXR qt-cores: a PS1 or PSP game (the list's, the command line's) on its libretro core
 	/// (PsxrCoreHost), with a state of the core's own format to load once it runs.
 	void startPsxrCoreGame(const std::string& path, const std::string& console, const std::string& state = {});
+	/// The same for a file by itself (Start File, a drop). False: not a PS1 or PSP game.
+	bool startPsxrFile(const std::string& path);
 #endif
 	void checkForUpdates(bool display_message, bool force_check);
 	void refreshGameList(bool invalidate_cache, bool popup_on_error);

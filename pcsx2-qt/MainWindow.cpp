@@ -225,6 +225,9 @@ void MainWindow::setupAdditionalUi()
 {
 #ifdef PSXR_DESKTOP
 	PsxrDesktop::AddMenuActions(m_ui.menuView); // PSXR: VR or Flat
+	// PSXR: no Big Picture, the VR menu is the one for a controller.
+	m_ui.actionStartFullscreenUI->setVisible(false);
+	m_ui.actionToolbarStartFullscreenUI->setVisible(false);
 	// PSXR qt-cores: a PS1 or PSP game of the list (its libretro core) in this window.
 	PsxrCoreHost::SetWindowHooks({
 		[this](bool fullscreen) -> DisplaySurface* {
@@ -238,6 +241,11 @@ void MainWindow::setupAdditionalUi()
 		},
 		[this](bool running, const std::string& title) { onPsxrCoreState(running, title); },
 		[this](const std::string& text) { statusBar()->showMessage(QString::fromStdString(text), 10000); },
+		[this](const std::string& text) {
+			// After the slot is done with the game: the message box runs its own event loop.
+			QMetaObject::invokeMethod(this, "reportError", Qt::QueuedConnection,
+				Q_ARG(const QString&, tr("Startup Error")), Q_ARG(const QString&, QString::fromStdString(text)));
+		},
 		[this](const std::string& path, const std::string& console) { playFromVrMenu(path, console); },
 	});
 #endif
@@ -1955,11 +1963,19 @@ void MainWindow::onGameListEntryContextMenuRequested(const QPoint& point)
 
 void MainWindow::onStartFileActionTriggered()
 {
+	QString filter = tr(OPEN_FILE_FILTER);
+#ifdef PSXR_DESKTOP
+	filter.replace(QStringLiteral("*.cue *.mdf"), QStringLiteral("*.cue *.img *.m3u *.pbp *.mdf")); // PSXR: PS1's and PSP's too
+#endif
 	const QString path(
-		QDir::toNativeSeparators(QFileDialog::getOpenFileName(this, tr("Start File"), QString(), tr(OPEN_FILE_FILTER), nullptr)));
+		QDir::toNativeSeparators(QFileDialog::getOpenFileName(this, tr("Start File"), QString(), filter, nullptr)));
 	if (path.isEmpty())
 		return;
 
+#ifdef PSXR_DESKTOP
+	if (startPsxrFile(path.toStdString()))
+		return;
+#endif
 	doStartFile(std::nullopt, path);
 }
 
@@ -2100,7 +2116,9 @@ static std::vector<ToolbarActionInfo> getToolbarActionRegistry(const Ui::MainWin
 		{"start_file", ui.actionToolbarStartFile},
 		{"start_disc", ui.actionToolbarStartDisc},
 		{"start_bios", ui.actionToolbarStartBios},
+#ifndef PSXR_DESKTOP // PSXR: no Big Picture
 		{"fullscreen_ui", ui.actionToolbarStartFullscreenUI},
+#endif
 		{"power_off", ui.actionToolbarPowerOff},
 		{"reset", ui.actionToolbarReset},
 		{"pause", ui.actionToolbarPause},
@@ -2763,6 +2781,15 @@ void MainWindow::dragEnterEvent(QDragEnterEvent* event)
 {
 	const std::string filename(getFilenameFromMimeData(event->mimeData()).toStdString());
 
+#ifdef PSXR_DESKTOP
+	// PSXR: a PS1 or PSP game (.cue, .m3u, .pbp too), as startFile takes it.
+	if (const std::string console = PsxrGameList::DetectConsole(filename); console == "PS1" || console == "PSP")
+	{
+		event->acceptProposedAction();
+		return;
+	}
+#endif
+
 	// allow save states being dragged in
 	if (!VMManager::IsLoadableFileName(filename) && !VMManager::IsSaveStateFileName(filename))
 		return;
@@ -2778,6 +2805,11 @@ void MainWindow::dropEvent(QDropEvent* event)
 
 bool MainWindow::startFile(const QString& filename)
 {
+#ifdef PSXR_DESKTOP
+	if (startPsxrFile(filename.toStdString()))
+		return true;
+#endif
+
 	const auto mcLock = pauseAndLockVM();
 
 	// Check if memcard is busy, deny request if so
@@ -3568,6 +3600,17 @@ void MainWindow::startGameListEntry(const GameList::Entry& entry, std::optional<
 }
 
 #ifdef PSXR_DESKTOP
+bool MainWindow::startPsxrFile(const std::string& path)
+{
+	// PSXR: Start File and a file dropped on the window: a PS1 or PSP game goes to its core, as from the list.
+	// PCSX2's VM would boot the PS2 BIOS with it, and takes no .cue, .m3u or .pbp at all.
+	const std::string console = PsxrGameList::DetectConsole(path);
+	if (console != "PS1" && console != "PSP")
+		return false;
+	startPsxrCoreGame(path, console);
+	return true;
+}
+
 void MainWindow::startPsxrCoreGame(const std::string& path, const std::string& console, const std::string& state)
 {
 	afterPsxrVmStops(true, [path, console, state]() { PsxrCoreHost::Start(path, console, state); });

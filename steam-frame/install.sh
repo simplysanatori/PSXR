@@ -12,8 +12,7 @@
 #     --skip-steam  only the files (Steam and SteamVR left alone)
 # The first run moves an older ~/.local/share/PSXR-Dev to ~/.local/share/PSXR when PSXR does not exist yet
 # (BIOS, saves, states and settings come with it; PSXR-Dev in launch.conf and the ini files becomes PSXR).
-# Before the first game: put your PS2 BIOS in ~/.local/share/PSXR/ARMSX2/bios and the PS1 BIOS in
-# ARMSX2/system/. The game list's folders: Settings > Game List, or GAMES_DIR= in launch.conf before the first
+# Before the first game: put your PS1 and PS2 BIOS in ~/.local/share/PSXR/ARMSX2/bios. The game list's folders: Settings > Game List, or GAMES_DIR= in launch.conf before the first
 # start (psxr.sh has the rest).
 #
 # For a trial install these environment variables redirect it:
@@ -343,7 +342,7 @@ echo
 for old in system saves; do
   [ -d "$DATA/$old" ] && echo "Older data in $DATA/$old: pcsx2-qt reads $DATA/ARMSX2/$old now (PS2 BIOS: $DATA/ARMSX2/bios). Move what you want to keep."
 done
-[ -n "$(ls -A "$DATA/ARMSX2/bios" 2> /dev/null)" ] || echo "Next: put the PS2 BIOS in $DATA/ARMSX2/bios and the PS1 BIOS in $DATA/ARMSX2/system."
+[ -n "$(ls -A "$DATA/ARMSX2/bios" 2> /dev/null)" ] || echo "Next: put the PS1 and PS2 BIOS in $DATA/ARMSX2/bios."
 cat << MSG
 PSXR $VERSION is installed in $DEST.
 BIOS files, saves, states and settings are in $DATA.

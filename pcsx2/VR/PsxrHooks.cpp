@@ -9,4 +9,5 @@ namespace PsxrHooks
 	void (*VSync)() = nullptr;
 	void (*StateLoaded)() = nullptr;
 	bool (*Hotkey)(const char* name, int pressed) = nullptr;
+	void (*OpenMenu)() = nullptr;
 } // namespace PsxrHooks

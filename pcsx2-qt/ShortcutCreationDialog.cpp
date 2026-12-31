@@ -19,6 +19,9 @@ ShortcutCreationDialog::ShortcutCreationDialog(QWidget* parent, const QString& t
 	m_ui.setupUi(this);
 	this->setWindowTitle(tr("Create Shortcut For %1").arg(title));
 	this->setWindowIcon(QtHost::GetAppIcon());
+#ifdef PSXR_DESKTOP
+	m_ui.bigPictureModeToggle->setVisible(false); // PSXR: no Big Picture
+#endif
 
 #if defined(_WIN32)
 	m_ui.shortcutStartMenu->setText(tr("Start Menu"));

@@ -32,7 +32,7 @@
       <item row="0" column="0" colspan="2">
        <widget class="QLabel" name="label_3">
         <property name="text">
-         <string>ARMSX2 will search for BIOS images in this directory.</string>
+         <string>ARMSX2 will search for PS1 and PS2 BIOS images in this directory.</string>
         </property>
         <property name="wordWrap">
          <bool>true</bool>
@@ -76,6 +76,13 @@
      </property>
      <layout class="QGridLayout" name="gridLayout">
       <item row="1" column="0">
+       <widget class="QLabel" name="ps1Bios">
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
+       </widget>
+      </item>
+      <item row="2" column="0">
        <layout class="QHBoxLayout" name="horizontalLayout_2">
         <item>
          <spacer name="horizontalSpacer">

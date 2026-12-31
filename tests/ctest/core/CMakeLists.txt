@@ -38,6 +38,7 @@ add_pcsx2_test(core_test
 	iop_thread_threaded_tests.cpp
 	iop_thread_seccomp_tests.cpp
 	pad_input_tests.cpp
+	psxr_menu_tests.cpp
 	cdvd_chd_tests.cpp
 	pad_script_tests.cpp
 	auto_pad_tests.cpp
