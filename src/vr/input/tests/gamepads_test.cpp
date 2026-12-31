@@ -360,6 +360,21 @@ void OpenMenuButton()
   a.Hold(0, 1, kA, true);
   a.Run(100);
   CHECK(a.open_menu == 1 && a.last.menu.accept);
+  // Edit Controls gives it one: the same press does not shut the menu, the next one does.
+  Rig edit;
+  edit.pads = {Pad(1, 0x054c, 0x0ce6)};
+  edit.blocked = true;
+  edit.Run(100);
+  edit.Hold(0, 1, kGuide, true);
+  edit.Run(50);
+  edit.settings.open_menu = {{1, kGuide}};
+  edit.gamepads.Refresh();
+  edit.Run(50);
+  edit.Hold(0, 1, kGuide, false);
+  edit.Run(50);
+  CHECK(edit.open_menu == 0);
+  edit.Tap(0, 1, kGuide);
+  CHECK(edit.open_menu == 1);
 }
 
 void Merge()

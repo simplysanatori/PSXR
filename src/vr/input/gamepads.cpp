@@ -317,6 +317,7 @@ Gamepads::Output Gamepads::Update(const std::vector<GamepadState>& pads, const C
     {
       pad.settings = settings(state);
       pad.filter.SetConfig(pad.settings.pad);
+      pad.open_menu_down = true;  // the press that gave Open Menu its button isn't one of it
       if (fresh)
         pad.filter.ArmVrFlatLatch();  // the switch from Flat may still be held
     }
