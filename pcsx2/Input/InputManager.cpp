@@ -15,6 +15,7 @@
 
 #include "common/Assertions.h"
 #include "common/Console.h"
+#include "common/ScopedGuard.h"
 #include "common/StringUtil.h"
 #include "common/Timer.h"
 
@@ -25,8 +26,10 @@
 
 #include <array>
 #include <atomic>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -47,6 +50,7 @@ enum : u32
 	MAX_MOTORS_PER_PAD = 2,
 	FIRST_EXTERNAL_INPUT_SOURCE = static_cast<u32>(InputSourceType::Pointer) + 1u,
 	LAST_EXTERNAL_INPUT_SOURCE = static_cast<u32>(InputSourceType::Count),
+	MAX_AUTO_PADS = 8, // PSXR: SetAutoPads
 };
 
 // ------------------------------------------------------------------------
@@ -120,6 +124,7 @@ namespace InputManager
 
 	static void AddHotkeyBindings(SettingsInterface& si, bool is_profile);
 	static void AddPadBindings(SettingsInterface& si, u32 pad, bool is_profile, SettingsInterface* nav_si);
+	static void AddAutoPadBindings(SettingsInterface& si);
 	static void AddUSBBindings(SettingsInterface& si, u32 port, bool is_profile);
 	static void UpdateContinuedVibration();
 	static void GenerateRelativeMouseEvents();
@@ -208,7 +213,13 @@ static float s_pointer_inertia = 0.0f;
 using PointerMoveCallback = std::function<void(InputBindingKey key, float value)>;
 using KeyboardEventCallback = std::function<void(InputBindingKey key, float value)>;
 static std::vector<KeyboardEventCallback> s_keyboard_event_callbacks;
-static std::function<bool(GenericInputBinding, float)> s_generic_pad_callback; // PSXR desktop
+static std::function<bool(GenericInputBinding, float, InputLayout)> s_generic_pad_callback; // PSXR desktop
+// PSXR: SetAutoPads. What each gamepad holds of a controller 1 bind: the most of them counts, so one
+// that rests doesn't let go of what another holds (Steam's copy of a pad beside the pad itself).
+static std::function<bool(u16, u16)> s_auto_pad_allowed;
+static std::unordered_map<u32, std::map<std::string, float>> s_auto_pad_values;
+static std::atomic_bool s_auto_pads_changed{false};
+static bool s_bindings_loaded = false;
 static std::vector<std::pair<u32, PointerMoveCallback>> s_pointer_move_callbacks;
 
 // ------------------------------------------------------------------------
@@ -1053,6 +1064,138 @@ void InputManager::AddPadBindings(SettingsInterface& si, u32 pad_index, bool is_
 	}
 }
 
+void InputManager::AddAutoPadBindings(SettingsInterface& si)
+{
+	// What a gamepad that still plays holds stays held (another one was plugged in), the rest is let go.
+	std::set<std::string, std::less<>> playing;
+	ScopedGuard keep_held([&playing]() {
+		for (auto it = s_auto_pad_values.begin(); it != s_auto_pad_values.end();)
+		{
+			float most = 0.0f;
+			std::erase_if(it->second, [&playing](const auto& held) { return !playing.contains(held.first); });
+			for (const auto& [name, held] : it->second)
+				most = std::max(most, held);
+			Pad::SetControllerState(0, it->first, most);
+			it = it->second.empty() ? s_auto_pad_values.erase(it) : std::next(it);
+		}
+	});
+
+	const Pad::ControllerInfo* const cinfo = Pad::GetControllerInfo(EmuConfig.Pad.Ports[0].Type);
+	if (!s_auto_pad_allowed || !cinfo || cinfo->type == Pad::ControllerType::NotConnected)
+		return;
+
+	// A gamepad's binding on a joystick SDL has no mapping for does nothing: the pad's number went to
+	// another device (a keyboard's own joystick, say) and the pad has a new one.
+	const auto does_nothing = [](const std::string& device, const std::string_view binding) {
+		return device.starts_with("SDL-") && binding.find("/Joy") == binding.npos &&
+			   binding.find("/Hat") == binding.npos && binding.find("/Button") == binding.npos &&
+			   binding.find("Axis") == binding.npos && GetGenericBindingMapping(device).empty();
+	};
+
+	// The devices each controller's own bindings name ("SDL-0" of "SDL-0/FaceSouth").
+	std::set<std::string, std::less<>> bound[2]; // [0] any controller, [1] controller 1
+	for (u32 pad = 0; pad < Pad::NUM_CONTROLLER_PORTS; pad++)
+	{
+		const Pad::ControllerInfo* const info = Pad::GetControllerInfo(EmuConfig.Pad.Ports[pad].Type);
+		if (!info)
+			continue;
+		const std::string section = Pad::GetConfigSection(pad);
+		for (const InputBindingInfo& bi : info->bindings)
+		{
+			if (bi.bind_type != InputBindingInfo::Type::Button && bi.bind_type != InputBindingInfo::Type::Axis &&
+				bi.bind_type != InputBindingInfo::Type::HalfAxis)
+				continue;
+			for (const std::string& binding : si.GetStringList(section.c_str(), bi.name))
+			{
+				for (const std::string_view part : SplitChord(binding))
+				{
+					const std::string device(part.substr(0, part.find('/')));
+					if (does_nothing(device, part))
+						continue;
+					bound[0].insert(device);
+					if (pad == 0)
+						bound[1].insert(device);
+				}
+			}
+		}
+	}
+
+	std::vector<std::pair<std::string, std::string>> devices;
+	std::pair<u16, u16> ids[MAX_AUTO_PADS] = {};
+	for (u32 i = FIRST_EXTERNAL_INPUT_SOURCE; i < LAST_EXTERNAL_INPUT_SOURCE; i++)
+	{
+		if (!s_input_sources[i] || !s_input_sources[i]->IsInitialized())
+			continue;
+		for (std::pair<std::string, std::string>& device : s_input_sources[i]->EnumerateDevices())
+		{
+			if (bound[1].contains(device.first))
+				return;
+			if (bound[0].contains(device.first) || devices.size() == MAX_AUTO_PADS)
+				continue;
+			const u32 index = StringUtil::FromChars<u32>(std::string_view(device.first).substr(device.first.find('-') + 1)).value_or(0);
+			ids[devices.size()] = s_input_sources[i]->GetControllerIds(index);
+			devices.push_back(std::move(device));
+		}
+	}
+
+	const std::string section = Pad::GetConfigSection(0);
+	for (size_t i = 0; i < devices.size(); i++)
+	{
+		const std::string& device = devices[i].first;
+		const GenericInputBindingMapping mapping = GetGenericBindingMapping(device);
+		if (mapping.empty()) // a joystick SDL has no gamepad mapping for
+			continue;
+
+		const auto find = [&mapping](GenericInputBinding generic) {
+			const auto it = std::find_if(mapping.begin(), mapping.end(), [generic](const auto& m) { return m.first == generic; });
+			return (it != mapping.end()) ? it->second : std::string();
+		};
+		for (const InputBindingInfo& bi : cinfo->bindings)
+		{
+			const std::string binding = (bi.generic_mapping != GenericInputBinding::Unknown) ? find(bi.generic_mapping) : std::string();
+			if (binding.empty())
+				continue;
+
+			const float sensitivity = si.GetFloatValue(section.c_str(), fmt::format("{}Scale", bi.name).c_str(), 1.0f);
+			const float deadzone = si.GetFloatValue(section.c_str(), fmt::format("{}Deadzone", bi.name).c_str(), 0.0f);
+			const std::shared_ptr<InputBinding> ibinding = AddBinding(binding,
+				InputAxisEventHandler{[device, id = ids[i], bind_index = bi.bind_index, generic = bi.generic_mapping, sensitivity, deadzone](InputBindingKey key, float value) {
+					const bool allowed = s_auto_pad_allowed && s_auto_pad_allowed(id.first, id.second);
+					std::map<std::string, float>& values = s_auto_pad_values[bind_index];
+					values[device] = allowed ? ApplySingleBindingScale(sensitivity, deadzone, value) : 0.0f;
+					float most = 0.0f;
+					for (const auto& [name, held] : values)
+						most = std::max(most, held);
+					const bool captured = StereoscopyOverlay::IsOpen();
+					StereoscopyOverlay::OnPadInput(generic, most, key.MaskDirection().bits);
+					if (captured || StereoscopyOverlay::IsOpen())
+						return;
+					if (!ArcadeInput::HandleBinding(0, generic, most))
+						Pad::SetControllerState(0, bind_index, most);
+				}});
+			if (ibinding)
+				ibinding->overlay_navigation = true;
+		}
+		playing.insert(device);
+
+		if (cinfo->vibration_caps != Pad::VibrationCapabilities::NoVibration)
+		{
+			PadVibrationBinding vib;
+			vib.pad_index = 0;
+			bool any = false;
+			if (const std::string large = find(GenericInputBinding::LargeMotor); !large.empty())
+				any |= ParseBindingAndGetSource(large, &vib.motors[0].binding, &vib.motors[0].source);
+			if (const std::string small = find(GenericInputBinding::SmallMotor);
+				!small.empty() && cinfo->vibration_caps == Pad::VibrationCapabilities::LargeSmallMotors)
+				any |= ParseBindingAndGetSource(small, &vib.motors[1].binding, &vib.motors[1].source);
+			if (any)
+				s_pad_vibration_array.push_back(std::move(vib));
+		}
+		Console.WriteLn("(InputManager) %s (%s, %04x:%04x) plays as controller 1 without bindings", device.c_str(),
+			devices[i].second.c_str(), ids[i].first, ids[i].second);
+	}
+}
+
 void InputManager::AddUSBBindings(SettingsInterface& si, u32 port, bool is_profile)
 {
 	const std::string device(USB::GetConfigDevice(si, port));
@@ -1426,7 +1569,7 @@ bool InputManager::PreprocessEvent(InputBindingKey key, float value, GenericInpu
 			const InputLayout layout = s_input_sources[static_cast<u32>(key.source_type)]->GetControllerLayout(key.source_index);
 			if (ImGuiManager::ProcessGenericInputEvent(resolved, layout, value, controller_id) && value != 0.0f)
 				return true;
-			if (s_generic_pad_callback && s_generic_pad_callback(resolved, value) && value != 0.0f)
+			if (s_generic_pad_callback && s_generic_pad_callback(resolved, value, layout) && value != 0.0f)
 				return true; // PSXR next-visuals: taken (a release still reaches the bindings)
 		}
 	}
@@ -1454,9 +1597,9 @@ bool InputManager::PreprocessEvent(InputBindingKey key, float value, GenericInpu
 			if (s_generic_pad_callback)
 			{
 				if (neg != GenericInputBinding::Unknown)
-					s_generic_pad_callback(neg, value < 0.0f ? -value : 0.0f);
+					s_generic_pad_callback(neg, value < 0.0f ? -value : 0.0f, layout);
 				if (pos != GenericInputBinding::Unknown)
-					s_generic_pad_callback(pos, value > 0.0f ? value : 0.0f);
+					s_generic_pad_callback(pos, value > 0.0f ? value : 0.0f, layout);
 			}
 		}
 	}
@@ -1574,6 +1717,9 @@ void InputManager::OnInputDeviceConnected(const std::string_view identifier, con
 	if (VMManager::HasValidVM())
 		USB::InputDeviceConnected(identifier);
 
+	if (s_auto_pad_allowed)
+		s_auto_pads_changed = true;
+
 	Host::OnInputDeviceConnected(identifier, device_name);
 }
 
@@ -1586,6 +1732,10 @@ void InputManager::OnInputDeviceDisconnected(const InputBindingKey key, const st
 	std::erase_if(s_active_inputs, matches_device);
 	std::erase_if(s_overlay_held_inputs, matches_device);
 	StereoscopyOverlay::RequestClose();
+	if (s_auto_pad_allowed)
+		s_auto_pads_changed = true;
+	for (auto& [bind_index, values] : s_auto_pad_values)
+		values.erase(std::string(identifier));
 
 	if (VMManager::HasValidVM())
 		USB::InputDeviceDisconnected(identifier);
@@ -1783,9 +1933,15 @@ void InputManager::UpdateContinuedVibration()
 // Hooks/Event Intercepting
 // ------------------------------------------------------------------------
 
-void InputManager::SetGenericPadCallback(std::function<bool(GenericInputBinding, float)> callback)
+void InputManager::SetGenericPadCallback(std::function<bool(GenericInputBinding, float, InputLayout)> callback)
 {
 	s_generic_pad_callback = std::move(callback);
+}
+
+void InputManager::SetAutoPads(std::function<bool(u16, u16)> allowed)
+{
+	s_auto_pad_allowed = std::move(allowed);
+	s_auto_pads_changed = true;
 }
 
 void InputManager::SetHook(InputInterceptHook::Callback callback)
@@ -1851,6 +2007,8 @@ void InputManager::ReloadBindings(SettingsInterface& si, SettingsInterface& bind
 	SettingsInterface* base_si = lsi.GetLayer(LayeredSettingsInterface::LAYER_BASE);
 	for (u32 pad = 0; pad < Pad::NUM_CONTROLLER_PORTS; pad++)
 		AddPadBindings(binding_si, pad, is_binding_profile, base_si);
+	AddAutoPadBindings(binding_si);
+	s_bindings_loaded = true;
 	ArcadeInput::ReloadSettings(base_si, lsi.GetLayer(LayeredSettingsInterface::LAYER_GAME));
 
 	constexpr float ui_ctrl_range = 100.0f;
@@ -1957,6 +2115,10 @@ void InputManager::PollSources()
 		if (s_input_sources[i]->IsInitialized())
 			s_input_sources[i]->PollEvents();
 	}
+
+	// PSXR: a gamepad came or went. (Here: a source tells it in the middle of its own work.)
+	if (s_auto_pads_changed.exchange(false) && s_bindings_loaded)
+		VMManager::ReloadInputBindings(true);
 
 	StereoscopyOverlay::Update();
 	GenerateRelativeMouseEvents();

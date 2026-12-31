@@ -211,14 +211,15 @@ bool Runtime::CreateInstance() {
     if (options.hooks && offers(XrActions::kFrameControllerExtension)) {
         enabled_extensions.emplace_back(XrActions::kFrameControllerExtension);
     }
+    // The XR Elite's and Focus 3's controllers by their own profile, on a PC too (Azahar VR).
+    if (options.hooks && offers(XrActions::kFocus3ControllerExtension)) {
+        enabled_extensions.emplace_back(XrActions::kFocus3ControllerExtension);
+    }
 #ifdef __ANDROID__
-    // PSXR android: the activity for the instance; the XR Elite's controllers by their own profile.
+    // PSXR android: the activity for the instance.
     if (options.android_vm && options.android_activity &&
         offers(XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME)) {
         enabled_extensions.emplace_back(XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME);
-    }
-    if (options.hooks && offers(XrActions::kFocus3ControllerExtension)) {
-        enabled_extensions.emplace_back(XrActions::kFocus3ControllerExtension);
     }
     for (const char* name : {XR_FB_PASSTHROUGH_EXTENSION_NAME, XR_HTC_PASSTHROUGH_EXTENSION_NAME}) {
         if (options.hooks && offers(name)) {

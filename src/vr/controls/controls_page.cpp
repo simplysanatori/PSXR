@@ -58,6 +58,8 @@ UI::PadLabels GetPadLabels(In::Profile profile, In::PadFamily family, const In::
   labels[PadControl::Circle] = describe(PadTarget::Circle);
   labels[PadControl::Square] = describe(PadTarget::Square);
   labels[PadControl::Triangle] = describe(PadTarget::Triangle);
+  if (psp && profile == In::Profile::Quest)
+    labels[PadControl::DPad] = "Right Stick"; // pad_filter.cpp: the stick the left one isn't
   labels[psp ? PadControl::L : PadControl::L1] = describe(PadTarget::L1);
   labels[psp ? PadControl::R : PadControl::R1] = describe(PadTarget::R1);
   if (!psp)

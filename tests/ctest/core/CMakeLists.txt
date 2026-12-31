@@ -40,6 +40,7 @@ add_pcsx2_test(core_test
 	pad_input_tests.cpp
 	cdvd_chd_tests.cpp
 	pad_script_tests.cpp
+	auto_pad_tests.cpp
 	trigger_rest_deadzone_tests.cpp
 	shared_word_tests.cpp
 	audio_stream_tests.cpp

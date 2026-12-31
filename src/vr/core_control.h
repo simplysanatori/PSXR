@@ -73,6 +73,9 @@ public:
     virtual bool PadModeLocked() const { return false; }
     /// The DualShock's mode: 1 analog, 0 digital, -1 not told (PS2: PCSX2 shows its own message).
     virtual int PadAnalog() const { return -1; }
+    /// The game's own controller is a DualShock in digital mode, for the Left Stick row's Auto
+    /// (PS2 tells it here only, so no toast comes beside PCSX2's message). Any thread.
+    virtual bool PadDigital() const { return PadAnalog() == 0; }
 };
 
 } // namespace PSXR::VR

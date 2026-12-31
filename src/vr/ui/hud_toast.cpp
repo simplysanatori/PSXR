@@ -39,9 +39,10 @@ constexpr float kInViewMarginDeg = 5.0f; // hud.cpp InView
 
 /// Azahar's own toasts (frame_xr.h Toast, hud.cpp ToastText): they go in the corner. Autosaved is
 /// one of them but never goes there (PSXR has no autosave).
-constexpr std::array<const char*, 7> kOwnToasts{
+constexpr std::array<const char*, 8> kOwnToasts{
     "Quick Saved",  "Quick Loaded", "No Quick Save",           "Fast Forward",
     "Normal Speed", "Left Stick: D-Pad", "Left Stick: Circle Pad",
+    "Left Stick: Stick", // PSXR's name for Circle Pad
 };
 
 bool OwnToast(const std::string& text) {

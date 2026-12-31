@@ -866,6 +866,64 @@ TEST(chord_button_stays_away_after_modifier_release)
   CHECK(t.last.joypad == R1);
 }
 
+TEST(psp_right_stick)
+{
+  // Quest: the PSP has the stick and the D-Pad at once, the right stick is the one the left isn't.
+  Rig q(Profile::Quest, Console::PSP);
+  q.Hand(R).stick_y = -1.0f;
+  q.Step();
+  CHECK(q.last.joypad == DOWN);
+  CHECK(q.last.left_y == 0 && q.last.right_y == 0);
+  q.Hand(L).stick_x = 1.0f;
+  q.Step();
+  CHECK(q.last.joypad == DOWN && q.last.left_x == 32767);
+  q.Hand(R).stick_y = 0.0f;
+  q.Step();
+  CHECK(q.last.joypad == 0);
+  // Its click is Select: pushed over while it is down, no direction. One held before stays.
+  q.Down(R, kStick);
+  q.Step(30);
+  q.Hand(R).stick_x = 0.8f;
+  q.Step(30);
+  CHECK(q.last.joypad == SELECT);
+  q.Up(R, kStick);
+  q.Step(30);
+  CHECK(q.last.joypad == RIGHT);
+  q.Down(R, kStick);
+  q.Step(30);
+  CHECK(q.last.joypad == (RIGHT | SELECT));
+
+  // The left stick as the D-Pad: the right one is the stick.
+  PadConfig config;
+  config.profile = Profile::Quest;
+  config.console = Console::PSP;
+  config.left_stick = LeftStickMode::DPad;
+  Rig d(Profile::Quest, Console::PSP);
+  d.Config(config);
+  d.Hand(L).stick_x = -1.0f;
+  d.Hand(R).stick_x = 1.0f;
+  d.Step();
+  CHECK(d.last.joypad == LEFT);
+  CHECK(d.last.left_x == 32767 && d.last.right_x == 0);
+}
+
+TEST(left_stick_toggle)
+{
+  for (const bool digital : {false, true})
+  {
+    for (const LeftStickMode mode : {LeftStickMode::Auto, LeftStickMode::Stick, LeftStickMode::DPad})
+    {
+      const LeftStickMode other = OtherLeftStick(mode, digital);
+      CHECK(LeftStickIsDPad(other, digital) != LeftStickIsDPad(mode, digital));
+      CHECK(LeftStickIsDPad(OtherLeftStick(other, digital), digital) == LeftStickIsDPad(mode, digital));
+    }
+  }
+  CHECK(OtherLeftStick(LeftStickMode::Auto, false) == LeftStickMode::DPad);
+  CHECK(OtherLeftStick(LeftStickMode::DPad, false) == LeftStickMode::Auto);
+  CHECK(OtherLeftStick(LeftStickMode::Auto, true) == LeftStickMode::Stick);
+  CHECK(OtherLeftStick(LeftStickMode::Stick, true) == LeftStickMode::Auto);
+}
+
 TEST(psp_stick_clicks)
 {
   // Quest: bare R3 is Select, held as long as it is down.

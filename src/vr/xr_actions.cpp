@@ -193,22 +193,29 @@ bool XrActions::Create(XrInstance instance_, bool has_frame_controller, bool has
         }
     }
     // Quest and XR Elite: X, Y and Menu on the left controller.
-    Bindings touch;
-    both(touch, stick, "thumbstick");
-    both(touch, stick_click, "thumbstick/click");
-    both(touch, trigger, "trigger/value");
-    both(touch, squeeze, "squeeze/value");
-    both(touch, aim_pose, "aim/pose");
-    touch.push_back({a, path("/user/hand/right/input/a/click")});
-    touch.push_back({b, path("/user/hand/right/input/b/click")});
-    touch.push_back({x, path("/user/hand/left/input/x/click")});
-    touch.push_back({y, path("/user/hand/left/input/y/click")});
-    touch.push_back({menu, path("/user/hand/left/input/menu/click")});
-    Suggest(instance, "/interaction_profiles/oculus/touch_controller", touch);
+    const auto touch = [&](const std::string& squeeze_input) {
+        Bindings out;
+        both(out, stick, "thumbstick");
+        both(out, stick_click, "thumbstick/click");
+        both(out, trigger, "trigger/value");
+        both(out, squeeze, squeeze_input);
+        both(out, aim_pose, "aim/pose");
+        out.push_back({a, path("/user/hand/right/input/a/click")});
+        out.push_back({b, path("/user/hand/right/input/b/click")});
+        out.push_back({x, path("/user/hand/left/input/x/click")});
+        out.push_back({y, path("/user/hand/left/input/y/click")});
+        out.push_back({menu, path("/user/hand/left/input/menu/click")});
+        return out;
+    };
+    Suggest(instance, "/interaction_profiles/oculus/touch_controller", touch("squeeze/value"));
     // PSXR android: the XR Elite's Focus 3 controllers (squeeze/value and the same buttons as
     // Touch). Quest 3/3S's Touch Plus takes the Touch bindings above.
     if (has_focus3) {
-        Suggest(instance, "/interaction_profiles/htc/vive_focus3_controller", touch);
+        // Azahar's order: squeeze/value, else squeeze/click.
+        constexpr const char* kFocus3 = "/interaction_profiles/htc/vive_focus3_controller";
+        if (!Suggest(instance, kFocus3, touch("squeeze/value"))) {
+            Suggest(instance, kFocus3, touch("squeeze/click"));
+        }
     }
     return true;
 }

@@ -1786,6 +1786,15 @@ InputLayout SDLInputSource::GetControllerLayout(u32 index)
 	// clang-format on
 }
 
+std::pair<u16, u16> SDLInputSource::GetControllerIds(u32 index)
+{
+	auto it = GetControllerDataForPlayerId(index);
+	if (it == m_controllers.end())
+		return {};
+
+	return {SDL_GetJoystickVendor(it->joystick), SDL_GetJoystickProduct(it->joystick)};
+}
+
 void SDLInputSource::UpdateMotorState(InputBindingKey key, float intensity)
 {
 	if (key.source_subtype != InputSubclass::ControllerMotor && key.source_subtype != InputSubclass::ControllerHaptic)

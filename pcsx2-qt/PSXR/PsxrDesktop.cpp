@@ -29,6 +29,7 @@
 
 #include "vr/menu/menu_settings.h"
 #include "common/cpu_affinity.h" // PSXR next-picture: Use All CPU Cores (vr_shared)
+#include "frame_xr/input/controls_in_use.h"
 #include "vr/pcsx2/ini_settings_store.h"
 #include "vr/qt/pad_nav.h"
 #include "vr/qt/pad_sweep.h"
@@ -64,6 +65,7 @@
 #include <QtWidgets/QTableView>
 #include <QtWidgets/QToolButton>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <optional>
@@ -202,8 +204,8 @@ bool QtWindowHasPad()
 	// A game runs: only a window without the game's picture in it (settings, a dialog).
 	for (QWindow* w : QGuiApplication::allWindows())
 	{
-		if (w->surfaceType() == QSurface::VulkanSurface && w->isExposed() && active &&
-			active->windowHandle() && (w == active->windowHandle() || w->parent() == active->windowHandle()))
+		if (w->inherits("DisplaySurface") && w->isExposed() && active && active->windowHandle() &&
+			active->windowHandle()->isAncestorOf(w))
 			return false;
 	}
 	return true;
@@ -234,15 +236,67 @@ void PadRepeat(PSXR::VR::QtUi::NavAction action, bool held)
 	}
 }
 
-bool OnPad(GenericInputBinding binding, float value)
+// Azahar VR's PadNavSwapLabels (frame_xr/input/qt_pad_nav.h): the windows read a pad's buttons by
+// their labels, so on a Nintendo pad, where A is on the right, A is still Accept and B Back. A game
+// has them by place.
+GenericInputBinding ByLabel(GenericInputBinding binding, InputLayout layout)
+{
+	if (layout != InputLayout::Nintendo)
+		return binding;
+	switch (binding)
+	{
+		case GenericInputBinding::Cross: return GenericInputBinding::Circle;
+		case GenericInputBinding::Circle: return GenericInputBinding::Cross;
+		case GenericInputBinding::Square: return GenericInputBinding::Triangle;
+		case GenericInputBinding::Triangle: return GenericInputBinding::Square;
+		default: return binding;
+	}
+}
+
+// SetAutoPads: every gamepad may play, but in VR with the Frame's controllers their own pad on
+// Steam's side stays out: they reach the game through OpenXR (Azahar VR's IsFrameOwnPad). So does
+// Steam's virtual pad with no word of what is behind it (28de:11ff): Azahar watches its presses to
+// tell (EchoGuard), here it plays once it is bound by hand.
+bool AutoPadAllowed(u16 vendor, u16 product)
+{
+	constexpr u16 valve = 0x28de;
+	if (vendor != valve || !PsxrVrHost::Active() || FrameXr::Input::g_pc_scheme_active.load(std::memory_order_relaxed))
+		return true;
+	switch (product)
+	{
+		case 0x1101: // Steam Controller
+		case 0x1102:
+		case 0x1105:
+		case 0x1106:
+		case 0x1142:
+		case 0x1201:
+		case 0x1202:
+		case 0x1205: // Steam Deck
+		case 0x1302: // Steam Controller (2026)
+		case 0x1303:
+		case 0x1304:
+		case 0x1305:
+			return true;
+		default:
+			return false;
+	}
+}
+
+bool OnPad(GenericInputBinding shown, float value, InputLayout layout)
 {
 	using PSXR::VR::QtUi::NavAction;
 	static std::atomic<uint32_t> s_down{0}; // pressed bindings (bit per GenericInputBinding)
-	const uint32_t bit = 1u << static_cast<uint32_t>(binding);
+	// What each place on the pad counts as while it is down. By place, so a pad and its virtual copy
+	// (an Xbox pad with other labels) press once, as the first of them reads it.
+	static std::array<std::atomic<uint32_t>, 32> s_as{};
+	std::atomic<uint32_t>& as = s_as[static_cast<uint32_t>(shown) % s_as.size()];
 	const bool pressed = value >= 0.5f;
-	const bool was = (s_down.load() & bit) != 0;
-	if (pressed == was)
+	if (pressed == (as.load() != 0))
 		return false;
+	if (pressed)
+		as = static_cast<uint32_t>(ByLabel(shown, layout));
+	const GenericInputBinding binding = static_cast<GenericInputBinding>(pressed ? as.load() : as.exchange(0));
+	const uint32_t bit = 1u << static_cast<uint32_t>(binding);
 	if (pressed)
 		s_down |= bit;
 	else
@@ -456,7 +510,7 @@ void RunScript(const QString& path)
 				const float value = arg.section(QLatin1Char(' '), 1, 1).toFloat();
 				for (const QString& name : arg.section(QLatin1Char(' '), 0, 0).split(QLatin1Char('+')))
 					if (const auto it = names.find(name); it != names.end())
-						OnPad(it->second, value);
+						OnPad(it->second, value, InputLayout::Unknown);
 			}
 			else if (action == QLatin1String("vrcheck") || action == QLatin1String("vrread"))
 			{
@@ -564,8 +618,8 @@ void RunScript(const QString& path)
 					{QStringLiteral("r1"), GenericInputBinding::R1}};
 				if (const auto it = names.find(arg); it != names.end())
 				{
-					OnPad(it->second, 1.0f);
-					OnPad(it->second, 0.0f);
+					OnPad(it->second, 1.0f, InputLayout::Unknown);
+					OnPad(it->second, 0.0f, InputLayout::Unknown);
 				}
 				QTimer::singleShot(200, qApp, [] {
 					QWidget* f = QApplication::focusWidget();
@@ -965,6 +1019,7 @@ namespace PsxrDesktop
 		PsxrMemWarn::Stop(); // PSXR next-memory: no question while the game goes
 		PsxrCoreHost::Shutdown(); // PSXR qt-cores: a PS1 or PSP game stops before the headset goes
 		InputManager::SetGenericPadCallback({});
+		InputManager::SetAutoPads({});
 		PsxrWindow::Stop(); // PSXR display
 		PsxrFlatVr::Stop(); // PSXR next-visuals
 		delete s_pad_nav;
@@ -1022,6 +1077,7 @@ namespace PsxrDesktop
 		{
 			s_pad_nav = new PSXR::VR::QtUi::PadNav(view_menu->parentWidget() ? view_menu->parentWidget()->window() : nullptr, qApp);
 			InputManager::SetGenericPadCallback(OnPad);
+			InputManager::SetAutoPads(AutoPadAllowed);
 			// PSXR display: the main window in the headset (Azahar's FrameMirror).
 			PsxrWindow::Start(view_menu->parentWidget() ? view_menu->parentWidget()->window() : nullptr);
 			// PSXR next-visuals: Menu held 3 s in Flat asks "Switch to VR?".

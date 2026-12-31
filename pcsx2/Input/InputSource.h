@@ -46,6 +46,9 @@ public:
 	/// Gets the layout of the controller connected at index.
 	virtual InputLayout GetControllerLayout(u32 index) = 0;
 
+	/// PSXR: the USB vendor and product of the controller connected at index, 0 if not known.
+	virtual std::pair<u16, u16> GetControllerIds(u32 index) { return {}; }
+
 	/// Informs the source of a new vibration motor state. Changes may not take effect until the next PollEvents() call.
 	virtual void UpdateMotorState(InputBindingKey key, float intensity) = 0;
 

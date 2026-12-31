@@ -230,7 +230,7 @@ Bindings DefaultBindings(Profile profile, PadFamily family)
   return b;
 }
 
-std::string DescribeBinding(Profile profile, [[maybe_unused]] PadFamily family, PadTarget target,
+std::string DescribeBinding(Profile profile, PadFamily family, PadTarget target,
                             const std::vector<Source>& sources)
 {
   std::vector<std::string> names;
@@ -246,7 +246,7 @@ std::string DescribeBinding(Profile profile, [[maybe_unused]] PadFamily family, 
       (target == PadTarget::Up || target == PadTarget::Down || target == PadTarget::Left ||
        target == PadTarget::Right))
   {
-    names.emplace_back("Left Stick (D-Pad mode)");
+    names.emplace_back(family == PadFamily::Psp ? "Right Stick" : "Left Stick (D-Pad mode)");
   }
   if (names.empty())
     return "None";
