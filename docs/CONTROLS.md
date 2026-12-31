@@ -89,9 +89,23 @@ On PSP the right stick is the D-pad while the left one is the analog stick, and 
 
 ## Gamepads
 
-A gamepad plays as controller 1 without any setup, in VR and Flat. Its buttons go by place, so on a Switch controller **B** is Cross and **A** is Circle. In the app's windows **A** still accepts and **B** goes back. The VR menu only takes the headset's controllers.
+A gamepad plays as controller 1 without any setup, in VR and Flat. The Quest and XR Elite app doesn't take gamepads yet. Its buttons go by place, so on a Switch controller **B** is Cross and **A** is Circle. In the app's windows and the VR menu **A** still accepts and **B** goes back.
 
-A gamepad you've mapped yourself under **Settings**, **Controllers** uses your mapping, and the others leave controller 1 alone while it's connected.
+In VR it works beside the headset's controllers and has the Steam Frame's buttons and shortcuts, whatever headset you wear. Only the grips have no button on it. **Menu** is Options on a DualSense and Plus on a Switch controller, and **View** is Create and Minus.
+
+| Gamepad, in the VR menu | What it does |
+|---|---|
+| D-Pad or left stick | Moves, and changes a slider |
+| **A**, **B** | Picks, goes back |
+| Left and right bumper | Tab before or after |
+| Right stick | Scrolls |
+| Hold **Menu** for 1 second | Closes the menu |
+
+**Edit Controls** in the VR menu lists the connected gamepads next to the headset's controllers. Pick one to change its buttons, to give **Open Menu** a button of its own, or to turn **Use This Device** off. Two gamepads of the same model share their buttons.
+
+PS2 games rumble the gamepad you're playing on.
+
+A gamepad you've mapped yourself under **Settings**, **Controllers** uses your mapping, and the others leave controller 1 alone while it's connected. In VR it still opens the VR menu and works it.
 
 ## PS1, PS2 and PS3 drawings
 

@@ -59,6 +59,8 @@ L3 and R3 always go to the game. Shortcuts sit behind **View** on the Frame and 
 | Hold a grip | | Move the screen |
 | Hold a grip and push its stick | VR menu, **Position** | Bring the screen closer (Frame only), or resize it |
 
+On the Frame and a PC a gamepad (DualSense, Xbox, Switch Pro and others) works beside these, with the Frame's shortcuts on the same buttons.
+
 These are the defaults. The full list is in [docs/CONTROLS.md](docs/CONTROLS.md).
 
 ## More
