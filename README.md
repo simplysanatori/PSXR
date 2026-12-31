@@ -8,7 +8,7 @@ It's my own project, built on [ARMSX2](https://github.com/ARMSX2/ARMSX2) (the PC
 
 **[Download PSXR](https://github.com/simplysanatori/PSXR/releases)**
 
-0.1.0 is a pre-release for testing and feature suggestions. I've only done major tests on the Steam Frame so far. PC VR, Quest and XR Elite still need in-headset tests. The Linux version passes headless tests.
+0.1.1 is a pre-release for testing and feature suggestions. I've only done major tests on the Steam Frame so far. PC VR, Quest and XR Elite still need in-headset tests. The Linux version passes headless tests.
 
 [Bug reports and feature requests](https://github.com/simplysanatori/PSXR/issues) would be greatly appreciated.
 
