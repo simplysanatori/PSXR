@@ -1132,6 +1132,7 @@ namespace PsxrDesktop
 		InputManager::SetAutoPads({});
 		InputManager::SetPadStatesCallback({});
 		InputManager::SetPadsTaken({});
+		InputManager::SetPadRumbles({});
 		PsxrWindow::Stop(); // PSXR display
 		PsxrFlatVr::Stop(); // PSXR next-visuals
 		delete s_pad_nav;
@@ -1191,6 +1192,9 @@ namespace PsxrDesktop
 			InputManager::SetGenericPadCallback(OnPad);
 			InputManager::SetAutoPads(AutoPadAllowed);
 			InputManager::SetPadStatesCallback(OnPadStates);
+			InputManager::SetPadRumbles([](const std::string& device) {
+				return !PsxrVrHost::Active() || PSXR::VR::Input::TheGamepads().IsInUse(device);
+			});
 			InputManager::SetPadsTaken([] {
 				return PsxrVrHost::Active() && PSXR::VR::Input::TheGamepads().menu_open.load(std::memory_order_relaxed);
 			});

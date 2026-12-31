@@ -2506,6 +2506,7 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
         In::MergeInto(pads.game, &o);
         st.menu_pad = pads.menu;
         st.host.gamepads = st.gamepads.Connected();
+        In::TheGamepads().SetInUse(st.gamepads.InUse());
         game_pad.joypad = o.joypad;
         // PSXR_PAD_LOG=1: every change of the game's buttons and every shortcut, for scripted
         // mock runs.

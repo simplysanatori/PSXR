@@ -92,6 +92,8 @@ struct PadVibrationBinding
 
 	u32 pad_index = 0;
 	Motor motors[MAX_MOTORS_PER_PAD] = {};
+	std::string auto_pad; ///< PSXR: the gamepad that plays without bindings ("SDL-0"), for SetPadRumbles
+	bool rests = false; ///< PSXR: SetPadRumbles says no: what the game asks is kept, not sent
 
 	/// Returns true if the two motors are bound to the same host motor.
 	__fi bool AreMotorsCombined() const { return motors[0].binding == motors[1].binding; }
@@ -222,6 +224,7 @@ static std::atomic_bool s_auto_pads_changed{false};
 static std::set<std::string, std::less<>> s_auto_pads_playing; // the devices that are controller 1 without bindings
 static std::function<void(std::vector<InputManager::PadState>)> s_pad_states_callback; // Input/PadStates.h
 static std::function<bool()> s_pads_taken;
+static std::function<bool(const std::string&)> s_pad_rumbles;
 static bool s_bindings_loaded = false;
 static std::vector<std::pair<u32, PointerMoveCallback>> s_pointer_move_callbacks;
 
@@ -1186,6 +1189,8 @@ void InputManager::AddAutoPadBindings(SettingsInterface& si)
 		{
 			PadVibrationBinding vib;
 			vib.pad_index = 0;
+			vib.auto_pad = device;
+			vib.rests = s_pad_rumbles && !s_pad_rumbles(device);
 			bool any = false;
 			if (const std::string large = find(GenericInputBinding::LargeMotor); !large.empty())
 				any |= ParseBindingAndGetSource(large, &vib.motors[0].binding, &vib.motors[0].source);
@@ -1826,6 +1831,13 @@ void InputManager::SetPadVibrationIntensity(u32 pad_index, float large_or_single
 		if (large_motor.last_intensity == large_or_single_motor_intensity && small_motor.last_intensity == small_motor_intensity)
 			continue;
 
+		if (pad.rests) // PSXR
+		{
+			large_motor.last_intensity = large_or_single_motor_intensity;
+			small_motor.last_intensity = small_motor_intensity;
+			continue;
+		}
+
 		if (pad.AreMotorsCombined())
 		{
 			// if the motors are combined, we need to adjust to the maximum of both
@@ -1899,6 +1911,20 @@ void InputManager::UpdateContinuedVibration()
 	const u64 current_time = Common::Timer::GetCurrentValue();
 	for (PadVibrationBinding& pad : s_pad_vibration_array)
 	{
+		// PSXR: another gamepad is in use now: this one stops, or goes on (as below, at once).
+		if (const bool rests = s_pad_rumbles && !pad.auto_pad.empty() && !s_pad_rumbles(pad.auto_pad); rests != pad.rests)
+		{
+			pad.rests = rests;
+			for (PadVibrationBinding::Motor& motor : pad.motors)
+			{
+				motor.last_update_time = 0;
+				if (rests && motor.source && motor.last_intensity != 0.0f)
+					motor.source->UpdateMotorState(motor.binding, 0.0f);
+			}
+		}
+		if (pad.rests)
+			continue;
+
 		if (pad.AreMotorsCombined())
 		{
 			// motors are combined
@@ -2127,6 +2153,11 @@ void InputManager::BeginOverlayCapture()
 			}
 		}
 	}
+}
+
+void InputManager::SetPadRumbles(std::function<bool(const std::string&)> rumbles)
+{
+	s_pad_rumbles = std::move(rumbles);
 }
 
 void InputManager::PollSources()

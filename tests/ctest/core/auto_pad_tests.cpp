@@ -5,6 +5,7 @@
 // player number, and a binding made by hand wins. The gamepads are SDL's own virtual ones.
 #include "Host.h"
 #include "Input/InputManager.h"
+#include "Input/PadStates.h"
 #include "LayeredSettingsInterface.h"
 #include "SIO/Pad/Pad.h"
 #include "SIO/Pad/PadDualshock2.h"
@@ -12,6 +13,7 @@
 
 #include <SDL3/SDL.h>
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -82,6 +84,9 @@ namespace
 				pad.Remove();
 			Poll();
 			InputManager::SetAutoPads({});
+			InputManager::SetPadStatesCallback({});
+			InputManager::SetPadsTaken({});
+			InputManager::SetPadRumbles({});
 			m_base.ClearSection("Pad1");
 			ReloadBindings();
 			Pad::Shutdown();
@@ -261,4 +266,75 @@ TEST_F(AutoPads, KeptOut)
 	Poll();
 	EXPECT_FLOAT_EQ(Game(PadDualshock2::PAD_CROSS), 0.0f);
 	EXPECT_GT(Game(PadDualshock2::PAD_START), 0.9f);
+}
+
+// VR: the shell has the gamepads (Input/PadStates.h) and says which one rumbles.
+TEST_F(AutoPads, StatesForAFrontend)
+{
+	std::vector<InputManager::PadState> states;
+	u32 pressed = 0;
+	InputManager::SetPadStatesCallback([&](std::vector<InputManager::PadState> now) {
+		states = std::move(now);
+		for (const InputManager::PadState& state : states)
+			pressed |= state.pressed;
+	});
+	m_pads[0].Add(0x054c, 0x0ce6, "DualSense Wireless Controller");
+	Poll();
+	const auto find = [&states]() {
+		return std::find_if(states.begin(), states.end(),
+			[](const InputManager::PadState& state) { return state.vendor == 0x054c && state.product == 0x0ce6; });
+	};
+	ASSERT_NE(find(), states.end());
+	EXPECT_TRUE(find()->plays);
+	EXPECT_EQ(find()->type, static_cast<int>(SDL_GAMEPAD_TYPE_PS5));
+	EXPECT_EQ(find()->device, DeviceOf("DualSense"));
+	m_pads[0].Button(SDL_GAMEPAD_BUTTON_START, true);
+	m_pads[0].Axis(SDL_GAMEPAD_AXIS_LEFTY, SDL_JOYSTICK_AXIS_MIN);
+	Poll();
+	EXPECT_EQ(find()->buttons, 1u << SDL_GAMEPAD_BUTTON_START);
+	EXPECT_EQ(find()->pressed, 0u); // the poll it went down in had it
+	EXPECT_EQ(pressed, 1u << SDL_GAMEPAD_BUTTON_START);
+	EXPECT_LT(find()->axes[SDL_GAMEPAD_AXIS_LEFTY], -0.9f);
+	EXPECT_FLOAT_EQ(find()->axes[SDL_GAMEPAD_AXIS_LEFT_TRIGGER], 0.0f);
+	// Bound by hand: it says so.
+	m_base.SetStringValue("Pad1", "Square", (DeviceOf("DualSense") + "/FaceSouth").c_str());
+	ReloadBindings();
+	Poll();
+	EXPECT_FALSE(find()->plays);
+	m_pads[0].Remove();
+	Poll();
+	EXPECT_EQ(find(), states.end());
+}
+
+TEST_F(AutoPads, TakenByAMenu)
+{
+	bool taken = false;
+	InputManager::SetPadsTaken([&taken]() { return taken; });
+	m_pads[0].Add(0x054c, 0x0ce6, "DualSense Wireless Controller");
+	Poll();
+	m_base.SetStringValue("Pad1", "Cross", (DeviceOf("DualSense") + "/FaceSouth").c_str());
+	ReloadBindings();
+	taken = true;
+	m_pads[0].Button(SDL_GAMEPAD_BUTTON_SOUTH, true);
+	Poll();
+	EXPECT_FLOAT_EQ(Game(PadDualshock2::PAD_CROSS), 0.0f);
+	m_pads[0].Button(SDL_GAMEPAD_BUTTON_SOUTH, false);
+	Poll();
+	taken = false;
+	m_pads[0].Button(SDL_GAMEPAD_BUTTON_SOUTH, true);
+	Poll();
+	EXPECT_GT(Game(PadDualshock2::PAD_CROSS), 0.9f);
+}
+
+TEST_F(AutoPads, OnlyTheOneInUseRumbles)
+{
+	m_pads[0].Add(0x054c, 0x0ce6, "DualSense Wireless Controller");
+	m_pads[1].Add(0x045e, 0x028e, "Xbox 360 Controller");
+	Poll();
+	InputManager::SetPadRumbles([device = DeviceOf("Xbox")](const std::string& pad) { return pad == device; });
+	ReloadBindings();
+	m_pads[0].rumbles = m_pads[1].rumbles = 0;
+	InputManager::SetPadVibrationIntensity(0, 1.0f, 0.5f);
+	EXPECT_EQ(m_pads[0].rumbles, 0u);
+	EXPECT_GT(m_pads[1].rumbles, 0u);
 }

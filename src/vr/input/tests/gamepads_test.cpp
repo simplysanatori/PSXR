@@ -388,6 +388,42 @@ void Merge()
   box.Take(&out);
   CHECK(out[0].pressed[1] == 0);
 }
+
+// The one that rumbles: what played last, and never the Frame's controllers as Steam shows them.
+void InUse()
+{
+  Rig rig;
+  rig.pads = {Pad(1, 0x054c, 0x0ce6), Pad(2, 0x045e, 0x02fd)};
+  rig.pads[0].device = "SDL-0";
+  rig.pads[1].device = "SDL-1";
+  rig.Run(1100);
+  CHECK(rig.gamepads.InUse().empty());
+  rig.Tap(0, 1, kA);
+  CHECK(rig.gamepads.InUse() == "SDL-0");
+  rig.pads[1].held.left.stick_x = 1.0f;
+  rig.Run(20);
+  CHECK(rig.gamepads.InUse() == "SDL-1");
+  rig.pads[1].held.left.stick_x = 0.0f;
+  rig.Run(20);
+  CHECK(rig.gamepads.InUse() == "SDL-1");
+  rig.headset.right.buttons = Bit(kA);
+  rig.Run(20);
+  CHECK(rig.gamepads.InUse().empty());
+  rig.headset.right.buttons = 0;
+  rig.Tap(1, 1, kA);
+  CHECK(rig.gamepads.InUse() == "SDL-1");
+  rig.pads.pop_back();
+  rig.Run(20);
+  CHECK(rig.gamepads.InUse().empty());
+  Rig steam;  // not in Edit Controls' list either, until it is known to be a real one
+  steam.pads = {Pad(1, 0x28de, 0x11ff)};
+  steam.pads[0].device = "SDL-0";
+  steam.Run(100);
+  CHECK(steam.gamepads.Connected().empty() && steam.gamepads.InUse().empty());
+  for (int n = 0; n < 3; ++n)
+    steam.Tap(0, 1, kA, 150);
+  CHECK(steam.gamepads.Connected().size() == 1 && steam.gamepads.InUse() == "SDL-0");
+}
 }  // namespace
 
 int main()
@@ -396,7 +432,8 @@ int main()
       {"plays", Plays},        {"short tap", ShortTap},     {"held as it comes", HeldAsItComes},
       {"shown twice", ShownTwice}, {"echo", Echo},          {"steam copy", SteamCopy},
       {"in the menu", InTheMenu},  {"bound by hand", BoundByHand}, {"use this device", UseThisDevice},
-      {"open menu", OpenMenuButton}, {"merge", Merge}};
+      {"open menu", OpenMenuButton}, {"merge", Merge},
+      {"in use", InUse}};
   for (const auto& [name, run] : tests)
   {
     g_name = name;

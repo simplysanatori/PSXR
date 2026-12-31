@@ -121,6 +121,18 @@ void GamepadBox::Take(std::vector<GamepadState>* out)
     pad.pressed[0] = pad.pressed[1] = 0;
 }
 
+void GamepadBox::SetInUse(const std::string& device)
+{
+  std::scoped_lock lock{m_mutex};
+  m_in_use = device;
+}
+
+bool GamepadBox::IsInUse(const std::string& device)
+{
+  std::scoped_lock lock{m_mutex};
+  return m_in_use == device;
+}
+
 GamepadBox& TheGamepads()
 {
   static GamepadBox box;
@@ -284,6 +296,10 @@ Gamepads::Output Gamepads::Update(const std::vector<GamepadState>& pads, const C
       real_stick[h] |= StickMoved(Hand(pad.held, h));
   }
 
+  if (MaskOf(headset) != 0 || StickMoved(headset.left) || StickMoved(headset.right))
+    m_in_use.clear();
+  bool in_use_counts = false;
+
   m_connected.clear();
   for (const GamepadState& state : pads)
   {
@@ -305,6 +321,7 @@ Gamepads::Output Gamepads::Update(const std::vector<GamepadState>& pads, const C
         pad.filter.ArmVrFlatLatch();  // the switch from Flat may still be held
     }
 
+    bool known = true;
     ControllerState held = state.held;
     for (int h = 0; h < 2; ++h)
       Hand(held, h).buttons |= state.pressed[h];
@@ -318,6 +335,7 @@ Gamepads::Output Gamepads::Update(const std::vector<GamepadState>& pads, const C
         continue;
       if (pad.echo.GetVerdict() == EchoGuard::Verdict::Unknown)
       {
+        known = false;
         Keep(allowed, &held);
         for (int h = 0; h < 2; ++h)
         {
@@ -326,7 +344,8 @@ Gamepads::Output Gamepads::Update(const std::vector<GamepadState>& pads, const C
         }
       }
     }
-    m_connected.push_back(state);
+    if (known)
+      m_connected.push_back(state);
     out.any = true;
     AddToMenu(held, state.nintendo, &out.menu);
 
@@ -347,6 +366,9 @@ Gamepads::Output Gamepads::Update(const std::vector<GamepadState>& pads, const C
       game.events.open_menu = true;
     if (!pad.settings.use)
       continue;
+    if (state.plays && (MaskOf(held) != 0 || StickMoved(held.left) || StickMoved(held.right)))
+      m_in_use = state.device;
+    in_use_counts |= state.plays && m_in_use == state.device;
     if (!state.plays)
     {
       const bool open = game.events.open_menu;
@@ -363,6 +385,8 @@ Gamepads::Output Gamepads::Update(const std::vector<GamepadState>& pads, const C
     }
     MergeInto(game, &out.game);
   }
+  if (!in_use_counts)
+    m_in_use.clear();
   m_refresh = false;
   return out;
 }

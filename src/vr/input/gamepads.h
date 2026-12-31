@@ -57,10 +57,14 @@ public:
   // rest), and the gamepads are the game's or the menu's, not a window's.
   std::atomic<bool> menu_open{false};
   std::atomic<bool> taken{false};
+  // Gamepads::InUse, for the rumble.
+  void SetInUse(const std::string& device);
+  bool IsInUse(const std::string& device);
 
 private:
   std::mutex m_mutex;
   std::vector<GamepadState> m_pads;
+  std::string m_in_use;
 };
 // The app's one.
 GamepadBox& TheGamepads();
@@ -151,6 +155,8 @@ public:
   void Reset();
   // The ones that count (Edit Controls' list): not the headset's controllers as Steam shows them.
   const std::vector<GamepadState>& Connected() const { return m_connected; }
+  // The gamepad (its device) that played last; "" when the headset's controllers did.
+  const std::string& InUse() const { return m_in_use; }
 
 private:
   struct Pad
@@ -165,6 +171,7 @@ private:
 
   std::vector<Pad> m_pads;
   std::vector<GamepadState> m_connected;
+  std::string m_in_use;
   std::array<int64_t, 9> m_event_ns{};
   bool m_refresh = true;
 };

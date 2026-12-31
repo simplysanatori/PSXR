@@ -35,4 +35,8 @@ namespace InputManager
 	/// While it says true, a gamepad's bindings all read as let go (a menu over the game has the
 	/// gamepads). Asked for each press on the thread that polls. Null: never.
 	void SetPadsTaken(std::function<bool()> taken);
+
+	/// Which of the gamepads that play without bindings rumble, by device ("SDL-0"); asked on every
+	/// poll. Null: all of them.
+	void SetPadRumbles(std::function<bool(const std::string& device)> rumbles);
 } // namespace InputManager
