@@ -61,6 +61,13 @@ public:
     std::string PlaceName(const Menu::Target& t, const Menu::MenuModel& model) const;
 
 private:
+    /// The table of the device whose page shows (`profile`: the headset's).
+    Input::Profile DeviceProfile() const {
+        return device.empty() ? profile : Input::Profile::Gamepad;
+    }
+    /// Its chip `t` in its own buttons' names.
+    std::string Describe(Input::PadTarget t, const Input::Bindings& bindings) const;
+    std::vector<Input::PadTarget> Targets() const;
     void Begin(const SettingsStore& store, const HostState& host, int scope);
     Input::Bindings Read(const SettingsStore& store) const;
     void Write(SettingsStore& store, const char* what);
@@ -70,6 +77,10 @@ private:
     Input::Profile profile = Input::Profile::Frame;
     Input::PadFamily family = Input::PadFamily::DualShock;
     UI::Console console = UI::Console::None;
+    /// The gamepad whose page shows, by its kind (gamepad_store.h GamepadKey); "" the headset's
+    /// controllers. `pad`: one of that kind, for its names.
+    std::string device;
+    Input::GamepadState pad;
     std::string game; ///< the running game's key when it began
     bool own = false; ///< Per-Game: the game's own table
     uint32_t rev = 0;

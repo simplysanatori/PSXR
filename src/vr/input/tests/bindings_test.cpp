@@ -106,7 +106,7 @@ TEST(defaults_are_controls_md)
   CHECK(std::string(GetTargetName(PadFamily::Psp, L1)) == "L");
   CHECK(std::string(GetTargetName(PadFamily::Psp, L2)).empty());
   CHECK(GetTargets(PadFamily::Psp).size() == 12);
-  CHECK(GetTargets(PadFamily::DualShock).size() == NUM_PAD_TARGETS);
+  CHECK(GetTargets(PadFamily::DualShock).size() == NUM_PAD_TARGETS - 1);  // all but Open Menu
 
   const Bindings quest = DefaultBindings(Profile::Quest, PadFamily::DualShock);
   const auto q = [&](PadTarget t) { return Describe(Profile::Quest, PadFamily::DualShock, quest, t); };

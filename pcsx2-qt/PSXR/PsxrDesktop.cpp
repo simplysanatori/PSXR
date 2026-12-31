@@ -34,7 +34,6 @@
 
 #include "vr/menu/menu_settings.h"
 #include "common/cpu_affinity.h" // PSXR next-picture: Use All CPU Cores (vr_shared)
-#include "frame_xr/input/controls_in_use.h"
 #include "vr/pcsx2/ini_settings_store.h"
 #include "vr/mods/chd_disc.h"
 #include "vr/input/gamepads.h"

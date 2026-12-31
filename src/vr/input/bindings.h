@@ -86,7 +86,8 @@ void WriteBindings(SettingsStore& store, Profile profile, PadFamily family, cons
 // Reset to Default: the global table goes back to CONTROLS.md's; the game's own one goes.
 void ResetBindings(SettingsStore& store, Profile profile, PadFamily family, bool own,
                    const std::string& game);
-// Per-Game: the game gets its own table, a copy of the global one, for every pad and headset.
+// Per-Game: the game gets its own table, a copy of the global one, for every pad, headset and
+// gamepad with one.
 // Global: the game's own tables go.
 void SetOwnBindings(SettingsStore& store, bool own, const std::string& game);
 bool HasOwnBindings(const SettingsStore& store, const std::string& game);

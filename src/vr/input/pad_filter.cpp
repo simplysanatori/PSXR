@@ -57,7 +57,7 @@ PadOutput PadFilter::Update(const ControllerState& in, int64_t now_ns, bool bloc
   PadOutput out;
   PadEvents& events = out.events;
   const std::array<const HandState*, 2> hands{&in.left, &in.right};
-  const bool frame = m_config.profile == Profile::Frame;
+  const bool frame = HasFrameButtons(m_config.profile);
 
   // What is down, the trigger and the grip by their value with a little hysteresis.
   Down down{};
@@ -342,7 +342,7 @@ void PadFilter::RunChords(const Down& down, int64_t now_ns, bool modifier_down, 
       {RIGHT, kB, Action::Stereo},          {RIGHT, kStick, Action::ResetView},
       {LEFT, kStick, Action::StickToggle},
   };
-  const bool frame = m_config.profile == Profile::Frame;
+  const bool frame = HasFrameButtons(m_config.profile);
   const Chord* table = frame ? frame_chords : quest_chords;
   const std::size_t count = frame ? std::size(frame_chords) : std::size(quest_chords);
 

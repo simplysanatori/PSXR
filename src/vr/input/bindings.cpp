@@ -4,9 +4,11 @@
 #include "vr/input/bindings.h"
 
 #include <algorithm>
+#include <iterator>
 #include <string_view>
 
 #include "libretro.h"
+#include "vr/input/gamepad_store.h"
 #include "vr/settings_store.h"
 
 namespace PSXR::VR::Input
@@ -42,6 +44,7 @@ constexpr TargetInfo TARGETS[] = {
     {PadTarget::Down, "down", "D-Pad Down", "D-Pad Down", RETRO_DEVICE_ID_JOYPAD_DOWN},
     {PadTarget::Left, "left", "D-Pad Left", "D-Pad Left", RETRO_DEVICE_ID_JOYPAD_LEFT},
     {PadTarget::Right, "right", "D-Pad Right", "D-Pad Right", RETRO_DEVICE_ID_JOYPAD_RIGHT},
+    {PadTarget::OpenMenu, "open_menu", "Open Menu", "", 0},  // no pad has it (HasTarget)
 };
 static_assert(std::size(TARGETS) == NUM_PAD_TARGETS);
 
@@ -94,9 +97,22 @@ const std::vector<SourceInfo>& Sources(Profile profile)
       {{LEFT, kStick}, "Left Stick click"},
       {{RIGHT, kStick}, "Right Stick click"},
   };
-  return profile == Profile::Frame ? frame : quest;
+  // A gamepad: the Frame's but the grips, and its own (SDL_GamepadButton's others).
+  static const std::vector<SourceInfo> gamepad = [] {
+    std::vector<SourceInfo> out;
+    std::ranges::copy_if(frame, std::back_inserter(out),
+                         [](const SourceInfo& info) { return info.source.control != kGrip; });
+    const SourceInfo others[] = {
+        {{RIGHT, kGuide}, "Guide"},      {{RIGHT, kMisc}, "Misc"},        {{RIGHT, kTouchpad}, "Touchpad"},
+        {{RIGHT, kPaddle1}, "Paddle 1"}, {{RIGHT, kPaddle2}, "Paddle 2"}, {{RIGHT, kPaddle3}, "Paddle 3"},
+        {{RIGHT, kPaddle4}, "Paddle 4"}};
+    out.insert(out.end(), std::begin(others), std::end(others));
+    return out;
+  }();
+  return profile == Profile::Frame ? frame : profile == Profile::Quest ? quest : gamepad;
 }
 
+// The headset's; the gamepads' are gamepad_store.h's.
 constexpr Profile PROFILES[] = {Profile::Frame, Profile::Quest};
 constexpr PadFamily FAMILIES[] = {PadFamily::DualShock, PadFamily::Psp};
 
@@ -117,7 +133,7 @@ PadFamily FamilyOf(Console console)
 
 bool HasTarget(PadFamily family, PadTarget target)
 {
-  if (target == PadTarget::None || target == PadTarget::Count)
+  if (target == PadTarget::None || target == PadTarget::Count || target == PadTarget::OpenMenu)
     return false;
   return family == PadFamily::DualShock || Info(target).psp_name[0] != '\0';
 }
@@ -180,7 +196,7 @@ const std::vector<Source>& GetListenable(Profile profile)
     for (const SourceInfo& info : Sources(p))
     {
       const Control c = info.source.control;
-      const Control modifier = p == Profile::Frame ? kView : kMenu;
+      const Control modifier = HasFrameButtons(p) ? kView : kMenu;
       if (c != kGrip && c != modifier)
         out.push_back(info.source);
     }
@@ -188,14 +204,15 @@ const std::vector<Source>& GetListenable(Profile profile)
   };
   static const std::vector<Source> frame = make(Profile::Frame);
   static const std::vector<Source> quest = make(Profile::Quest);
-  return profile == Profile::Frame ? frame : quest;
+  static const std::vector<Source> gamepad = make(Profile::Gamepad);
+  return profile == Profile::Frame ? frame : profile == Profile::Quest ? quest : gamepad;
 }
 
 Bindings DefaultBindings(Profile profile, PadFamily family)
 {
   using enum PadTarget;
   Bindings b;
-  const bool frame = profile == Profile::Frame;
+  const bool frame = HasFrameButtons(profile);
   const bool psp = family == PadFamily::Psp;
   b[Cross] = {{RIGHT, kA}};
   b[Circle] = {{RIGHT, kB}};
@@ -396,6 +413,7 @@ void SetOwnBindings(SettingsStore& store, bool own, const std::string& game)
       }
     }
   }
+  SetOwnGamepadBindings(store, own, game);
 }
 
 bool HasOwnBindings(const SettingsStore& store, const std::string& game)
@@ -411,6 +429,6 @@ bool HasOwnBindings(const SettingsStore& store, const std::string& game)
         return true;
     }
   }
-  return false;
+  return HasOwnGamepadBindings(store, game);
 }
 }  // namespace PSXR::VR::Input

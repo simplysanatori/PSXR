@@ -31,6 +31,7 @@
 #include "vr/diorama/core_layers_state.h"
 #include "vr/foveation/foveation_state.h"
 #include "vr/framegen/dll_files.h"
+#include "vr/input/gamepad_store.h"
 #include "vr/input/gamepads.h"
 #include "vr/input/pad_filter.h"
 #include "vr/log.h"
@@ -1155,15 +1156,19 @@ struct VrShell::State {
     }
 
     /// A gamepad has the Frame's buttons whatever headset is worn (docs/CONTROLS.md).
-    In::GamepadSettings GamepadSettingsFor(const In::GamepadState&) const {
+    In::GamepadSettings GamepadSettingsFor(const In::GamepadState& gamepad) const {
         In::GamepadSettings g;
         g.pad = PadConfigFor();
         if (g.pad.profile != In::Profile::Frame) {
-            g.pad.profile = In::Profile::Frame;
             g.pad.left_stick = In::LeftStickMode::Auto; // Quest's row: a gamepad has a D-Pad
         }
+        g.pad.profile = In::Profile::Gamepad;
         g.pad.game_pad_digital = false;
-        g.pad.bindings.reset();
+        const std::string key = In::GamepadKey(gamepad);
+        g.pad.bindings =
+            In::ReadGamepadBindings(*opt.settings, key, In::FamilyOf(g.pad.console), game.key).bindings;
+        g.open_menu = (*g.pad.bindings)[In::PadTarget::OpenMenu];
+        g.use = In::GetUseGamepad(*opt.settings, key);
         return g;
     }
 
@@ -2500,6 +2505,7 @@ void VrShell::OnFrame(const FrameInput& in, FrameOverlay* out) {
             st.IsOpen());
         In::MergeInto(pads.game, &o);
         st.menu_pad = pads.menu;
+        st.host.gamepads = st.gamepads.Connected();
         game_pad.joypad = o.joypad;
         // PSXR_PAD_LOG=1: every change of the game's buttons and every shortcut, for scripted
         // mock runs.

@@ -27,7 +27,13 @@ enum class Profile
 {
   Frame,
   Quest,  // Meta Quest and Vive XR Elite
+  Gamepad,  // any gamepad (gamepads.h): the Frame's buttons and shortcuts, and a few more
 };
+
+constexpr bool HasFrameButtons(Profile profile)
+{
+  return profile != Profile::Quest;
+}
 
 enum class Console
 {
@@ -133,6 +139,7 @@ enum class PadTarget : int
   Down,
   Left,
   Right,
+  OpenMenu,  // a gamepad's button for the VR menu (gamepad_store.h): no control of the game's
   Count,
 };
 

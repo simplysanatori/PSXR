@@ -11,6 +11,7 @@
 #include "frame_xr/menu/md3.h"
 #include "frame_xr/ui/ui_canvas.h"
 #include "vr/input/bindings.h"
+#include "vr/input/gamepad_store.h"
 #include "vr/log.h"
 #include "vr/padart/pad_art.h"
 #include "vr/settings_keys.h"
@@ -171,6 +172,12 @@ void DrawGlyph(Menu::Kit& kit, const Menu::Rect& b, int target, uint32_t fg, uin
         kit.Dot(cx + dx, cy, br, start ? fg : bg);
         break;
     }
+    case PadTarget::OpenMenu: // three lines
+        for (const float dy : {-0.5f, 0.0f, 0.5f}) {
+            kit.Fill({cx - r * 0.75f, cy + dy * r - r * 0.11f, cx + r * 0.75f, cy + dy * r + r * 0.11f},
+                     r * 0.11f, fg);
+        }
+        break;
     default:
         break;
     }
@@ -178,6 +185,34 @@ void DrawGlyph(Menu::Kit& kit, const Menu::Rect& b, int target, uint32_t fg, uin
 
 const char* DeviceName(In::Profile profile) {
     return profile == In::Profile::Frame ? "Frame Controllers" : "Quest Controllers"; // draft
+}
+
+/// One gamepad of each kind, in the order they came.
+std::vector<In::GamepadState> KindsOf(const std::vector<In::GamepadState>& pads) {
+    std::vector<In::GamepadState> out;
+    for (const In::GamepadState& pad : pads) {
+        const std::string key = In::GamepadKey(pad);
+        if (std::none_of(out.begin(), out.end(),
+                         [&key](const In::GamepadState& o) { return In::GamepadKey(o) == key; })) {
+            out.push_back(pad);
+        }
+    }
+    return out;
+}
+
+/// What the gamepads of a kind hold, as one.
+In::ControllerState HeldBy(const std::vector<In::GamepadState>& pads, const std::string& key) {
+    In::ControllerState out;
+    for (const In::GamepadState& pad : pads) {
+        if (In::GamepadKey(pad) != key) {
+            continue;
+        }
+        out.left.buttons |= pad.held.left.buttons | pad.pressed[0];
+        out.right.buttons |= pad.held.right.buttons | pad.pressed[1];
+        out.left.trigger = std::max(out.left.trigger, pad.held.left.trigger);
+        out.right.trigger = std::max(out.right.trigger, pad.held.right.trigger);
+    }
+    return out;
 }
 
 } // namespace
@@ -222,6 +257,7 @@ void EditControls::Begin(const SettingsStore& store, const HostState& host, int 
     family = Controls::FamilyOf(host.console);
     game = host.game;
     own = scope == 1;
+    device.clear();
     edit.SetShareButtons(store.GetBool(Keys::kShareButtons, Keys::kShareButtonsDefault));
     edit.Begin(profile, family, Read(store));
     rev++;
@@ -247,8 +283,25 @@ void EditControls::Back() {
 In::Bindings EditControls::Read(const SettingsStore& store) const {
     // Global: the global table (a game's own one is not edited there); Per-Game: the game's own,
     // else the global one it starts from.
-    return In::ReadBindings(store, profile, family, own ? game : std::string()).bindings;
+    const std::string of = own ? game : std::string();
+    return device.empty() ? In::ReadBindings(store, profile, family, of).bindings
+                          : In::ReadGamepadBindings(store, device, family, of).bindings;
 }
+
+std::vector<PadTarget> EditControls::Targets() const {
+    return device.empty() ? In::GetTargets(family) : In::GetGamepadTargets(family);
+}
+
+std::string EditControls::Describe(PadTarget t, const In::Bindings& bindings) const {
+    return device.empty() ? In::DescribeBinding(profile, family, t, bindings[t])
+                          : In::DescribeGamepadBinding(pad, bindings[t]);
+}
+
+namespace {
+const char* NameOf(In::PadFamily family, PadTarget t) {
+    return t == PadTarget::OpenMenu ? "Open Menu" : In::GetTargetName(family, t);
+}
+} // namespace
 
 // MenuPanel::EditChanged: the table as it is now goes to the store at once (the game's pad, the
 // Qt page and the Controls tab's picture read it there). Per-Game: the game gets its own tables
@@ -257,7 +310,11 @@ void EditControls::Write(SettingsStore& store, const char* what) {
     if (own && !In::HasOwnBindings(store, game)) {
         In::SetOwnBindings(store, true, game);
     }
-    In::WriteBindings(store, profile, family, edit.GetBindings(), own, game);
+    if (device.empty()) {
+        In::WriteBindings(store, profile, family, edit.GetBindings(), own, game);
+    } else {
+        In::WriteGamepadBindings(store, device, family, edit.GetBindings(), own, game);
+    }
     rev++;
     VR_LOG_INFO("menu: Edit Controls: %s (%s)", what, own ? "this game" : "global");
 }
@@ -284,10 +341,10 @@ bool EditControls::Click(Menu::Target t, SettingsStore& store, const HostState& 
         } else {
             // From the store as it is now (the Qt page may have changed it), Share Buttons too.
             edit.SetShareButtons(store.GetBool(Keys::kShareButtons, Keys::kShareButtonsDefault));
-            edit.Begin(profile, family, Read(store));
+            edit.Begin(DeviceProfile(), family, Read(store));
             edit.Choose(target);
             if (edit.IsListening()) {
-                VR_LOG_INFO("menu: Edit Controls: %s listens", In::GetTargetName(family, target));
+                VR_LOG_INFO("menu: Edit Controls: %s listens", NameOf(family, target));
             }
         }
         rev++;
@@ -304,8 +361,12 @@ bool EditControls::Click(Menu::Target t, SettingsStore& store, const HostState& 
         if (own && !In::HasOwnBindings(store, game)) {
             In::SetOwnBindings(store, true, game);
         }
-        In::ResetBindings(store, profile, family, own, game);
-        edit.Begin(profile, family, Read(store));
+        if (device.empty()) {
+            In::ResetBindings(store, profile, family, own, game);
+        } else {
+            In::ResetGamepadBindings(store, device, family, own, game);
+        }
+        edit.Begin(DeviceProfile(), family, Read(store));
         rev++;
         VR_LOG_INFO("menu: Edit Controls: Reset to Default (%s)", own ? "this game" : "global");
         return true;
@@ -319,7 +380,24 @@ bool EditControls::Click(Menu::Target t, SettingsStore& store, const HostState& 
         VR_LOG_INFO("menu: Share Buttons: %s", on ? "On" : "Off");
         return true;
     }
-    case Id::EditDevice: // the one device: chosen already
+    case Id::EditDevice: { // the headset's controllers, then the kinds of gamepad (Fill)
+        const auto kinds = KindsOf(host.gamepads);
+        if (t.index < 0 || t.index > static_cast<int>(kinds.size())) {
+            return true;
+        }
+        edit.Cancel();
+        device = t.index == 0 ? std::string()
+                              : In::GamepadKey(kinds[static_cast<std::size_t>(t.index) - 1]);
+        rev++;
+        VR_LOG_INFO("menu: Edit Controls: device %s", device.empty() ? DeviceName(profile) : device.c_str());
+        return true;
+    }
+    case Id::UseDevice:
+        if (!device.empty()) {
+            const bool use = !In::GetUseGamepad(store, device);
+            In::SetUseGamepad(store, device, use);
+            VR_LOG_INFO("menu: Use This Device: %s: %s", device.c_str(), use ? "On" : "Off");
+        }
         return true;
     default:
         return false;
@@ -336,19 +414,23 @@ void EditControls::Frame(SettingsStore& store, const HostState& host,
         return;
     }
     const PadTarget target = edit.GetListening();
-    const In::ControllerState cs =
-        have_input ? ControllersOf(in, host.profile) : In::ControllerState{};
-    const In::ControlsEdit::Event e = edit.Update(cs, dt, on_cancel);
+    In::ControllerState cs = have_input ? ControllersOf(in, host.profile) : In::ControllerState{};
+    In::ControlsEdit::Event e;
+    if (device.empty()) {
+        e = edit.Update(cs, dt, on_cancel);
+    } else { // that gamepad's press; the headset's controllers only work Cancel
+        const bool cancel = on_cancel && (cs.left.trigger > In::PadFilter::PRESS_ON ||
+                                          cs.right.trigger > In::PadFilter::PRESS_ON || in.a);
+        e = cancel ? edit.Cancel() : edit.Update(HeldBy(host.gamepads, device), dt, false);
+    }
     if (e == In::ControlsEdit::Event::Changed) {
         edit.TakeChanges();
         const std::string what =
-            std::string(In::GetTargetName(family, target)) + " = " +
-            In::DescribeBinding(profile, family, target,
-                                edit.GetBindings()[target]);
+            std::string(NameOf(family, target)) + " = " + Describe(target, edit.GetBindings());
         Write(store, what.c_str());
     } else if (e == In::ControlsEdit::Event::Cancelled) {
         rev++;
-        VR_LOG_INFO("menu: Edit Controls: %s stopped listening", In::GetTargetName(family, target));
+        VR_LOG_INFO("menu: Edit Controls: %s stopped listening", NameOf(family, target));
     }
 }
 
@@ -357,6 +439,19 @@ void EditControls::Fill(const SettingsStore& store, const HostState& host, Menu:
     if (editing && (host.game != game || host.console != console ||
                     Controls::ToInput(host.profile) != profile)) {
         Done(); // the game went, or another one runs
+    }
+    const auto kinds = KindsOf(host.gamepads);
+    if (!device.empty()) {
+        const auto now = std::find_if(kinds.begin(), kinds.end(), [this](const In::GamepadState& k) {
+            return In::GamepadKey(k) == device;
+        });
+        if (now != kinds.end()) {
+            pad = *now;
+        } else { // unplugged
+            edit.Cancel();
+            device.clear();
+            rev++;
+        }
     }
     model.share_buttons = store.GetBool(Keys::kShareButtons, Keys::kShareButtonsDefault);
     model.edit_pad = {};
@@ -370,18 +465,23 @@ void EditControls::Fill(const SettingsStore& store, const HostState& host, Menu:
         // a chip listens, the table it listens with is the store's as it began.
         const In::Bindings b = Read(store);
         model.edit_pad.text.resize(In::NUM_PAD_TARGETS);
-        for (const PadTarget t : In::GetTargets(family)) {
-            const std::string text =
-                In::DescribeBinding(profile, family, t, b[t]);
-            model.edit_pad.text[static_cast<std::size_t>(t)] = text == "None" ? std::string() : text;
+        for (const PadTarget t : Targets()) {
+            const std::string text = Describe(t, b);
+            model.edit_pad.text[static_cast<std::size_t>(t)] =
+                t == PadTarget::OpenMenu ? "Open Menu: " + text // Azahar's, for the mouse
+                : text == "None"         ? std::string()
+                                         : text;
+        }
+        if (!device.empty()) {
+            model.edit_pad.under.push_back(static_cast<int>(PadTarget::OpenMenu));
         }
         // PSXR_MENU_PLACES (test aid): the chips as shown, at each change (the Qt page's too).
         static const bool wanted = std::getenv("PSXR_MENU_PLACES") != nullptr;
         if (wanted) {
             std::string all;
-            for (const PadTarget t : In::GetTargets(family)) {
+            for (const PadTarget t : Targets()) {
                 const std::string& text = model.edit_pad.text[static_cast<std::size_t>(t)];
-                all += (all.empty() ? "" : "|") + std::string(In::GetTargetName(family, t)) + "=" +
+                all += (all.empty() ? "" : "|") + std::string(NameOf(family, t)) + "=" +
                        (text.empty() ? "None" : text);
             }
             if (all != chips_logged) {
@@ -395,6 +495,17 @@ void EditControls::Fill(const SettingsStore& store, const HostState& host, Menu:
         d.name = DeviceName(profile);
         model.devices.list.push_back(std::move(d));
         model.devices.selected = 0;
+        for (const In::GamepadState& kind : kinds) {
+            Menu::EditDevice g;
+            g.key = In::GamepadKey(kind);
+            g.name = kind.name.empty() ? "Gamepad" : kind.name;
+            g.kind = Menu::DeviceKind::Gamepad;
+            g.enabled = In::GetUseGamepad(store, g.key);
+            if (g.key == device) {
+                model.devices.selected = static_cast<int>(model.devices.list.size());
+            }
+            model.devices.list.push_back(std::move(g));
+        }
     }
     view.remap.editing = editing;
     view.remap.listening = Listening() ? static_cast<int>(edit.GetListening()) : -1;
@@ -404,15 +515,16 @@ void EditControls::Fill(const SettingsStore& store, const HostState& host, Menu:
 }
 
 std::string EditControls::PageKey() const {
-    char key[32];
-    std::snprintf(key, sizeof key, "/e%d.%d", editing ? 1 : 0,
-                  Listening() ? static_cast<int>(edit.GetListening()) : -1);
+    char key[64];
+    std::snprintf(key, sizeof key, "/e%d.%d%s%.30s", editing ? 1 : 0,
+                  Listening() ? static_cast<int>(edit.GetListening()) : -1, device.empty() ? "" : ".",
+                  device.c_str());
     return key;
 }
 
 std::string EditControls::PlaceName(const Menu::Target& t, const Menu::MenuModel& model) const {
     if (t.id == Id::RemapChip && t.index >= 0) {
-        return std::string("Chip ") + In::GetTargetName(family, static_cast<PadTarget>(t.index));
+        return std::string("Chip ") + NameOf(family, static_cast<PadTarget>(t.index));
     }
     if (t.id == Id::EditDevice && t.index >= 0 &&
         t.index < static_cast<int>(model.devices.list.size())) {
@@ -426,6 +538,9 @@ void SetEditPadArt(Menu::TabMenu& menu, frame_xr::ui::Canvas& canvas,
     Menu::TabMenu::EditPadDraw d;
     d.place = [&pad](const Menu::Rect& room) { return UI::PadDrawingBox(room, pad.kind); };
     d.anchor = [&pad](const Menu::Rect& box, int target) {
+        if (static_cast<PadTarget>(target) == PadTarget::OpenMenu) {
+            return std::pair<float, float>{box.x1, box.y1}; // after Select and Start
+        }
         const Drawn dr = DrawnOf(static_cast<PadTarget>(target), pad.kind == UI::PadKind::Psp);
         return UI::PadControlPoint(box, pad.kind, dr.control, dr.arm_x, dr.arm_y);
     };

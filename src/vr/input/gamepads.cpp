@@ -295,13 +295,14 @@ Gamepads::Output Gamepads::Update(const std::vector<GamepadState>& pads, const C
     {
       m_pads.emplace_back().instance = state.instance;
       it = m_pads.end() - 1;
-      it->filter.ArmVrFlatLatch();  // the switch from Flat may still be held
     }
     Pad& pad = *it;
     if (fresh || m_refresh)
     {
       pad.settings = settings(state);
       pad.filter.SetConfig(pad.settings.pad);
+      if (fresh)
+        pad.filter.ArmVrFlatLatch();  // the switch from Flat may still be held
     }
 
     ControllerState held = state.held;

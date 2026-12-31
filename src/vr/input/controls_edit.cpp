@@ -8,10 +8,18 @@
 #include <cmath>
 #include <utility>
 
+#include "vr/input/gamepad_store.h"
+
 namespace PSXR::VR::Input
 {
 namespace
 {
+// What can listen: the pad's controls, and Open Menu on a gamepad.
+std::vector<PadTarget> Targets(Profile profile, PadFamily family)
+{
+  return profile == Profile::Gamepad ? GetGamepadTargets(family) : GetTargets(family);
+}
+
 bool Contains(const std::vector<Source>& sources, Source source)
 {
   return std::ranges::find(sources, source) != sources.end();
@@ -32,7 +40,8 @@ void ControlsEdit::Choose(PadTarget target)
 {
   const PadTarget before = m_listening;
   Stop(Event::None);
-  if (target == before || !HasTarget(m_family, target))
+  const std::vector<PadTarget> targets = Targets(m_profile, m_family);
+  if (target == before || std::ranges::find(targets, target) == targets.end())
     return;
   m_listening = target;
 }
@@ -152,7 +161,7 @@ ControlsEdit::Event ControlsEdit::Swap(PadTarget target, Source source)
     return Stop(Event::Cancelled);
 
   // Who had it takes what this one had.
-  for (const PadTarget other : GetTargets(m_family))
+  for (const PadTarget other : Targets(m_profile, m_family))
   {
     if (other == target)
       continue;
